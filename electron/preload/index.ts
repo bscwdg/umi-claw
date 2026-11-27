@@ -149,6 +149,21 @@ const api = {
     setEnabled: (enabled: boolean) => call<{ enabled: boolean }>('telemetry:config:set', enabled)
   },
 
+  // 诊断包（一键导出脱敏 zip；includeLogs 默认 false，日志可能含会话/笔记正文）
+  diagnostics: {
+    exportBundle: (options?: { includeLogs?: boolean }) =>
+      call<{
+        zipPath: string
+        entries: string[]
+        bytes: number
+        redactions: number
+        logFiles: number
+        auditLines: number
+        includesTelemetry: boolean
+        includesLogs: boolean
+      } | null>('diagnostics:export', options ?? {})
+  },
+
   // 环境
   env: {
     check: () => ipcRenderer.invoke('env:check'),

@@ -73,7 +73,7 @@ export interface TelemetryService {
   record: (name: TelemetryEventName, fields?: Record<string, unknown>) => void
   /** 启动时调用一次：首启 meta + 本次会话事件 */
   startSession: () => void
-  summary: () => TelemetrySummary
+  summary: (options?: { skipAudit?: boolean }) => TelemetrySummary
   isEnabled: () => boolean
   /** 写失败会抛错：UI 必须知道"没关掉"，不能静默 */
   setEnabled: (enabled: boolean) => void
@@ -278,7 +278,7 @@ export function createTelemetry(options: TelemetryOptions): TelemetryService {
     return result
   }
 
-  function summary(): TelemetrySummary {
+  function summary(options: { skipAudit?: boolean } = {}): TelemetrySummary {
     const enabled = isEnabled()
     try {
       const events = readEvents()
@@ -323,7 +323,8 @@ export function createTelemetry(options: TelemetryOptions): TelemetryService {
         .map((event) => Number(event.spawnToReadyMs))
       if (boots.length) out.gateway = { samples: boots.length, p50Ms: median(boots) }
 
-      out.pluginAudit = readPluginAudit()
+      // 诊断包导出时传 skipAudit：避免为一份汇总全量读几十 MB 的 plugin-audit.log
+      if (!options.skipAudit) out.pluginAudit = readPluginAudit()
       return out
     } catch {
       return emptySummary(enabled)

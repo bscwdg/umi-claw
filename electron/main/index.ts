@@ -68,7 +68,9 @@ import { registerTerminalIpc } from './ipc/host/terminal'
 import { registerEnvIpc } from './ipc/host/env'
 import { registerDataDirIpc } from './ipc/host/dataDir'
 import { registerTelemetryIpc } from './ipc/host/telemetry'
+import { registerDiagnosticsIpc } from './ipc/host/diagnostics'
 import { createTelemetry, emptySummary, type TelemetryService } from './services/telemetry'
+import { createSupportBundle } from './services/supportBundle'
 import { setTelemetrySink } from './services/telemetryBridge'
 import { readDataDirOverride, writeDataDirOverride } from './dataDirBootstrap'
 import { registerImportStatusIpc } from './ipc/host/importStatus'
@@ -1229,6 +1231,42 @@ function registerIpcHandlers(): void {
     summary: () => telemetry?.summary() ?? emptySummary(false),
     isEnabled: () => telemetry?.isEnabled() ?? false,
     setEnabled: (enabled) => telemetry?.setEnabled(enabled)
+  })
+
+  // 诊断包：保存框 → 收集环境/脱敏配置/日志尾部/审计尾部/埋点汇总 → zip
+  registerDiagnosticsIpc(ipcMain, {
+    defaultFileName: () => `umi-diagnostics-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}.zip`,
+    defaultDir: () => {
+      try {
+        return app.getPath('downloads')
+      } catch {
+        try {
+          return app.getPath('documents')
+        } catch {
+          return app.getPath('home')
+        }
+      }
+    },
+    chooseSavePath: async (defaultPath) => {
+      const result = await dialog.showSaveDialog({
+        title: '保存诊断包',
+        defaultPath,
+        filters: [{ name: 'Zip', extensions: ['zip'] }]
+      })
+      return result.canceled ? null : result.filePath ?? null
+    },
+    build: (zipPath, options) =>
+      createSupportBundle({
+        dataDir: () => configManager.getDataDir(),
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        nodeVersion: process.versions.node,
+        electronVersion: process.versions.electron ?? '',
+        getConfig: () => configManager.getConfig(),
+        // 只取聚合（skipAudit 避免在导出时全量读 plugin-audit.log）
+        getTelemetrySummary: telemetry ? () => telemetry?.summary({ skipAudit: true }) : undefined
+      }).build(zipPath, options)
   })
 
   // 终端 / PTY（4.1 WP5-a 第五批拆到 ipc/host/terminal.ts）

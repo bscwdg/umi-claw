@@ -20,6 +20,13 @@
           <option value="system">系统</option>
         </select>
         <button class="btn" @click="clearLogs">🗑 清空</button>
+        <label class="toggle-wrap" title="日志可能含会话/笔记正文；默认不包含">
+          <input v-model="includeLogs" type="checkbox" />
+          <span class="text-sm text-muted">含日志尾部（可能含正文）</span>
+        </label>
+        <button class="btn" :disabled="bundleBusy" @click="exportDiagnostics">
+          🧰 {{ bundleBusy ? '打包中…' : '导出诊断包' }}
+        </button>
         <button class="btn" @click="exportLogs">⬇ 导出</button>
       </div>
     </div>
@@ -30,6 +37,8 @@
       <span class="badge badge-red">错误 {{ errorCount }}</span>
       <span class="badge badge-yellow">系统 {{ systemCount }}</span>
     </div>
+
+    <p v-if="bundleNotice" class="text-sm text-muted">{{ bundleNotice }}</p>
 
     <!-- Log Viewer -->
     <div class="log-viewer" ref="logViewerRef">
@@ -60,6 +69,9 @@ const clawStore = useClawStore()
 const logViewerRef = ref<HTMLDivElement>()
 const autoScroll = ref(true)
 const filterType = ref<'all' | 'stdout' | 'stderr' | 'system'>('all')
+const bundleBusy = ref(false)
+const bundleNotice = ref('')
+const includeLogs = ref(false)
 
 const filteredLogs = computed(() => {
   if (filterType.value === 'all') return clawStore.logs
@@ -99,6 +111,24 @@ function exportLogs() {
 
 function formatTime(ts: number) {
   return new Date(ts).toLocaleString('zh-CN', { hour12: false })
+}
+
+/** 导出脱敏诊断包：保存框 → 生成 zip；取消不提示错误 */
+async function exportDiagnostics() {
+  bundleBusy.value = true
+  bundleNotice.value = ''
+  try {
+    const result = await window.api.diagnostics.exportBundle({ includeLogs: includeLogs.value })
+    if (!result) {
+      bundleNotice.value = '已取消导出'
+    } else {
+      bundleNotice.value = `诊断包已导出：${result.zipPath}（${result.entries.length} 个条目，脱敏 ${result.redactions} 处${result.includesLogs ? '，含日志' : '，不含日志'}）`
+    }
+  } catch (e) {
+    bundleNotice.value = `导出诊断包失败：${(e as Error)?.message ?? String(e)}`
+  } finally {
+    bundleBusy.value = false
+  }
 }
 
 onMounted(async () => {

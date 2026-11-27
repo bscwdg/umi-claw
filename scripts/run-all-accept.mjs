@@ -92,6 +92,8 @@ const ACCEPT = [
   ['telemetry', 'test/telemetry.accept.mjs'],
   // 5.x P2：RAG 检索 A/B harness（mock 自检；真实数字用 --embedding local）
   ['rag-ab', 'test/rag-ab.accept.mjs'],
+  // 5.x P3：诊断包（脱敏 zip：密钥/路径/邮箱/手机号；日志尾部；IPC 三态）
+  ['support-bundle', 'test/support-bundle.accept.mjs'],
   // 本地向量模型：安装器（下载/校验/镜像回退/取消/卸载/离线导入）+ 分词与知识体检
   ['obsidian-local-model', 'test/obsidian-local-model.accept.mjs'],
   ['obsidian-local-embedding', 'test/obsidian-local-embedding.accept.mjs'],
