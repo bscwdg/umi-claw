@@ -24,6 +24,7 @@
 // （见 ipc/gateway.ts）；业务流通道（qa / tools / reports）归各自 Commit，本模块不预建。
 
 import { AppError, ERROR_CODES, errorCodeOf, type ErrorEnvelope } from './services/errors'
+import { recordChatSuccess } from './services/telemetryBridge'
 import { toEnvelope, type GatewayStreamDelta } from './services/gateway/stream'
 import {
   GATEWAY_ABORT_REASON,
@@ -1009,13 +1010,17 @@ export class GatewayClient {
       const json = await parseJsonSafe(res)
       const content = json?.choices?.[0]?.message?.content ?? ''
       const text = typeof content === 'string' ? content : ''
+      const model = typeof json?.model === 'string' ? json.model : null
+      const ms = this.now() - startedAt
+      // 5.x P1：首答埋点（非空才算"成功对话"；非流式没有 TTFT，不要把总时长冒充）
+      if (text) recordChatSuccess({ totalMs: ms, model, stream: false })
       return {
         text,
         chunks: text ? 1 : 0,
         usage: (json?.usage ?? null) as GatewayUsage | null,
-        model: typeof json?.model === 'string' ? json.model : null,
+        model,
         aborted: false,
-        ms: this.now() - startedAt
+        ms
       }
     } finally {
       scope.dispose()
@@ -1038,6 +1043,7 @@ export class GatewayClient {
     let text = ''
     let usage: GatewayUsage | null = null
     let model: string | null = null
+    let firstDeltaAt: number | null = null
 
     const result: Promise<GatewayStreamResult> = (async () => {
       try {
@@ -1063,6 +1069,7 @@ export class GatewayClient {
           })
         }
         const consumed = await this.consumeSse(bodyStream, scope, (delta) => {
+          if (firstDeltaAt === null) firstDeltaAt = this.now()
           chunks += 1
           text += delta.delta
           queue.push(delta)
@@ -1077,13 +1084,23 @@ export class GatewayClient {
           )
         }
         queue.close()
+        const totalMs = this.now() - startedAt
+        // 5.x P1：首答（TTFT = 首个增量；非中止且非空才算成功）
+        if (text && !consumed.aborted) {
+          recordChatSuccess({
+            ttftMs: firstDeltaAt === null ? undefined : firstDeltaAt - startedAt,
+            totalMs,
+            model,
+            stream: true
+          })
+        }
         return {
           text,
           chunks,
           usage,
           model,
           aborted: consumed.aborted,
-          ms: this.now() - startedAt
+          ms: totalMs
         }
       } catch (e) {
         if (scope.cancelled) {

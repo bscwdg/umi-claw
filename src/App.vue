@@ -268,6 +268,7 @@ const navGroups = computed(() => [
     title: '系统',
     items: [
       { to: '/plugins', icon: '🧩', label: '插件管理' },
+      { to: '/metrics', icon: '📊', label: '运行指标' },
       { to: '/logs', icon: '📋', label: '运行日志' },
       { to: '/about', icon: 'ℹ️', label: '关于' }
     ]

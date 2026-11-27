@@ -67,6 +67,9 @@ import { registerModelConnectionIpc } from './ipc/host/modelConnection'
 import { registerTerminalIpc } from './ipc/host/terminal'
 import { registerEnvIpc } from './ipc/host/env'
 import { registerDataDirIpc } from './ipc/host/dataDir'
+import { registerTelemetryIpc } from './ipc/host/telemetry'
+import { createTelemetry, emptySummary, type TelemetryService } from './services/telemetry'
+import { setTelemetrySink } from './services/telemetryBridge'
 import { readDataDirOverride, writeDataDirOverride } from './dataDirBootstrap'
 import { registerImportStatusIpc } from './ipc/host/importStatus'
 import { readImportStatus, runLegacyImportRetry } from './services/pluginDataImport'
@@ -97,6 +100,9 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let clawManager: ClawManager
 let configManager: ConfigManager
+let telemetry: TelemetryService | null = null
+/** 网关就绪事件代际：用 startedAt 去重，重启后重新记一次 */
+let telemetryGatewayGeneration: number | null = null
 let downloadManager: DownloadManager
 let channelManager: ChannelManager
 let obsidianManager: ObsidianManager
@@ -1218,6 +1224,13 @@ function registerIpcHandlers(): void {
     logger: (line) => console.log(line)
   })
 
+  // 运行指标（本地埋点汇总 + 开关；只读、不上报）
+  registerTelemetryIpc(ipcMain, {
+    summary: () => telemetry?.summary() ?? emptySummary(false),
+    isEnabled: () => telemetry?.isEnabled() ?? false,
+    setEnabled: (enabled) => telemetry?.setEnabled(enabled)
+  })
+
   // 终端 / PTY（4.1 WP5-a 第五批拆到 ipc/host/terminal.ts）
   registerTerminalIpc(ipcMain, {
     spawn,
@@ -1259,10 +1272,22 @@ function setupLogForwarding(): void {
   }
 
   const statusHandler = (running: boolean, port?: number) => {
+    const full = clawManager.getStatus()
+    // 5.x P1：网关就绪事件（只记真实冷启动耗时；adopt 复用的网关没有 startupMs，跳过）
+    if (
+      telemetry &&
+      running &&
+      full.ready &&
+      full.startedAt &&
+      typeof full.startupMs === 'number' &&
+      telemetryGatewayGeneration !== full.startedAt
+    ) {
+      telemetryGatewayGeneration = full.startedAt
+      telemetry.record('gateway_ready', { spawnToReadyMs: Math.round(full.startupMs) })
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       // 转发全量状态（含 maintenance）：doctor 修复期间 running 不变，
       // 但前端要能据此把「已停止」细化为「修复中」，避免用户以为卡死。
-      const full = clawManager.getStatus()
       mainWindow.webContents.send('claw:statusChange', {
         running,
         port,
@@ -1648,6 +1673,16 @@ app.whenReady().then(async () => {
   configManager = new ConfigManager()
   skillSyncService = new SkillSyncService(configManager)
   clawManager = new ClawManager(configManager, resourcesRoot())
+
+  // 5.x P1：本地埋点（首启/会话 → 北极星）。只写 <dataDir>/telemetry/*.jsonl，
+  // 不上报、不含会话内容/路径，用户可在「运行指标」页关闭；失败不影响启动。
+  telemetry = createTelemetry({
+    dataDir: () => configManager.getDataDir(),
+    appVersion: app.getVersion()
+  })
+  telemetry.startSession()
+  // 首答埋点：gatewayClient 通过桥记一次（整个安装周期只记第一次成功对话）
+  setTelemetrySink(telemetry)
 
   // 便携 Node 写探针（4.0.1 P5）：运行时被标成低完整性/目录只读时，DB worker 会报
   // readonly database / unable to open，用户只看到「数据存不上」。启动时主动探一次并落日志。

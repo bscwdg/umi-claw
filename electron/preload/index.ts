@@ -143,6 +143,12 @@ const api = {
     restartApp: () => call<{ restarted: boolean }>('config:dataDir:restart')
   },
 
+  // 运行指标（本地埋点：只读汇总 + 开关；不上传）
+  telemetry: {
+    summary: () => call<Record<string, unknown>>('telemetry:summary'),
+    setEnabled: (enabled: boolean) => call<{ enabled: boolean }>('telemetry:config:set', enabled)
+  },
+
   // 环境
   env: {
     check: () => ipcRenderer.invoke('env:check'),
