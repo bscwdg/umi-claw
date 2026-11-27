@@ -40,3 +40,5 @@ CLAUDE.md
 .claude/
 
 .probe-user-data/
+
+__pycache__/

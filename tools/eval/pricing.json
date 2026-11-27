@@ -1,0 +1,7 @@
+{
+  "default": { "input_per_1m": 2.0, "output_per_1m": 8.0 },
+  "deepseek-chat": { "input_per_1m": 0.5, "output_per_1m": 2.0 },
+  "deepseek-reasoner": { "input_per_1m": 0.5, "output_per_1m": 2.0 },
+  "qwen-plus": { "input_per_1m": 0.8, "output_per_1m": 2.0 },
+  "gpt-4o-mini": { "input_per_1m": 0.15, "output_per_1m": 0.6 }
+}

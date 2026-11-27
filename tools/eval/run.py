@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""tools/eval/run.py —— golden set 评测入口（零第三方依赖）
+
+为什么零依赖：评测要在 CI / 容器 / 开发机三处都能跑，少一个依赖少一类环境问题。
+为什么带"防复读"：规则打分最容易被"把检索到的原文整段复述"骗满分——
+所以带 context 的用例会检查答案与原文的最长逐字重合段，超过 25 字直接判失败；
+另外有"资料里没有答案必须拒答"的负例。
+
+用法：
+  python tools/eval/run.py --provider mock            # 自检：不调模型，验证打分与报告
+  OPENAI_BASE_URL=... OPENAI_API_KEY=... python tools/eval/run.py --model deepseek-chat
+
+判据口径（会写进报告）：
+  - 匹配前统一做 NFKC + casefold；数字类关键词要求前后不是数字（防 9800 命中 19800）。
+  - task_success：expect_all 全含 / expect_any 至少一个 / max_chars 不超 / 拒答题必须给出拒答。
+  - copy guard：答案与 context 的最长逐字重合 ≥25 字 → 判「照抄原文」。
+  - 引用：cite_required 必须出现且带「来源」标记；cite_forbidden 出现即失败。
+  - 多轮（--runs N）：任一失败即判失败，并单独统计 flaky；延迟取未失败轮的中位数。
+  - 成本：usage token × pricing.json，仅量级估算；缺 usage 的用例单列计数，不静默。
+
+退出码：默认 0；给了 --fail-under 且成功率低于阈值时退出 1。
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import sys
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+EVAL_DIR = Path(__file__).resolve().parent
+DEFAULT_GOLDEN = EVAL_DIR / "golden"
+DEFAULT_PRICING = EVAL_DIR / "pricing.json"
+COPY_GUARD_MIN_CHARS = 25
+
+RULE_KEYS = {
+    "expect_all",
+    "expect_any",
+    "expect_refuse",
+    "forbid_any",
+    "cite_required",
+    "cite_forbidden",
+    "max_chars",
+}
+CASE_KEYS = RULE_KEYS | {"id", "cat", "question", "context", "system", "mock"}
+
+
+# ── 数据集 ────────────────────────────────────────────────────────────────────
+def load_cases(directory: Path) -> list[dict]:
+    cases: list[dict] = []
+    for path in sorted(directory.glob("*.jsonl")):
+        with path.open("r", encoding="utf-8") as fh:
+            for lineno, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                try:
+                    case = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise SystemExit(f"{path.name}:{lineno} 不是合法 JSON：{exc}") from exc
+                where = f"{path.name}:{lineno}"
+                if not isinstance(case, dict):
+                    raise SystemExit(f"{where} 用例必须是对象")
+                unknown = set(case) - CASE_KEYS
+                if unknown:
+                    raise SystemExit(f"{where} 有未知字段 {sorted(unknown)}（拼错会让判据静默失效）")
+                for key in ("id", "question"):
+                    if not case.get(key):
+                        raise SystemExit(f"{where} 缺少 {key}")
+                if not (set(case) & RULE_KEYS):
+                    raise SystemExit(f"{where} 没有任何判据（expect_* / max_chars 等），会变成永远通过")
+                for key in RULE_KEYS & set(case):
+                    if key in ("expect_refuse",):
+                        if not isinstance(case[key], bool):
+                            raise SystemExit(f"{where} {key} 必须是布尔值")
+                    elif not isinstance(case[key], (list, int, str)):
+                        raise SystemExit(f"{where} {key} 类型不合法")
+                case.setdefault("cat", path.stem)
+                cases.append(case)
+    if not cases:
+        raise SystemExit(f"golden 目录里没有用例：{directory}")
+    ids = [c["id"] for c in cases]
+    duplicated = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicated:
+        raise SystemExit(f"用例 id 重复：{duplicated}")
+    return cases
+
+
+def dataset_digest(directory: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(directory.glob("*.jsonl")):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+# ── 提供方 ────────────────────────────────────────────────────────────────────
+def call_mock(case: dict, mutate: dict[str, str]) -> dict:
+    mock = case.get("mock") or {}
+    answer = mutate.get(case["id"], str(mock.get("answer", "")))
+    return {"answer": answer, "usage": mock.get("usage") or {}, "latency_ms": float(mock.get("latency_ms", 50))}
+
+
+def call_openai(case: dict, args: argparse.Namespace) -> dict:
+    base = (os.environ.get("OPENAI_BASE_URL") or "").rstrip("/")
+    key = os.environ.get("OPENAI_API_KEY") or ""
+    if not base or not key:
+        raise SystemExit("真实评测需要 OPENAI_BASE_URL 与 OPENAI_API_KEY（或用 --provider mock 自检）")
+    user = case["question"]
+    if case.get("context"):
+        user = f"参考资料：\n{case['context']}\n\n问题：{user}"
+    messages = [
+        {
+            "role": "system",
+            "content": case.get("system") or "你是本地 AI 工作台的助手，回答要准确、简洁；资料里没有答案时直接说不知道，引用资料时标注来源。",
+        },
+        {"role": "user", "content": user},
+    ]
+    request = urllib.request.Request(
+        f"{base}/chat/completions",
+        data=json.dumps({"model": args.model, "messages": messages, "temperature": 0, "stream": False}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        method="POST",
+    )
+    started = time.monotonic()
+    last_error: str | None = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=args.timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            message = (data.get("choices") or [{}])[0].get("message") or {}
+            return {
+                "answer": message.get("content") or "",
+                "usage": data.get("usage") or {},
+                "latency_ms": (time.monotonic() - started) * 1000,
+            }
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+            time.sleep(1.5 * (attempt + 1))
+    return {"answer": "", "usage": {}, "latency_ms": (time.monotonic() - started) * 1000, "error": last_error}
+
+
+def call_provider(case: dict, args: argparse.Namespace, mutate: dict[str, str]) -> dict:
+    response = call_mock(case, mutate) if args.provider == "mock" else call_openai(case, args)
+    if case["id"] in mutate:
+        response["answer"] = mutate[case["id"]]
+    return response
+
+
+# ── 匹配与判据 ────────────────────────────────────────────────────────────────
+def normalize(text: str) -> str:
+    return unicodedata.normalize("NFKC", text or "").casefold()
+
+
+def contains(answer_norm: str, phrase: str) -> bool:
+    needle = normalize(phrase)
+    if not needle:
+        return True
+    pattern = re.escape(needle)
+    if needle[0].isdigit():
+        pattern = r"(?<!\d)" + pattern
+    if needle[-1].isdigit():
+        pattern = pattern + r"(?!\d)"
+    return re.search(pattern, answer_norm) is not None
+
+
+def longest_common_substring(a: str, b: str) -> int:
+    if not a or not b:
+        return 0
+    previous = [0] * (len(b) + 1)
+    best = 0
+    for i in range(1, len(a) + 1):
+        current = [0] * (len(b) + 1)
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                current[j] = previous[j - 1] + 1
+                best = max(best, current[j])
+        previous = current
+    return best
+
+
+def score_case(case: dict, response: dict) -> dict:
+    answer = response.get("answer", "")
+    answer_norm = normalize(answer)
+    checks: list[dict] = []
+    reasons: list[str] = []
+    ok = True
+
+    if response.get("error"):
+        return {"ok": False, "checks": [], "reasons": [f"调用失败：{response['error']}"]}
+
+    if case.get("expect_refuse"):
+        markers = ["不知道", "无法", "没有找到", "未找到", "查不到", "资料中没有", "没有相关"]
+        hit = any(marker in answer_norm for marker in markers)
+        checks.append({"name": "明确拒答", "ok": hit})
+        if not hit:
+            ok = False
+            reasons.append("资料里没有答案时应拒答，但回答没有拒答标记")
+
+    for keyword in case.get("expect_all") or []:
+        hit = contains(answer_norm, keyword)
+        ok = ok and hit
+        checks.append({"name": f"含「{keyword}」", "ok": hit})
+        if not hit:
+            reasons.append(f"缺少要点「{keyword}」")
+
+    any_of = case.get("expect_any") or []
+    if any_of:
+        hit = [k for k in any_of if contains(answer_norm, k)]
+        checks.append({"name": f"命中任一：{'/'.join(any_of)}", "ok": bool(hit)})
+        if not hit:
+            ok = False
+            reasons.append("未命中任何要点")
+
+    for banned in case.get("forbid_any") or []:
+        hit = contains(answer_norm, banned)
+        checks.append({"name": f"不含「{banned}」", "ok": not hit})
+        if hit:
+            ok = False
+            reasons.append(f"出现不该有的内容「{banned}」")
+
+    max_chars = case.get("max_chars")
+    if max_chars:
+        hit = len(answer) <= int(max_chars)
+        ok = ok and hit
+        checks.append({"name": f"长度≤{max_chars}", "ok": hit, "detail": f"{len(answer)} 字"})
+        if not hit:
+            reasons.append(f"超长（{len(answer)} > {max_chars}）")
+
+    cites = case.get("cite_required") or []
+    if cites:
+        has_marker = "来源" in answer_norm
+        missing = [c for c in cites if not contains(answer_norm, c)]
+        hit = has_marker and not missing
+        checks.append({"name": "引用来源", "ok": hit, "detail": f"缺 {missing}" if missing else "ok"})
+        if not hit:
+            ok = False
+            reasons.append("未标注来源" + (f"，缺 {missing}" if missing else ""))
+
+    for banned in case.get("cite_forbidden") or []:
+        hit = contains(answer_norm, banned)
+        checks.append({"name": f"未引用「{banned}」", "ok": not hit})
+        if hit:
+            ok = False
+            reasons.append(f"引用了不该引用的文档「{banned}」")
+
+    context = normalize(case.get("context") or "")
+    if context and len(context) >= COPY_GUARD_MIN_CHARS:
+        overlap = longest_common_substring(answer_norm, context)
+        hit = overlap < COPY_GUARD_MIN_CHARS
+        checks.append({"name": "未照抄原文", "ok": hit, "detail": f"最长重合 {overlap} 字"})
+        if not hit:
+            ok = False
+            reasons.append(f"照抄原文（连续重合 {overlap} 字）")
+
+    return {"ok": ok, "checks": checks, "reasons": reasons}
+
+
+# ── 统计 ──────────────────────────────────────────────────────────────────────
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return (0.0, 0.0)
+    p = k / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return (max(0.0, centre - margin), min(1.0, centre + margin))
+
+
+def percentile(values: list[float], pct: float) -> float:
+    """nearest-rank：n 小的时候 P95 就是次大值，口径写进报告，避免误读。"""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, math.ceil(pct / 100 * len(ordered)) - 1))
+    return ordered[index]
+
+
+def estimate_cost(usage: dict, model: str, pricing: dict) -> float | None:
+    if not usage:
+        return None
+    table = pricing.get(model) or pricing.get("default") or {}
+    prompt = float(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+    completion = float(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+    return (prompt * float(table.get("input_per_1m", 0)) + completion * float(table.get("output_per_1m", 0))) / 1_000_000
+
+
+def git_rev() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True, timeout=5
+        )
+        return result.stdout.strip() if result.returncode == 0 else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+# ── 报告 ──────────────────────────────────────────────────────────────────────
+def render_markdown(summary: dict, results: list[dict], args: argparse.Namespace) -> str:
+    lines = [
+        "# eval 报告",
+        "",
+        f"- 生成时间：{summary['generated_at']}",
+        f"- 数据集：{summary['dataset_sha256']}（{summary['cases']} 条）",
+        f"- 提供方：{args.provider}" + (f" / 模型 {args.model}" if args.provider != "mock" else "（自检，不调模型）"),
+        f"- 轮次：{args.runs}；git：{summary['git_rev']}",
+        "",
+        "## 总览",
+        "",
+        "| 指标 | 值 |",
+        "|---|---|",
+        f"| 任务成功率 | {summary['success_rate']:.1%}（95% CI {summary['ci'][0]:.1%}–{summary['ci'][1]:.1%}） |",
+        f"| 用例数 | {summary['cases']} |",
+        f"| flaky 用例 | {summary['flaky']} |",
+        f"| P50 延迟 | {summary['p50_ms']:.0f} ms |",
+        f"| P95 延迟 | {summary['p95_ms']:.0f} ms（nearest-rank） |",
+        f"| 估算成本 | ${summary['cost_usd']:.4f}" + (f"（{summary['usage_missing']} 条无 usage，未计入）" if summary["usage_missing"] else "") + " |",
+        "",
+        "## 分类",
+        "",
+        "| 类别 | 用例 | 成功率 | 95% CI | P95 延迟 | 估算成本 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for row in summary["by_cat"]:
+        lines.append(
+            f"| {row['cat']} | {row['n']} | {row['success_rate']:.1%} | {row['ci'][0]:.1%}–{row['ci'][1]:.1%} | {row['p95_ms']:.0f} ms | ${row['cost_usd']:.4f} |"
+        )
+    failures = [r for r in results if not r["ok"]]
+    lines += ["", "## 失败清单", ""]
+    if not failures:
+        lines.append("无。")
+    for item in failures:
+        lines.append(f"- `{item['id']}`（{item['cat']}）：{'；'.join(item['reasons']) or '未通过'}")
+        lines.append(f"  - 问题：{item['question']}")
+        lines.append(f"  - 回答：{item['answer'][:160].replace(chr(10), ' ')}")
+        if item["flaky"]:
+            lines.append("  - 注意：该条多轮结果不一致（flaky）")
+    lines += [
+        "",
+        "## 口径",
+        "",
+        "- 任务成功率 = 全部轮次都不失败才算通过；flaky 单独计数，不靠多数票掩盖抖动。",
+        "- 匹配做 NFKC + casefold；数字关键词带前后非数字边界（防 9800 命中 19800）。",
+        "- 带 context 的用例有防复读检查：答案与原文最长连续重合 ≥25 字判「照抄原文」失败。",
+        "- 置信区间为 Wilson 95%；小样本区间很宽，必须连区间一起看。",
+        "- 延迟为端到端墙钟（含网络），失败轮不计入延迟；P95 用 nearest-rank。",
+        "- 成本按 pricing.json 估算，仅量级比较；缺 usage 的用例单列，不静默。",
+        "- 模型/判据/数据集任一变化都要重跑基线，不能跨版本比较。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="umiClaw golden set eval")
+    parser.add_argument("--golden", type=Path, default=DEFAULT_GOLDEN)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--provider", choices=["mock", "openai"], default="openai")
+    parser.add_argument("--model", default=os.environ.get("EVAL_MODEL", "deepseek-chat"))
+    parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--pricing", type=Path, default=DEFAULT_PRICING)
+    parser.add_argument("--fail-under", type=float, default=None)
+    parser.add_argument("--selftest-fail", type=int, default=0, help="自检：把前 N 条答案置空")
+    parser.add_argument("--selftest-copy", action="store_true", help="自检：模拟复读 prompt 的退化模型")
+    args = parser.parse_args()
+
+    cases = load_cases(args.golden)
+    if args.limit is not None:
+        cases = cases[: max(1, args.limit)]
+    pricing = json.loads(args.pricing.read_text(encoding="utf-8")) if args.pricing.exists() else {}
+    mutate: dict[str, str] = {case["id"]: "" for case in cases[: args.selftest_fail]}
+    if args.selftest_copy:
+        mutate = {case["id"]: f"来源：{case['question']}\n{case.get('context', '')}" for case in cases}
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = args.out or (REPO / "workspace" / "reports" / f"eval-{stamp}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    results: list[dict] = []
+    for case in cases:
+        attempts: list[dict] = []
+        for _ in range(max(1, args.runs)):
+            response = call_provider(case, args, mutate)
+            attempts.append({"response": response, "scored": score_case(case, response)})
+        failures = [item for item in attempts if not item["scored"]["ok"]]
+        ok = not failures
+        latencies = [item["response"]["latency_ms"] for item in attempts if item["scored"]["ok"]] or [
+            item["response"]["latency_ms"] for item in attempts
+        ]
+        costs = [estimate_cost(item["response"]["usage"], args.model, pricing) for item in attempts]
+        known_costs = [cost for cost in costs if cost is not None]
+        first_failure = failures[0]["scored"] if failures else attempts[0]["scored"]
+        results.append(
+            {
+                "id": case["id"],
+                "cat": case["cat"],
+                "question": case["question"],
+                "answer": attempts[0]["response"]["answer"],
+                "ok": ok,
+                "flaky": bool(failures) and len(failures) < len(attempts),
+                "checks": attempts[0]["scored"]["checks"],
+                "reasons": first_failure["reasons"],
+                "latency_ms": statistics.median(latencies),
+                "cost_usd": statistics.median(known_costs) if known_costs else None,
+                "error": attempts[0]["response"].get("error"),
+            }
+        )
+
+    total = len(results)
+    ok_count = sum(1 for item in results if item["ok"])
+    latencies = [item["latency_ms"] for item in results]
+    costs = [item["cost_usd"] for item in results if item["cost_usd"] is not None]
+    cats = sorted({item["cat"] for item in results})
+    by_cat = []
+    for cat in cats:
+        subset = [item for item in results if item["cat"] == cat]
+        passed = sum(1 for item in subset if item["ok"])
+        by_cat.append(
+            {
+                "cat": cat,
+                "n": len(subset),
+                "success_rate": passed / len(subset),
+                "ci": list(wilson(passed, len(subset))),
+                "p95_ms": percentile([item["latency_ms"] for item in subset], 95),
+                "cost_usd": sum(item["cost_usd"] or 0 for item in subset),
+            }
+        )
+    summary = {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "dataset_sha256": dataset_digest(args.golden),
+        "cases": total,
+        "success_rate": ok_count / total,
+        "ci": list(wilson(ok_count, total)),
+        "flaky": sum(1 for item in results if item["flaky"]),
+        "p50_ms": percentile(latencies, 50),
+        "p95_ms": percentile(latencies, 95),
+        "cost_usd": sum(costs),
+        "usage_missing": sum(1 for item in results if item["cost_usd"] is None),
+        "by_cat": by_cat,
+        "provider": args.provider,
+        "model": args.model if args.provider != "mock" else "mock",
+        "git_rev": git_rev(),
+        "runs": args.runs,
+    }
+
+    (out_dir / "report.json").write_text(
+        json.dumps({"summary": summary, "results": results}, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (out_dir / "report.md").write_text(render_markdown(summary, results, args), encoding="utf-8")
+    print(render_markdown(summary, results, args))
+    print(f"\n报告目录：{out_dir}")
+    if args.fail_under is not None and summary["success_rate"] < args.fail_under:
+        print(f"❌ 成功率 {summary['success_rate']:.1%} 低于阈值 {args.fail_under:.1%}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
