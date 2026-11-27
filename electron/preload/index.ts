@@ -149,6 +149,15 @@ const api = {
     setEnabled: (enabled: boolean) => call<{ enabled: boolean }>('telemetry:config:set', enabled)
   },
 
+  // 审批面：OpenClaw pending 列表 + allow-once/deny（不做永久放行）
+  approvals: {
+    list: () =>
+      call<{ approvals: Array<{ id: string; kind: string; summary: string; createdAtMs: number | null; expiresAtMs: number | null; agent: string; session: string }> }>(
+        'approvals:list'
+      ),
+    resolve: (id: string, decision: 'allow-once' | 'deny') => call<{ resolved: boolean }>('approvals:resolve', { id, decision }),
+    status: () => call<{ enabled: boolean; loadPathPresent: boolean; entryPresent: boolean }>('approvals:status')
+  },
   // 诊断包（一键导出脱敏 zip；includeLogs 默认 false，日志可能含会话/笔记正文）
   diagnostics: {
     exportBundle: (options?: { includeLogs?: boolean }) =>

@@ -98,6 +98,8 @@ const ACCEPT = [
   ['plugin-permission-ui', 'test/plugin-permission-ui.accept.mjs'],
   // 5.x P3：工具审批闸门（原生 requireApproval 规则 + 审计；默认不启用）
   ['approval-gate', 'test/approval-gate.accept.mjs'],
+  // 5.x P3：审批面（OpenClaw CLI pending + allow-once/deny + 页面轮询）
+  ['approval-surface', 'test/approval-surface.accept.mjs'],
   // 5.x P3：Windows 卸载事务（tombstone/ENOENT/真实锁）+ 空格路径 fail-closed
   ['windows-path', 'test/windows-path.accept.mjs'],
   // 5.x P4：eval lab 服务（FastAPI + Docker；核心逻辑 stdlib 可测）

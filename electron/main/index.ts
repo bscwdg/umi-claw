@@ -62,6 +62,8 @@ import { registerMiscIpc } from './ipc/host/misc'
 import { registerSkillsIpc } from './ipc/host/skills'
 import { registerChannelsIpc } from './ipc/host/channels'
 import { registerConfigIpc } from './ipc/host/config'
+import { registerApprovalIpc } from './ipc/host/approvals'
+import { createApprovalClient } from './services/approvalClient'
 import { registerClawIpc } from './ipc/host/claw'
 import { registerModelConnectionIpc } from './ipc/host/modelConnection'
 import { registerTerminalIpc } from './ipc/host/terminal'
@@ -1132,6 +1134,16 @@ function registerIpcHandlers(): void {
     getModelPresetsInfo: () => configManager.getModelPresetsInfo(),
     openDataDir: (dir) => shell.openPath(dir),
     recordTelemetry: (name, fields) => telemetry?.record(name, fields)
+  })
+
+  // 审批面：页面只读 pending + allow-once/deny（走 OpenClaw CLI approvals）
+  registerApprovalIpc(ipcMain, {
+    client: createApprovalClient({
+      dataDir: () => configManager.getDataDir(),
+      nodePath: () => configManager.getNodePath(),
+      // P0：App 网关端口（默认 3213）必须传给 CLI，否则 CLI 探 18789
+      port: () => configManager.getConfig().port || 3213
+    })
   })
 
   // OpenClaw 进程管理（4.1 WP5-a 第四批拆到 ipc/host/claw.ts）

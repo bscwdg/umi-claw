@@ -4,7 +4,7 @@
 // 只测插件规则与审计：什么工具会 requireApproval、字段是否符合原生契约、scope 是否合法、
 // 审计是否去敏/可追踪，以及"已知绕过矩阵"（明确记录，不假装没有）。
 //
-// 重要：原型在 tools/approval-spike/，**不随安装包、不加载、不启用**（审批面未接）。
+// 重要：原型在 tools/approval-spike/，**不随安装包、不加载、不启用**（App 内审批面已接，但 gate 仍不启用）。
 // 本测试断言 resources/openclaw-plugins 里没有它，防止有人没接审批面就把它放进安装包。
 
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'

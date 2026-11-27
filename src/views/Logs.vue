@@ -40,6 +40,38 @@
 
     <p v-if="bundleNotice" class="text-sm text-muted">{{ bundleNotice }}</p>
 
+    <!-- 待审批：OpenClaw 工具审批（allow-once / deny）。只在页面打开时轮询 CLI。 -->
+    <section class="card approval-card">
+      <div class="approval-head">
+        <div>
+          <strong>待审批</strong>
+          <span class="text-sm text-muted"> OpenClaw 工具审批（只支持允许一次/拒绝）</span>
+        </div>
+        <button class="btn btn-sm" :disabled="approvalBusy" @click="loadApprovals">刷新</button>
+      </div>
+      <p v-if="!gateEnabled" class="text-sm approval-warn">
+        审批闸门未启用：这里只显示 OpenClaw 原生 pending；危险工具不会自动弹审批。
+      </p>
+      <p v-if="approvalNotice" class="text-sm approval-notice">{{ approvalNotice }}</p>
+      <p v-if="approvalError" class="text-sm approval-error">{{ approvalError }}</p>
+      <p v-else-if="approvalLoaded && !approvals.length" class="text-sm text-muted">没有待审批的工具调用</p>
+      <ul v-if="approvals.length" class="approval-list">
+        <li v-for="item in approvals" :key="item.id">
+          <pre class="approval-summary" :title="item.summary">{{ item.summary }}</pre>
+          <div v-if="item.summaryTruncated" class="text-xs approval-warn">摘要过长已截断，请到 OpenClaw 控制台查看完整内容</div>
+          <div class="text-xs text-muted">
+            {{ item.kind }} · {{ item.agent || '未知 agent' }}{{ item.session ? ' · ' + item.session : '' }}
+            · 创建 {{ item.createdAtMs ? formatTime(new Date(item.createdAtMs).toISOString()) : '未知' }}
+            · 过期 {{ item.expiresAtMs ? formatTime(new Date(item.expiresAtMs).toISOString()) : '未知' }}
+          </div>
+          <div class="approval-actions">
+            <button class="btn btn-sm btn-primary" :disabled="approvalBusy" @click="resolveApproval(item.id, 'allow-once')">允许一次</button>
+            <button class="btn btn-sm" :disabled="approvalBusy" @click="resolveApproval(item.id, 'deny')">拒绝</button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <!-- Log Viewer -->
     <div class="log-viewer" ref="logViewerRef">
       <div
@@ -62,7 +94,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useClawStore } from '@/stores/claw'
 
 const clawStore = useClawStore()
@@ -72,6 +104,76 @@ const filterType = ref<'all' | 'stdout' | 'stderr' | 'system'>('all')
 const bundleBusy = ref(false)
 const bundleNotice = ref('')
 const includeLogs = ref(false)
+
+// 审批面：pending 列表 + allow-once/deny；CLI 查询 1–2s，页面打开时每 10s 轮询一次
+interface ApprovalItem {
+  id: string
+  kind: string
+  summary: string
+  summaryTruncated: boolean
+  createdAtMs: number | null
+  expiresAtMs: number | null
+  agent: string
+  session: string
+}
+const approvals = ref<ApprovalItem[]>([])
+const approvalError = ref('')
+const approvalNotice = ref('')
+const approvalBusy = ref(false)
+const approvalLoaded = ref(false)
+/** 审批闸门是否启用（openclaw.json 里 umi-approval 的 entries/load.paths） */
+const gateEnabled = ref(false)
+let approvalTimer: ReturnType<typeof setInterval> | null = null
+
+/** 只刷新列表（resolve 后要在 busy 释放后调用，不能被 busy 早退挡住） */
+async function fetchApprovals() {
+  try {
+    const result = await window.api.approvals.list()
+    approvals.value = result?.approvals ?? []
+    approvalError.value = ''
+  } catch (e) {
+    approvalError.value = (e as Error)?.message ?? '读取待审批失败'
+    approvals.value = []
+  } finally {
+    approvalLoaded.value = true
+  }
+}
+
+async function loadApprovals() {
+  if (approvalBusy.value) return
+  approvalBusy.value = true
+  try {
+    await fetchApprovals()
+  } finally {
+    approvalBusy.value = false
+  }
+}
+
+async function loadGateStatus() {
+  try {
+    const status = await window.api.approvals.status()
+    gateEnabled.value = status?.enabled === true
+  } catch {
+    gateEnabled.value = false
+  }
+}
+
+async function resolveApproval(id: string, decision: 'allow-once' | 'deny') {
+  if (approvalBusy.value) return
+  approvalBusy.value = true
+  approvalError.value = ''
+  approvalNotice.value = ''
+  try {
+    await window.api.approvals.resolve(id, decision)
+    approvalNotice.value = decision === 'allow-once' ? '已允许一次（仅本次调用）' : '已拒绝本次调用'
+  } catch (e) {
+    approvalError.value = (e as Error)?.message ?? '提交审批失败'
+  } finally {
+    approvalBusy.value = false
+  }
+  // busy 已释放，强制刷新：不能把刷新放在 finally 前（会被 busy 早退挡住）
+  await fetchApprovals()
+}
 
 const filteredLogs = computed(() => {
   if (filterType.value === 'all') return clawStore.logs
@@ -140,6 +242,15 @@ onMounted(async () => {
       logViewerRef.value.scrollTop = logViewerRef.value.scrollHeight
     }
   })
+  // 审批面：只在页面打开时轮询（CLI 子进程有启动成本）
+  loadGateStatus()
+  loadApprovals()
+  approvalTimer = setInterval(loadApprovals, 10_000)
+})
+
+onUnmounted(() => {
+  if (approvalTimer) clearInterval(approvalTimer)
+  approvalTimer = null
 })
 </script>
 
@@ -148,6 +259,18 @@ onMounted(async () => {
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; flex-shrink: 0; }
 .toggle-wrap { display: flex; align-items: center; gap: var(--space-2); }
 .stats-bar { display: flex; gap: var(--space-2); flex-shrink: 0; }
+
+/* 待审批卡片：只显示 pending，空态/错误都要可读 */
+.approval-card { flex-shrink: 0; }
+.approval-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.approval-error { color: var(--danger); }
+.approval-warn { color: var(--warning); }
+.approval-notice { color: var(--success); }
+.approval-summary { margin: 0; padding: var(--space-2); background: var(--bg-base); border-radius: var(--radius-sm); max-height: 140px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: var(--text-sm); }
+.approval-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.approval-list li { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-1); }
+.approval-summary { font-weight: 600; word-break: break-word; }
+.approval-actions { display: flex; gap: var(--space-2); }
 
 .log-viewer {
   flex: 1;
