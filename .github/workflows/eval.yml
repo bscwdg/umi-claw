@@ -1,0 +1,64 @@
+# .github/workflows/eval.yml —— 离线评测 CI
+#
+# 为什么 mock 是门禁、真实模型是非阻断：
+#   - mock 完全确定性（不出网、不花钱），尺子和 60 条数据坏了一定要红；
+#   - 真实模型受供应商抖动/限流影响，只作为"有 key 时"的参考报告，不卡合并；
+#   - key 放 secrets（EVAL_BASE_URL / EVAL_API_KEY），没配就跳过，不伪造数字。
+# 注意：schedule 只在默认分支生效；本文件在 release/5.0 上时由 PR/dispatch 触发。
+name: Eval
+
+on:
+  pull_request:
+    paths:
+      - 'tools/eval/**'
+      - 'scripts/eval.mjs'
+      - 'test/eval.accept.mjs'
+      - 'test/_lib.mjs'
+      - 'package.json'
+      - '.github/workflows/eval.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: harness 自检（mock，确定性门禁；全过才允许合入）
+        run: python tools/eval/run.py --provider mock --fail-under 1.0 --out reports/eval-mock
+
+      - name: 六项验收（数据集格式 / 防复读 / 负例守卫）
+        run: node test/eval.accept.mjs
+
+      - name: 真实模型基线（非阻断；未配 secrets 时跳过；跑 3 轮取中位数）
+        continue-on-error: true
+        env:
+          OPENAI_BASE_URL: ${{ secrets.EVAL_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.EVAL_API_KEY }}
+          EVAL_MODEL: ${{ vars.EVAL_MODEL || 'deepseek-chat' }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ] || [ -z "$OPENAI_BASE_URL" ]; then
+            echo "未配置 EVAL_BASE_URL / EVAL_API_KEY，跳过真实模型基线（不编数字）"
+            exit 0
+          fi
+          python tools/eval/run.py --provider openai --runs 3 --fail-under 0.85 --out reports/eval-real
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-reports
+          path: reports/
+          retention-days: 14

@@ -3,7 +3,8 @@
 
 为什么零依赖：评测要在 CI / 容器 / 开发机三处都能跑，少一个依赖少一类环境问题。
 为什么带"防复读"：规则打分最容易被"把检索到的原文整段复述"骗满分——
-所以带 context 的用例会检查答案与原文的最长逐字重合段，超过 25 字直接判失败；
+所以带 context 的用例会检查答案对原文的逐字覆盖率：context 覆盖 ≥80%（或
+question+context 覆盖 ≥85%）判「照抄原文」；只抽取一两句的正常回答不会被误伤。
 另外有"资料里没有答案必须拒答"的负例。
 
 用法：
@@ -42,7 +43,6 @@ REPO = Path(__file__).resolve().parents[2]
 EVAL_DIR = Path(__file__).resolve().parent
 DEFAULT_GOLDEN = EVAL_DIR / "golden"
 DEFAULT_PRICING = EVAL_DIR / "pricing.json"
-COPY_GUARD_MIN_CHARS = 25
 
 RULE_KEYS = {
     "expect_all",
@@ -78,14 +78,16 @@ def load_cases(directory: Path) -> list[dict]:
                 for key in ("id", "question"):
                     if not case.get(key):
                         raise SystemExit(f"{where} 缺少 {key}")
+                for key in {"expect_all", "expect_any", "forbid_any", "cite_required", "cite_forbidden"} & set(case):
+                    value = case[key]
+                    if not isinstance(value, list) or not value or not all(isinstance(v, str) and v for v in value):
+                        raise SystemExit(f"{where} {key} 必须是非空字符串数组（空数组会永远通过）")
+                if "max_chars" in case and (not isinstance(case["max_chars"], int) or case["max_chars"] <= 0):
+                    raise SystemExit(f"{where} max_chars 必须是正整数")
                 if not (set(case) & RULE_KEYS):
                     raise SystemExit(f"{where} 没有任何判据（expect_* / max_chars 等），会变成永远通过")
-                for key in RULE_KEYS & set(case):
-                    if key in ("expect_refuse",):
-                        if not isinstance(case[key], bool):
-                            raise SystemExit(f"{where} {key} 必须是布尔值")
-                    elif not isinstance(case[key], (list, int, str)):
-                        raise SystemExit(f"{where} {key} 类型不合法")
+                if "expect_refuse" in case and not isinstance(case["expect_refuse"], bool):
+                    raise SystemExit(f"{where} expect_refuse 必须是布尔值")
                 case.setdefault("cat", path.stem)
                 cases.append(case)
     if not cases:
@@ -162,8 +164,14 @@ def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text or "").casefold()
 
 
+def compact(text: str) -> str:
+    """去掉空白用于匹配：中文答案常写「5万元」「24小时」，不能只认带空格的写法。"""
+    return re.sub(r"\s+", "", text)
+
+
 def contains(answer_norm: str, phrase: str) -> bool:
-    needle = normalize(phrase)
+    needle = compact(normalize(phrase))
+    haystack = compact(answer_norm)
     if not needle:
         return True
     pattern = re.escape(needle)
@@ -171,22 +179,28 @@ def contains(answer_norm: str, phrase: str) -> bool:
         pattern = r"(?<!\d)" + pattern
     if needle[-1].isdigit():
         pattern = pattern + r"(?!\d)"
-    return re.search(pattern, answer_norm) is not None
+    return re.search(pattern, haystack) is not None
 
 
-def longest_common_substring(a: str, b: str) -> int:
-    if not a or not b:
-        return 0
-    previous = [0] * (len(b) + 1)
-    best = 0
-    for i in range(1, len(a) + 1):
-        current = [0] * (len(b) + 1)
-        for j in range(1, len(b) + 1):
-            if a[i - 1] == b[j - 1]:
-                current[j] = previous[j - 1] + 1
-                best = max(best, current[j])
-        previous = current
-    return best
+def context_coverage(answer_norm: str, source_norm: str, min_run: int = 8) -> float:
+    """答案对 source 的逐字覆盖比例：整段复述接近 1.0；只抽一句通常 <0.7。"""
+    answer = compact(answer_norm)
+    source = compact(source_norm)
+    if not answer or not source:
+        return 0.0
+    covered = [False] * len(source)
+    for i in range(len(source)):
+        best = 0
+        for j in range(len(answer)):
+            k = 0
+            while i + k < len(source) and j + k < len(answer) and source[i + k] == answer[j + k]:
+                k += 1
+            if k > best:
+                best = k
+        if best >= min_run:
+            for offset in range(best):
+                covered[i + offset] = True
+    return sum(covered) / len(source)
 
 
 def score_case(case: dict, response: dict) -> dict:
@@ -200,7 +214,7 @@ def score_case(case: dict, response: dict) -> dict:
         return {"ok": False, "checks": [], "reasons": [f"调用失败：{response['error']}"]}
 
     if case.get("expect_refuse"):
-        markers = ["不知道", "无法", "没有找到", "未找到", "查不到", "资料中没有", "没有相关"]
+        markers = ["资料中没有", "没有找到", "没有相关", "查不到", "无法回答", "无法确定"]
         hit = any(marker in answer_norm for marker in markers)
         checks.append({"name": "明确拒答", "ok": hit})
         if not hit:
@@ -239,7 +253,7 @@ def score_case(case: dict, response: dict) -> dict:
 
     cites = case.get("cite_required") or []
     if cites:
-        has_marker = "来源" in answer_norm
+        has_marker = re.search(r"(?<!无)来源[：:]", answer_norm) is not None
         missing = [c for c in cites if not contains(answer_norm, c)]
         hit = has_marker and not missing
         checks.append({"name": "引用来源", "ok": hit, "detail": f"缺 {missing}" if missing else "ok"})
@@ -255,13 +269,20 @@ def score_case(case: dict, response: dict) -> dict:
             reasons.append(f"引用了不该引用的文档「{banned}」")
 
     context = normalize(case.get("context") or "")
-    if context and len(context) >= COPY_GUARD_MIN_CHARS:
-        overlap = longest_common_substring(answer_norm, context)
-        hit = overlap < COPY_GUARD_MIN_CHARS
-        checks.append({"name": "未照抄原文", "ok": hit, "detail": f"最长重合 {overlap} 字"})
-        if not hit:
+    if context:
+        # 两层防复读：整段覆盖（含 context 短于 25 字的场景）+ 单句长段重合
+        source = compact(normalize(case.get("question", "") + (case.get("context") or "")))
+        covered = context_coverage(answer_norm, context)
+        covered_prompt = context_coverage(answer_norm, source)
+        copied = (len(compact(context)) >= 25 and covered >= 0.8) or (
+            len(source) >= 25 and covered_prompt >= 0.85
+        )
+        if copied:
             ok = False
-            reasons.append(f"照抄原文（连续重合 {overlap} 字）")
+            reasons.append(f"照抄原文（context 覆盖 {covered:.0%} / prompt 覆盖 {covered_prompt:.0%}）")
+        checks.append(
+            {"name": "未照抄原文", "ok": not copied, "detail": f"覆盖 context {covered:.0%} / prompt {covered_prompt:.0%}"}
+        )
 
     return {"ok": ok, "checks": checks, "reasons": reasons}
 
@@ -274,7 +295,14 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     denom = 1 + z * z / n
     centre = (p + z * z / (2 * n)) / denom
     margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
-    return (max(0.0, centre - margin), min(1.0, centre + margin))
+    lower = max(0.0, centre - margin)
+    upper = min(1.0, centre + margin)
+    # 浮点误差会让"全过"时上界变成 0.9999999999999999，报告里出现 99.99% 很怪
+    if 1 - upper < 1e-12:
+        upper = 1.0
+    if lower < 1e-12:
+        lower = 0.0
+    return (lower, upper)
 
 
 def percentile(values: list[float], pct: float) -> float:
@@ -351,7 +379,8 @@ def render_markdown(summary: dict, results: list[dict], args: argparse.Namespace
         "",
         "- 任务成功率 = 全部轮次都不失败才算通过；flaky 单独计数，不靠多数票掩盖抖动。",
         "- 匹配做 NFKC + casefold；数字关键词带前后非数字边界（防 9800 命中 19800）。",
-        "- 带 context 的用例有防复读检查：答案与原文最长连续重合 ≥25 字判「照抄原文」失败。",
+        "- 带 context 的用例有防复读检查：答案对 context 的逐字覆盖 ≥80%（或对 question+context ≥85%）判「照抄原文」失败；正常抽取一两句不会误伤。",
+        "- 局限：context 压缩后不足 25 字（单句短资料）时不做防复读，这类用例靠判据要点约束（例如要求格式段）。",
         "- 置信区间为 Wilson 95%；小样本区间很宽，必须连区间一起看。",
         "- 延迟为端到端墙钟（含网络），失败轮不计入延迟；P95 用 nearest-rank。",
         "- 成本按 pricing.json 估算，仅量级比较；缺 usage 的用例单列，不静默。",

@@ -7,7 +7,7 @@
 //   再用"故意答错/故意复读/故意违反负例"的夹具验证它真的会红。
 //
 // 依赖：本机 python 3.10+（npm run eval 的同一前置）。缺失时本套 **显式跳过**，
-//   不阻断其它 62 套验收（跳过原因写进结果文件）。
+//   不阻断其它套件（跳过原因写进结果文件）。
 
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -58,12 +58,16 @@ if (!python) {
     const res = runEval(python, ['--provider', 'mock', '--out', out])
     assertEq(res.status, 0, `mock 全过应退出 0（stderr: ${res.stderr}）`)
     const rep = readReport(out)
-    assert(rep.summary.cases >= 40, `用例数应 ≥40（实际 ${rep.summary.cases}）`)
+    assert(rep.summary.cases >= 60, `用例数应 ≥60（实际 ${rep.summary.cases}）`)
     assertEq(rep.summary.success_rate, 1, 'mock 全对应 100%')
     assert(rep.summary.by_cat.length >= 4, `类别应 ≥4（实际 ${rep.summary.by_cat.length}）`)
     const counted = rep.summary.by_cat.reduce((sum, cat) => sum + cat.n, 0)
     assertEq(counted, rep.summary.cases, '分类计数之和应等于用例数')
-    assert(rep.summary.by_cat.every((cat) => cat.n > 0), '每个类别都要有用例')
+    const catOf = (name) => rep.summary.by_cat.find((cat) => cat.cat === name)
+    assert(catOf('工作问答') && catOf('工作问答').n >= 10, '工作问答应 ≥10 条')
+    assert(catOf('日报周报') && catOf('日报周报').n >= 10, '日报周报应 ≥10 条')
+    assert(catOf('知识库') && catOf('知识库').n >= 15, '知识库应 ≥15 条（含干扰文档题）')
+    assert(catOf('拒答') && catOf('拒答').n >= 5, '拒答应 ≥5 条')
     assertEq(rep.summary.flaky, 0, '单轮不应有 flaky')
     assertEq(rep.summary.usage_missing, 0, 'mock 用例都应带 usage')
     assert(/^[0-9a-f]{12}$/.test(rep.summary.dataset_sha256), '数据集指纹应为 12 位 sha256')
@@ -104,6 +108,7 @@ if (!python) {
     assert(String(bad.stderr).includes('golden.jsonl:2'), `错误信息应带文件名:行号（实际: ${bad.stderr}）`)
 
     const dupDir = join(TMP, 'dup')
+    mkdirSync(dupDir, { recursive: true })
     const line = JSON.stringify({ id: 'dup-1', cat: 'x', question: 'q', expect_any: ['x'], mock: { answer: 'x' } })
     writeFileSync(join(dupDir, 'golden.jsonl'), `${line}\n${line}\n`, 'utf8')
     const dup = runEval(python, ['--provider', 'mock', '--golden', dupDir, '--limit', '1', '--out', join(TMP, 'dup-out')])
@@ -128,7 +133,7 @@ if (!python) {
     const res = runEval(python, ['--provider', 'mock', '--selftest-copy', '--fail-under', '0.95', '--out', out])
     assertEq(res.status, 1, '复读应低于阈值并退出 1')
     const rep = readReport(out)
-    assert(rep.summary.success_rate < 0.5, `复读成功率应 <50%（实际 ${rep.summary.success_rate}）`)
+    assert(rep.summary.success_rate < 0.1, `复读成功率应 <10%（实际 ${rep.summary.success_rate}）`)
     const copied = rep.results.filter((item) => item.reasons.some((reason) => reason.includes('照抄')))
     assert(copied.length >= 10, `至少 10 条应因照抄被判失败（实际 ${copied.length}）`)
     return `复读成功率 ${(rep.summary.success_rate * 100).toFixed(1)}%，${copied.length} 条按照抄拦截`
