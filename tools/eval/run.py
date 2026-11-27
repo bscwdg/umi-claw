@@ -57,39 +57,46 @@ CASE_KEYS = RULE_KEYS | {"id", "cat", "question", "context", "system", "mock"}
 
 
 # ── 数据集 ────────────────────────────────────────────────────────────────────
+def load_case_file(path: Path) -> list[dict]:
+    """加载并校验单个 golden 文件（lab 服务 /datasets 也复用同一套校验）。"""
+    cases: list[dict] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                case = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise SystemExit(f"{path.name}:{lineno} 不是合法 JSON：{exc}") from exc
+            where = f"{path.name}:{lineno}"
+            if not isinstance(case, dict):
+                raise SystemExit(f"{where} 用例必须是对象")
+            unknown = set(case) - CASE_KEYS
+            if unknown:
+                raise SystemExit(f"{where} 有未知字段 {sorted(unknown)}（拼错会让判据静默失效）")
+            for key in ("id", "question"):
+                if not case.get(key):
+                    raise SystemExit(f"{where} 缺少 {key}")
+            for key in {"expect_all", "expect_any", "forbid_any", "cite_required", "cite_forbidden"} & set(case):
+                value = case[key]
+                if not isinstance(value, list) or not value or not all(isinstance(v, str) and v for v in value):
+                    raise SystemExit(f"{where} {key} 必须是非空字符串数组（空数组会永远通过）")
+            if "max_chars" in case and (not isinstance(case["max_chars"], int) or case["max_chars"] <= 0):
+                raise SystemExit(f"{where} max_chars 必须是正整数")
+            if not (set(case) & RULE_KEYS):
+                raise SystemExit(f"{where} 没有任何判据（expect_* / max_chars 等），会变成永远通过")
+            if "expect_refuse" in case and not isinstance(case["expect_refuse"], bool):
+                raise SystemExit(f"{where} expect_refuse 必须是布尔值")
+            case.setdefault("cat", path.stem)
+            cases.append(case)
+    return cases
+
+
 def load_cases(directory: Path) -> list[dict]:
     cases: list[dict] = []
     for path in sorted(directory.glob("*.jsonl")):
-        with path.open("r", encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, 1):
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                try:
-                    case = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    raise SystemExit(f"{path.name}:{lineno} 不是合法 JSON：{exc}") from exc
-                where = f"{path.name}:{lineno}"
-                if not isinstance(case, dict):
-                    raise SystemExit(f"{where} 用例必须是对象")
-                unknown = set(case) - CASE_KEYS
-                if unknown:
-                    raise SystemExit(f"{where} 有未知字段 {sorted(unknown)}（拼错会让判据静默失效）")
-                for key in ("id", "question"):
-                    if not case.get(key):
-                        raise SystemExit(f"{where} 缺少 {key}")
-                for key in {"expect_all", "expect_any", "forbid_any", "cite_required", "cite_forbidden"} & set(case):
-                    value = case[key]
-                    if not isinstance(value, list) or not value or not all(isinstance(v, str) and v for v in value):
-                        raise SystemExit(f"{where} {key} 必须是非空字符串数组（空数组会永远通过）")
-                if "max_chars" in case and (not isinstance(case["max_chars"], int) or case["max_chars"] <= 0):
-                    raise SystemExit(f"{where} max_chars 必须是正整数")
-                if not (set(case) & RULE_KEYS):
-                    raise SystemExit(f"{where} 没有任何判据（expect_* / max_chars 等），会变成永远通过")
-                if "expect_refuse" in case and not isinstance(case["expect_refuse"], bool):
-                    raise SystemExit(f"{where} expect_refuse 必须是布尔值")
-                case.setdefault("cat", path.stem)
-                cases.append(case)
+        cases.extend(load_case_file(path))
     if not cases:
         raise SystemExit(f"golden 目录里没有用例：{directory}")
     ids = [c["id"] for c in cases]

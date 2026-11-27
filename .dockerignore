@@ -1,0 +1,15 @@
+# .dockerignore —— lab / eval 镜像共用（构建上下文是仓库根）
+node_modules
+dist
+dist-electron
+release
+data
+workspace
+test/.tmp
+.git
+.github
+**/__pycache__
+*.pyc
+reports
+*.log
+*.zip

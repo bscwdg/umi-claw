@@ -67,7 +67,9 @@
     "accept:consent": "node test/consent.accept.mjs",
     "eval": "node scripts/eval.mjs",
     "eval:mock": "node scripts/eval.mjs --provider mock",
-    "rag:ab": "node tools/rag-ab/run.mjs"
+    "rag:ab": "node tools/rag-ab/run.mjs",
+    "lab:test": "python -m unittest services.lab.test_lab_core -v",
+    "lab:serve": "python -m uvicorn services.lab.app:app --host 127.0.0.1 --port 8010"
   },
   "dependencies": {
     "@vueuse/core": "^10.9.0",
