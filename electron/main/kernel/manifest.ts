@@ -281,6 +281,21 @@ function parsePermissions(raw: unknown, pluginId: string): PluginPermissions | u
 }
 
 /**
+ * 供安装器/预览复用的权限校验：与 parseManifest 内部同一套规则（fs 安全路径、network 域名、
+ * services allowlist、未知键 fail-closed）。返回 {ok:false} 而不是抛，便于 UI 展示"清单非法"。
+ */
+export function parsePluginPermissions(
+  raw: unknown,
+  pluginId = '<package>'
+): { ok: true; value: PluginPermissions | undefined } | { ok: false; message: string } {
+  try {
+    return { ok: true, value: parsePermissions(raw, pluginId) }
+  } catch (error) {
+    return { ok: false, message: (error as Error)?.message ?? String(error) }
+  }
+}
+
+/**
  * 解析并校验清单。任何字段不合法都抛 `PluginManifestError`（带 field），
  * 便于「插件管理页」原样展示给用户。
  */

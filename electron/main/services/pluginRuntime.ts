@@ -50,6 +50,7 @@ import {
   type PluginPermissionStore
 } from './pluginPermissions'
 import { buildPluginPermissionEnv } from './pluginPermissions'
+import { describePermissions } from './pluginPermissionText'
 import { createPluginServiceBridge, type PluginServiceBridge } from './pluginServiceBridge'
 import { ERROR_CODES, errorCodeOf } from './errors'
 import {
@@ -172,6 +173,7 @@ export interface PluginRuntime {
     packageFile: string
     allowSelfSigned?: boolean
     tofuFingerprint?: string
+    expectedSha256?: string
   }): Promise<{ ok: boolean; code?: string; message?: string; record?: InstallRecord; updated?: boolean }>
   rollbackInstalled(pluginId: string): Promise<{ ok: boolean; code?: string; message?: string }>
   uninstallInstalled(pluginId: string, keepData?: boolean): Promise<{ ok: boolean; code?: string; message?: string }>
@@ -309,6 +311,7 @@ export function createPluginRuntime(deps: PluginRuntimeDeps): PluginRuntime {
     packageFile: string
     allowSelfSigned?: boolean
     tofuFingerprint?: string
+    expectedSha256?: string
   }): Promise<{ ok: boolean; code?: string; message?: string; record?: InstallRecord; updated?: boolean; started?: boolean; warning?: string }> => {
     const dataDir = deps.dataDir()
     const keyring = loadInstallKeyring(dataDir)
@@ -319,6 +322,7 @@ export function createPluginRuntime(deps: PluginRuntimeDeps): PluginRuntime {
       keyring,
       allowSelfSigned: input.allowSelfSigned,
       tofuFingerprint: input.tofuFingerprint,
+      expectedSha256: input.expectedSha256,
       stagingChildSource: deps.pluginChildEntry?.(),
       hostChildEntry: deps.pluginChildEntry?.(),
       hostVersion: deps.appInfo().version
@@ -430,26 +434,28 @@ export function createPluginRuntime(deps: PluginRuntimeDeps): PluginRuntime {
     })
 
     deps.ipc.removeHandler('plugin:install')
-    deps.ipc.handle('plugin:install', async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string }) => {
+    deps.ipc.handle('plugin:install', async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) => {
       const packageFile = String(payload?.packageFile ?? '')
       if (!packageFile) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少 packageFile' } }
       const result = await installFromPackageInternal({
         packageFile,
         allowSelfSigned: Boolean(payload?.allowSelfSigned),
-        tofuFingerprint: payload?.tofuFingerprint
+        tofuFingerprint: payload?.tofuFingerprint,
+        expectedSha256: typeof payload?.expectedSha256 === 'string' ? payload.expectedSha256 : undefined
       })
       return result.ok
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '安装失败' } }
     })
     deps.ipc.removeHandler('plugin:update')
-    deps.ipc.handle('plugin:update', async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string }) => {
+    deps.ipc.handle('plugin:update', async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) => {
       const packageFile = String(payload?.packageFile ?? '')
       if (!packageFile) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少 packageFile' } }
       const result = await installFromPackageInternal({
         packageFile,
         allowSelfSigned: Boolean(payload?.allowSelfSigned),
-        tofuFingerprint: payload?.tofuFingerprint
+        tofuFingerprint: payload?.tofuFingerprint,
+        expectedSha256: typeof payload?.expectedSha256 === 'string' ? payload.expectedSha256 : undefined
       })
       return result.ok
         ? { ok: true, data: result }
@@ -470,7 +476,17 @@ export function createPluginRuntime(deps: PluginRuntimeDeps): PluginRuntime {
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '卸载失败' } }
     })
     deps.ipc.removeHandler('plugin:installed')
-    deps.ipc.handle('plugin:installed', () => ({ ok: true, data: readInstallState(deps.dataDir()) }))
+    deps.ipc.handle('plugin:installed', () => {
+      // 列表页要展示"这个插件能做什么"：把 manifest 权限翻成人话随记录返回（不落盘）
+      const state = readInstallState(deps.dataDir())
+      const plugins = Object.fromEntries(
+        Object.entries(state.plugins).map(([id, record]) => [
+          id,
+          { ...record, permissionSummary: describePermissions(record.permissions) }
+        ])
+      )
+      return { ok: true, data: { ...state, plugins } }
+    })
 
     deps.ipc.removeHandler('plugin:pick-package')
     // 必须回信封：preload 的 call() 按 {ok,data} 解包，直接返回 null/路径会让
@@ -943,6 +959,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
         keyring,
         allowSelfSigned: input.allowSelfSigned,
         tofuFingerprint: input.tofuFingerprint,
+        expectedSha256: input.expectedSha256,
         stagingChildSource: deps.pluginChildEntry?.(),
       hostChildEntry: deps.pluginChildEntry?.(),
         hostVersion: deps.appInfo().version

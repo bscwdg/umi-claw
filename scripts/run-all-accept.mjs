@@ -94,6 +94,8 @@ const ACCEPT = [
   ['rag-ab', 'test/rag-ab.accept.mjs'],
   // 5.x P3：诊断包（脱敏 zip：密钥/路径/邮箱/手机号；日志尾部；IPC 三态）
   ['support-bundle', 'test/support-bundle.accept.mjs'],
+  // 5.x P3：插件权限可视化（人话映射/差异/包内提取/安装页接线）
+  ['plugin-permission-ui', 'test/plugin-permission-ui.accept.mjs'],
   // 本地向量模型：安装器（下载/校验/镜像回退/取消/卸载/离线导入）+ 分词与知识体检
   ['obsidian-local-model', 'test/obsidian-local-model.accept.mjs'],
   ['obsidian-local-embedding', 'test/obsidian-local-embedding.accept.mjs'],

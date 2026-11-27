@@ -34,15 +34,32 @@
           <input v-model="selfTrust" type="checkbox" />
           我确认信任该自签密钥（TOFU，首次安装）
         </label>
+        <!-- 安装前把 manifest 权限翻成人话：能读什么/写什么/能否联网/要哪些宿主能力 -->
+        <div v-if="pendingInspect" class="perm-panel">
+          <p class="meta"><strong>安装后申请（文件权限随安装生效；宿主服务需再点「授权」）：</strong></p>
+          <ul v-if="pendingInspect.permissionSummary?.items?.length" class="perm-list">
+            <li v-for="item in pendingInspect.permissionSummary.items" :key="item.key">
+              {{ item.label }}：{{ item.detail }}
+              <span class="perm-risk" :class="`risk-${item.risk}`">{{ item.risk === 'high' ? '高' : '中' }}</span>
+            </li>
+          </ul>
+          <p v-else class="meta">未申请任何宿主能力（默认拒绝；网络直连不受此清单限制）</p>
+          <p v-if="pendingInspect.permissionDiff?.requiresReconfirm" class="meta perm-warn">
+            新版本扩大了权限：{{ pendingInspect.permissionDiff.added.map((x) => `${x.label}（${x.detail}）`).join('、') }}。安装器会拒绝更新，请先卸载旧版本再安装。
+          </p>
+        </div>
         <button class="btn" :disabled="installBusy" @click="pickInstall">选择安装包…</button>
         <span v-if="pendingPackage" class="meta">{{ pendingPackage.split(/[\\/]/).pop() }}</span>
         <button
-          v-if="pendingPackage"
+          v-if="pendingPackage && !pendingInspect?.permissionDiff?.requiresReconfirm"
           class="btn btn-primary"
           :disabled="installBusy || (pendingInspect?.trust === 'self' && pendingInspect.tofu === 'new' && !selfTrust)"
           @click="confirmInstall"
         >
           确认安装{{ pendingInspect?.trust === 'self' ? '（含自签）' : '' }}
+        </button>
+        <button v-else-if="pendingPackage" class="btn btn-primary" disabled>
+          确认安装（权限扩大，需先卸载旧版本）
         </button>
         <button v-if="pendingPackage" class="btn btn-ghost" :disabled="installBusy" @click="cancelPick">
           取消
@@ -53,6 +70,7 @@
       <div v-for="item in installedList" :key="String(item.id)" class="meta">
         <strong>{{ String(item.name) }}</strong> {{ String(item.version) }} ·
         {{ String(item.trustLevel) }}
+        <span class="pc-perm">{{ installedPermissionText(item) }}</span>
         <button v-if="isInstalledRunning(item)" class="btn btn-sm" :disabled="runBusy === String(item.id)" @click="runOnce(item)">
           {{ runBusy === String(item.id) ? '运行中…' : '运行一次' }}
         </button>
@@ -60,7 +78,13 @@
           {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
         </button>
         <button class="btn btn-sm" @click="rollback(item.id)">回滚</button>
-        <button class="btn btn-sm" @click="toggleInstalledPermission(item.id)">{{ permissionMap[String(item.id)]?.granted ? '撤销权限' : '授权' }}</button>
+        <button
+          class="btn btn-sm"
+          :title="permissionMap[String(item.id)]?.granted ? '撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除' : '授权后插件才能调用宿主服务'"
+          @click="toggleInstalledPermission(item.id)"
+        >
+          {{ permissionMap[String(item.id)]?.granted ? '撤销权限' : '授权' }}
+        </button>
         <button class="btn btn-sm btn-danger" @click="uninstall(item.id)">卸载</button>
         <div v-if="schemaFields(item).length" class="config-form">
           <label v-for="field in schemaFields(item)" :key="field.key" class="meta">
@@ -260,6 +284,14 @@ function schemaFields(item: Record<string, unknown>): Array<{ key: string; label
   const schema = item.configSchema as { properties?: Record<string, { type?: string; title?: string; enum?: unknown[] }> } | undefined
   return Object.entries(schema?.properties ?? {}).map(([key, value]) => ({ key, label: value.title ?? key, type: value.type ?? 'string', enumValues: value.enum ?? [] }))
 }
+function installedPermissionText(item: Record<string, unknown>): string {
+  const summary = item.permissionSummary as { items?: Array<{ label: string }> } | undefined
+  const items = summary?.items ?? []
+  if (!items.length) return '未申请权限'
+  const granted = permissionMap.value[String(item.id)]?.granted === true
+  return `${granted ? '已授权' : '仅申请（需授权）'}：${items.map((entry) => entry.label).join(' / ')}`
+}
+
 async function saveConfig(id: unknown): Promise<void> {
   installError.value = ''
   installNotice.value = ''
@@ -346,7 +378,23 @@ async function startInstalled(item: Record<string, unknown>): Promise<void> {
   }
 }
 const pendingPackage = ref('')
-const pendingInspect = ref<{ id: string; version: string; trust: string; fingerprint: string; tofu: 'new' | 'known' } | null>(null)
+const pendingInspect = ref<{
+  id: string
+  version: string
+  trust: string
+  fingerprint: string
+  tofu: 'new' | 'known'
+  packageSha256: string
+  permissionSummary?: {
+    items: Array<{ key: string; label: string; detail: string; risk: 'medium' | 'high' }>
+    riskLevel: 'none' | 'medium' | 'high'
+  }
+  permissionDiff?: {
+    added: Array<{ key: string; label: string; detail: string }>
+    removed: Array<{ key: string; label: string; detail: string }>
+    requiresReconfirm: boolean
+  }
+} | null>(null)
 const selfTrust = ref(false)
 const installBusy = ref(false)
 const installNotice = ref('')
@@ -631,19 +679,24 @@ async function confirmInstall(): Promise<void> {
     installError.value = '自签包需先勾选确认信任该密钥（TOFU）'
     return
   }
+  if (inspect.permissionDiff?.requiresReconfirm) {
+    installError.value = '新版本扩大了权限，安装器会拒绝；请先卸载旧版本再安装'
+    return
+  }
   installBusy.value = true
   installError.value = ''
   installNotice.value = ''
   try {
     const result = (await window.api.plugins.install(pendingPackage.value, {
       allowSelfSigned: inspect.trust === 'self' && (inspect.tofu === 'known' || selfTrust.value),
-      tofuFingerprint: inspect.fingerprint
+      tofuFingerprint: inspect.fingerprint,
+      expectedSha256: inspect.packageSha256
     })) as { started?: boolean; warning?: string }
     cancelPick()
     installNotice.value = result?.started === false
       ? '安装完成，但隔离插件启动失败：' + (result.warning ?? '未知原因')
-      : '安装完成；隔离插件已按安装态启动。'
-    await Promise.all([loadInstalled(), loadIsolated()])
+      : '安装完成；隔离插件已按安装态启动。宿主服务需在下方点「授权」后才生效。'
+    await Promise.all([loadInstalled(), loadIsolated(), loadPermissions()])
   } catch (e) {
     installError.value = (e as Error)?.message ?? '安装失败'
   } finally {
@@ -841,5 +894,44 @@ onUnmounted(() => {
 }
 .host-module-card {
   border-style: dashed;
+}
+/* 安装前能力清单：让用户在点「确认安装」之前看到能读什么/能否联网 */
+.perm-panel {
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+.perm-list {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+.perm-list li {
+  margin-bottom: 2px;
+}
+.perm-risk {
+  margin-left: var(--space-1);
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+}
+.risk-high {
+  color: var(--danger);
+  background: var(--danger-muted);
+}
+.risk-medium {
+  color: var(--warning);
+  background: var(--warning-muted);
+}
+.perm-warn {
+  color: var(--warning);
+}
+.pc-perm {
+  margin-left: var(--space-2);
+  color: var(--text-muted);
 }
 </style>

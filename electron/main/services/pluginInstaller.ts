@@ -4,11 +4,13 @@
 // 任何一步失败都不碰现有安装；回滚只切版本并恢复对应数据快照。
 
 import AdmZip from 'adm-zip'
+import { createHash } from 'node:crypto'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
 import type { PluginPermissions } from '../kernel/manifest'
-import { satisfiesHostRange } from '../kernel/manifest'
+import { describePermissions, diffPermissions, normalizePermissionList } from './pluginPermissionText'
+import { parsePluginPermissions, satisfiesHostRange } from '../kernel/manifest'
 
 export interface PluginTrustEntry {
   fingerprint: string
@@ -79,6 +81,8 @@ export interface InstallOptions {
   keyring?: PluginKeyring
   allowSelfSigned?: boolean
   tofuFingerprint?: string
+  /** 安装页预览时拿到的包 sha256：安装前比对，防止"预览后被换包"（TOCTOU） */
+  expectedSha256?: string
   /** 宿主 child 入口；C2 staging 到 <dataDir>/plugin-runtime/<hostVersion>/ */
   stagingChildSource?: string
   /** 实际用于启动的宿主 child 入口（Electron utilityProcess 须在 app 内） */
@@ -86,6 +90,14 @@ export interface InstallOptions {
   hostVersion?: string
   now?: number
   maxBackups?: number
+}
+
+function sha256File(file: string): string {
+  try {
+    return createHash('sha256').update(readFileSync(file)).digest('hex')
+  } catch {
+    return ''
+  }
 }
 
 export type InstallResult =
@@ -161,7 +173,6 @@ function extractPackage(packageFile: string, targetDir: string): { ok: true } | 
 }
 
 const RESERVED_PLUGIN_IDS = new Set(['work', 'marketing', 'hello', 'host', 'plugin', 'system', 'app', 'umi'])
-const PUBLIC_SERVICES = new Set(['db', 'openclaw', 'notifications', 'config', 'kv', 'secrets', 'voice'])
 
 function parseManifest(
   dir: string,
@@ -179,12 +190,12 @@ function parseManifest(
     }
     if (!raw.id || !/^[a-z][a-z0-9-]*$/.test(raw.id)) return null
     if (RESERVED_PLUGIN_IDS.has(raw.id)) return { code: 'PLUGIN_ID_RESERVED' }
-    if (raw.permissions) {
-      const keys = Object.keys(raw.permissions)
-      if (keys.some((key) => !['fs', 'network', 'services'].includes(key))) return { code: 'PACKAGE_MANIFEST_INVALID' }
-      const services = raw.permissions.services ?? []
-      if (!Array.isArray(services) || services.some((service) => !PUBLIC_SERVICES.has(service))) {
-        return { code: 'PLUGIN_PERMISSION_DENIED' }
+    if (raw.permissions !== undefined) {
+      // 与内核 parseManifest 同一套校验：fs 安全路径、network 域名、services allowlist、未知键
+      const parsed = parsePluginPermissions(raw.permissions, raw.id)
+      if (!parsed.ok) {
+        // 保留历史语义：非公开服务仍是 PLUGIN_PERMISSION_DENIED（其余按清单非法处理）
+        return { code: /services/i.test(parsed.message) ? 'PLUGIN_PERMISSION_DENIED' : 'PACKAGE_MANIFEST_INVALID' }
       }
     }
     if (!raw.version || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(raw.version)) return null
@@ -195,7 +206,14 @@ function parseManifest(
     if (raw.engines?.host && !satisfiesHostRange(hostVersion, raw.engines.host)) {
       return { code: 'PLUGIN_INCOMPATIBLE' }
     }
-    return { id: raw.id, version: raw.version, name: raw.name ?? raw.id, permissions: raw.permissions, configSchema: raw.configSchema }
+    const permissions = raw.permissions === undefined ? undefined : parsePluginPermissions(raw.permissions, raw.id)
+    return {
+      id: raw.id,
+      version: raw.version,
+      name: raw.name ?? raw.id,
+      permissions: permissions && permissions.ok ? permissions.value : undefined,
+      configSchema: raw.configSchema
+    }
   } catch {
     return null
   }
@@ -321,15 +339,19 @@ function isRevoked(dataDir: string, keyId: string, fingerprint: string): boolean
 function isSubsetPermissions(next: PluginPermissions | undefined, previous: PluginPermissions | undefined): boolean {
   const n = next ?? {}
   const p = previous ?? {}
-  const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : [])
-  const nServices = list(n.services)
-  if (nServices.some((s) => !list(p.services).includes(s))) return false
-  const nRead = list(n.fs?.read)
-  if (nRead.some((x) => !list(p.fs?.read).includes(x))) return false
-  const nWrite = list(n.fs?.write)
-  if (nWrite.some((x) => !list(p.fs?.write).includes(x))) return false
-  const nDomains = list(n.network)
-  if (nDomains.some((x) => !list(p.network).includes(x))) return false
+  const normalized = (value: unknown, kind: 'fs' | 'network' | 'services'): string[] => normalizePermissionList(kind, value)
+  const dims: Array<'services' | 'fs.read' | 'fs.write' | 'network'> = ['services', 'fs.read', 'fs.write', 'network']
+  for (const dim of dims) {
+    const pick = (source: PluginPermissions): unknown => {
+      if (dim === 'services') return source.services
+      if (dim === 'network') return source.network
+      return dim === 'fs.read' ? source.fs?.read : source.fs?.write
+    }
+    const kind = dim === 'network' ? 'network' : dim === 'services' ? 'services' : 'fs'
+    const previousValues = normalized(pick(p), kind)
+    const nextValues = normalized(pick(n), kind)
+    if (nextValues.some((value) => !previousValues.includes(value))) return false
+  }
   return true
 }
 
@@ -372,6 +394,25 @@ export function validatePluginConfig(
   }
   return { ok: true, value: config as Record<string, unknown> }
 }
+/**
+ * 从 .umi-plugin 包里只读提取 permissions（不验签/不落盘，供安装页预览）。
+ * 与安装器/内核共用同一套校验：非法声明返回 {ok:false}，而不是"静默丢弃后显示无权限"。
+ */
+export function readPackagePermissions(
+  packageFile: string
+): { ok: true; permissions?: PluginPermissions } | { ok: false; message: string } {
+  try {
+    const entry = new AdmZip(packageFile).getEntry('plugin.json')
+    if (!entry) return { ok: false, message: '安装包缺少 plugin.json' }
+    const raw = JSON.parse(entry.getData().toString('utf8')) as { id?: unknown; permissions?: unknown }
+    const pluginId = typeof raw.id === 'string' ? raw.id : '<package>'
+    const parsed = parsePluginPermissions(raw.permissions, pluginId)
+    return parsed.ok ? { ok: true, permissions: parsed.value } : { ok: false, message: parsed.message }
+  } catch (e) {
+    return { ok: false, message: (e as Error)?.message ?? String(e) }
+  }
+}
+
 export function inspectPluginPackage(options: {
   packageFile: string
   keyring?: PluginKeyring
@@ -379,7 +420,20 @@ export function inspectPluginPackage(options: {
   /** 传入 dataDir 才能区分「首次 TOFU」与「已信任更新」（读 plugin-trust.json） */
   dataDir?: string
 }):
-  | { ok: true; id: string; version: string; trust: string; fingerprint: string; keyId: string; tofu: 'new' | 'known' }
+  | {
+      ok: true
+      id: string
+      version: string
+      trust: string
+      fingerprint: string
+      keyId: string
+      tofu: 'new' | 'known'
+      /** 包文件 sha256：confirmInstall 时必须回传，安装前比对（防预览后换包） */
+      packageSha256: string
+      permissions?: PluginPermissions
+      permissionSummary: ReturnType<typeof describePermissions>
+      permissionDiff?: ReturnType<typeof diffPermissions>
+    }
   | { ok: false; code: string; message: string } {
   const verified = verifyPluginPackage(options.packageFile, {
     keyring: options.keyring,
@@ -404,6 +458,24 @@ export function inspectPluginPackage(options: {
       version?: string
     }
     if (!raw.id || !raw.version) return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: '缺少 id/version' }
+    const permissionResult = readPackagePermissions(options.packageFile)
+    if (!permissionResult.ok) {
+      // 非法权限声明不能预览成"无权限"：必须明确告诉用户安装会被拒绝
+      return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: `权限声明非法：${permissionResult.message}` }
+    }
+    const permissions = permissionResult.permissions
+    const permissionSummary = describePermissions(permissions)
+    let permissionDiff: ReturnType<typeof diffPermissions> | undefined
+    if (options.dataDir) {
+      try {
+        const existing = readInstallState(options.dataDir).plugins[raw.id]
+        // 关键：已安装但之前没申请权限（permissions undefined）也要算 diff，
+        // 否则"首次给已有插件加权限"不会提示，用户点确认才被 PLUGIN_PERMISSION_ESCALATION 拦。
+        if (existing) permissionDiff = diffPermissions(existing.permissions, permissions)
+      } catch {
+        // 状态读不到就不展示 diff（不阻断安装预览）
+      }
+    }
     return {
       ok: true,
       id: raw.id,
@@ -411,7 +483,11 @@ export function inspectPluginPackage(options: {
       trust: verified.trust,
       fingerprint: verified.fingerprint,
       keyId: verified.signature.keyId,
-      tofu
+      tofu,
+      packageSha256: sha256File(options.packageFile),
+      permissions,
+      permissionSummary,
+      permissionDiff
     }
   } catch (e) {
     return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: (e as Error).message }
@@ -444,6 +520,13 @@ export function installPlugin(options: InstallOptions): InstallResult {
 function installPluginImpl(options: InstallOptions): InstallResult {
   if (existsSync(join(options.dataDir, 'plugin-kill-switch.json'))) {
     return { ok: false, code: 'PLUGIN_KILL_SWITCH', message: '第三方插件安装已停用（kill switch）' }
+  }
+  // TOCTOU：安装页先 inspect（用户看到的是那一刻的包），安装前必须确认文件没被换掉
+  if (options.expectedSha256) {
+    const actual = sha256File(options.packageFile)
+    if (!actual || actual !== options.expectedSha256.toLowerCase()) {
+      return { ok: false, code: 'PACKAGE_CHANGED', message: '安装包在预览后被修改，请重新选择安装包并确认权限' }
+    }
   }
   const verified = verifyPluginPackage(options.packageFile, {
     keyring: options.keyring,

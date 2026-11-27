@@ -532,15 +532,36 @@ const api = {
       | { ok: true; data: unknown }
       | { ok: false; error: { code: string; message: string; details?: unknown } }
     > => ipcRenderer.invoke('plugin:isolated:invoke', { id, method, payload }),
-    install: (packageFile: string, options?: { allowSelfSigned?: boolean; tofuFingerprint?: string }) =>
+    install: (packageFile: string, options?: { allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) =>
       call<unknown>('plugin:install', { packageFile, ...options }),
-    update: (packageFile: string, options?: { allowSelfSigned?: boolean; tofuFingerprint?: string }) =>
+    update: (packageFile: string, options?: { allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) =>
       call<unknown>('plugin:update', { packageFile, ...options }),
     rollback: (id: string) => call<unknown>('plugin:rollback', { id }),
     uninstall: (id: string, keepData = true) => call<unknown>('plugin:uninstall', { id, keepData }),
     installed: () => call<{ schema: 1; plugins: Record<string, unknown> }>('plugin:installed'),
     pickPackage: () => call<string | null>('plugin:pick-package'),
-    inspectPackage: (packageFile: string) => call<{ id: string; version: string; trust: string; fingerprint: string; keyId: string; tofu: 'new' | 'known' }>('plugin:inspect-package', { packageFile }),
+    inspectPackage: (packageFile: string) =>
+      call<{
+        id: string
+        version: string
+        trust: string
+        fingerprint: string
+        keyId: string
+        tofu: 'new' | 'known'
+        packageSha256: string
+        permissions?: { fs?: { read?: string[]; write?: string[] }; network?: string[]; services?: string[] }
+        permissionSummary?: {
+          items: Array<{ key: string; label: string; detail: string; risk: 'medium' | 'high' }>
+          riskLevel: 'none' | 'medium' | 'high'
+          hasNetwork: boolean
+          hasWrite: boolean
+        }
+        permissionDiff?: {
+          added: Array<{ key: string; label: string; detail: string; risk: 'medium' | 'high' }>
+          removed: Array<{ key: string; label: string; detail: string; risk: 'medium' | 'high' }>
+          requiresReconfirm: boolean
+        }
+      }>('plugin:inspect-package', { packageFile }),
     diagnostics: () => call<{ installed: number; backups: number; auditLines: number }>('plugin:diagnostics'),
     indexEntries: () => call<Array<{ id: string; version: string; url: string; sha256: string }>>('plugin:index'),
     getConfig: (id: string) => call<Record<string, unknown>>('plugin:config:get', { id }),
