@@ -90,6 +90,8 @@ const ACCEPT = [
   ['consent', 'test/consent.accept.mjs'],
   // 5.x P1：本地北极星埋点（白名单/可关/轮转/汇总/IPC 信封）
   ['telemetry', 'test/telemetry.accept.mjs'],
+  // 5.x P2：RAG 检索 A/B harness（mock 自检；真实数字用 --embedding local）
+  ['rag-ab', 'test/rag-ab.accept.mjs'],
   // 本地向量模型：安装器（下载/校验/镜像回退/取消/卸载/离线导入）+ 分词与知识体检
   ['obsidian-local-model', 'test/obsidian-local-model.accept.mjs'],
   ['obsidian-local-embedding', 'test/obsidian-local-embedding.accept.mjs'],

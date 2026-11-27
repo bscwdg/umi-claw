@@ -1,0 +1,22 @@
+[
+  { "id": "q01", "query": "退款审核通过后多久到账", "relevant": ["REFUND-TIME"] },
+  { "id": "q02", "query": "发票开具需要几个工作日", "relevant": ["INVOICE-ISSUE"] },
+  { "id": "q03", "query": "差旅住宿一线城市标准", "relevant": ["TRAVEL-LIMIT"] },
+  { "id": "q04", "query": "采购超过多少金额需要三家比价", "relevant": ["PROCURE-COMPARE", "PROCURE-LIMIT"] },
+  { "id": "q05", "query": "P1 故障多久响应", "relevant": ["SLA-P1"] },
+  { "id": "q06", "query": "备份保留多少天", "relevant": ["BACKUP-FREQ"] },
+  { "id": "q07", "query": "新员工账号权限怎么申请", "relevant": ["ACCOUNT-APPLY"] },
+  { "id": "q08", "query": "密码多少天更换一次", "relevant": ["PASSWORD-POLICY"] },
+  { "id": "q09", "query": "合同模板在哪里下载", "relevant": ["CONTRACT-TEMPLATE"] },
+  { "id": "q10", "query": "会议纪要多久发出", "relevant": ["MEETING-MINUTES"] },
+  { "id": "q11", "query": "钱退回来一般要等几天", "relevant": ["REFUND-TIME"] },
+  { "id": "q12", "query": "票据什么时候能给我", "relevant": ["INVOICE-ISSUE"] },
+  { "id": "q13", "query": "出差住酒店能报多少钱", "relevant": ["TRAVEL-LIMIT"] },
+  { "id": "q14", "query": "系统挂了多久有人来处理", "relevant": ["SLA-P1"] },
+  { "id": "q15", "query": "数据被删了怎么找回", "relevant": ["BACKUP-RESTORE", "BACKUP-FREQ"] },
+  { "id": "q16", "query": "新同事怎么开通系统账号", "relevant": ["ACCOUNT-APPLY"] },
+  { "id": "q17", "query": "合同条款想改找谁审批", "relevant": ["CONTRACT-MODIFY"] },
+  { "id": "q18", "query": "线上开会用哪个系统", "relevant": ["MEETING-REMOTE"] },
+  { "id": "q19", "query": "客户资料能不能发给外部合作方", "relevant": ["SECURITY-DATA"] },
+  { "id": "q20", "query": "报销审批通过后几天到账，和退款一样吗", "relevant": ["REIMBURSE-TIME", "REFUND-TIME"] }
+]
