@@ -98,6 +98,8 @@ const ACCEPT = [
   ['plugin-permission-ui', 'test/plugin-permission-ui.accept.mjs'],
   // 5.x P3：工具审批闸门（原生 requireApproval 规则 + 审计；默认不启用）
   ['approval-gate', 'test/approval-gate.accept.mjs'],
+  // 5.x P3：Windows 卸载事务（tombstone/ENOENT/真实锁）+ 空格路径 fail-closed
+  ['windows-path', 'test/windows-path.accept.mjs'],
   // 本地向量模型：安装器（下载/校验/镜像回退/取消/卸载/离线导入）+ 分词与知识体检
   ['obsidian-local-model', 'test/obsidian-local-model.accept.mjs'],
   ['obsidian-local-embedding', 'test/obsidian-local-embedding.accept.mjs'],

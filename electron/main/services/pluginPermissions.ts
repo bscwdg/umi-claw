@@ -278,6 +278,9 @@ export function buildPluginPermissionEnv(options: PermissionEnvOptions): Record<
     if (!rel) rel = '.'
     if (isAbsolute(rel)) rel = absolute
     if (/\s/.test(rel) || /["']/.test(rel)) {
+      // 不要尝试 Windows 8.3 短路径：Node permission model 只做路径字符串匹配、不解析短名；
+      // child 仍用长 mainPath/dataDir 访问，短名 flag 会 ERR_ACCESS_DENIED（Node 20/24 实测）。
+      // 也不放宽到祖先目录（会把读权限放大到卷根）。唯一正确做法是显式失败，不降级放行。
       const error = new Error(`PLUGIN_PERMISSION_CONFIG_INVALID：权限路径无法安全注入 NODE_OPTIONS：${absolute}`)
       ;(error as Error & { code?: string }).code = 'PLUGIN_PERMISSION_CONFIG_INVALID'
       throw error

@@ -354,7 +354,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
    - 官方 builtin：包 `<resources>/plugins/<id>/`（不参与安装器）；第三方包：`<dataDir>/plugin-packages/<id>/<version>/`（版本目录不可原地修改）。
    - 数据：官方 `<dataDir>/plugins/<id>/`；**第三方 `<dataDir>/plugin-data/<id>/`**（与官方命名空间隔离，卸载/删除不会碰官方数据）。
    - 快照：`<dataDir>/plugin-backups/<id>/<timestamp>/`（默认保留最近 5 份）；安装态：`<dataDir>/plugin-install-state.json`。
-   - **child 入口与权限注入**：实际启动入口用宿主 app 内 `pluginProcessChild.js`（Electron utilityProcess 不能从 dataDir 外部入口启动）；安装时复制一份到 `<dataDir>/plugin-runtime/<hostVersion>/` 作备份/诊断。权限用 **`NODE_OPTIONS` + 相对 cwd（child 入口目录）** 注入；`execArgv` 在 Electron 30 utilityProcess 下实测不生效。已知限制：路径中含空格的 dataDir/用户名无法注入，显式抛 `PLUGIN_PERMISSION_CONFIG_INVALID`（不降级放行）。
+   - **child 入口与权限注入**：实际启动入口用宿主 app 内 `pluginProcessChild.js`（Electron utilityProcess 不能从 dataDir 外部入口启动）；安装时复制一份到 `<dataDir>/plugin-runtime/<hostVersion>/` 作备份/诊断。权限用 **`NODE_OPTIONS` + 相对 cwd（child 入口目录）** 注入；`execArgv` 在 Electron 30 utilityProcess 下实测不生效。**含空格路径（Program Files / 用户名/自定义数据目录）仍显式抛 `PLUGIN_PERMISSION_CONFIG_INVALID`（不降级放行）**：8.3 短路径方案已实测否决（Node permission model 只做路径字符串匹配、不解析短名，child 用长 mainPath 访问会 `ERR_ACCESS_DENIED`），祖先目录兜底也已否决（会把读权限放大到卷根）。跨盘符无空格路径可正常注入；已知边界不变。
    - 所有路径解析后必须 `realpath` 校验在允许根内；reparse point 在安装期拒绝。
 6. **权限与状态**
    - `permissions` 只允许公开服务 `db/openclaw/notifications/config/kv/secrets/voice`；`http/dialog` 在 C6 实现后再追加；`consent/abort/hostOps/legacyDb` 永不对第三方开放。
@@ -369,7 +369,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 - [x] 回滚同时覆盖二进制与数据快照（`plugin-backups/<id>/<ts>`；previous 恢复 permissions/configSchema）
 - [x] 不兼容包明确拒绝；吊销列表生效（安装 + 启动前检查）
 - [x] 设置页只渲染 schema，不执行任意代码；host 侧按 schema 校验 type/enum/大小/深度
-- [~] 5.0.0-beta.2 干净机器安装/卸载冒烟：打包态 S1–S7 通过；真机卸载受 Windows 子进程 cwd 目录锁限制，由 installer 单测覆盖（GA 已登记为已知限制）
+- [~] 5.0.0-beta.2 干净机器安装/卸载冒烟：打包态 S1–S7 通过；卸载改为"先原子 rename 到 `.deleting-<ts>`，失败即返回可读 `PLUGIN_OPERATION_FAILED` 且不半删；包目录已不存在（ENOENT）时直接清状态；成功写状态后再清理"。Windows 真实子进程 cwd 锁（失败不半删、释放后成功）由 `test/windows-path.accept.mjs` 覆盖；空格路径注入仍为已知限制（fail-closed）。
 
 ---
 

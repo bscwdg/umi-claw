@@ -686,11 +686,54 @@ export function uninstallPlugin(dataDir: string, pluginId: string, keepData = tr
   const state = readInstallState(dataDir)
   const current = state.plugins[pluginId]
   if (!current) return { ok: false, code: 'PLUGIN_NOT_INSTALLED', message: pluginId }
-  rmSync(current.packageDir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 })
-  if (!keepData) rmSync(join(dataDir, 'plugin-data', pluginId), { recursive: true, force: true })
+  // Windows 上"边删边失败"会留下半删目录（下次启动加载到坏包）。先原子 rename 到 tombstone：
+  // rename 失败（目录被进程 cwd/句柄占用）时不删任何文件、不改状态；成功后再删，失败只留 tombstone。
+  // 包目录已不存在（用户/清理工具删过，或上次 rename 成功后崩溃）不算占用：直接清状态。
+  let tombstone = ''
+  if (existsSync(current.packageDir)) {
+    tombstone = `${current.packageDir}.deleting-${Date.now()}`
+    try {
+      renameSync(current.packageDir, tombstone)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code ?? ''
+      // ENOENT：并发已被删 → 继续清状态；其余（EPERM/EBUSY/ENOTEMPTY）按占用处理
+      if (code !== 'ENOENT') {
+        return {
+          ok: false,
+          code: 'PLUGIN_OPERATION_FAILED',
+          message: `卸载失败：包文件被占用（${(error as Error)?.message ?? String(error)}）。请先停用插件或重启 App 后重试`
+        }
+      }
+    }
+  }
   const plugins = { ...state.plugins }
   delete plugins[pluginId]
-  writeInstallState(dataDir, { schema: 1, plugins })
+  try {
+    writeInstallState(dataDir, { schema: 1, plugins })
+  } catch (error) {
+    // 状态写失败：尽量把目录改回原名，避免"文件没了、状态还在"的反向不一致
+    try {
+      if (tombstone) renameSync(tombstone, current.packageDir)
+    } catch {
+      // 改不回去也只能报错，让上层显示
+    }
+    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `卸载失败：写入状态失败（${(error as Error)?.message ?? String(error)}）` }
+  }
+  // 状态已提交：清理失败只留 .deleting-* 目录（不影响插件列表，可下次清理）
+  if (tombstone) {
+    try {
+      rmSync(tombstone, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    } catch {
+      // 留待后续清理；不把"已卸载"改回失败
+    }
+  }
+  if (!keepData) {
+    try {
+      rmSync(join(dataDir, 'plugin-data', pluginId), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    } catch {
+      // 数据目录删失败不影响卸载完成（下次可手动清理）
+    }
+  }
   appendPluginAudit(dataDir, { action: 'uninstall', id: pluginId, ok: true })
   return { ok: true }
 }
