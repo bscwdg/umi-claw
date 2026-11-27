@@ -1,0 +1,46 @@
+{
+  "id": "umi-approval",
+  "name": "Umi Approval Gate",
+  "description": "高风险工具审批闸门：删除/覆盖文件、写文件、对外发消息、改配置在 before_tool_call 里返回 requireApproval（Gateway 原生 pending approval，超时/无审批面一律拒绝），并把决定写入本地审计 JSONL。默认不启用（宿主尚未接审批面）。",
+  "version": "1.0.0",
+  "categories": ["security"],
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": true,
+    "properties": {
+      "version": {
+        "type": "number",
+        "description": "配置版本，当前只支持 1；其它版本不注册规则（fail-open）。"
+      },
+      "auditPath": {
+        "type": "string",
+        "description": "审批审计 JSONL 路径（<dataDir>/approval-audit.jsonl）。为空时不落审计。"
+      },
+      "policy": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "fileWrite": {
+            "type": "boolean",
+            "description": "write/edit/apply_patch 等写入文件工具是否需要审批。"
+          },
+          "fileDelete": {
+            "type": "boolean",
+            "description": "exec 里出现 rm -rf/del/Remove-Item -Recurse 等删除特征是否需要审批。"
+          },
+          "message": {
+            "type": "boolean",
+            "description": "对外发消息类工具是否需要审批。"
+          },
+          "config": {
+            "type": "boolean",
+            "description": "修改 OpenClaw 配置类工具是否需要审批。"
+          }
+        }
+      }
+    }
+  }
+}

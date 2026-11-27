@@ -96,6 +96,8 @@ const ACCEPT = [
   ['support-bundle', 'test/support-bundle.accept.mjs'],
   // 5.x P3：插件权限可视化（人话映射/差异/包内提取/安装页接线）
   ['plugin-permission-ui', 'test/plugin-permission-ui.accept.mjs'],
+  // 5.x P3：工具审批闸门（原生 requireApproval 规则 + 审计；默认不启用）
+  ['approval-gate', 'test/approval-gate.accept.mjs'],
   // 本地向量模型：安装器（下载/校验/镜像回退/取消/卸载/离线导入）+ 分词与知识体检
   ['obsidian-local-model', 'test/obsidian-local-model.accept.mjs'],
   ['obsidian-local-embedding', 'test/obsidian-local-embedding.accept.mjs'],

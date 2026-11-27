@@ -1,0 +1,20 @@
+{
+  "name": "umi-approval",
+  "version": "1.0.0",
+  "description": "Umi Claw 随包 OpenClaw hook 插件：高风险工具（删除/覆盖文件、写文件、对外发消息、改配置）返回原生 requireApproval，超时/无审批面一律拒绝，决定写本地审计 JSONL。默认不启用。",
+  "type": "module",
+  "peerDependencies": {
+    "openclaw": ">=2026.11.1"
+  },
+  "openclaw": {
+    "extensions": ["./index.mjs"],
+    "compat": {
+      "pluginApi": ">=2026.11.1",
+      "minGatewayVersion": "2026.11.1"
+    },
+    "build": {
+      "openclawVersion": "2026.11.1",
+      "pluginSdkVersion": "2026.11.1"
+    }
+  }
+}
