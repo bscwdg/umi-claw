@@ -1,7 +1,7 @@
 {
   "id": "umi-approval",
   "name": "Umi Approval Gate",
-  "description": "高风险工具审批闸门：删除/覆盖文件、写文件、对外发消息、改配置在 before_tool_call 里返回 requireApproval（Gateway 原生 pending approval，超时/无审批面一律拒绝），并把决定写入本地审计 JSONL。默认不启用：App 侧暂无驻留审批投递路由，启用后危险调用会被立即拒绝，因此不开放界面开关。",
+  "description": "高风险工具审批闸门：删除/覆盖文件、写文件、对外发消息、改配置在 before_tool_call 里返回 requireApproval（Gateway 原生 pending approval，超时/无审批面一律拒绝），并把决定写入本地审计 JSONL。默认不启用；App 侧已有常驻 WS 审批投递路由（实验性），经官方 config patch 启用并 health 确认加载后生效。",
   "version": "1.0.0",
   "categories": ["security"],
   "activation": {

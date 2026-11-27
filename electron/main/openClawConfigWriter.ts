@@ -192,11 +192,12 @@ export interface OpenClawPatchOptions {
  */
 export function applyOpenClawConfigPatch(
   dataDir: string,
-  patch: Record<string, unknown>,
+  patch: Record<string, unknown> | (() => Record<string, unknown>),
   options: OpenClawPatchOptions = {}
 ): Promise<OpenClawPatchResult> {
   const configPath = openClawPaths.openClawConfig(dataDir)
-  return serializePatch(configPath, () => runPatchProcess(dataDir, patch, options))
+  // patchProvider：读当前配置与写盘在同一串行队列内，避免 read→patch 的 lost update
+  return serializePatch(configPath, () => runPatchProcess(dataDir, typeof patch === 'function' ? patch() : patch, options))
 }
 
 function runPatchProcess(

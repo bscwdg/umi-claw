@@ -48,11 +48,25 @@
           <span class="text-sm text-muted"> OpenClaw 工具审批（只支持允许一次/拒绝）</span>
         </div>
         <div class="flex gap-2">
+          <button
+            v-if="routeConnected || gateEnabled"
+            class="btn btn-sm"
+            :disabled="gateBusy"
+            @click="gateEnabled ? disableGate() : (gateConfirmVisible = true)"
+          >
+            {{ gateEnabled ? '停用审批闸门' : '启用审批闸门（beta）' }}
+          </button>
           <button class="btn btn-sm" :disabled="approvalBusy" @click="loadApprovals">刷新</button>
         </div>
       </div>
-      <p v-if="!gateEnabled" class="text-sm approval-warn">
-        审批闸门未启用（当前 App 没有常驻审批投递路由；直接启用会让危险调用被立即拒绝）。此处只读 OpenClaw 原生 pending。
+      <p v-if="!gateEnabled && !routeConnected" class="text-sm approval-warn">
+        审批路由未连接（网关未运行或仍在启动）：只能看 OpenClaw 原生 pending，不能启用闸门。
+      </p>
+      <p v-else-if="!gateEnabled" class="text-sm approval-warn">
+        审批闸门未启用：危险调用不会自动弹审批；路由已连接，可安全启用。
+      </p>
+      <p v-else class="text-sm approval-warn">
+        审批闸门已启用（beta，文件写/删）：危险调用会在这里等待；超时或路由断开会被拒绝（页面关闭不影响路由）。
       </p>
       <p v-if="approvalNotice" class="text-sm approval-notice">{{ approvalNotice }}</p>
       <p v-if="approvalError" class="text-sm approval-error">{{ approvalError }}</p>
@@ -73,6 +87,21 @@
         </li>
       </ul>
     </section>
+
+    <ConfirmDialog
+      v-model:visible="gateConfirmVisible"
+      icon="⚠️"
+      title="启用工具审批闸门"
+      confirm-text="启用（beta）"
+      cancel-text="取消"
+      @confirm="enableGate"
+      @cancel="gateConfirmVisible = false"
+    >
+      <p class="modal-message">
+        启用后，删除/覆盖文件、写文件会在这里等待你点「允许一次/拒绝」；
+        超时（约 120s）或审批路由断开/页面关闭会被拒绝。确定启用？
+      </p>
+    </ConfirmDialog>
 
     <!-- Log Viewer -->
     <div class="log-viewer" ref="logViewerRef">
@@ -97,6 +126,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { useClawStore } from '@/stores/claw'
 
 const clawStore = useClawStore()
@@ -125,6 +155,10 @@ const approvalBusy = ref(false)
 const approvalLoaded = ref(false)
 /** 审批闸门是否启用（openclaw.json 里 umi-approval 的 entries/load.paths） */
 const gateEnabled = ref(false)
+/** 常驻审批路由是否连上 Gateway（没有它不能启用闸门：会 no-approval-route 立即拒绝） */
+const routeConnected = ref(false)
+const gateBusy = ref(false)
+const gateConfirmVisible = ref(false)
 let approvalTimer: ReturnType<typeof setInterval> | null = null
 
 /** 只刷新列表（resolve 后要在 busy 释放后调用，不能被 busy 早退挡住） */
@@ -155,8 +189,41 @@ async function loadGateStatus() {
   try {
     const status = await window.api.approvals.status()
     gateEnabled.value = status?.enabled === true
+    routeConnected.value = status?.routeConnected === true
   } catch {
     gateEnabled.value = false
+    routeConnected.value = false
+  }
+}
+
+async function enableGate() {
+  gateConfirmVisible.value = false
+  gateBusy.value = true
+  approvalError.value = ''
+  approvalNotice.value = ''
+  try {
+    await window.api.approvals.setGate(true)
+    approvalNotice.value = '审批闸门已启用（网关热加载插件，无需重启）'
+  } catch (e) {
+    approvalError.value = (e as Error)?.message ?? '启用审批闸门失败'
+  } finally {
+    gateBusy.value = false
+    await loadGateStatus()
+  }
+}
+
+async function disableGate() {
+  gateBusy.value = true
+  approvalError.value = ''
+  approvalNotice.value = ''
+  try {
+    await window.api.approvals.setGate(false)
+    approvalNotice.value = '审批闸门已停用'
+  } catch (e) {
+    approvalError.value = (e as Error)?.message ?? '停用审批闸门失败'
+  } finally {
+    gateBusy.value = false
+    await loadGateStatus()
   }
 }
 
@@ -247,7 +314,10 @@ onMounted(async () => {
   // 审批面：只在页面打开时轮询（CLI 子进程有启动成本）
   loadGateStatus()
   loadApprovals()
-  approvalTimer = setInterval(loadApprovals, 10_000)
+  approvalTimer = setInterval(() => {
+    void loadApprovals()
+    void loadGateStatus()
+  }, 10_000)
 })
 
 onUnmounted(() => {

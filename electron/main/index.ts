@@ -63,7 +63,9 @@ import { registerSkillsIpc } from './ipc/host/skills'
 import { registerChannelsIpc } from './ipc/host/channels'
 import { registerConfigIpc } from './ipc/host/config'
 import { registerApprovalIpc } from './ipc/host/approvals'
-import { createApprovalClient } from './services/approvalClient'
+import { createApprovalClient, readGatewayToken } from './services/approvalClient'
+import { createApprovalRoute } from './services/approvalRoute'
+import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
 import { registerClawIpc } from './ipc/host/claw'
 import { registerModelConnectionIpc } from './ipc/host/modelConnection'
 import { registerTerminalIpc } from './ipc/host/terminal'
@@ -1136,14 +1138,25 @@ function registerIpcHandlers(): void {
     recordTelemetry: (name, fields) => telemetry?.record(name, fields)
   })
 
-  // 审批面：页面只读 pending + allow-once/deny（走 OpenClaw CLI approvals）
+  // 审批面：常驻路由（WS，真正能被 OpenClaw 投递）+ CLI 只读兜底
+  const approvalRoute = createApprovalRoute({
+    nodePath: () => configManager.getNodePath(),
+    scriptPath: () => join(resourcesRoot(), 'approval-route.mjs'),
+    gatewayUrl: () => `ws://127.0.0.1:${configManager.getConfig().port || 3213}`,
+    gatewayToken: () => readGatewayToken(configManager.getDataDir()),
+    logger: (line) => console.log(line)
+  })
+  approvalRoute.start()
+  app.on('before-quit', () => approvalRoute.stop())
   registerApprovalIpc(ipcMain, {
     client: createApprovalClient({
       dataDir: () => configManager.getDataDir(),
       nodePath: () => configManager.getNodePath(),
       // P0：App 网关端口（默认 3213）必须传给 CLI，否则 CLI 探 18789
       port: () => configManager.getConfig().port || 3213
-    })
+    }),
+    route: approvalRoute,
+    setGate: async (enabled) => applyApprovalGateConfig(approvalGateTarget(configManager.getDataDir(), resourcesRoot()), enabled)
   })
 
   // OpenClaw 进程管理（4.1 WP5-a 第四批拆到 ipc/host/claw.ts）

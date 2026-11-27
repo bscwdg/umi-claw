@@ -137,6 +137,19 @@ export function parseApprovalsOutput(stdout: string): { ok: true; approvals: App
   return { ok: true, approvals }
 }
 
+/** 从 openclaw.json 读 Gateway token（审批 WS 路由用）；失败回落固定 token */
+export function readGatewayToken(dataDir: string): string {
+  try {
+    const file = join(dataDir, 'config', '.openclaw', 'openclaw.json')
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as { gateway?: { auth?: { token?: unknown } } }
+    const token = raw?.gateway?.auth?.token
+    if (typeof token === 'string' && token) return token
+  } catch {
+    // 回落固定 token（与 openClawPaths.GATEWAY_TOKEN 同口径）
+  }
+  return 'https://github.com/bscwdg/umi-claw'
+}
+
 /** 从 openclaw.json 读审批闸门是否启用（不加载/不重启，只读文件） */
 export function readApprovalGateStatus(dataDir: string): ApprovalGateStatus {
   try {

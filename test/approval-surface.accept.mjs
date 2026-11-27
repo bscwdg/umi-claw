@@ -180,6 +180,7 @@ await r.check('S4', 'IPC：list/resolve 信封；非法 decision 不调客户端
   const fakeIpc = { handle: (channel, listener) => handlers.set(channel, listener) }
   let resolveCalls = 0
   let listMode = 'ok'
+  let gateCalls = []
   registerApprovalIpc(fakeIpc, {
     client: {
       list: async () =>
@@ -192,13 +193,22 @@ await r.check('S4', 'IPC：list/resolve 信封；非法 decision 不调客户端
       },
       gateStatus: () => ({ enabled: true, loadPathPresent: true, entryPresent: true }),
       decisions: ['allow-once', 'deny']
+    },
+    setGate: async (enabled) => {
+      gateCalls.push(enabled)
+      return { ok: true }
     }
   })
-  assertEq(handlers.size, 3, '三个通道（list/resolve/status）')
+  assertEq(handlers.size, 4, '四个通道（list/resolve/status/set-gate）')
 
   const status = await handlers.get(APPROVAL_CHANNELS.status)({})
   assertEq(status.ok, true, 'status 成功')
   assertEq(status.data.enabled, true, 'status 数据')
+  assertEq(status.data.routeConnected, false, '无路由时 routeConnected=false')
+
+  const badGate = await handlers.get(APPROVAL_CHANNELS.setGate)({}, { enabled: 'yes' })
+  assertEq(badGate.ok, false, 'setGate 非布尔拒绝')
+  assertEq(gateCalls.length, 0, '非法参数不写配置')
 
   const listOk = await handlers.get(APPROVAL_CHANNELS.list)({})
   assertEq(listOk.ok, true, 'list 成功')
@@ -228,15 +238,18 @@ await r.check('S5', '接线：index/preload/Logs 轮询与清理；只支持 all
   const preload = readFileSync(join(repoRoot, 'electron/preload/index.ts'), 'utf8')
   assert(preload.includes("'approvals:list'") && preload.includes("'approvals:resolve'"), 'preload 暴露通道')
   assert(preload.includes("'approvals:status'"), 'preload 暴露 gate 状态')
-  assert(!preload.includes("'approvals:set-gate'"), '无驻留审批路由前不暴露启用入口（防误开即拒）')
+  assert(preload.includes("'approvals:set-gate'"), 'preload 暴露 setGate')
+  assert(preload.includes('routeConnected'), 'preload 暴露路由状态')
   assert(preload.includes("'allow-once' | 'deny'"), 'preload 类型只允许两种决定')
   const logs = readFileSync(join(repoRoot, 'src/views/Logs.vue'), 'utf8')
-  assert(logs.includes('loadApprovals') && logs.includes('setInterval(loadApprovals'), '页面轮询')
+  assert(logs.includes('setInterval(') && logs.includes('loadApprovals()'), '页面轮询')
   assert(logs.includes('onUnmounted') && logs.includes('clearInterval'), '离开清理')
   assert(logs.includes('允许一次') && logs.includes('拒绝'), '两种决定按钮')
   assert(!logs.includes('allow-always'), '页面不得提供永久放行')
   assert(logs.includes('审批闸门未启用'), 'gate 未启用时页面明确提示')
-  assert(!logs.includes('toggleGate') && !logs.includes('setGate'), '页面不提供启用按钮（防误开即拒）')
+  assert(logs.includes('routeConnected'), '页面显示路由连接状态')
+  assert(logs.includes('enableGate') && logs.includes('disableGate'), '页面启用/停用入口')
+  assert(logs.includes('ConfirmDialog'), '启用前有二次确认')
   assert(logs.includes('fetchApprovals') && logs.includes('await fetchApprovals()'), 'resolve 后强制刷新（不被 busy 早退挡住）')
   const resolveBlock = logs.slice(logs.indexOf('async function resolveApproval'))
   const busyReset = resolveBlock.indexOf('approvalBusy.value = false')

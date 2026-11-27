@@ -156,7 +156,9 @@ const api = {
         'approvals:list'
       ),
     resolve: (id: string, decision: 'allow-once' | 'deny') => call<{ resolved: boolean }>('approvals:resolve', { id, decision }),
-    status: () => call<{ enabled: boolean; loadPathPresent: boolean; entryPresent: boolean }>('approvals:status')
+    status: () =>
+      call<{ enabled: boolean; loadPathPresent: boolean; entryPresent: boolean; routeConnected: boolean; routeLastError: string }>('approvals:status'),
+    setGate: (enabled: boolean) => call<{ enabled: boolean }>('approvals:set-gate', { enabled })
   },
   // 诊断包（一键导出脱敏 zip；includeLogs 默认 false，日志可能含会话/笔记正文）
   diagnostics: {
