@@ -5,7 +5,8 @@
 // 字段按事件白名单落盘，用户可在「运行指标」页关闭。
 //
 // 关键口径（对抗审查后修）：
-//   - 白名单是最小可用集：只保留真正会发出的 4 个事件，避免"定义了从不发"的死代码。
+//   - 白名单是最小可用集：只保留真正会发出的 6 个事件（首启/会话/网关就绪/首答/模型配置/
+//     插件安装结果），避免"定义了从不发"的死代码。
 //   - 首启/首答写 meta.json（write-once），不从可轮转的事件日志反推，轮转不会让安装日漂移。
 //   - config 损坏按"关闭"处理（隐私 fail-closed）；写入用临时文件 + rename 原子落盘。
 //   - 任何读写异常都不抛到宿主（埋点不能影响启动/聊天/安装）；唯一例外是用户主动
@@ -28,7 +29,11 @@ export const TELEMETRY_EVENTS = {
   app_first_launch: [],
   session_start: [],
   gateway_ready: ['spawnToReadyMs'],
-  first_chat_success: ['ttftMs', 'totalMs', 'model', 'stream']
+  first_chat_success: ['ttftMs', 'totalMs', 'model', 'stream'],
+  /** 模型配置变化：只记 provider/model 与"是否配了 key"，不落 key/baseUrl */
+  model_configured: ['provider', 'model', 'source', 'configured'],
+  /** 插件安装/更新结果：从 IPC 安装入口发，id/version/trust 均可公开（本地文件） */
+  plugin_install_result: ['action', 'id', 'version', 'trust', 'ok', 'code']
 } as const
 
 export type TelemetryEventName = keyof typeof TELEMETRY_EVENTS
@@ -46,6 +51,10 @@ export interface TelemetrySummary {
   returnedAfter7d: boolean
   firstChat: { at: string; ttftMs: number | null; totalMs: number | null; stream: boolean } | null
   gateway: { samples: number; p50Ms: number } | null
+  /** 最近一次模型配置变化（字段来自 model_configured 事件，不含 key/baseUrl） */
+  modelConfigured: { at: string; provider: string; model: string; source: string; configured: boolean } | null
+  /** 插件安装/更新结果计数（来自 plugin_install_result 事件，与审计口径独立） */
+  pluginInstall: { attempts: number; ok: number; failed: number; successRate: number | null }
   pluginAudit: {
     attempts: number
     ok: number
@@ -93,6 +102,8 @@ export function emptySummary(enabled: boolean): TelemetrySummary {
     returnedAfter7d: false,
     firstChat: null,
     gateway: null,
+    modelConfigured: null,
+    pluginInstall: { attempts: 0, ok: 0, failed: 0, successRate: null },
     pluginAudit: { attempts: 0, ok: 0, failed: 0, successRate: null, byAction: {} },
     events: 0
   }
@@ -322,6 +333,26 @@ export function createTelemetry(options: TelemetryOptions): TelemetryService {
         .filter((event) => event.name === 'gateway_ready' && typeof event.spawnToReadyMs === 'number')
         .map((event) => Number(event.spawnToReadyMs))
       if (boots.length) out.gateway = { samples: boots.length, p50Ms: median(boots) }
+
+      const modelEvent = [...events].reverse().find((event) => event.name === 'model_configured')
+      if (modelEvent) {
+        out.modelConfigured = {
+          at: String(modelEvent.at ?? ''),
+          provider: String(modelEvent.provider ?? ''),
+          model: String(modelEvent.model ?? ''),
+          source: String(modelEvent.source ?? ''),
+          configured: modelEvent.configured === true
+        }
+      }
+
+      const installEvents = events.filter((event) => event.name === 'plugin_install_result')
+      const installOk = installEvents.filter((event) => event.ok === true).length
+      out.pluginInstall = {
+        attempts: installEvents.length,
+        ok: installOk,
+        failed: installEvents.length - installOk,
+        successRate: installEvents.length ? installOk / installEvents.length : null
+      }
 
       // 诊断包导出时传 skipAudit：避免为一份汇总全量读几十 MB 的 plugin-audit.log
       if (!options.skipAudit) out.pluginAudit = readPluginAudit()

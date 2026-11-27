@@ -465,6 +465,7 @@ async function initPlugins(): Promise<void> {
         if (!win.isDestroyed()) win.webContents.send(channel, payload)
       }
     },
+    recordTelemetry: (name, fields) => telemetry?.record(name, fields),
     logger: (line) => console.log(line)
   })
   await pluginRuntime.init().then(() => consentService.migrateFromPluginDb()).catch((e) => console.warn('[consent] 启动迁移失败（不阻塞启动）：', (e as Error)?.message ?? e))
@@ -1129,7 +1130,8 @@ function registerIpcHandlers(): void {
     getPresetModels: (configName) => configManager.getPresetModels(configName),
     refreshModelPresets: () => configManager.refreshModelPresets(),
     getModelPresetsInfo: () => configManager.getModelPresetsInfo(),
-    openDataDir: (dir) => shell.openPath(dir)
+    openDataDir: (dir) => shell.openPath(dir),
+    recordTelemetry: (name, fields) => telemetry?.record(name, fields)
   })
 
   // OpenClaw 进程管理（4.1 WP5-a 第四批拆到 ipc/host/claw.ts）

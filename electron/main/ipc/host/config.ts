@@ -26,6 +26,29 @@ export interface ConfigIpcDeps {
   refreshModelPresets: () => Promise<unknown> | unknown
   getModelPresetsInfo: () => unknown
   openDataDir: (dir: string) => Promise<unknown> | unknown
+  /** 埋点（可选）：只在模型身份变化时发 model_configured，不落 key/baseUrl */
+  recordTelemetry?: (name: 'model_configured', fields: Record<string, unknown>) => void
+}
+
+/** 模型身份指纹：provider/model/baseUrl(归一化)/是否配了 key（不把 key 本身带出去） */
+function modelIdentity(config: AppConfig): { provider: string; model: string; baseUrl: string; configured: boolean } {
+  const providers = Array.isArray(config.providers) ? config.providers : []
+  const active = providers.find((item) => item.id === config.activeProvider)
+  // active provider 找不到时不要回退 providers[0]：那是"猜"身份，会发错/漏发事件。
+  if (!active) {
+    return { provider: String(config.activeProvider ?? ''), model: '', baseUrl: '', configured: false }
+  }
+  const key = typeof active.apiKey === 'string' ? active.apiKey.trim() : ''
+  return {
+    provider: String(active.id ?? config.activeProvider ?? ''),
+    model: String(active.model ?? ''),
+    baseUrl: String(active.baseUrl ?? '').trim().replace(/\/+$/, ''),
+    configured: Boolean(key)
+  }
+}
+
+function sameModel(a: ReturnType<typeof modelIdentity>, b: ReturnType<typeof modelIdentity>): boolean {
+  return a.provider === b.provider && a.model === b.model && a.baseUrl === b.baseUrl && a.configured === b.configured
 }
 
 /** 与前端契约：config 干净，同步/落盘状态单独字段（缺省视为成功） */
@@ -44,14 +67,35 @@ function toSaveResult(saved: ConfigWithStatus) {
 export function registerConfigIpc(ipc: HostIpcRegistrar, deps: ConfigIpcDeps): void {
   ipc.handle('config:get', () => deps.getConfig())
   ipc.handle('config:save', async (_e, config: Partial<AppConfig>) => {
+    const previous = modelIdentity(deps.getConfig())
     const saved = await deps.saveConfig(config)
     // 配置保存后同步开机自启项
     deps.applyLoginItemSettings(saved.launchOnBoot)
+    const next = modelIdentity(saved)
+    // 落盘失败时返回的仍是"新配置"，但重启会回旧值：不能发"模型已配置"
+    if (saved.appConfigSavedOk !== false && !sameModel(previous, next)) {
+      deps.recordTelemetry?.('model_configured', {
+        provider: next.provider,
+        model: next.model,
+        source: 'settings',
+        configured: next.configured
+      })
+    }
     return toSaveResult(saved)
   })
   ipc.handle('config:reset', async () => {
+    const previous = modelIdentity(deps.getConfig())
     const reset = await deps.resetConfig()
     deps.applyLoginItemSettings(reset.launchOnBoot)
+    const next = modelIdentity(reset)
+    if (!sameModel(previous, next)) {
+      deps.recordTelemetry?.('model_configured', {
+        provider: next.provider,
+        model: next.model,
+        source: 'reset',
+        configured: next.configured
+      })
+    }
     // 与 config:save 同口径：把同步/落盘状态随返回值透出，前端重置后能像保存一样看到警告/失败
     return toSaveResult(reset)
   })

@@ -4,7 +4,7 @@
       <div>
         <h1>运行指标</h1>
         <p class="text-muted">
-          本地埋点：只记录启动/首答/插件安装等计数，不上传、不含会话内容与路径；关闭后不再写新事件。
+          本地埋点：只记录启动/首答/插件安装/模型配置（provider+model，记不到 key）等计数，不上传、不含会话内容与路径；关闭后不再写新事件。
         </p>
       </div>
       <button class="btn" :disabled="loading" @click="load">刷新</button>
@@ -82,6 +82,22 @@
       </div>
     </section>
 
+    <section v-if="summary" class="grid-3 metric-grid">
+      <div class="card metric">
+        <div class="metric-label">最近模型配置（事件窗口）</div>
+        <div class="metric-value">
+          {{ summary.modelConfigured ? `${summary.modelConfigured.provider} / ${summary.modelConfigured.model}` : '—' }}
+        </div>
+        <div class="metric-hint">
+          {{
+            summary.modelConfigured
+              ? `${summary.modelConfigured.source} · ${summary.modelConfigured.configured ? '已配 Key' : '未配 Key'} · ${formatTime(summary.modelConfigured.at)}`
+              : '还没有模型配置事件（事件日志可关闭/轮转）'
+          }}
+        </div>
+      </div>
+    </section>
+
     <p v-else-if="!loading" class="text-muted">暂无数据（或埋点已关闭）。</p>
   </div>
 </template>
@@ -98,6 +114,8 @@ interface Summary {
   returnedAfter7d: boolean
   firstChat: { at: string; ttftMs: number | null; totalMs: number | null; stream: boolean } | null
   gateway: { samples: number; p50Ms: number } | null
+  modelConfigured: { at: string; provider: string; model: string; source: string; configured: boolean } | null
+  pluginInstall: { attempts: number; ok: number; failed: number; successRate: number | null }
   pluginAudit: {
     attempts: number
     ok: number

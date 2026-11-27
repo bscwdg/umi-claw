@@ -102,6 +102,8 @@ const ACCEPT = [
   ['windows-path', 'test/windows-path.accept.mjs'],
   // 5.x P4：eval lab 服务（FastAPI + Docker；核心逻辑 stdlib 可测）
   ['lab', 'test/lab.accept.mjs'],
+  // 5.x P1：新增埋点事件（模型配置 / 插件安装结果）+ 看板卡片
+  ['telemetry-events', 'test/telemetry-events.accept.mjs'],
   // 本地向量模型：安装器（下载/校验/镜像回退/取消/卸载/离线导入）+ 分词与知识体检
   ['obsidian-local-model', 'test/obsidian-local-model.accept.mjs'],
   ['obsidian-local-embedding', 'test/obsidian-local-embedding.accept.mjs'],

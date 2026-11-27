@@ -317,7 +317,10 @@ export function createSupportBundle(deps: SupportBundleDeps) {
       try {
         const summary = deps.getTelemetrySummary()
         if (summary !== undefined) {
-          entries.push({ name: 'telemetry.summary.json', content: JSON.stringify(summary, null, 2) })
+          // summary 现在含 provider/model 自由文本：进包前同样过脱敏（不假设白名单字段一定安全）
+          const redacted = redactText(JSON.stringify(summary, null, 2), extraPaths)
+          redactions += redacted.count
+          entries.push({ name: 'telemetry.summary.json', content: redacted.text })
           includesTelemetry = true
           sections.push('telemetry.summary.json')
         }

@@ -135,6 +135,8 @@ export interface PluginRuntimeDeps {
   pickPackage?: () => Promise<string | null>
   subscribeResume: (callback: () => void) => () => void
   broadcast: (channel: string, payload: unknown) => void
+  /** 埋点（可选）：只落 action/id/version/trust/ok/code，不落路径 */
+  recordTelemetry?: (name: 'plugin_install_result', fields: Record<string, unknown>) => void
   logger: (line: string) => void
 }
 
@@ -443,6 +445,14 @@ export function createPluginRuntime(deps: PluginRuntimeDeps): PluginRuntime {
         tofuFingerprint: payload?.tofuFingerprint,
         expectedSha256: typeof payload?.expectedSha256 === 'string' ? payload.expectedSha256 : undefined
       })
+      deps.recordTelemetry?.('plugin_install_result', {
+        action: result.updated ? 'update' : 'install',
+        id: result.record?.id ?? '',
+        version: result.record?.version ?? '',
+        trust: result.record?.trustLevel ?? '',
+        ok: result.ok,
+        code: result.ok ? '' : (result.code ?? 'PLUGIN_OPERATION_FAILED')
+      })
       return result.ok
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '安装失败' } }
@@ -456,6 +466,14 @@ export function createPluginRuntime(deps: PluginRuntimeDeps): PluginRuntime {
         allowSelfSigned: Boolean(payload?.allowSelfSigned),
         tofuFingerprint: payload?.tofuFingerprint,
         expectedSha256: typeof payload?.expectedSha256 === 'string' ? payload.expectedSha256 : undefined
+      })
+      deps.recordTelemetry?.('plugin_install_result', {
+        action: result.updated ? 'update' : 'install',
+        id: result.record?.id ?? '',
+        version: result.record?.version ?? '',
+        trust: result.record?.trustLevel ?? '',
+        ok: result.ok,
+        code: result.ok ? '' : (result.code ?? 'PLUGIN_OPERATION_FAILED')
       })
       return result.ok
         ? { ok: true, data: result }
