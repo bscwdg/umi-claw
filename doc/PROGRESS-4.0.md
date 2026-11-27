@@ -2832,7 +2832,7 @@ npm 重装/升级会覆盖）的 `resolveVoiceSource`/`resolveVoiceSource2` 把 
   - `c3210dc`：RAG A/B harness（25 篇自造文档 / 20 条 query；A 向量 / B BM25 / C RRF / D0 重排 / D1 同义词），bootstrap CI、顺序不变性、指纹；结论**阴性**（相对向量基线均不显著），据此决定不默认开混合召回；`test/rag-ab.accept.mjs` 4/4。
   - `f68b36a`：诊断包（zip，**默认不含日志**，勾选后正文行整行替换；JSON/Basic/Cookie/JWT/PEM/路径/邮箱/手机号脱敏；原子写/entry 白名单/IPC 单飞；端到端解压断言）；`test/support-bundle.accept.mjs` 7/7。
   - `81dc1ce`：插件权限可视化（安装前能力清单、申请 vs 已授权、按值 diff、严格校验共用、`packageSha256` 防换包）；`test/plugin-permission-ui.accept.mjs` 5/5。
-  - `d6a1ceb`：工具审批闸门 **spike 原型**（OpenClaw 原生 `before_tool_call.requireApproval`；`tools/approval-spike/`，不随包、不启用；规则/审计/绕过矩阵/不随包断言 9/9）。审批面（App 内 CLI pending/allow-once/deny）在本批次后续提交接入；gate 仍未启用（见 ADR）。
+  - `d6a1ceb`：工具审批闸门 **spike 原型**（OpenClaw 原生 `before_tool_call.requireApproval`；`resources/openclaw-plugins/umi-approval/`，随包但默认关闭、不开放启用入口；规则/审计/绕过矩阵/`随包但不默认启用` 断言 9/9）。App 内审批面（CLI pending/allow-once/deny）在本批次接入，但常驻审批投递路由未做，gate 仍不启用（见 ADR）。
   - `65790cf`：Windows 卸载事务（rename tombstone / 失败不半删 / ENOENT 直接清状态 / IPC 卸载 revoke grant）；空格路径 8.3 方案经两轮审查**否决**，维持显式 `PLUGIN_PERMISSION_CONFIG_INVALID`；`test/windows-path.accept.mjs` 5/5。
   - `1de5059`：`services/lab`（FastAPI 四端点 + pydantic + async + 无数据 503；Dockerfile 非 root/HEALTHCHECK；stdlib unittest 12 项含真实 mock 评测端到端；`test/lab.accept.mjs` 5/5）；`workspace/DEMO-3min.md` 为本地演示脚本（不进仓库）。
 - 验收口径（2026-11-28 本机实测）：双 typecheck 0 错；`npm run build` 绿；`npm run accept` **77 套全绿**（ACCEPT 72 + e2e×4 + smoke）；`check:boundary` 0/0/0。

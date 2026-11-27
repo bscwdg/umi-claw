@@ -4,10 +4,10 @@
 // 只测插件规则与审计：什么工具会 requireApproval、字段是否符合原生契约、scope 是否合法、
 // 审计是否去敏/可追踪，以及"已知绕过矩阵"（明确记录，不假装没有）。
 //
-// 重要：原型在 tools/approval-spike/，**不随安装包、不加载、不启用**（App 内审批面已接，但 gate 仍不启用）。
-// 本测试断言 resources/openclaw-plugins 里没有它，防止有人没接审批面就把它放进安装包。
+// 重要：插件已随包到 resources/openclaw-plugins/umi-approval，但**默认不启用**：只在用户于 App 内显式勾选后由 approvalGateConfig 写 plugins.load.paths/entries。
+// 本测试断言：插件文件随包完整；宿主没有"默认注入/自动启用"（避免用户没同意就被审批拦）。
 
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Recorder, __dirname, assert, assertEq, printResult, repoRoot, writeJson } from './_lib.mjs'
@@ -16,11 +16,11 @@ const TMP = join(__dirname, '.tmp', 'approval-gate-accept')
 rmSync(TMP, { recursive: true, force: true })
 mkdirSync(TMP, { recursive: true })
 
-const spikeDir = join(repoRoot, 'tools', 'approval-spike')
+const spikeDir = join(repoRoot, 'resources', 'openclaw-plugins', 'umi-approval')
 const guard = await import(pathToFileURL(join(spikeDir, 'guard.mjs')).href)
 const { registerApproval, parseConfig, PLUGIN_ID, CONFIG_VERSION } = guard
 
-const r = new Recorder('工具审批闸门原型（规则 / 原生契约 / 审计 / 绕过矩阵 / 不随包）')
+const r = new Recorder('工具审批闸门（规则 / 原生契约 / 审计 / 绕过矩阵 / 随包但不默认启用）')
 
 function makeApi(pluginConfig) {
   const hooks = new Map()
@@ -211,33 +211,23 @@ await r.check('A8', '绕过矩阵：已知绕过记录为 EXPECTED，新覆盖�
   return `${gated.length} 类命中；${expectedBypass.length} 类已知绕过已登记`
 })
 
-// ── A9 不随包：resources 里没有它；宿主没有加载/注入 ──
-await r.check('A9', '不随包：不在 resources、宿主无加载/注入；spike 文件完整', async () => {
+// ── A9 随包但默认不启用：文件完整；宿主只在用户勾选时注入 ──
+await r.check('A9', '随包但不默认启用：文件完整；无自动注入', async () => {
   const manifest = JSON.parse(readFileSync(join(spikeDir, 'openclaw.plugin.json'), 'utf8'))
   assertEq(manifest.id, PLUGIN_ID, 'manifest id')
   assertEq(manifest.categories.includes('security'), true, 'security 类')
   assert(manifest.configSchema.properties.auditPath, 'schema 有 auditPath')
   const index = readFileSync(join(spikeDir, 'index.mjs'), 'utf8')
   assert(index.includes('registerApproval(api)'), '入口调用 registerApproval')
-  // P0-1：审批面未接前不得进安装包（resources 会整目录 extraResources）
-  for (const candidate of [
-    join(repoRoot, 'resources', 'openclaw-plugins', 'umi-approval'),
-    join(repoRoot, 'resources', 'openclaw-plugins', 'umi-approval', 'guard.mjs')
-  ]) {
-    let exists = true
-    try {
-      statSync(candidate)
-    } catch {
-      exists = false
-    }
-    assertEq(exists, false, `不得随包：${candidate}`)
+  for (const name of ['guard.mjs', 'openclaw.plugin.json', 'package.json']) {
+    assert(existsSync(join(spikeDir, name)), `随包文件存在：${name}`)
   }
-  // 宿主代码不得出现加载/注入（本原型只停在 tools/）
-  for (const rel of ['electron/main/services/characterGroupConfig.ts', 'electron/main/configManager.ts', 'electron/main/openClawConfigWriter.ts', 'electron/main/services/characterHost.ts']) {
+  // 宿主不得自动注入/自动启用（无驻留审批投递路由前不开放开关）
+  for (const rel of ['electron/main/services/characterGroupConfig.ts', 'electron/main/configManager.ts', 'electron/main/openClawConfigWriter.ts', 'electron/main/services/characterHost.ts', 'electron/main/index.ts']) {
     const text = readFileSync(join(repoRoot, rel), 'utf8')
-    assert(!text.includes('umi-approval'), `${rel} 不应加载/注入 umi-approval`)
+    assert(!text.includes('umi-approval'), `${rel} 不应默认注入 umi-approval`)
   }
-  return '只在 tools/；安装包与宿主均未引用'
+  return '随包 + 默认不启用 ✓'
 })
 
 const result = r.toJSON({})

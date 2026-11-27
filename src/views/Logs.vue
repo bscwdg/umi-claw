@@ -47,10 +47,12 @@
           <strong>待审批</strong>
           <span class="text-sm text-muted"> OpenClaw 工具审批（只支持允许一次/拒绝）</span>
         </div>
-        <button class="btn btn-sm" :disabled="approvalBusy" @click="loadApprovals">刷新</button>
+        <div class="flex gap-2">
+          <button class="btn btn-sm" :disabled="approvalBusy" @click="loadApprovals">刷新</button>
+        </div>
       </div>
       <p v-if="!gateEnabled" class="text-sm approval-warn">
-        审批闸门未启用：这里只显示 OpenClaw 原生 pending；危险工具不会自动弹审批。
+        审批闸门未启用（当前 App 没有常驻审批投递路由；直接启用会让危险调用被立即拒绝）。此处只读 OpenClaw 原生 pending。
       </p>
       <p v-if="approvalNotice" class="text-sm approval-notice">{{ approvalNotice }}</p>
       <p v-if="approvalError" class="text-sm approval-error">{{ approvalError }}</p>

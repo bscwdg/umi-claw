@@ -1,9 +1,8 @@
-// tools/approval-spike/guard.mjs —— 工具审批闸门【实验原型，不随包、不启用】
+// resources/openclaw-plugins/umi-approval/guard.mjs —— 工具审批闸门规则【随包，默认不启用】
 //
-// 为什么放在 tools/ 而不是 resources/：对抗审查 P0 指出"随包但不在 plugins.load.paths、
-// 没有 entries、宿主没有任何注入"= 默认不存在，而且原生 scope 契约不合法。审批面没接之前，
-// 放进安装包只会让维护者误以为有闸门。这里作为 spike 证据保留，等审批面（Gateway WS
-// 客户端或 Control UI）接好后再提升到 resources/openclaw-plugins/ 并标 experimental。
+// 为什么随包但不启用：App 侧目前只有 CLI 一次性查询（pending/resolve），没有常驻的
+// 审批投递路由；直接启用会让 OpenClaw 以 no-approval-route 立即拒绝危险调用。等常驻
+// 审批客户端（Gateway WS / Control UI）验证通过后，才开放界面启用开关。
 //
 // 机制：OpenClaw 原生 before_tool_call 返回 { requireApproval }（Gateway 生成 pending、
 // 超时/未知决定/无审批面一律拒绝）。本文件只做"风险分类 + 审计"，不做审批调度。
