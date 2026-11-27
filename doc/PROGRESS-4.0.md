@@ -2820,3 +2820,22 @@ npm 重装/升级会覆盖）的 `resolveVoiceSource`/`resolveVoiceSource2` 把 
 - 顺带修复：无 embedding 凭据/本地未安装时，角色知识体检不再误报 searchable（`knowledgeHealth.ts` 新增 `embedding-not-configured` blocker，`characterHost` 接 `isEmbeddingConfigured`）。
 - 验收：`obsidian-local-model` 8/8、`obsidian-local-embedding` 8/8；真实直连安装 54.1MB→自检 512 维→索引/检索通过；真实离线包 runtime+model 导入+卸载通过；本地目录篡改被加载前 sha256 校验拒绝。
 - 对抗审查：B1 typecheck 3 错、B2 MCP 增量分块 800 vs 400 已修；H1 安装状态不可达、H2 加载零哈希、H3 installed 只看目录、H4 id/version 路径、H5 卸载竞态、H6 state 非原子、H7 先删后 rename 已修；H8/H9 并发/取消已加固；M1 磁盘预检已补。未采纳：M5 embeddingReady 改必填（会破坏既有纯函数调用方，保留默认 true 并靠 characterHost 显式传值）。
+
+---
+
+## 2026-11-28 · 5.x P1–P4 交付批次（eval / RAG / 治理 / lab / 埋点）
+
+- 范围：在 `release/5.0` 上把 5.x 的"度量 → 效果 → 治理 → 展示"做成可验收闭环；全部改动以独立提交 + 独立子代理对抗审查推进。
+- 提交与交付：
+  - `5bbe5af` / `337b0cd`：`tools/eval` 零依赖 Python harness + 60 条 golden（15/15/20/10，含拒答/干扰文档）、防复读覆盖率判据、Wilson CI、P50/P95、flaky、数据集指纹、`--fail-under`、Dockerfile、`.github/workflows/eval.yml`；`test/eval.accept.mjs` 6/6。
+  - `0dd0edd` / `22ed672`：本地埋点（6 事件白名单：首启/会话/网关就绪/首答/模型配置/插件安装结果）、1MB×3 轮转、开关（config 损坏 fail-closed）、`/metrics` 页面；`test/telemetry.accept.mjs` 11/11 + `test/telemetry-events.accept.mjs` 6/6。
+  - `c3210dc`：RAG A/B harness（25 篇自造文档 / 20 条 query；A 向量 / B BM25 / C RRF / D0 重排 / D1 同义词），bootstrap CI、顺序不变性、指纹；结论**阴性**（相对向量基线均不显著），据此决定不默认开混合召回；`test/rag-ab.accept.mjs` 4/4。
+  - `f68b36a`：诊断包（zip，**默认不含日志**，勾选后正文行整行替换；JSON/Basic/Cookie/JWT/PEM/路径/邮箱/手机号脱敏；原子写/entry 白名单/IPC 单飞；端到端解压断言）；`test/support-bundle.accept.mjs` 7/7。
+  - `81dc1ce`：插件权限可视化（安装前能力清单、申请 vs 已授权、按值 diff、严格校验共用、`packageSha256` 防换包）；`test/plugin-permission-ui.accept.mjs` 5/5。
+  - `d6a1ceb`：工具审批闸门 **spike 原型**（OpenClaw 原生 `before_tool_call.requireApproval`；`tools/approval-spike/`，不随包、不启用；规则/审计/绕过矩阵/不随包断言 9/9）。审批面仍未接（见 ADR）。
+  - `65790cf`：Windows 卸载事务（rename tombstone / 失败不半删 / ENOENT 直接清状态 / IPC 卸载 revoke grant）；空格路径 8.3 方案经两轮审查**否决**，维持显式 `PLUGIN_PERMISSION_CONFIG_INVALID`；`test/windows-path.accept.mjs` 5/5。
+  - `1de5059`：`services/lab`（FastAPI 四端点 + pydantic + async + 无数据 503；Dockerfile 非 root/HEALTHCHECK；stdlib unittest 12 项含真实 mock 评测端到端；`test/lab.accept.mjs` 5/5）；`workspace/DEMO-3min.md` 为本地演示脚本（不进仓库）。
+- 验收口径（2026-11-28 本机实测）：双 typecheck 0 错；`npm run build` 绿；`npm run accept` **76 套全绿**（ACCEPT 71 + e2e×4 + smoke）；`check:boundary` 0/0/0。
+- 事实核对：执行者本地实测（双 typecheck 0、build 绿、76 套全绿、边界 0/0/0）；**未单独派独立事实核对子代理（披露）**。对抗审查（独立子代理，id 见各提交 message）：`35fdd7c3` / `66ef51cb` / `e1946d51` / `e24ace0c` / `ba73a233` / `c458e9d9` / `3beebb61` / `1b0a7903` / `fdb6d510` / `269ae6a9` / `6543b5b1`；本轮新增 `test/telemetry-events.accept.mjs`、`test/lab.accept.mjs`、`test/windows-path.accept.mjs`、`test/plugin-permission-ui.accept.mjs`、`test/approval-gate.accept.mjs` 均已注册 `scripts/run-all-accept.mjs`。
+- 对抗复核处置摘要：诊断包默认日志泄漏（P0）、权限预览静默丢弃非法声明（P0）、审批 scope 不合法（P0）、8.3 短路径与 child 长路径不匹配（P0）已修或回退；RAG 同义词/顺序偏差、telemetry IPC 真实形状、lab 验收读本地 ignored 文件（P0）已修。**审批规则扩到 16 类命令特征，但变量拼接/base64/脚本内调用仍可绕过（EXPECTED，模式摩擦层），不能写成"规则绕过已修"**。未采纳/顺延项见各提交 message 与 `workspace/ADR-工具审批闸门.md`。
+- 已知限制：审批面未接（gate 不启用）；审批规则是模式摩擦层（可绕过）；含空格路径显式失败；RAG 为自造语料（阴性结论，不代表真实业务）；真实模型基线需 CI secrets；`services/lab` 未装 fastapi/uvicorn、镜像未 build（本机无 docker CLI）；`npm run accept` 为 Windows 本机 + TEMP 指系统临时目录口径。

@@ -10,10 +10,10 @@
 ## 0. 一分钟上手
 
 ```powershell
-cd D:\work2026\umi-claw
+cd D:\work2026\files\claw-desktop
 npm run dev            # 生成插件入口表 + 启动
 npm run typecheck:node; npm run typecheck:web    # 双 typecheck，必须 0 错
-npm run accept         # 65 套验收（ACCEPT 60 + e2e×4 + smoke，1025 项 Recorder 检查；node:test 21 条另计）— 2026-11-16 release/5.0 实测：63 套全绿（1007 通过 + 1 显式跳过），hot/isolation e2e 两套受本机环境所限，见 doc/PROGRESS-4.0.md 当日条目
+npm run accept         # 76 套验收（ACCEPT 71 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json，本轮 1099 项；node:test 21 条另计）— 2026-11-28 release/5.0 实测：76 套全绿（71 ACCEPT + 4 e2e + smoke）
 npm run build          # 构建（含 plugin:gen）
 ```
 
@@ -114,7 +114,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 **规则**：`plugins/<id>/domain/**/*Manager.ts` 与 `contextEngine.ts` **禁止** `import ... from 'electron'`（WP3 起域代码住在 `plugins/<id>/domain/`；宿主 `electron/main/{work,marketing}` 已删除）。
 
-**现状证据**：0 / 34 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 65 套验收能在纯 Node 里跑真源码的前提。
+**现状证据**：0 / 34 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 76 套验收能在纯 Node 里跑真源码的前提。
 
 **写法**：工厂函数 + 显式 options，不 `new`、不单例、不从全局推。
 
@@ -127,7 +127,7 @@ export interface TodoManagerOptions {
 export function createTodoManager(options: TodoManagerOptions): TodoManager { ... }
 ```
 
-**现状证据**：39 处 `export function create*`，21 个 Manager 文件全部如此。
+**现状证据**：68 处 `export function create*`（electron/main 41 + plugins 27，2026-11-28 实测），21 个 Manager 文件全部如此。
 
 **禁止**：
 - 在 Manager 里 `import { app } from 'electron'` 取路径 → 由 `runtime.ts` 解析后注入
@@ -146,7 +146,7 @@ export const WORK_TODOS_CHANNELS = {
 } as const
 ```
 
-**现状证据**：26 个 `*_CHANNELS` 常量，全部 `as const`，全部符合上述形状。
+**现状证据**：40 个 `export const *_CHANNELS`（含 PUSH/SUPPORTED_PUSH，2026-11-28 实测），全部 `as const`。
 
 **返回**：统一信封，成功 `{ ok: true, data }`，失败 `{ ok: false, error: { code, message, details? } }`。
 
@@ -208,7 +208,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 禁止运行时从磁盘/网络加载可执行模块（`PLAN-4.0 §十七第3条`）。**例外**：§5.4 的随包 OpenClaw 原生插件由网关 `plugins.load.paths` 加载，不属于 Umi 插件入口表；路径固定随包、4.x 不提供第三方安装。5.0 受控第三方方向见 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)（**4.x 仍禁止**）。
 - 注册物一律返回 disposer，停用由宿主 LIFO 清理；不要在 `deactivate` 里才擦屁股
 
-**现状证据**：`lifecycle.ts` 已实现 LIFO + 激活超时 + 迟到注册拒绝 + 失败隔离；`plugin.accept` **71 项**（P58 锁「ctx.services 使用 ⊆ inject」）。
+**现状证据**：`lifecycle.ts` 已实现 LIFO + 激活超时 + 迟到注册拒绝 + 失败隔离；`plugin.accept` **74 项**（P58 锁「ctx.services 使用 ⊆ inject」）。
 
 ### 5.3 大肥鱼为什么不是插件
 
@@ -261,7 +261,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 验收脚本**零 npm 依赖**，只用 `node:` 内置 + `test/_lib.mjs`
 - 断言打**真源码**：`bundleEntry('electron/main/work/todoManager.ts', 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
 
-**现状证据**：61 个 `.accept.mjs`、run-all `ACCEPT` 60 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-11-16 release/5.0 实测：65 套（ACCEPT 60 + e2e×4 + smoke）、1025 项 Recorder 检查（63 套全绿：1007 通过 + 1 显式跳过 K8；hot 与 plugin-isolation e2e 两套受本机环境所限，干净 HEAD 同样复现，见 `doc/PROGRESS-4.0.md` 当日条目）+ `node:test` 21 条（openclaw-config-writer 套件）。
+**现状证据**：72 个 `.accept.mjs`、run-all `ACCEPT` 71 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-11-28 release/5.0 实测：76 套全绿（71 ACCEPT + 4 e2e + smoke，TEMP 指系统临时目录）+ `node:test` 21 条（openclaw-config-writer 套件）。
 
 ### 7.2 `_lib.mjs` 提供的工具
 
@@ -354,7 +354,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 # ① 双 typecheck 0 错
 npm run typecheck:node; npm run typecheck:web
 
-# ② 全量验收 65 套（ACCEPT 60 + e2e×4 + smoke，1025 项 Recorder 检查；node:test 21 条另计；hot/isolation e2e 环境失败见 PROGRESS 当日条目）
+# ② 全量验收 76 套（ACCEPT 71 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
 npm run accept
 
 # ③ 插件边界门禁（ratchet：只准降不准升；权威定义与基线见 scripts/check-boundaries.mjs 与 scripts/boundary-baseline.json）

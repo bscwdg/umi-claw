@@ -13,6 +13,9 @@ on:
       - 'tools/eval/**'
       - 'scripts/eval.mjs'
       - 'test/eval.accept.mjs'
+      - 'services/lab/**'
+      - 'test/lab.accept.mjs'
+      - '.dockerignore'
       - 'test/_lib.mjs'
       - 'package.json'
       - '.github/workflows/eval.yml'
@@ -42,6 +45,12 @@ jobs:
 
       - name: 六项验收（数据集格式 / 防复读 / 负例守卫）
         run: node test/eval.accept.mjs
+
+      - name: services/lab 核心逻辑（stdlib unittest；不装 fastapi）
+        run: python -m unittest services.lab.test_lab_core -v
+
+      - name: services/lab 静态契约（不依赖 docker CLI）
+        run: node test/lab.accept.mjs
 
       - name: 真实模型基线（非阻断；未配 secrets 时跳过；跑 3 轮取中位数）
         continue-on-error: true
