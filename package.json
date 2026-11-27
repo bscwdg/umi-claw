@@ -61,6 +61,8 @@
     "accept:feishu-channel-config": "node test/feishu-channel-config.accept.mjs",
     "accept:openclaw-junction-patch": "node test/openclaw-junction-patch.accept.mjs",
     "accept": "node scripts/run-all-accept.mjs",
+    "e2e:approval": "node tools/approval-e2e/run.mjs",
+    "e2e:approval:deny": "node tools/approval-e2e/run.mjs --deny",
     "check:boundary": "node scripts/check-boundaries.mjs",
     "check:style-tokens": "node scripts/check-style-tokens.mjs",
     "accept:style-tokens": "node test/style-tokens.accept.mjs",
