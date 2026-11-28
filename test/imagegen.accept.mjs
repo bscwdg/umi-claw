@@ -23,6 +23,14 @@ const { createImageGenService, IMAGE_MAX_COUNT, IMAGE_GEN_REASONS, pickImageApiK
 const modelConfigPath = bundleEntry('electron/main/modelConfig.ts', 'marketing-model-config.mjs')
 const { pickArkApiKeyFromConfig, describeImageModelFromConfig } = await import(pathToFileURL(modelConfigPath).href)
 
+/** 截取顶层函数体（从 `function name(` 到下一个顶层 `\nfunction `）：避免 [\s\S]*? 跨函数匹配造成假锁 */
+function sliceFn(source, name) {
+  const start = source.indexOf(`function ${name}(`)
+  if (start < 0) return ''
+  const end = source.indexOf('\nfunction ', start + 1)
+  return source.slice(start, end < 0 ? source.length : end)
+}
+
 const tmpAssets = join(repoRoot, 'test', '.tmp', 'imagegen-assets')
 const dataDir = join(tmpAssets, 'data')
 const runId = 'img-run-1'
@@ -566,6 +574,64 @@ try {
     assert(/本机无法单独保存/.test(pageSrc), 'safeStorage 不可用时有明确提示')
     assert(/available\(\)/.test(ipcSrc), 'IPC 显式查 safeStorage 可用性')
     assert(/hostOpsForPlugin/.test(read('electron/main/services/pluginHostOps.ts')), '收窄逻辑集中在一个纯函数里')
+
+    // 用户反馈「看不到配图/配图 Key」：这两块必须在弹窗顶部（正文 textarea 之前），否则要滚动才看见
+    assert(
+      pageSrc.indexOf('配图 Key') > 0 && pageSrc.indexOf('配图 Key') < pageSrc.indexOf('form-textarea'),
+      '配图区（含 Key 行）必须在正文编辑框之前，打开弹窗就能看到'
+    )
+    assert(/function resetImageState\(\)/.test(pageSrc), '配图状态有统一重置函数（避免 A 的图串到 B）')
+    // 必须按「函数体」断言：用 /*[sS]*?*/ 跨函数匹配会命中后面 resetImageState 自身的声明，是假锁
+    assert(sliceFn(pageSrc, 'closeEditor').includes('resetImageState()'), '关闭弹窗要清配图状态')
+    assert(sliceFn(pageSrc, 'openEditor').includes('resetImageState()'), '打开另一条内容要清配图状态')
+    assert(/v-for="n in 4"/.test(pageSrc), '1–4 张选择器必须在（用户投诉的就是看不到它）')
+    const doGenerateBody = sliceFn(pageSrc, 'doGenerate')
+    assert(doGenerateBody.includes('await reload()'), '普通生成后要 reload：否则新草稿不出现')
+    assert(
+      doGenerateBody.indexOf('await reload()') > 0 &&
+        doGenerateBody.indexOf('await reload()') < doGenerateBody.indexOf('catch (e)'),
+      'reload 必须在成功分支（不能只在失败分支刷新）'
+    )
+    const retryBody = sliceFn(pageSrc, 'retryRun')
+    assert(retryBody.includes('await reload()'), '重试生成后也要刷新内容列表')
+    const watchBody = sliceFn(pageSrc, 'setFilter') // 切商家逻辑在 watch 回调里，用 loadRuns 出现次数兜底
+    assert(/watch\(/.test(pageSrc) && (pageSrc.match(/void loadRuns\(\)/g) ?? []).length >= 3, '切商家/重试/生成后都要刷新生成记录')
+    void watchBody
+
+    // 2026-11-29 页面整体核对：这几条是真实修过的 bug，锁住防回归
+    // 结构化判定：rejectAndRewrite 函数体内不得出现裸 revision 标识符（revision_count / nextRevision 不算）
+    const rejectBody = sliceFn(pageSrc, 'rejectAndRewrite')
+    assert(!/\brevision\b/.test(rejectBody), '驳回函数体内不得出现未定义变量 revision（曾导致 ReferenceError）')
+    assert(/feedback: note/.test(pageSrc), '驳回意见要随生成请求下发')
+    // 二次确认必须是插件内联实现：import 宿主 ConfirmDialog 会把 pluginUiHostImport 从 4 顶到 5（全量 accept 会红）
+    assert(sliceFn(pageSrc, 'askRemoveItem').includes('openConfirm('), '删除内容必须二次确认（AGENTS §4.3）')
+    assert(/@click\.stop="askRemoveItem\(c\)"/.test(pageSrc), '列表删除按钮必须接 askRemoveItem（接线锁）')
+    assert(sliceFn(pageSrc, 'requestCloseEditor').includes('openConfirm('), '未保存修改关闭时必须二次确认')
+    assert(sliceFn(pageSrc, 'runConfirm').includes('action?.()'), '确认框要真的执行待确认动作')
+    assert(!/ConfirmDialog/.test(pageSrc), '不得 import 宿主确认组件（pluginUiHostImport ratchet 4/4）')
+    assert(sliceFn(pageSrc, 'formatTime').includes('Number.isNaN(date.getTime())'), 'formatTime 必须防非法时间')
+    assert(sliceFn(pageSrc, 'doGenerateImages').includes('seq !== imageSeq'), '在途配图响应必须按序号丢弃（防串台）')
+    assert(sliceFn(pageSrc, 'doGenerate').includes("filterStatus.value = ''"), '非「全部」筛选下生成后要复位筛选')
+    assert(/@click\.self="requestCloseEditor\(\)"/.test(pageSrc), '遮罩关闭必须走 requestCloseEditor（接线锁，不只函数存在）')
+    assert(/@click\.self="closeEditor\(\)"/.test(pageSrc) === false, '遮罩不得直接 closeEditor（会绕过未保存确认）')
+
+    // M1 修订次数链路：store 映射 → EditorState → 预判（任一环断掉，UI 预判就永远第 1 次）
+    const storeSrc = read('plugins/marketing/ui/store.ts')
+    assert(sliceFn(storeSrc, 'toContentItem').includes('revision_count'), 'store 必须把 revision_count 映射进 ContentItem')
+    assert(pageSrc.includes('revision_count: c.revision_count'), '打开编辑器要带出 revision_count')
+
+    // 状态类动作必须连同正文一起提交：只发 status 会让服务端用旧正文发布/审核
+    for (const fn of ['setStatus', 'markPublished', 'rejectAndRewrite']) {
+      assert(sliceFn(pageSrc, fn).includes('draftPatch('), `${fn} 必须连同正文改动一起持久化（防发布旧稿）`)
+    }
+
+    // 版本加载必须走统一入口（token 守卫覆盖所有写入点，不只 openEditor）
+    assert(sliceFn(pageSrc, 'persistEditor').includes('loadVersionsFor('), '保存后版本刷新走统一入口')
+    assert(sliceFn(pageSrc, 'saveAsUserVersion').includes('loadVersionsFor('), '存版本后走统一入口')
+    assert(sliceFn(pageSrc, 'refreshEditorFromDb').includes('loadVersionsFor('), '采纳后刷新走统一入口')
+
+    // 生成记录切商家不能串：seq + 项目身份双校验
+    assert(sliceFn(pageSrc, 'loadRuns').includes('seq === runsSeq'), '生成记录要按 seq 丢弃迟到响应')
 
     const hostSrc = read('electron/main/index.ts')
     assert(/resolveImageApiKey: async \(\) => pickArkApiKeyFromConfig/.test(hostSrc), '宿主注入模型配置回退')

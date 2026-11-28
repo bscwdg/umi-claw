@@ -3029,3 +3029,58 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 - **安全收窄**：`resolveImageApiKey` / `describeImageModel` 只注入给 `marketing`（`pluginRuntime` 按 `info.id` 摘掉），第三方插件即使 inject `hostOps` 也拿不到宿主模型 Key（红队 A4 越权面）。I13 有静态锁。
 - **格式**：`electron/main/modelConfig.ts` 整文件 CRLF + 末尾缺换行（HEAD blob 是 LF）已归一，符合 AGENTS §3.1。
 - 本笔涉及文件：`electron/main/{kernel/services,services/pluginServiceAdapters,services/pluginRuntime,modelConfig,index}.ts`、`plugins/marketing/{main.ts,main/ipc/image.ts,ui/store.ts,ui/pages/ContentCenter.vue}`、`electron/preload/index.ts`、`test/imagegen.accept.mjs`。
+**补记 2（用户反馈「看不到配图 / 配图 Key」后的可见性修复）**
+
+- 现象：用户打开内容中心后看不到 1–4 张选择器与配图 Key 行。
+- 三个真原因与处置：
+  1) **入口太深**：配图块原来放在「正文 textarea + 驳回行」之后，短窗口要滚动才看见 → 整块**上移到编辑弹窗 header 正下方**（`edit-grid` 之前），打开「编辑内容」首屏可见。
+  2) **空正文草稿看不到选择器**：1–4 张选择器那一行原条件是 `v-if="editor && editor.content"`（配图 Key 行一直渲染，不受影响）→ 改为只要求 `editor`（生图 prompt 在空正文时回落标题/选题，`doGenerateImages` 有兜底）。
+  3) **生成后列表不刷新**：`doGenerate()` 只 `loadRuns()`，新草稿不出现 → 用户没有内容可点、也就永远进不了编辑器。已补 `await reload()`。
+- 顺带修：新增 `resetImageState()`，`openEditor`/`closeEditor` 调用，避免 A 内容的图串到 B 的弹窗（审查发现）。
+- 断言：`imagegen` I13 增 4 条（配图区必须在 `form-textarea` 之前 / `closeEditor` 清配图 / `doGenerate` 含 `await reload` / 并加了内容列表刷新与切换重置），防止把「看得见」改回去。
+- 复核口径：`node test/imagegen.accept.mjs` 16/17（1 SKIP 软链）、`content` 12/12、`ui` 36/36；`npm run build` 通过；全量 `npm run accept` 87 套全绿。
+**补记 3（用户要求「内容中心整页核对」后的审计与修复，2026-11-29）**
+
+审计范围：`plugins/marketing/ui/pages/ContentCenter.vue`（~1200 行）全文 + 它依赖的 store/IPC 契约。
+
+**已修（都是真问题，含一个必失败 bug）**
+
+| # | 问题 | 影响 | 处置 |
+| --- | --- | --- | --- |
+| 1 | `rejectAndRewrite()` 传给 `generateContent` 的 `revision` 是**未定义变量** | 点「驳回并按意见重写」必抛 `ReferenceError` → 被 catch 吞成「按意见重写失败」，M1 主路径不可用 | 删除该字段（序号本就由主进程按 `contents.revision_count` 记账，客户端传了也被忽略）；I13 加断言禁止裸 `revision` 行 |
+| 2 | 删除内容无二次确认（连版本一起删、不可恢复） | 误点即丢数据，违反 AGENTS §4.3 | 改用**插件内联** `openConfirm` 二次确认（明示「连同全部版本」）。不 import 宿主 `ConfirmDialog`：那会把 `pluginUiHostImport` 从基线 4 顶到 5，全量 accept 直接红（实测过） |
+| 3 | 关闭编辑弹窗（点遮罩）静默丢弃未保存修改 | 用户改了半天一点就没了 | 新增「关闭」按钮 + `requestCloseEditor()`：`dirty` 时先弹确认 |
+| 4 | 版本加载无竞态守卫 | 快速点 A→B，A 的慢响应会覆盖 B 的版本列表 | 加 `versionsSeq` 守卫，旧响应丢弃 |
+| 5 | 切商家后「生成记录」不重载 | 记录串到上一个商家 | `watch(currentProjectId)` 里补 `void loadRuns()` |
+| 6 | 「重试生成」后内容列表不刷新 | 新草稿要手动刷新才出现 | 补 `await reload()` |
+| 7 | 关闭弹窗不清 `promptText`/`expandedVersion`/`rejectNote` | 下一条内容会看到上一条的提示词/驳回意见 | `closeEditor` 统一清理（配图状态此前已清） |
+| 8 | `formatTime(null)` 显示 `Invalid Date` | 列表/弹窗出现脏文案 | 防空返回 `—` |
+| 9 | 标记发布后用本地 `Date.now()` 覆盖服务端时间 | 本地与服务端时间不一致 | 删掉本地覆盖（`persistEditor` 已写服务端值） |
+| 10 | 平台文案仍写「不产图」 | 与 M3a 配图能力矛盾 | 改为「封面/配图可用编辑弹窗里的『配图』生成」 |
+| 11 | 弹窗内点「再生成 3 版」看不到流式结果（面板在弹窗后） | 用户以为没反应 | 弹窗内加「生成中…（三路结果在页面顶部，关闭弹窗即可看到）」+ 生成后刷新记录 |
+
+**审计后明确不修（需要产品决策或属后续增量）**
+
+- **配图资产不落库/无索引**：`runId` 由渲染端临时生成，刷新后缩略图消失、只剩 `localPath`，`assets/<runId>` 成为孤儿。根治要把资产路径写进内容/版本记录（涉及表结构，属 M3c 范围）。
+- **流式结果与弹窗的信息架构**：三路面板在页面顶部，弹窗是模态层——本轮只加提示，未重构布局。
+- **版本历史无 diff/对比**（只能逐版展开看全文）。
+- **归档无「恢复」入口**：`updateContent` 接受 `status`，接口层可恢复，但 UI 没给按钮（archived 内容仍显示在「全部」里，可点开）。
+- **可访问性**：弹窗无 `role="dialog"`/`aria-modal`，无 ESC 关闭。
+- **配图区块置于弹窗顶部**：为「打开就能看到」做的取舍，编辑正文时略占视觉重心，后续可折叠。
+- **列表无分页**：`content.list` 一次返回全部（当前量级可接受，量大需分页）。
+- **价格警示是正则启发式**：可能误报/漏报（既有设计，文案已写「请人工核对」）。
+- **`.vue` 没有类型门禁**（devDeps 有 vue-tsc 未接入）——本轮 bug #1 正是因此长期未暴露。
+
+**验证**：`imagegen` 16/17（1 SKIP 软链）；I13 现共 **40 条断言**（本轮新增/加强 14 条，含 5 条「截函数体」真锁：closeEditor/openEditor 清配图、doGenerate 成功分支 reload、askRemoveItem/requestCloseEditor 走 openConfirm；并已用变异测试确认「删掉实现会红」）；`content` 12/12、`ui` 36/36、`plugin` 74/74、`plugin-api` **4/4**（宿主组件 import 的回归已挡）；`npm run build` 通过；`npm run accept` 87 套全绿。
+
+**审查复核（红队第二轮）**：下列 7 项均属实，已全部改完：
+
+1. **「发布旧稿」+ dirty 被误清**（P1）：`persistEditor` 成功即用本地 `e` 重算 snapshot，而 `setStatus`/`markPublished`/`rejectAndRewrite` 只发 `status`。后果是「改了标题/正文→点提交审核或标记发布→服务端还是旧正文，但 dirty 已清、关闭不再拦」。已抽 `draftPatch(e)`，三个状态动作都连同正文改动一起提交。
+2. **`revision_count` 链路断**（P2）：`ContentItem` 类型有该字段但 `toContentItem` 没映射、`EditorState` 也没接 → 运行时恒 undefined，UI 预判恒「第 1 次修订」。已补 store 映射 + `EditorState` 字段 + `openEditor`/`persistEditor` 回填。
+3. **确认框与 §4.3**：文档曾写「改用 ConfirmDialog」，实际会触发 `pluginUiHostImport` 4→5 让全量 accept 红；现改用**插件内联** `openConfirm`（带 danger 样式），并在模板/测试里锁死「不得 import 宿主确认组件」。这是对 AGENTS §4.3「统一 ConfirmDialog」的**显式例外**：插件 UI 加第 5 处宿主组件 import 会破 ratchet；若将来宿主组件下沉到插件可 import 的共享层，再改回统一组件。
+4. **版本加载竞态只守 openEditor**（P2）：统一成 `loadVersionsFor(id)`（token + editor 身份双校验），覆盖 openEditor / 采纳后刷新 / 保存 / 存版本；`closeEditor` bump token 作废在途。
+5. **配图在途结果无校验**（P2）：`imageSeq` + `contentId` 双校验，关窗/切内容后迟到结果丢弃；busy 只由最新请求复位。
+6. **生成记录切商家串台**（P2）：`loadRuns` 加 `runsSeq` + 项目身份校验，失败时清空旧记录；非「全部」筛选下生成成功后先复位筛选再 reload。
+7. **静态锁偏弱**（P3）：`closeEditor` 那条 `[\s\S]*?` 是假锁（跨函数匹配到 `resetImageState` 声明本身）→ 改为 `sliceFn` 截函数体；删除按钮/遮罩/`formatTime` 改成「模板接线 + 函数体」结构锁，并做了变异验证（删掉实现会红）。
+
+**最终验证（2026-11-29 01:2x，TEMP=系统临时目录）**：`npm run accept` → **87 套全绿**（accept×82 + e2e×4 + smoke）；`check:boundary` 0/0/0；`check:style-tokens` ≤ 基线；`plugin-api` **4/4**；`imagegen` 16/17（1 SKIP 软链）、`content` 12/12、`ui` 36/36、`plugin` 74/74；`npm run build` 通过；双 typecheck 0 错（`.vue` 仍不在 tsc program 内，属既有缺口）。

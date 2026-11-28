@@ -484,6 +484,9 @@ function toContentItem(row: any): ContentItem {
     status: String(row?.status ?? 'draft'),
     published_at: row?.published_at === null || row?.published_at === undefined ? null : Number(row.published_at),
     effect_note: row?.effect_note ?? null,
+    // M1：修订次数由主进程记账；不映射这条，UI 侧永远 undefined（预判恒 1、toast 永远「第 1 次」）
+    revision_count:
+      row?.revision_count === null || row?.revision_count === undefined ? null : Number(row.revision_count),
     created_at: Number(row?.created_at ?? 0),
     updated_at: Number(row?.updated_at ?? 0)
   }

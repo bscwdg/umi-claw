@@ -226,65 +226,26 @@
             <span class="item-title">{{ c.title || c.topic || '（无标题草稿）' }}</span>
             <span v-if="c.published_at" class="text-sm text-muted">发布于 {{ formatTime(c.published_at) }}</span>
             <span class="item-time text-sm text-muted">{{ formatTime(c.updated_at) }}</span>
-            <button class="btn btn-sm" @click.stop="removeItem(c)">删除</button>
+            <button class="btn btn-sm" @click.stop="askRemoveItem(c)">删除</button>
           </div>
         </div>
       </div>
     </template>
 
     <!-- 编辑弹窗：成稿编辑 + 状态推进 + 版本历史 -->
-    <div v-if="editor" class="modal-mask" @click.self="closeEditor()">
+    <div v-if="editor" class="modal-mask" @click.self="requestCloseEditor()">
       <div class="modal">
         <div class="flex items-center justify-between">
           <h3>编辑内容</h3>
-          <span class="badge">{{ CONTENT_STATUS_LABELS[editor.status] || editor.status }}</span>
-        </div>
-        <div class="edit-grid">
-          <input class="form-input" placeholder="标题" v-model="editor.title" />
-          <input class="form-input" placeholder="选题/主题" v-model="editor.topic" />
-          <div class="gen-row">
-            <span class="gen-label">平台</span>
-            <div class="tabs">
-              <button
-                v-for="p in CONTENT_PLATFORM_OPTIONS"
-                :key="p.key"
-                class="tab"
-                :class="{ on: editor.platform === p.key }"
-                @click="editor.platform = p.key"
-              >
-                {{ p.label }}
-              </button>
-            </div>
-          </div>
-          <textarea class="form-textarea" rows="12" placeholder="正文…" v-model="editor.content"></textarea>
-          <div v-if="editorPriceWarn" class="price-warn">
-            ⚠️ 正文疑似包含价格：发布前请人工核对数字（资料与成稿都要对得上）。
+          <div class="flex items-center gap-2">
+            <span class="badge">{{ CONTENT_STATUS_LABELS[editor.status] || editor.status }}</span>
+            <button class="btn btn-sm" @click="requestCloseEditor()">关闭</button>
           </div>
         </div>
-
-        <!-- M1：驳回并按意见重写。要点是「带上上一版正文」，模型才能定点改而不是整篇重写；
-             修订上限 3 次（超限直接编辑正文或新建，避免无限烧模型）。 -->
-        <div
-          class="gen-row"
-          v-if="editor && (editor.status === 'review' || editor.status === 'draft') && editor.content"
-        >
-          <span class="gen-label">驳回</span>
-          <input
-            class="form-input"
-            v-model="rejectNote"
-            placeholder="写一句要改哪里（例：第二段太长；价格别写在正文里）"
-          />
-          <button
-            class="btn"
-            :disabled="saving || marketing.contentGenStreaming"
-            @click="rejectAndRewrite()"
-          >
-            驳回并按意见重写
-          </button>
-        </div>
-
-        <!-- M3a：配图。L1 真出图；skill 不在/没 Key/调用失败 → 显式降级成提示词卡（不静默换图）。 -->
-        <div class="gen-row" v-if="editor && editor.content">
+        <!-- M3a：配图。L1 真出图；skill 不在/没 Key/调用失败 → 显式降级成提示词卡（不静默换图）。
+             注意：不要用 `editor.content` 当前置条件——空正文的草稿也要能看到 1–4 张选择器
+             （生图 prompt 在空正文时会回落到标题/选题，见 doGenerateImages）。 -->
+        <div class="gen-row" v-if="editor">
           <span class="gen-label">配图</span>
           <div class="tabs">
             <button
@@ -364,7 +325,7 @@
               v-if="img.assetRel && imageDataUrls[img.assetRel]"
               :src="imageDataUrls[img.assetRel]"
               alt="配图"
-              style="width: 100%; border-radius: 8px"
+              style="width: 100%; max-height: 220px; object-fit: contain; border-radius: 8px"
             />
             <div v-else class="text-sm text-muted">
               {{ img.downloadOk ? '图片已落盘（路径见下）' : '下载失败，可用原链接' }}
@@ -384,6 +345,50 @@
           </div>
         </div>
 
+        <div class="edit-grid">
+          <input class="form-input" placeholder="标题" v-model="editor.title" />
+          <input class="form-input" placeholder="选题/主题" v-model="editor.topic" />
+          <div class="gen-row">
+            <span class="gen-label">平台</span>
+            <div class="tabs">
+              <button
+                v-for="p in CONTENT_PLATFORM_OPTIONS"
+                :key="p.key"
+                class="tab"
+                :class="{ on: editor.platform === p.key }"
+                @click="editor.platform = p.key"
+              >
+                {{ p.label }}
+              </button>
+            </div>
+          </div>
+          <textarea class="form-textarea" rows="12" placeholder="正文…" v-model="editor.content"></textarea>
+          <div v-if="editorPriceWarn" class="price-warn">
+            ⚠️ 正文疑似包含价格：发布前请人工核对数字（资料与成稿都要对得上）。
+          </div>
+        </div>
+
+        <!-- M1：驳回并按意见重写。要点是「带上上一版正文」，模型才能定点改而不是整篇重写；
+             修订上限 3 次（超限直接编辑正文或新建，避免无限烧模型）。 -->
+        <div
+          class="gen-row"
+          v-if="editor && (editor.status === 'review' || editor.status === 'draft') && editor.content"
+        >
+          <span class="gen-label">驳回</span>
+          <input
+            class="form-input"
+            v-model="rejectNote"
+            placeholder="写一句要改哪里（例：第二段太长；价格别写在正文里）"
+          />
+          <button
+            class="btn"
+            :disabled="saving || marketing.contentGenStreaming"
+            @click="rejectAndRewrite()"
+          >
+            驳回并按意见重写
+          </button>
+        </div>
+
         <div class="edit-actions">
           <button class="btn btn-primary" :disabled="saving" @click="saveDraftEdit()">保存修改</button>
           <button v-if="editor.status === 'draft'" class="btn" :disabled="saving" @click="setStatus('review')">提交审核</button>
@@ -393,6 +398,9 @@
           <button class="btn btn-sm" @click="regenOnEditor()" :disabled="marketing.contentGenStreaming">
             {{ editor.content_type === 'shooting_script' ? '在此草稿上重新生成脚本' : '在此草稿上再生成 3 版' }}
           </button>
+          <span v-if="marketing.contentGenStreaming" class="text-sm text-muted">
+            生成中…（三路结果在页面顶部，关闭弹窗即可看到）
+          </span>
         </div>
         <div v-if="editor.status === 'published'" class="gen-row" style="margin-top: 10px">
           <span class="gen-label">效果</span>
@@ -424,6 +432,24 @@
             <pre v-if="expandedVersion === v.id" class="ver-body">{{ v.rendered_content || v.content }}</pre>
           </div>
           <pre v-if="promptText" class="ver-body prompt-box">{{ promptText }}</pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- 通用二次确认（插件内联实现：不 import 宿主组件，避免 pluginUiHostImport ratchet +1） -->
+    <div v-if="confirmDialog.open" class="modal-mask" @click.self="cancelConfirm()">
+      <div class="modal" style="max-width: 440px">
+        <h3>{{ confirmDialog.title }}</h3>
+        <p class="text-sm text-muted" style="margin: 8px 0 16px; line-height: 1.7">{{ confirmDialog.message }}</p>
+        <div class="edit-actions">
+          <button class="btn" @click="cancelConfirm()">取消</button>
+          <button
+            class="btn"
+            :class="confirmDialog.danger ? 'btn-danger' : 'btn-primary'"
+            @click="runConfirm()"
+          >
+            {{ confirmDialog.confirmText }}
+          </button>
         </div>
       </div>
     </div>
@@ -470,7 +496,8 @@ const PLATFORM_LABELS: Record<string, string> = {
 
 /** 双平台工作流口径（Commit 10）：成稿组成 + 抖音文案层边界 + 均人工复制发布 */
 const PLATFORM_WORKFLOW_HINTS: Record<string, string> = {
-  xiaohongshu: '产出图文笔记：标题 + 正文 + 话题标签（不产图）；成稿后自行配图、人工复制发布',
+  xiaohongshu:
+    '产出图文笔记：标题 + 正文 + 话题标签；封面/配图可用编辑弹窗里的「配图」生成（火山方舟 Seedream）或自行准备，人工复制发布',
   douyin: '只做文案层：口播脚本 + 标题 + 话题标签，不做视频；成稿后自行拍摄、人工复制发布'
 }
 
@@ -522,10 +549,13 @@ interface EditorState {
   status: string
   effect_note: string
   published_at: number | null
+  /** M1：累计驳回重写次数（主进程记账，UI 只读；用于预判上限与文案） */
+  revision_count: number | null
 }
 const editor = ref<EditorState | null>(null)
 const editorSnapshot = ref('')
-const versions = ref<ContentVersion[]>([]) as { value: ContentVersion[] }
+let versionsSeq = 0
+const versions = ref<ContentVersion[]>([])
 const expandedVersion = ref<string | null>(null)
 const promptText = ref('')
 const saving = ref(false)
@@ -538,8 +568,11 @@ const dirty = computed(() => {
 })
 const editorPriceWarn = computed(() => PRICE_SUSPECT_REGEX.test(editor.value?.content || ''))
 
-function formatTime(ts: number) {
-  return new Date(ts).toLocaleString('zh-CN', { hour12: false })
+function formatTime(ts: number | null | undefined) {
+  if (!ts) return '—'
+  const date = new Date(ts)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString('zh-CN', { hour12: false })
 }
 
 function errorText(slot: ContentAngleSlot): string {
@@ -584,6 +617,10 @@ async function doGenerate() {
       )
       // F1：生成已落库，刷新记录（关窗/退出后再回来能看到这条）
       void loadRuns()
+      // 新草稿要立刻出现在列表里：否则用户「生成完看不到内容」，也就打不开编辑弹窗去用配图。
+      // 若当前在「审核中/已发布」等筛选下，先复位到「全部」，否则新草稿（draft）仍被过滤掉
+      if (filterStatus.value) filterStatus.value = ''
+      await reload()
     }
   } catch (e) {
     genError.value = e instanceof MarketingIpcError ? humanize(e) : (e as Error)?.message || '生成失败'
@@ -643,17 +680,35 @@ async function openEditor(c: ContentItem) {
     content: c.content ?? '',
     status: c.status,
     effect_note: c.effect_note ?? '',
-    published_at: c.published_at
+    published_at: c.published_at,
+    revision_count: c.revision_count ?? 0
   }
   editorSnapshot.value = snapshotOf(editor.value)
   editError.value = ''
   promptText.value = ''
   expandedVersion.value = null
+  // 配图结果按内容隔离：否则 A 的图会显示在 B 的弹窗里
+  resetImageState()
+  await loadVersionsFor(c.id)
+}
+
+/**
+ * 版本列表的**唯一**加载入口：带 token + editor 身份双校验。
+ * 为什么统一：openEditor / 采纳后刷新 / 保存 / 存版本 都会重载版本；各自写一份时，
+ * 旧响应会覆盖新内容（A→B→A 的迟到响应）——只守 openEditor 是不够的。
+ */
+async function loadVersionsFor(contentId: string) {
+  const pid = marketing.currentProjectId
+  if (!pid) return
+  const seq = ++versionsSeq
   try {
-    versions.value = await marketing.loadContentVersions(pid, c.id)
+    const list = await marketing.loadContentVersions(pid, contentId)
+    if (seq === versionsSeq && editor.value?.id === contentId) versions.value = list
   } catch (e) {
-    versions.value = []
-    editError.value = (e as Error)?.message || '版本加载失败'
+    if (seq === versionsSeq && editor.value?.id === contentId) {
+      versions.value = []
+      editError.value = (e as Error)?.message || '版本加载失败'
+    }
   }
 }
 
@@ -661,9 +716,30 @@ function snapshotOf(e: EditorState): string {
   return JSON.stringify([e.title, e.topic, e.platform, e.content])
 }
 
+function requestCloseEditor() {
+  // 有未保存修改时先确认：saveDraftEdit 之外没有自动保存，直接关会静默丢改动
+  if (dirty.value || imageResult.value) {
+    openConfirm({
+      title: '关闭并丢弃当前内容？',
+      message: dirty.value
+        ? '正文/标题有未保存的改动，关闭后会丢失。'
+        : '本次生成的配图结果只在弹窗里展示，关闭后不再显示（图片文件仍在本地，路径已列出）。',
+      confirmText: '丢弃关闭',
+      action: closeEditor
+    })
+    return
+  }
+  closeEditor()
+}
+
 function closeEditor() {
+  versionsSeq += 1
   editor.value = null
   versions.value = []
+  promptText.value = ''
+  expandedVersion.value = null
+  rejectNote.value = ''
+  resetImageState()
 }
 
 async function refreshEditorFromDb(id: string) {
@@ -673,8 +749,9 @@ async function refreshEditorFromDb(id: string) {
   if (row && editor.value?.id === id) {
     editor.value.content = row.content ?? ''
     editor.value.status = row.status
+    editor.value.revision_count = row.revision_count ?? editor.value.revision_count
     editorSnapshot.value = snapshotOf(editor.value)
-    versions.value = await marketing.loadContentVersions(pid, id)
+    await loadVersionsFor(id)
   }
 }
 
@@ -688,9 +765,10 @@ async function persistEditor(patch: Record<string, unknown>, okMsg: string, opts
     const item = await marketing.updateContent(pid, e.id, patch as never)
     e.status = item.status
     e.published_at = item.published_at
+    e.revision_count = item.revision_count ?? e.revision_count
     if (!opts?.keepSnapshot) editorSnapshot.value = snapshotOf(e)
     showToast(okMsg, 'success')
-    versions.value = await marketing.loadContentVersions(pid, e.id)
+    await loadVersionsFor(e.id)
     return true
   } catch (err) {
     editError.value = err instanceof MarketingIpcError ? err.message : (err as Error)?.message || '保存失败'
@@ -700,26 +778,27 @@ async function persistEditor(patch: Record<string, unknown>, okMsg: string, opts
   }
 }
 
+/** 当前编辑器的可持久化字段（状态类动作要连同它一起发，否则服务端看到的是旧正文） */
+function draftPatch(e: EditorState) {
+  return {
+    title: e.title.trim() || null,
+    topic: e.topic.trim() || null,
+    platform: e.platform || null,
+    content: e.content
+  }
+}
+
 async function saveDraftEdit() {
   const e = editor.value
   if (!e) return
-  await persistEditor(
-    {
-      title: e.title.trim() || null,
-      topic: e.topic.trim() || null,
-      platform: e.platform || null,
-      content: e.content
-    },
-    '已保存',
-    { keepSnapshot: false }
-  )
+  await persistEditor(draftPatch(e), '已保存', { keepSnapshot: false })
   await reload()
 }
 
 function setStatus(status: string) {
   const e = editor.value
   if (!e) return
-  void persistEditor({ status }, `状态已更新为「${CONTENT_STATUS_LABELS[status] || status}」`).then(async (ok) => {
+  void persistEditor({ ...draftPatch(e), status }, `状态已更新为「${CONTENT_STATUS_LABELS[status] || status}」`).then(async (ok) => {
     if (ok) {
       e.status = status
       await reload()
@@ -734,11 +813,8 @@ function markPublished() {
     editError.value = '还没有正文，不能标记为已发布（发布 = 人工对成稿的确认动作）'
     return
   }
-  void persistEditor({ status: 'published' }, '已标记发布 —— 复制发布由你完成，我们不自动发').then((ok) => {
-    if (ok) {
-      e.published_at = Date.now()
-      void reload()
-    }
+  void persistEditor({ ...draftPatch(e), status: 'published' }, '已标记发布 —— 复制发布由你完成，我们不自动发').then((ok) => {
+    if (ok) void reload()
   })
 }
 
@@ -768,7 +844,7 @@ async function saveAsUserVersion() {
       { activate: true }
     )
     editorSnapshot.value = snapshotOf(e)
-    versions.value = await marketing.loadContentVersions(pid, e.id)
+    await loadVersionsFor(e.id)
     showToast('已存为新版本', 'success')
   } catch (err) {
     editError.value = (err as Error)?.message || '保存版本失败'
@@ -815,14 +891,61 @@ async function regenOnEditor() {
         : '3 个新版本生成中（同角度并行，完成一个可用一个）',
       'success'
     )
+    void loadRuns()
   } catch (err) {
     genError.value = err instanceof MarketingIpcError ? humanize(err) : (err as Error)?.message || '生成失败'
   }
 }
 
+// 二次确认（插件内联，不依赖宿主组件）：破坏性/丢弃类动作统一走它
+const confirmDialog = reactive({
+  open: false,
+  title: '',
+  message: '',
+  confirmText: '确定',
+  danger: false,
+  action: null as null | (() => void)
+})
+
+function openConfirm(opts: {
+  title: string
+  message: string
+  confirmText: string
+  danger?: boolean
+  action: () => void
+}) {
+  confirmDialog.title = opts.title
+  confirmDialog.message = opts.message
+  confirmDialog.confirmText = opts.confirmText
+  confirmDialog.danger = opts.danger === true
+  confirmDialog.action = opts.action
+  confirmDialog.open = true
+}
+
+function cancelConfirm() {
+  confirmDialog.open = false
+  confirmDialog.action = null
+}
+
+function runConfirm() {
+  const action = confirmDialog.action
+  cancelConfirm()
+  action?.()
+}
+
+function askRemoveItem(c: ContentItem) {
+  openConfirm({
+    title: '删除这条内容？',
+    message: `${c.title || c.topic || '（无标题草稿）'} 会连同全部版本一起删除，不能恢复。`,
+    confirmText: '删除',
+    danger: true,
+    action: () => void removeItem(c)
+  })
+}
+
 async function removeItem(c: ContentItem) {
   const pid = marketing.currentProjectId
-  if (!pid) return
+  if (!pid || !c) return
   try {
     await marketing.removeContent(pid, c.id)
     if (editor.value?.id === c.id) closeEditor()
@@ -835,6 +958,7 @@ async function removeItem(c: ContentItem) {
 // ── F1：生成记录（关窗/退出后仍能看到上次生成到哪；失败可重试） ──────────────
 
 const runs = ref<ContentRunRowView[]>([])
+let runsSeq = 0
 const runsLoading = ref(false)
 const runsError = ref('')
 
@@ -856,15 +980,19 @@ async function loadRuns() {
     runs.value = []
     return
   }
+  const seq = ++runsSeq
   runsLoading.value = true
   runsError.value = ''
   try {
     // 走 store（→ hostBridge）：插件 UI 只准经这一层，不直接碰宿主全局对象（plugin.accept P32）
-    runs.value = await marketing.loadContentRuns(pid, { limit: 10 })
+    const rows = await marketing.loadContentRuns(pid, { limit: 10 })
+    // 迟到响应丢弃：切商家后旧项目的记录不能写进来
+    if (seq === runsSeq && marketing.currentProjectId === pid) runs.value = rows
   } catch {
+    if (seq === runsSeq) runs.value = []
     runsError.value = '生成记录读取失败'
   } finally {
-    runsLoading.value = false
+    if (seq === runsSeq) runsLoading.value = false
   }
 }
 
@@ -886,6 +1014,7 @@ async function retryRun(run: ContentRunRowView) {
     })
     showToast('已按上次记录重试生成', 'success')
     void loadRuns()
+    await reload()
   } catch (e) {
     showToast(e instanceof MarketingIpcError ? humanize(e) : '重试失败', 'error')
   }
@@ -919,7 +1048,7 @@ async function rejectAndRewrite() {
     return
   }
   editError.value = ''
-  const ok = await persistEditor({ status: 'draft' }, '已驳回，正在按意见重写')
+  const ok = await persistEditor({ ...draftPatch(c), status: 'draft' }, '已驳回，正在按意见重写')
   if (!ok) return
   try {
     await marketing.generateContent(pid, {
@@ -929,8 +1058,8 @@ async function rejectAndRewrite() {
       businessLine: null,
       topic: c.topic ?? null,
       previousDraft,
-      feedback: note,
-      revision
+      // 修订序号不传：主进程按 contents.revision_count 记账（传了也会被忽略，见 contentManager.ts:259）
+      feedback: note
     })
     rejectNote.value = ''
     showToast(`已按驳回意见重写（第 ${nextRevision} 次修订）`, 'success')
@@ -947,6 +1076,8 @@ const imageError = ref('')
 const imageResult = ref<ImageGenResultView | null>(null)
 const imageDataUrls = ref<Record<string, string>>({})
 const imageReadError = ref('')
+// 在途配图请求序号：关窗/切内容后在途响应必须丢弃，否则 A 的图会落到 B 的弹窗
+let imageSeq = 0
 
 // M3a：Key 设置入口状态（source: plugin=单独配置 / model=复用模型配置 / none=都没配）
 const imageKeyDraft = ref('')
@@ -1014,10 +1145,21 @@ const imageReasonText = computed(() => {
   return IMAGE_REASON_TEXT[reason] ?? reason ?? '未知原因'
 })
 
+function resetImageState() {
+  imageSeq += 1
+  imageError.value = ''
+  imageResult.value = null
+  imageDataUrls.value = {}
+  imageReadError.value = ''
+  imageKeyDraft.value = ''
+}
+
 async function doGenerateImages() {
   const pid = marketing.currentProjectId
   const c = editor.value
   if (!pid || !c) return
+  const seq = ++imageSeq
+  const contentId = c.id
   imageBusy.value = true
   imageError.value = ''
   imageResult.value = null
@@ -1031,6 +1173,8 @@ async function doGenerateImages() {
     const excerpt = (c.content || '').replace(/\s+/g, ' ').trim().slice(0, 300)
     const prompt = excerpt ? `${topic}：${excerpt}` : `${topic}（小红书图文封面风格）`
     const res = await marketing.generateImages(pid, { runId, prompts: [prompt], count: imageCount.value })
+    // 期间关过弹窗/切过内容？直接丢弃，别把结果写到别人的弹窗里
+    if (seq !== imageSeq || editor.value?.id !== contentId) return
     imageResult.value = res
     // L1：把落盘图读成 dataURL（渲染端不直接碰文件系统）
     for (const img of res.images) {
@@ -1043,9 +1187,12 @@ async function doGenerateImages() {
       }
     }
   } catch (e) {
-    imageError.value = e instanceof MarketingIpcError ? humanize(e) : '生成配图失败'
+    if (seq === imageSeq && editor.value?.id === contentId) {
+      imageError.value = e instanceof MarketingIpcError ? humanize(e) : '生成配图失败'
+    }
   } finally {
-    imageBusy.value = false
+    // 只有最新请求能复位 busy，否则旧请求会把新请求的「生成中」提前结束
+    if (seq === imageSeq) imageBusy.value = false
   }
 }
 
@@ -1082,9 +1229,12 @@ watch(
     marketing.clearGenerate()
     closeEditor()
     prefill.value = null
+    filterStatus.value = ''
     contentType.value = 'post'
     businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
     reload()
+    // 生成记录按 project 隔离：不重载会显示上一个商家的记录
+    void loadRuns()
   }
 )
 
