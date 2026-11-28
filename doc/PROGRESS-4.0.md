@@ -2889,9 +2889,21 @@ npm 重装/升级会覆盖）的 `resolveVoiceSource`/`resolveVoiceSource2` 把 
 - 真机证据链（第 11 条，2026-11-28 21:15）：`13:15:01 通知弹出` → `13:15:03 通知点击 pending=yes relayReady=yes` → `投递 approvals:open` → `[renderer] 收到 approvals:open` → `路由上报 /logs` → `[renderer] 已跳转 /logs` → `聚焦高亮 found=true` → 用户确认跳转；`13:15:10 deny` 审计落盘、文件未创建、pending 清空。
 - 最终代码真机复核（2026-11-28 21:51/21:55，第 12/13 条）：第 12 条（点通知）完整链路复现（`13:51:33 弹出 → 13:51:35 点击 pending=yes relayReady=yes → 投递 → 收到 → 跳 /logs → found=true → 13:51:41 deny`）；第 13 条（**不点通知**，验证 P1-1）：`13:55:11 弹出 → 13:55:18 系统通知收起（close 事件，引用保留）→ 13:55:20 进 /logs → 13:55:26 deny + 关闭已解决审批的通知`，证明审批解决时能把通知中心条目清掉。未覆盖：通知中心停留 30s 后再点（P0-4 余项）。
 - 验收：`approval-notify` 6/6（N5 增加 diag 通道断言、N6 锚定 `did-start-navigation`/`isInPlace`）、`approval-lifecycle` 5/5（L5 适配 onPendingChange 块级 + 通知关闭）、`approval-surface` 6/6；`npm run accept` 80 套全绿；双 typecheck 0；`npm run build` 绿。
-- 已知边界：诊断文件仅 dev 落盘、无轮转（排查用，可随时删）；旧通知 close 依赖 Electron，Windows 通知中心可能仍显示条目但对应对象已释放（点它走过期兜底跳 `/logs`）；真机仅验「点通知→跳转/高亮→拒绝」，P0-4 的「通知中心停 30s 再点」「停用后危险工具直接拒绝」仍未做。
+- 已知边界：诊断文件仅 dev 落盘、无轮转（排查用，可随时删）；旧通知 close 依赖 Electron，Windows 通知中心条目是否移除按 Electron 文档口径（`close()` 会尝试移除），未做目视确认；真机仅验「点通知→跳转/高亮→拒绝」，P0-4 的「通知中心停 30s 再点」仍为 dev 环境限制、停用语义已由 P0-4 决策 A 确定为「停用=不再拦截」（见本文件 P0-4 条目）。
 - 对抗审查（独立只读子代理 `1e244c25`；复跑 notify/surface/lifecycle 全绿、双 typecheck 0；**P0=0，P1=2，P2 若干**）。**属实→已修**：
   - P1-1：`notification.on('close')` 里 release 删了 `notificationByApprovalId`；Windows toast 超时收进通知中心也会触发 close，导致审批解决时无对象可 `close()`，通知中心残留旧条目。修复：close 事件不再删引用表，只记 diag；20 条上限裁剪时先 `close()` 再丢引用。
   - P1-2：reset/offline/重连也走「pending 差集 → 关通知」，会把仍在等待的审批通知误清，且 notifier 去重不会再补弹。修复：新增 `services/approvalNotifyPolicy`，只有 `routeConnected` 时才按差集关闭；断线/重连保留。纯函数进 accept N7 锁定。
   - P2：过期点击兜底绕过 relay（页面重载会丢）→ relay 新增 `openFallback()`（ready 前保存、ready 后重放，N4 覆盖）；`stillPending` 读取在断线瞬断会误判 → `shouldOpenApproval` 断线时按待审批打开；diag 消息可带换行伪造证据 → `sanitizeDiagMessage` 剥换行/限长（appRoute + index，N5/N7 锁）；>20 条裁剪不 close → 先 close；`focusId` 被 10s 轮询无限续期 → `focusClearId` 同目标不续期；断言可被注释满足 → N6 改块级/行首锚定 + 补 `onRendererDiag` 接线断言、L5 保留 close、新增 N7 行为测试；陈旧 `did-start-loading`/busy 注释已更新。
-- **前提不成立 / 接受**：`did-start-navigation` 位置参数在 Electron 30 仍支持但标 deprecated——保留并注明（升级删参数时 typecheck 会红）；`details` 对象形态在 30.5 类型不存在，未改。批量通知只绑首个 id，首个解决即 close，剩余 pending 靠角标/卡片（登记）。busy 覆盖 resolve+刷新，CLI 回退最坏约 65s 按钮禁用（接受，登记）。fetch 失败清空列表、`render-process-gone` 未处理均为既有行为（登记）。真机证据链那次点击的 App.vue 早于最终版（仅诊断文案差 1 行、功能路径相同），已在条目内披露，最终代码需再真机点一次确认。
+- **前提不成立 / 接受**：`did-start-navigation` 位置参数在 Electron 30 仍支持但标 deprecated——保留并注明（升级删参数时 typecheck 会红）；`details` 对象形态在 30.5 类型不存在，未改。批量通知只绑首个 id，首个解决即 close，剩余 pending 靠角标/卡片（登记）。busy 覆盖 resolve+刷新，CLI 回退最坏约 65s 按钮禁用（接受，登记）。fetch 失败清空列表、`render-process-gone` 未处理均为既有行为（登记）。早前证据链那次点击的 App.vue 早于最终版（仅诊断文案差 1 行、功能路径相同）；最终代码已由后续第 12/16 条真机复核（见下一条 P0-4 条目）。
+
+## 2026-11-28 · 5.x P0-4 真机检查（审批通知 / 闸门停用语义）
+
+- 范围：按 `workspace/umiclaw-5.x-后续开发计划.md` P0-4 做真机验收（不进 `npm run accept`）；本轮只验证与文档口径，无代码改动。
+- 结果（最终代码 `485a291`，2026-11-28 21:51–22:12；**下列时间戳为日志 UTC，本地时间为 +8**）：
+  - ✅ 点通知 → 跳 `/logs` → 高亮 → 拒绝：第 12 条与第 16 条均通过。第 16 条日志：`14:12:21 弹出 → 14:12:23 点击 pending=yes relayReady=yes → 投递 → [renderer] 收到 → 路由 /logs → 已跳转 → found=true → 14:12:28 deny`。两条的窗口状态（前台/托盘）是**操作前置**，日志只证明点击与页面跳转，不覆盖窗口可见性。
+  - ✅ 不点通知、等它进通知中心后再拒绝：第 13 条 `13:55:11 弹出 → 13:55:18 系统通知收起（close 事件，引用保留）→ 13:55:26 deny + 关闭已解决审批的通知`。该证据证明**解决时 `close()` 被调用**；通知中心条目是否真的消失按 Electron 文档口径、未目视确认。
+  - ✅ 停用闸门语义（第 15 条，决策 A）：闸门停用后危险 `write` **直接执行**（当次读回文件内容确认；测试文件已按用户要求清理，事后不可复核），无 pending/通知、无新增审计；计划原文（`workspace/umiclaw-5.x-后续开发计划.md` P0-4「再触发危险工具应被直接拒绝」）与 opt-in 语义冲突，**采用 A：停用=不再拦截**；RUNBOOK §12.2/12.3 已改口径（如需 fail-closed 另立工作包）。第 15 条后已于 22:10 重新启用闸门（`openclaw.json` `umi-approval.enabled=true`、mtime 22:10:26 佐证），否则与第 16 条仍有审批矛盾。
+  - ⚠️ 通知中心停留 30s 后再点（第 14 条）：`13:59:06 弹出 → 13:59:12 收起`，30s 后点击**没有 `通知点击` 日志**；该 pending 于 `14:01:01 cancelled`（约 115s 超时）反向佐证没有走到页面/决定。未观察到 click 事件，**推测**为未打包 dev 的应用激活限制（Windows Action Center 的 AUMID/快捷方式注册问题；App 在 dev 也调了 `setAppUserModelId`，不能仅凭 dev/打包差异定论），安装版待验，记为环境限制。
+  - ⚠️ 网关热重载卡顿：停用/启用闸门会触发 `openclaw.json` 的 config patch 热重载（`approvalGateConfig` → `openClawConfigWriter` spawn 官方 patch）；配置热重载期间网关可能出现数秒级 event-loop/DB 卡顿（现场网关日志，未留原始文件，量级为约数）。用户看到的 `gateway timeout after 10000ms` 是 **openclaw CLI 自身对网关 RPC 的 10s 超时（错误文本自带）**，不是 App 审批页兜底（App 侧 `approvalClient` 为 list 20s / resolve 45s）。健康恢复后自动消失，切页重进即好；与 P0-2 通知中继/notifier 代码无关，已写入 RUNBOOK 故障处置。
+- 证据可复核性说明：`data/tmp/approval-diag.log` 与 `data/approval-audit.jsonl` 的测试行已按用户要求清理，本条目时间戳来自当次实测；后续复验需重跑 P0-4 清单。
+- 文档同步：RUNBOOK §12.2 停用语义 + §12.3 热重载超时处置；workspace 计划 P0-4 状态更新（30s 点击标记为 dev 环境限制）。
