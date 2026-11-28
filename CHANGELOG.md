@@ -19,7 +19,7 @@
 - **工程证据**：`services/lab` FastAPI + Dockerfile 样例；`tools/approval-e2e` 真机审批 e2e。
 
 ### 验收
-- 79 套（accept×74 + e2e×4 + smoke）+ 双 typecheck 0；审批规则 9/9、路由 5/5、通知 3/3；真机审批 e2e allow/deny。
+- 80 套（accept×75 + e2e×4 + smoke）+ 双 typecheck 0；审批规则 9/9、路由 5/5、通知 3/3、pending 生命周期 5/5；真机审批 e2e allow/deny。
 
 ### 已知限制
 - 审批闸门是 beta：opt-in e2e 需网关+模型 key，只拦文件写/删，公开固定 token + loopback 不防本机恶意进程。

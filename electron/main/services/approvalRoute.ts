@@ -40,6 +40,8 @@ export interface ApprovalRouteDeps {
   spawn?: (command: string, args: string[], options: Record<string, unknown>) => ChildProcessWithoutNullStreams
   logger?: (line: string) => void
   restartDelayMs?: number
+  /** resolve 超时（毫秒），默认 20s；验收注入短超时覆盖"结果未知"路径，不真等 20 秒 */
+  resolveTimeoutMs?: number
   /** pending 列表变化（新增/解决/断线清空）；用于系统通知与侧栏角标 */
   onPendingChange?: (entries: ApprovalRouteEntry[]) => void
 }
@@ -50,6 +52,8 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
   let child: ChildProcessWithoutNullStreams | null = null
   let connected = false
   let capable = false
+  /** ready 是否已到过：用于区分「还没探测完」与「探测结果就是不可投递」 */
+  let capableKnown = false
   let connId = ''
   let lastError = ''
   let stopped = true
@@ -67,6 +71,22 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     } catch (error) {
       log(`onPendingChange failed: ${(error as Error)?.message ?? error}`)
     }
+  }
+
+  /**
+   * 断线/退出统一收口在途请求。
+   *
+   * 为什么：resolve 已经写进子进程 stdin，决定可能已生效也可能没生效；继续挂到 20s 超时
+   * 会让 UI 显示"超时"而不是"断线"，用户也无从判断。gate-check 同理，不收口会空等 8s。
+   */
+  function settleInFlight(message: string): void {
+    for (const waiter of waiters.values()) {
+      clearTimeout(waiter.timer)
+      waiter.resolve({ ok: false, message })
+    }
+    waiters.clear()
+    gateCheckWaiters.forEach((resolve) => resolve(false))
+    gateCheckWaiters = []
   }
 
   function spawnChild(): void {
@@ -124,17 +144,12 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
       if (child !== thisChild) return
       connected = false
       capable = false
+      capableKnown = false
       connId = ''
       child = null
       pending.clear()
       emitPending()
-      for (const waiter of waiters.values()) {
-        clearTimeout(waiter.timer)
-        waiter.resolve({ ok: false, message: '审批路由已断开' })
-      }
-      waiters.clear()
-      gateCheckWaiters.forEach((resolve) => resolve(false))
-      gateCheckWaiters = []
+      settleInFlight('审批路由已断开，结果未知，请刷新确认')
       scheduleRestart()
     })
     child.on('error', (error) => {
@@ -171,9 +186,18 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     }
     if (type === 'ready') {
       capable = message.capable !== false
+      capableKnown = true
       connected = capable
       connId = typeof message.connId === 'string' ? message.connId : ''
-      if (capable) { restartAttempt = 0; lastError = '' } else lastError = '审批路由已连接，但 list 能力探测失败'
+      if (capable) {
+        restartAttempt = 0
+        lastError = ''
+      } else {
+        lastError = '审批路由已连接，但 list 能力探测失败'
+        // 不可投递：刷新期残留的 pending 既不能 resolve 也不能展示处理，清掉避免幽灵条目
+        pending.clear()
+        emitPending()
+      }
       return
     }
     if (type === 'gate-check') {
@@ -185,9 +209,11 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     if (type === 'offline') {
       connected = false
       capable = false
+      capableKnown = false
       connId = ''
       pending.clear()
       emitPending()
+      settleInFlight('审批路由已断开，结果未知，请刷新确认')
       return
     }
     if (type === 'error') {
@@ -195,6 +221,8 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
       return
     }
     if (type === 'requested' && message.entry && typeof message.entry === 'object') {
+      // 已经探测出「路由不可投递」时忽略事件：留着只会变成既不能 allow 也不能 deny 的幽灵 pending
+      if (capableKnown && !capable) return
       const entry = message.entry as ApprovalRouteEntry
       if (typeof entry.id === 'string' && entry.id) pending.set(entry.id, entry)
       emitPending()
@@ -235,9 +263,12 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     }
     child = null
     connected = false
+    capable = false
+    capableKnown = false
     connId = ''
     pending.clear()
     emitPending()
+    settleInFlight('审批路由已断开，结果未知，请刷新确认')
   }
 
   function status(): ApprovalRouteStatus {
@@ -278,7 +309,7 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
       const timer = setTimeout(() => {
         waiters.delete(normalized)
         resolvePromise({ ok: false, message: '审批提交超时，结果未知，请刷新确认' })
-      }, 20_000)
+      }, deps.resolveTimeoutMs ?? 20_000)
       waiters.set(normalized, { resolve: resolvePromise, timer })
       try {
         child!.stdin.write(`${JSON.stringify({ type: 'resolve', id: normalized, decision })}\n`)

@@ -104,6 +104,8 @@ const ACCEPT = [
   ['approval-route', 'test/approval-route.accept.mjs'],
   // 5.x P3：待审批通知/角标/点击聚焦
   ['approval-notify', 'test/approval-notify.accept.mjs'],
+  // 5.x P0-1：pending 生命周期 golden（停用 deny 全部 / 断线退出清空 / resolve 超时 / 重连去重）
+  ['approval-lifecycle', 'test/approval-lifecycle.accept.mjs'],
   // 5.x P3：Windows 卸载事务（tombstone/ENOENT/真实锁）+ 空格路径 fail-closed
   ['windows-path', 'test/windows-path.accept.mjs'],
   // 5.x P4：eval lab 服务（FastAPI + Docker；核心逻辑 stdlib 可测）

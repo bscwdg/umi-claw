@@ -97,7 +97,7 @@
 - **可信执行（beta）**：`resources/openclaw-plugins/umi-approval` + 常驻 WS 审批路由 + 待审批页；真实 agent `write` 工具 allow/deny e2e 已跑通，默认关闭、只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不是生产级隔离。
 - **可观测**：6 事件本地埋点（可关/轮转/汇总）+ 运行指标页；诊断包默认不含日志、脱敏 zip。
 - **工程证据**：`services/lab` FastAPI + Dockerfile 样例；`tools/approval-e2e` 真机审批 e2e。
-- 验收：79 套（accept×74 + e2e×4 + smoke），`npm run accept` 可本地复跑。
+- 验收：80 套（accept×75 + e2e×4 + smoke），`npm run accept` 可本地复跑。
 
 ## 大肥鱼角色（默认关闭）
 
@@ -163,7 +163,7 @@ umi-claw/
 │   └── database/ model-presets/ pdfjs/ obsidian/
 ├── tools/                    # 离线评测（eval）/ RAG A/B（rag-ab）/ 审批真机 e2e（approval-e2e）
 ├── services/lab/             # FastAPI + Docker 评测服务样例
-├── test/                     # 79 套验收（accept×74 + e2e×4 + smoke；零 npm 依赖）
+├── test/                     # 80 套验收（accept×75 + e2e×4 + smoke；零 npm 依赖）
 ├── scripts/                  # 构建 / 验收 / 生成 / 边界门禁
 ├── doc/                      # 计划、施工日志、运维、调研、归档（doc/archive）
 ├── docs/                     # 现行样式规范（ui-style-guide.md；test/ui.accept 直接读取）
@@ -226,7 +226,7 @@ npm run dev
 # 类型检查
 npm run typecheck
 
-# 一键跑全部验收（79 套：accept×74 + e2e×4 + smoke；另有 node:test 21 条）
+# 一键跑全部验收（80 套：accept×75 + e2e×4 + smoke；另有 node:test 21 条）
 npm run accept
 ```
 
