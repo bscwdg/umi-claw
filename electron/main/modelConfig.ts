@@ -132,3 +132,73 @@ export const EMBEDDING_PRESETS = [
 export const PROVIDERS_WITHOUT_EMBEDDING: ReadonlySet<string> = new Set([
   'deepseek', 'kimi', 'minimax', 'longCat', 'anthropic', 'bailian-token-plan'
 ])
+/**
+ * 从模型配置里挑一把可给 Seedream 用的 Ark Key（配图未单独配置时的回退，M3a 设置入口）。
+ *
+ * 规则：只认 `ark-` 前缀（方舟生图/Agent Plan 都要求），优先当前激活 provider，其次任一 provider。
+ * 为什么要限制前缀：把 deepseek/kimi 之类普通 key 递给生图 skill 只会 401，
+ * 最终表现成「技能调用失败」，比「没有可用的 Ark Key」更难排查。
+ */
+export function pickArkApiKeyFromConfig(
+  config: { activeProvider?: unknown; providers?: Array<{ id?: unknown; apiKey?: unknown }> } | null | undefined
+): string | null {
+  const providers = Array.isArray(config?.providers) ? config.providers : []
+  const activeId = typeof config?.activeProvider === 'string' ? config.activeProvider : ''
+  // 与 skill 的 validateArkKey 同口径（generate.js:184）：`ark-` + 至少 1 位主体
+  const asArk = (value: unknown): string | null => {
+    const text = typeof value === 'string' ? value.trim() : ''
+    return /^ark-[A-Za-z0-9._-]+$/.test(text) ? text : null
+  }
+  const active = providers.find((item) => String(item?.id ?? '') === activeId)
+  const fromActive = active ? asArk(active.apiKey) : null
+  if (fromActive) return fromActive
+  for (const provider of providers) {
+    const key = asArk(provider?.apiKey)
+    if (key) return key
+  }
+  return null
+}
+/** 配图能力快照（给「当前模型能不能出图 / 能不能复用 Key」用，M3a-2） */
+export interface ImageModelDescription {
+  /** 当前激活 provider 是否方舟系（只有方舟系 Key 能给 Seedream 用） */
+  arkProvider: boolean
+  provider: string
+  model: string
+  /** 模型配置里是否已有一把 `ark-` Key（= 配图可以直接复用） */
+  hasArkKey: boolean
+}
+
+/**
+ * 描述「当前选择的模型」与配图的关系。
+ *
+ * 注意口径：配图**不走聊天模型**——Seedream 是独立生图模型，聊天模型只决定
+ * 「能不能从模型配置里借到一把 ark- Key」。所以这里判的是 provider 是否方舟系 + 有没有 ark- Key，
+ * 不是判聊天模型本身支不支持生图（选 DeepSeek 也能出图，只要你配了 Ark Key）。
+ */
+type ImageConfigLike = {
+  activeProvider?: unknown
+  providers?: Array<{
+    id?: unknown
+    apiKey?: unknown
+    model?: unknown
+    configName?: unknown
+    baseUrl?: unknown
+  }>
+}
+
+export function describeImageModelFromConfig(
+  config: ImageConfigLike | null | undefined
+): ImageModelDescription {
+  const providers = Array.isArray(config?.providers) ? config.providers : []
+  const activeId = typeof config?.activeProvider === 'string' ? config.activeProvider : ''
+  const active = providers.find((item) => String(item?.id ?? '') === activeId)
+  const provider = String(active?.id ?? activeId ?? '')
+  const model = String(active?.model ?? '')
+  const hint = `${provider} ${String(active?.configName ?? '')} ${String(active?.baseUrl ?? '')}`
+  return {
+    arkProvider: /ark|volc|doubao|bytedance/i.test(hint),
+    provider,
+    model,
+    hasArkKey: pickArkApiKeyFromConfig(config) !== null
+  }
+}

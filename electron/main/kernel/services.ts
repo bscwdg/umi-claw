@@ -213,6 +213,25 @@ export interface HostOpsApi {
    * 扫描件识别用它做「栅格化前预检」：没配多模态模型就别先花几秒解码 PDF。
    */
   isMultimodalConfigured(): boolean
+  /**
+   * 解析一把「可给配图（Seedream）用的 Ark Key」。
+   *
+   * 插件优先用自己的 `secrets.imageApiKey`；没单独配置时回落到模型配置页里
+   * `ark-` 前缀的 provider key。只回 Key 本身（不回 provider 名/路径），无可用 Key 返回 null。
+   */
+  resolveImageApiKey?(): Promise<string | null>
+  /**
+   * 描述「当前选择的模型」与配图的关系（M3a-2）。
+   *
+   * 口径：配图走 Seedream（独立生图模型），聊天模型只决定「能不能借到 ark- Key」。
+   * 返回 provider/model + 是否方舟系 + 是否有 ark- Key；不含 Key 本体。
+   */
+  describeImageModel?(): Promise<{
+    arkProvider: boolean
+    provider: string
+    model: string
+    hasArkKey: boolean
+  }>
 }
 
 /** 注入给插件的服务袋：只有 manifest.inject 里声明的键会出现 */

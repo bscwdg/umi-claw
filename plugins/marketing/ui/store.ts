@@ -1700,6 +1700,49 @@ export const useMarketingStore = defineStore('marketing', () => {
     return String(res.data?.dataUrl ?? '')
   }
 
+  /**
+   * M3a：配图 Key 状态。
+   * source=plugin 表示插件设置里单独填过；source=model 表示正在复用模型配置页的 ark- Key；
+   * none 表示两处都没有（生成时会显式降级到 L3 提示词卡）。
+   */
+  async function getImageKeyStatus(): Promise<{
+    configured: boolean
+    source: 'plugin' | 'model' | 'none'
+    available: boolean
+    capability: {
+      arkProvider: boolean
+      provider: string
+      model: string
+      hasArkKey: boolean
+    } | null
+  }> {
+    const res = (await marketingApi().content.images.keyStatus()) as IpcEnvelope<{
+      configured: boolean
+      source: 'plugin' | 'model' | 'none'
+      available: boolean
+      capability: { arkProvider: boolean; provider: string; model: string; hasArkKey: boolean } | null
+    }>
+    if (!res?.ok) throw envelopeToError(res, '读取配图 Key 状态失败')
+    return {
+      configured: res.data?.configured === true,
+      source: res.data?.source === 'plugin' || res.data?.source === 'model' ? res.data.source : 'none',
+      available: res.data?.available === true,
+      capability: res.data?.capability ?? null
+    }
+  }
+
+  /** M3a：保存单独的配图 Key（主进程只写 safeStorage，永不落配置/日志） */
+  async function setImageKey(value: string): Promise<void> {
+    const res = (await marketingApi().content.images.keySet(value)) as IpcEnvelope<unknown>
+    if (!res?.ok) throw envelopeToError(res, '保存配图 Key 失败')
+  }
+
+  /** M3a：清除单独配置（清除后自动回落到模型配置里的 ark- Key） */
+  async function clearImageKey(): Promise<void> {
+    const res = (await marketingApi().content.images.keyClear()) as IpcEnvelope<unknown>
+    if (!res?.ok) throw envelopeToError(res, '清除配图 Key 失败')
+  }
+
   /** 存版本（老板改稿 source=user）；activate=true 同时写回正文 */
   async function saveContentVersion(
     projectId: string,
@@ -2073,6 +2116,10 @@ export const useMarketingStore = defineStore('marketing', () => {
     // M3a：配图（生成 + 读回 dataURL）
     generateImages,
     readImageAsset,
+    // M3a：配图 Key 设置入口（状态只回来源）
+    getImageKeyStatus,
+    setImageKey,
+    clearImageKey,
     saveContentVersion,
     generateContent,
     stopGenerate,

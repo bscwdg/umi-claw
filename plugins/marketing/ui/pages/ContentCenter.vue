@@ -302,6 +302,53 @@
           </button>
         </div>
 
+        <!-- M3a：Key 设置入口。单独配置优先；没配就复用模型配置页里 ark- 前缀的 Key。 -->
+        <div class="gen-row" style="margin-top: 4px">
+          <span class="gen-label">配图 Key</span>
+          <span class="text-sm text-muted" style="min-width: 180px">
+            <template v-if="!imageKeyStatus.loaded">检查中…</template>
+            <template v-else-if="imageKeyStatus.source === 'plugin'">已单独配置（本机安全存储）</template>
+            <template v-else-if="imageKeyStatus.source === 'model'">复用模型配置里的 Ark Key</template>
+            <template v-else-if="!imageKeyStatus.available">未配置（本机无法单独保存，可在模型配置页配方舟 Key）</template>
+            <template v-else>未配置（生成时降级为提示词卡）</template>
+          </span>
+          <input
+            class="form-input"
+            type="password"
+            autocomplete="off"
+            maxlength="256"
+            :disabled="!imageKeyStatus.available"
+            v-model="imageKeyDraft"
+            placeholder="ark-...（只存本机 safeStorage，不写配置/日志）"
+          />
+          <button
+            class="btn btn-sm"
+            :disabled="imageKeyBusy || !imageKeyStatus.available || !imageKeyDraft.trim()"
+            @click="saveImageKey()"
+          >
+            保存
+          </button>
+          <button
+            v-if="imageKeyStatus.source === 'plugin'"
+            class="btn btn-sm"
+            :disabled="imageKeyBusy"
+            @click="clearImageKeyHandler()"
+          >
+            清除
+          </button>
+        </div>
+
+        <!-- 口径说明：Seedream 只走火山方舟 Agent Plan（模型默认 Flash/PRO），别的厂商 Key 用不了 -->
+        <div class="text-sm text-muted" style="margin-top: 2px">
+          配图使用火山方舟 Seedream 5.0（默认 Flash，可切 Pro），需要方舟 Agent Plan 的 Ark Key（ark-
+          开头）；其他厂商的 Key 不能用于生图。
+          <template v-if="imageKeyStatus.source === 'none' && imageKeyStatus.capability && !imageKeyStatus.capability.arkProvider">
+            当前模型（{{ imageKeyStatus.capability.provider }}<template v-if="imageKeyStatus.capability.model">
+              /{{ imageKeyStatus.capability.model }}</template
+            >）不是方舟系，请单独配置 Ark Key，或到模型配置页配置一个方舟 provider。
+          </template>
+        </div>
+
         <div v-if="imageError" class="err">{{ imageError }}</div>
         <div v-if="imageResult" class="text-sm" style="margin-top: 8px">
           <template v-if="imageResult.level === 'L3'">
@@ -901,10 +948,63 @@ const imageResult = ref<ImageGenResultView | null>(null)
 const imageDataUrls = ref<Record<string, string>>({})
 const imageReadError = ref('')
 
+// M3a：Key 设置入口状态（source: plugin=单独配置 / model=复用模型配置 / none=都没配）
+const imageKeyDraft = ref('')
+const imageKeyBusy = ref(false)
+const imageKeyStatus = reactive({
+  loaded: false,
+  source: 'none' as 'plugin' | 'model' | 'none',
+  available: true,
+  capability: null as null | { arkProvider: boolean; provider: string; model: string; hasArkKey: boolean }
+})
+
+async function loadImageKeyStatus() {
+  try {
+    const status = await marketing.getImageKeyStatus()
+    imageKeyStatus.source = status.source
+    imageKeyStatus.available = status.available
+    imageKeyStatus.capability = status.capability
+  } catch {
+    imageKeyStatus.source = 'none'
+    imageKeyStatus.capability = null
+  } finally {
+    imageKeyStatus.loaded = true
+  }
+}
+
+async function saveImageKey() {
+  const key = imageKeyDraft.value.trim()
+  if (!key) return
+  imageKeyBusy.value = true
+  try {
+    await marketing.setImageKey(key)
+    imageKeyDraft.value = ''
+    showToast('配图 Key 已保存（本机安全存储，不写配置）', 'success')
+    await loadImageKeyStatus()
+  } catch (e) {
+    showToast(e instanceof MarketingIpcError ? humanize(e) : '保存配图 Key 失败', 'error')
+  } finally {
+    imageKeyBusy.value = false
+  }
+}
+
+async function clearImageKeyHandler() {
+  imageKeyBusy.value = true
+  try {
+    await marketing.clearImageKey()
+    showToast('已清除单独配置，之后将复用模型配置里的 Ark Key', 'success')
+    await loadImageKeyStatus()
+  } catch (e) {
+    showToast(e instanceof MarketingIpcError ? humanize(e) : '清除配图 Key 失败', 'error')
+  } finally {
+    imageKeyBusy.value = false
+  }
+}
+
 const IMAGE_REASON_TEXT: Record<string, string> = {
   'imagery-disabled': '配图功能已关闭',
   'skill-not-installed': '未安装 Seedream 技能（可到「技能」页安装）',
-  'skill-no-api-key': '没有可用的 Seedream Key',
+  'skill-no-api-key': '没有可用的方舟 Key（Seedream 仅支持火山方舟 Agent Plan）',
   'skill-failed': '技能调用失败',
   'skill-empty-result': '技能没有返回图片'
 }
@@ -922,6 +1022,8 @@ async function doGenerateImages() {
   imageError.value = ''
   imageResult.value = null
   imageDataUrls.value = {}
+  // 生成前刷新 Key 来源：用户可能刚在模型配置页改了 Ark Key，状态行不该陈旧
+  await loadImageKeyStatus()
   try {
     // 资产目录按 runId 隔离；runId 只含安全字符（进文件路径）
     const runId = `img-${c.id.slice(0, 8)}-${Date.now().toString(36)}`
@@ -959,6 +1061,7 @@ async function copyImagePrompt(text: string) {
 onMounted(async () => {
   if (!marketing.projects.length) await marketing.load()
   void loadRuns()
+  void loadImageKeyStatus()
   businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
   // 热点 payload 一次性消费（11 未上线前不会有真值；路径先行）
   const p = consumeContentPrefill()

@@ -17,6 +17,15 @@ export interface HostOpsAdapterDeps {
   readOldDb: (info: unknown) => Promise<unknown>
   /** 与网关同源按次读配置：扫描件识别用它做栅格化前预检 */
   isMultimodalConfigured: () => boolean
+  /** 配图 Key 回退：模型配置页里 `ark-` 前缀的 provider key（缺省 = 不回退） */
+  resolveImageApiKey?: () => Promise<string | null>
+  /** 当前模型与配图的关系（provider/model/是否方舟系/是否有 ark- Key） */
+  describeImageModel?: () => Promise<{
+    arkProvider: boolean
+    provider: string
+    model: string
+    hasArkKey: boolean
+  }>
 }
 
 /** 宿主副作用（过渡服务，Phase 4 拆细）：通知 / 渠道外发 / 旧库只读 */
@@ -32,7 +41,9 @@ export function createHostOpsService(deps: HostOpsAdapterDeps): HostOpsApi {
     registerConversationKeyResolver: () => {
       throw new Error('registerConversationKeyResolver 必须由 pluginRuntime 按插件注入')
     },
-    isMultimodalConfigured: () => deps.isMultimodalConfigured()
+    isMultimodalConfigured: () => deps.isMultimodalConfigured(),
+    ...(deps.resolveImageApiKey ? { resolveImageApiKey: () => deps.resolveImageApiKey!() } : {}),
+    ...(deps.describeImageModel ? { describeImageModel: () => deps.describeImageModel!() } : {})
   }
 }
 

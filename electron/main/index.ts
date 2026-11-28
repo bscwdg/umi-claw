@@ -22,7 +22,7 @@ import { SkillSyncService } from './skillSyncService'
 import { DownloadManager, type DownloadProgress } from './downloadManager'
 import { ChannelManager } from './channelManager'
 import { ObsidianManager } from './obsidian/obsidianManager'
-import { OFFICIAL_MODEL_PRESETS } from './modelConfig'
+import { OFFICIAL_MODEL_PRESETS, describeImageModelFromConfig, pickArkApiKeyFromConfig } from './modelConfig'
 import { openClawPaths, buildOpenClawEnv, toPosix, GATEWAY_TOKEN } from './openClawPaths'
 import { shouldSpeakInApp } from './fish/voice/core/openclawTts'
 import { readFileSync, existsSync, readdirSync, mkdirSync, appendFileSync, writeFileSync } from 'fs'
@@ -459,7 +459,10 @@ async function initPlugins(): Promise<void> {
         listPushTargets: (channel) => listPushTargetOptions(channel),
         locateOldDbs: () => locateLegacyDbs(configManager.getDataDir()),
         readOldDb: (info) => readLegacyDb(info as never),
-        isMultimodalConfigured: () => Boolean(resolveGatewayModels().multimodal)
+        isMultimodalConfigured: () => Boolean(resolveGatewayModels().multimodal),
+        // 配图 Key 回退（M3a）：模型配置页里 `ark-` 前缀的 provider key；没有则 null
+        resolveImageApiKey: async () => pickArkApiKeyFromConfig(configManager.getConfig()),
+        describeImageModel: async () => describeImageModelFromConfig(configManager.getConfig())
       }),
     notifications: () => createNotificationsService(),
     openclaw: () => createOpenClawService(getWorkGatewayClient),

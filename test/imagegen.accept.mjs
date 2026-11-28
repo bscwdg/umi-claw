@@ -11,13 +11,17 @@
 //
 // 零 npm 依赖：只用 node: 内置 + test/_lib.mjs；spawn/exists/时钟/Key 全部注入。
 
-import { mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
 
 const modPath = bundleEntry('plugins/marketing/domain/imageGen.ts', 'marketing-image-gen.mjs')
-const { createImageGenService, IMAGE_MAX_COUNT, IMAGE_GEN_REASONS } = await import(pathToFileURL(modPath).href)
+const { createImageGenService, IMAGE_MAX_COUNT, IMAGE_GEN_REASONS, pickImageApiKey, isArkKey } = await import(pathToFileURL(modPath).href)
+
+// 宿主侧「从模型配置挑 Ark Key」是纯函数：一起打真源码验回退规则
+const modelConfigPath = bundleEntry('electron/main/modelConfig.ts', 'marketing-model-config.mjs')
+const { pickArkApiKeyFromConfig, describeImageModelFromConfig } = await import(pathToFileURL(modelConfigPath).href)
 
 const tmpAssets = join(repoRoot, 'test', '.tmp', 'imagegen-assets')
 const dataDir = join(tmpAssets, 'data')
@@ -319,6 +323,261 @@ try {
     const timedOut = await hang.generate({ runId, prompts: ['猫'], count: 1 })
     assertEq(timedOut.level, 'L3', '超时 → 降级')
     return '异常路径全部降级不崩'
+  })
+
+  // ── Key 设置入口 + 模型配置回退（用户要求：没设置就复用模型配置页的 Key） ──
+  await r.check('I11', 'Key 裁决优先级：插件单独配置 > 模型配置回退 > 无；ark- 形态校验', async () => {
+    const pluginFirst = pickImageApiKey('ark-plugin-key-123', 'ark-model-key-456')
+    assertEq(pluginFirst.source, 'plugin', '两处都有时用插件配置')
+    assertEq(pluginFirst.key, 'ark-plugin-key-123', '取插件 Key')
+
+    const fallback = pickImageApiKey(null, 'ark-model-key-456')
+    assertEq(fallback.source, 'model', '没单独配置 → 复用模型配置')
+    assertEq(fallback.key, 'ark-model-key-456', '取模型 Key')
+
+    const none = pickImageApiKey('  ', undefined)
+    assertEq(none.source, 'none', '两处都没有 → none')
+    assertEq(none.key, null, '不返回空串')
+    assertEq(pickImageApiKey('ark-a-1', null).source, 'plugin', '空白模型 Key 不影响插件优先')
+
+    // 口径贴 skill generate.js:184：`ark-` + 至少 1 位主体（不是我们自己发明的 ≥8）
+    assertEq(isArkKey('ark-12345678'), true, '合法 ark Key')
+    assertEq(isArkKey('ark-123'), true, '只要主体非空就算（与 skill 一致）')
+    assertEq(isArkKey('ark-'), false, '没有主体不算')
+    assertEq(isArkKey('sk-1234567890'), false, '非 ark 前缀不算')
+    assertEq(isArkKey(''), false, '空串不算')
+    assertEq(isArkKey('ark-12 3'), false, '内部空白不算（与 skill 正则一致）')
+    return 'plugin/model/none 三态正确'
+  })
+
+  await r.check('I12', 'pickArkApiKeyFromConfig：优先激活 provider 的 ark Key，其次任一 ark Key，普通 key 不回退', async () => {
+    const activeArk = pickArkApiKeyFromConfig({
+      activeProvider: 'volc',
+      providers: [
+        { id: 'deepseek', apiKey: 'sk-deepseek-xxx' },
+        { id: 'volc', apiKey: 'ark-active-key-1' }
+      ]
+    })
+    assertEq(activeArk, 'ark-active-key-1', '激活 provider 是 ark → 用它')
+
+    const otherArk = pickArkApiKeyFromConfig({
+      activeProvider: 'deepseek',
+      providers: [
+        { id: 'deepseek', apiKey: 'sk-deepseek-xxx' },
+        { id: 'volc', apiKey: 'ark-other-key-2' }
+      ]
+    })
+    assertEq(otherArk, 'ark-other-key-2', '激活不是 ark 但别的 provider 有 ark → 用它')
+
+    const noArk = pickArkApiKeyFromConfig({
+      activeProvider: 'deepseek',
+      providers: [{ id: 'deepseek', apiKey: 'sk-deepseek-xxx' }]
+    })
+    assertEq(noArk, null, '只有普通 key → 不回退（否则 skill 只会 401）')
+    assertEq(pickArkApiKeyFromConfig(null), null, '空配置安全')
+    return '模型配置回退规则正确'
+  })
+
+  await r.check('I12b', 'describeImageModelFromConfig：判断 provider 是否方舟系 + 是否有 ark- Key', async () => {
+    const ark = describeImageModelFromConfig({
+      activeProvider: 'volc',
+      providers: [{ id: 'volc', model: 'doubao-seedream-5.0-lite', apiKey: 'ark-k-1', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3' }]
+    })
+    assertEq(ark.arkProvider, true, '方舟 provider 应识别为 arkProvider')
+    assertEq(ark.hasArkKey, true, '有 ark- Key')
+    assertEq(ark.provider, 'volc', '回 provider id')
+    assertEq(ark.model, 'doubao-seedream-5.0-lite', '回 model')
+
+    const plain = describeImageModelFromConfig({
+      activeProvider: 'deepseek',
+      providers: [{ id: 'deepseek', model: 'deepseek-chat', apiKey: 'sk-deepseek-xxx' }]
+    })
+    assertEq(plain.arkProvider, false, 'DeepSeek 不是方舟系')
+    assertEq(plain.hasArkKey, false, '普通 Key 不算 ark- Key')
+
+    const otherArk = describeImageModelFromConfig({
+      activeProvider: 'deepseek',
+      providers: [
+        { id: 'deepseek', model: 'deepseek-chat', apiKey: 'sk-x' },
+        { id: 'ark', model: 'doubao-pro', apiKey: 'ark-k-2' }
+      ]
+    })
+    assertEq(otherArk.hasArkKey, true, '别的 provider 有 ark- Key 也算可复用')
+    assertEq(
+      otherArk.arkProvider,
+      false,
+      '激活的是 DeepSeek：arkProvider 不能因为别的 provider 有 ark Key 就为真（否则 UI 会自相矛盾）'
+    )
+    assertEq(describeImageModelFromConfig(null).hasArkKey, false, '空配置安全')
+    return '方舟判定与 Key 复用判定正确'
+  })
+
+  await r.check('I14', '行为：按 preload 的真实参数形状调用 key:set（单参）能保存；非法 Key 被拒', async () => {
+    // 用真实 image.ts + 真实 channelRegistrar：注入假 registrar 捕获 handler，再按渲染端形状调用
+    const entryRel = 'test/.tmp/image-ipc-entry.ts'
+    const entryAbs = join(repoRoot, entryRel)
+    mkdirSync(dirname(entryAbs), { recursive: true })
+    writeFileSync(
+      entryAbs,
+      [
+        "export { registerImageIpc, MARKETING_IMAGE_CHANNELS } from '../../plugins/marketing/main/ipc/image'",
+        "export { setChannelRegistrar } from '../../plugins/marketing/main/ipc/channelRegistrar'"
+      ].join('\n')
+    )
+    const ipcMod = await import(pathToFileURL(bundleEntry(entryRel, 'marketing-image-ipc.mjs')).href)
+    const handlers = new Map()
+    ipcMod.setChannelRegistrar({
+      handle: (channel, fn) => handlers.set(channel, fn),
+      handleEvent: (channel, fn) => handlers.set(channel, fn)
+    })
+    const saved = []
+    ipcMod.registerImageIpc(
+      {
+        generate: async () => ({ level: 'L3', reason: 'skill-not-installed', images: [], cards: [], progress: [], durationMs: 0 }),
+        readAsset: () => ({ dataUrl: 'data:image/png;base64,AA==' })
+      },
+      {
+        available: () => true,
+        status: async () => ({ configured: true, source: 'plugin', capability: null }),
+        set: async (value) => {
+          saved.push(value)
+        },
+        clear: async () => {
+          saved.push(null)
+        }
+      }
+    )
+    ipcMod.setChannelRegistrar(null)
+
+    const channels = ipcMod.MARKETING_IMAGE_CHANNELS
+    const keySet = handlers.get(channels.keySet)
+    assert(typeof keySet === 'function', 'keySet 必须注册')
+
+    // 关键：preload 发的是**一个**参数（value），handler 必须按单参解析
+    const okRes = await keySet('ark-12345678')
+    assertEq(okRes.ok, true, `单参调用应成功（实际 ${JSON.stringify(okRes)}）`)
+    assertEq(saved[0], 'ark-12345678', '保存的是 trim 后的 Key')
+
+    const badRes = await keySet('sk-not-ark-key')
+    assertEq(badRes.ok, false, '非法前缀必须拒绝')
+    assertEq(badRes.error.code, 'VALIDATION_ERROR', '错误码 VALIDATION_ERROR')
+    assert(!JSON.stringify(badRes).includes('sk-not-ark-key'), '错误信封不得回显 Key 本体')
+
+    const statusRes = await handlers.get(channels.keyStatus)()
+    assertEq(statusRes.data.source, 'plugin', 'status 走 keyStore')
+    const clearRes = await handlers.get(channels.keyClear)()
+    assertEq(clearRes.ok, true, 'clear 成功')
+
+    // safeStorage 不可用：保存/清除都必须显式失败（不能「假成功」）
+    const handlers2 = new Map()
+    ipcMod.setChannelRegistrar({
+      handle: (channel, fn) => handlers2.set(channel, fn),
+      handleEvent: (channel, fn) => handlers2.set(channel, fn)
+    })
+    ipcMod.registerImageIpc(
+      {
+        generate: async () => ({
+          level: 'L3',
+          reason: 'imagery-disabled',
+          images: [],
+          cards: [],
+          progress: [],
+          durationMs: 0
+        }),
+        readAsset: () => ({ dataUrl: '' })
+      },
+      {
+        available: () => false,
+        status: async () => ({ configured: false, source: 'none', capability: null }),
+        set: async () => undefined,
+        clear: async () => undefined
+      }
+    )
+    ipcMod.setChannelRegistrar(null)
+    const unavailable = await handlers2.get(channels.keySet)('ark-12345678')
+    assertEq(unavailable.ok, false, 'safeStorage 不可用时保存必须失败')
+    assertEq(unavailable.error.code, 'PLUGIN_OPERATION_FAILED', '错误码指向环境不支持')
+    assertEq(unavailable.error.details?.reason, 'secrets-unavailable', 'reason 可分支')
+    const unavailableClear = await handlers2.get(channels.keyClear)()
+    assertEq(unavailableClear.ok, false, 'clear 也不能假装成功（否则 Key 会复活）')
+    return '单参契约 + 非法拒绝 + 不回显 + 不可用显式失败'
+  })
+  await r.check('I15', '门禁行为：hostOps 的「读模型 Key」能力只给 marketing，work/第三方拿不到', async () => {
+    const gatePath = bundleEntry('electron/main/services/pluginHostOps.ts', 'plugin-host-ops.mjs')
+    const { hostOpsForPlugin } = await import(pathToFileURL(gatePath).href)
+    const base = {
+      notify: () => undefined,
+      resolveImageApiKey: async () => 'ark-model-key',
+      describeImageModel: async () => ({ arkProvider: true, provider: 'volc', model: 'm', hasArkKey: true })
+    }
+    const marketing = hostOpsForPlugin('marketing', base)
+    assert(typeof marketing.resolveImageApiKey === 'function', 'marketing 保留 resolveImageApiKey')
+    assert(typeof marketing.describeImageModel === 'function', 'marketing 保留 describeImageModel')
+
+    for (const id of ['work', 'hello', 'third.party.plugin']) {
+      const gated = hostOpsForPlugin(id, base)
+      assertEq(gated.resolveImageApiKey, undefined, id + ' 不得拿到 resolveImageApiKey')
+      assertEq(gated.describeImageModel, undefined, id + ' 不得拿到 describeImageModel')
+      assert(typeof gated.notify === 'function', id + ' 其它 hostOps 能力照常保留')
+    }
+
+    // 宿主没实现这两个可选能力时，marketing 也不应该凭空多出来（不能抛）
+    const bare = hostOpsForPlugin('marketing', { notify: () => undefined })
+    assertEq(bare.resolveImageApiKey, undefined, '宿主未实现时不注入')
+    return 'marketing 有 / work 与第三方没有 / 缺省安全'
+  })
+
+  await r.check('I13', '接线：Key 通道/设置入口/优先级都在生产代码里（静态锁）', async () => {
+    const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
+    const ipcSrc = read('plugins/marketing/main/ipc/image.ts')
+    for (const channel of [
+      "'marketing:content:images:key:status'",
+      "'marketing:content:images:key:set'",
+      "'marketing:content:images:key:clear'"
+    ]) {
+      assert(ipcSrc.includes(channel), `IPC 应声明 ${channel}`)
+    }
+    assert(/isArkKey\(key\)/.test(ipcSrc), '写入前校验 ark- 形态')
+    assert(!/apiKey.*message/i.test(ipcSrc), '不把 Key 拼进错误文案')
+
+    const mainSrc = read('plugins/marketing/main.ts')
+    assert(/secrets\.get\('imageApiKey'\)/.test(mainSrc), '插件单独配置读取')
+    assert(/hostOps\??\.resolveImageApiKey/.test(mainSrc), '模型配置回退读取')
+    assert(/pickImageApiKey\(pluginKey, modelKey\)/.test(mainSrc), '优先级由纯函数裁决')
+    assert(/registerImageIpc\(marketing\.images, imageKeyStore\)/.test(mainSrc), 'Key 存储已注入 IPC')
+
+    const preloadSrc = read('electron/preload/index.ts')
+    for (const channel of [
+      'marketing:content:images:key:status',
+      'marketing:content:images:key:set',
+      'marketing:content:images:key:clear'
+    ]) {
+      assert(preloadSrc.includes(channel), `preload 应暴露 ${channel}`)
+    }
+
+    const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
+    assert(/配图 Key/.test(pageSrc), '内容中心有 Key 设置入口')
+    assert(/getImageKeyStatus/.test(pageSrc), '进页面读 Key 来源')
+    assert(/复用模型配置里的 Ark Key/.test(pageSrc), 'UI 明示「复用模型配置」')
+    assert(/火山方舟 Seedream 5\.0（默认 Flash，可切 Pro）/.test(pageSrc), 'UI 明示 Seedream 走火山方舟，且不写已下线的 Lite')
+    assert(!/doubao-seedream-5\.0-lite/.test(pageSrc), 'UI 不得再出现已下线的 Lite 型号')
+    assert(/source === 'none'/.test(pageSrc), '非方舟警告只在「未配置」时出现（已单独配置/复用时不打脸）')
+    assert(/type="password"/.test(pageSrc), 'Key 输入框是 password')
+    assert(/本机无法单独保存/.test(pageSrc), 'safeStorage 不可用时有明确提示')
+    assert(/available\(\)/.test(ipcSrc), 'IPC 显式查 safeStorage 可用性')
+    assert(/hostOpsForPlugin/.test(read('electron/main/services/pluginHostOps.ts')), '收窄逻辑集中在一个纯函数里')
+
+    const hostSrc = read('electron/main/index.ts')
+    assert(/resolveImageApiKey: async \(\) => pickArkApiKeyFromConfig/.test(hostSrc), '宿主注入模型配置回退')
+
+    // 安全边界：能力收窄在 services/pluginHostOps（纯函数，I15 有行为测试），pluginRuntime 只做委托
+    const runtimeSrc = read('electron/main/services/pluginRuntime.ts')
+    assert(
+      /hostOpsForPlugin\(info\.id, deps\.hostOps\(\)\)/.test(runtimeSrc),
+      'pluginRuntime 委托 hostOpsForPlugin 收窄'
+    )
+    assert(/from '\.\/pluginHostOps'/.test(runtimeSrc), '收窄逻辑在独立纯函数里（可行为测试）')
+    return '通道/入口/优先级均已接线'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

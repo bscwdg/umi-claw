@@ -38,6 +38,7 @@ import { createPluginDbService, type PluginDbService } from './pluginDb'
 import { createPluginKvService } from './pluginKv'
 import { createOpenClawService } from './pluginServiceAdapters'
 import { PluginSecretStore } from './pluginSecrets'
+import { hostOpsForPlugin } from './pluginHostOps'
 import { registerConversationKeyResolver } from './conversationKeyRegistry'
 import { createPluginRetrier, toRetryCandidates } from './pluginRetry'
 import {
@@ -267,8 +268,9 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         if (!dbService) throw new Error('插件库服务尚未初始化')
         return dbService.forPlugin(info)
       },
+      // 配图 Key 回退只给官方 marketing（见 services/pluginHostOps 的说明与测试）
       hostOps: (info) => ({
-        ...deps.hostOps(),
+        ...hostOpsForPlugin(info.id, deps.hostOps()),
         registerConversationKeyResolver: (fn) => registerConversationKeyResolver(info.id, fn)
       }),
       // 插件密钥（PLAN-4.0 §8.2）：safeStorage 按 plugin:<id>:<key> 隔离

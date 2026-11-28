@@ -590,7 +590,11 @@ const api = {
           payload: { runId: string; prompts: string[]; count: number; size?: '2K' | '3K' }
         ) => ipcRenderer.invoke('marketing:content:images:generate', projectId, payload),
         assetRead: (runId: string, relPath: string) =>
-          ipcRenderer.invoke('marketing:content:images:asset:read', runId, relPath)
+          ipcRenderer.invoke('marketing:content:images:asset:read', runId, relPath),
+        // M3a：Key 设置入口（只回来源，不回 Key 本体）
+        keyStatus: () => ipcRenderer.invoke('marketing:content:images:key:status'),
+        keySet: (value: string) => ipcRenderer.invoke('marketing:content:images:key:set', value),
+        keyClear: () => ipcRenderer.invoke('marketing:content:images:key:clear')
       }
     },
     // Commit 11：热点雷达。list 打开页看时间差决定是否立即采集（force 强制）；

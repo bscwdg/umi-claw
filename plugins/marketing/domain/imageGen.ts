@@ -69,6 +69,38 @@ export const IMAGE_GEN_REASONS = {
   badCount: 'bad-count'
 } as const
 
+// ── Key：独立配置优先，未配置回落到模型配置页（M3a 设置入口） ────────────────────
+
+/** Key 来源：plugin=插件设置里单独填的；model=复用模型配置页里 `ark-` 前缀的 provider key */
+export type ImageApiKeySource = 'plugin' | 'model' | 'none'
+
+export interface ImageApiKeyResolution {
+  key: string | null
+  source: ImageApiKeySource
+}
+
+/** Ark Key 形态：与 skill 内部 validateArkKey 同口径（generate.js:184，`ark-` + 至少 1 位主体） */
+export const ARK_KEY_RE = /^ark-[A-Za-z0-9._-]+$/
+
+export function isArkKey(value: unknown): value is string {
+  return typeof value === 'string' && ARK_KEY_RE.test(value.trim())
+}
+
+/**
+ * 决定本次生图用哪把 Key。
+ *
+ * 顺序：插件单独配置 > 模型配置页回退 > 没有。
+ * 为什么不把两把 key 都传：skill 只接受一把，显式裁决并回传 source 才能在 UI 上
+ * 告诉用户「当前用的是复用 Key」，避免用户以为自己在设置页填过。
+ */
+export function pickImageApiKey(pluginKey: unknown, modelKey: unknown): ImageApiKeyResolution {
+  const own = typeof pluginKey === 'string' ? pluginKey.trim() : ''
+  if (own) return { key: own, source: 'plugin' }
+  const fallback = typeof modelKey === 'string' ? modelKey.trim() : ''
+  if (fallback) return { key: fallback, source: 'model' }
+  return { key: null, source: 'none' }
+}
+
 export interface ImageGenImage {
   /** 在线地址（下载失败时给用户手动保存） */
   url: string

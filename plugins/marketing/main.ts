@@ -13,6 +13,7 @@ import { registerScanIpc } from './main/ipc/scan'
 import { registerContentIpc } from './main/ipc/content'
 import { registerContentRunIpc } from './main/ipc/contentRun'
 import { registerImageIpc } from './main/ipc/image'
+import { pickImageApiKey } from './domain/imageGen'
 import { setContentRunManager } from './main/ipc/content'
 import { registerHotIpc } from './main/ipc/hot'
 import { registerMarketingGatewayIpc } from './main/ipc/gateway'
@@ -103,13 +104,48 @@ export default definePlugin({
       getDailyhotBase: () => ctx.services.config?.get('dailyhotBase') ?? null,
       // F1：生成记录默认开（记录 fail-safe，不影响生成）；配置显式 false 时完全静默
       contentRunEnabled: ctx.services.config?.get('contentRunEnabled') !== false,
-      // M3a：配图 Key 从 safeStorage（插件 secrets 命名空间）读，只经 env 交给 skill 子进程，不落盘
-      readImageApiKey: async () =>
-        ctx.services.secrets ? await ctx.services.secrets.get('imageApiKey').catch(() => null) : null,
+      // M3a：配图 Key 独立配置优先；没配就复用模型配置页里 ark- 前缀的 Key。
+      // 只经 env 交给 skill 子进程（不落盘、不进命令行），见 imageGen 的安全红线。
+      readImageApiKey: async () => (await resolveImageKey()).key,
       imageryEnabled: ctx.services.config?.get('imageryEnabled') !== false,
       logger: (m) => ctx.logger.info(m)
     })
 
+    // M3a：配图 Key 设置入口（Key 只走 safeStorage；状态只回来源不回本体）
+    //
+    // 生成链路（readImageApiKey）与设置页（status）共用这一个裁决函数：
+    // 分开写两份一旦漂移，就会出「UI 显示已配置、生成时却拿不到 Key」的鬼故事。
+    // hostOps 已在 activate 开头断言过（缺服务直接抛），这里用局部变量而不是 `ctx.services.hostOps?`；
+    // 两个回退方法是**可选**能力（宿主/第三方实现可能没有），所以只对方法判空。
+    const secrets = ctx.services.secrets
+    const resolveImageKey = async (): Promise<{ key: string | null; source: 'plugin' | 'model' | 'none' }> => {
+      const pluginKey = secrets ? await secrets.get('imageApiKey').catch(() => null) : null
+      const modelKey = hostOps.resolveImageApiKey
+        ? await hostOps.resolveImageApiKey().catch(() => null)
+        : null
+      return pickImageApiKey(pluginKey, modelKey)
+    }
+
+    const imageKeyStore = {
+      available: () => secrets?.available?.() === true,
+      async status() {
+        const resolved = await resolveImageKey()
+        // 当前选择的模型与配图的关系（只在 marketing 暴露：第三方拿不到 describeImageModel）
+        const capability = hostOps.describeImageModel
+          ? await hostOps.describeImageModel().catch(() => null)
+          : null
+        return { configured: Boolean(resolved.key), source: resolved.source, capability }
+      },
+      async set(value: string) {
+        if (!secrets) {
+          throw new Error('当前环境不支持安全存储密钥（safeStorage 不可用）')
+        }
+        await secrets.set('imageApiKey', value)
+      },
+      async clear() {
+        if (secrets) await secrets.clear('imageApiKey')
+      }
+    }
     // 宿主不再直读营销插件库：会话键 resolver 由插件注册（A3a）。
     ctx.onDispose(
       hostOps.registerConversationKeyResolver(async (projectId) => {
@@ -177,7 +213,7 @@ export default definePlugin({
       // F1：生成记录单独注入（保持 registerContentIpc 的调用形状不被测试契约锁打断）
       setContentRunManager(marketing.contentRun)
       registerContentRunIpc(marketing.contentRun)
-      registerImageIpc(marketing.images)
+      registerImageIpc(marketing.images, imageKeyStore)
       registerHotIpc(marketing.hot, marketing.hotScore)
       // marketing:gateway:* 也归本插件（宿主不再代劳，停用即摘）
       registerMarketingGatewayIpc(buildOpenClawGateway(openclaw))

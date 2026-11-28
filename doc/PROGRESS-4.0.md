@@ -3003,3 +3003,29 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 - L2（内置直连 Ark 生图）未做（本轮计划即如此）。
 
 **验收（TEMP=系统临时目录）**：`imagegen` 10 项通过 + 1 项显式 SKIP（软链）；`npm run accept` **87 套全绿**（accept×82 + e2e×4 + smoke，smoke 需 `UMI_ALLOW_PACKAGE_SKIP=1`）；`npm run build` 通过（提交前重跑并记录时间戳）；双 typecheck 0；`check:boundary` 0/0/0；`check:style-tokens` ≤ 基线。
+### 5.x 增量 3 · M3a-2：配图 Key 设置入口 + 模型配置回退（2026-11-28）
+
+**背景**：M3a 收尾时登记了「配图 Key 无写入入口，未配置时只能靠 skill 自带检测」。本轮补上，并按产品要求做**回退**：没设置就复用模型配置页里的 Key。
+
+**做了什么**
+- 设置入口：内容中心「配图」区新增 **配图 Key** 行——显示当前来源（`已单独配置（本机安全存储）` / `复用模型配置里的 Ark Key` / `未配置`）、输入框 + 保存 + 清除。
+  - 写入走 `ctx.services.secrets`（safeStorage，`plugin:marketing:imageApiKey`），**永不进配置/日志/导出包**；清除后自动回退到模型配置。
+  - 写入前校验 `ark-` 前缀（`isArkKey`），非 ark 直接 `VALIDATION_ERROR`，避免存了也只会 401。
+- 回退：`HostOpsApi` 增**可选** `resolveImageApiKey?()`（宿主侧实现：`pickArkApiKeyFromConfig(configManager.getConfig())`）；插件 `readImageApiKey` = `pickImageApiKey(pluginSecret, hostResolved).key`。
+  - 只回 Key 本体，不回 provider 名/路径；宿主实现只认 `ark-` 前缀（优先激活 provider，其次任一 provider），普通 key 不回退——否则 skill 只会 401，报错会误导成「技能失败」。
+- 新增 3 条通道：`marketing:content:images:key:status|set|clear`（status 回 `{configured, source, available, capability}`，**不回 Key 本体**；`available=false` 表示本机无 keyring、不能单独保存）；preload 暴露；store 与页面接线。
+
+**验收**：`imagegen` 增至 **16 项通过 + 1 项显式 SKIP**（total 17；新增 I11 Key 三态与 ark- 形态、I12 模型配置回退规则、I12b 方舟判定、**I14 key:set 单参行为锁与 safeStorage 不可用分支**、**I15 hostOps 收窄行为锁**、I13 接线静态锁）；`typecheck:node`/`web` 0；`npm run build` 通过；`npm run accept` **87 套全绿**；`check:boundary` 0/0/0；`check:style-tokens` ≤ 基线。
+
+**设计取舍**
+- 回退只认 `ark-`，不做「任意 provider key 都试」：Seedream 走方舟，非 ark key 必然 401，宁可明确「没有可用 Ark Key」并降级 L3。
+- 设置入口放在内容中心而不是独立设置页：配图是内容生产动作，入口贴着按钮更少跳转；本轮不新增路由/导航。
+- `HostOpsApi` 用**可选方法**加：第三方/旧宿主实现不实现都不影响编译与运行（`ctx.services.hostOps?.resolveImageApiKey` 判空）。
+**补记（同笔，对抗审查与用户追问后的收口）**
+
+- **阻断修复：`key:set` 参数契约错位**——处理器写成 `(_projectId, value)`，但 preload/store 只发一个 `value`，导致保存 100% 返回 `VALIDATION_ERROR`（红队实测复现）。已改成单参 `(value: string)`，并新增 **I14 行为断言**：用真实 `image.ts` + 注入假 registrar 捕获 handler，按渲染端真实参数形状调用（单参成功、非 ark 拒绝、错误信封不回显 Key）。原 I13 只有源码字符串断言，属假绿，已补行为面。
+- **只支持火山方舟的口径与提示**：核对 skill 源码后确认它**只走火山方舟 Agent Plan**（`https://ark.cn-beijing.volces.com/api/plan/v3`；Key 必须 `ark-` 前缀，与 skill `validateArkKey` 同口径）。模型口径按安装副本实际路由写：**默认 Flash（`doubao-seedream-5-0-flash`），可切 Pro（`doubao-seedream-5.0-pro`），Lite 已下线**（`scripts/model-routing.js`），我们不再传 `--model`，走 skill 默认路由。UI 已加说明：配图使用火山方舟 Seedream 5.0（默认 Flash，可切 Pro），其他厂商 Key 不能用于生图；**仅当 `source === none` 且当前模型非方舟系时**才提示「请单独配置 Ark Key」（已单独配置或已复用时不打脸）。降级文案改为「没有可用的方舟 Key」。
+- **「当前选择的模型是否支持生图」的检测口径**（用户追问）：配图**不走聊天模型**，Seedream 是独立生图模型；聊天模型只决定「能不能从模型配置里借到 ark- Key」。因此新增宿主能力 `describeImageModel()`（`modelConfig.describeImageModelFromConfig` 纯函数）：回 `{ arkProvider, provider, model, hasArkKey }`，UI 用它显示当前模型与配图的关系；**不硬禁用**按钮（无 Key 时仍可点，显式降级 L3 提示词卡）。
+- **安全收窄**：`resolveImageApiKey` / `describeImageModel` 只注入给 `marketing`（`pluginRuntime` 按 `info.id` 摘掉），第三方插件即使 inject `hostOps` 也拿不到宿主模型 Key（红队 A4 越权面）。I13 有静态锁。
+- **格式**：`electron/main/modelConfig.ts` 整文件 CRLF + 末尾缺换行（HEAD blob 是 LF）已归一，符合 AGENTS §3.1。
+- 本笔涉及文件：`electron/main/{kernel/services,services/pluginServiceAdapters,services/pluginRuntime,modelConfig,index}.ts`、`plugins/marketing/{main.ts,main/ipc/image.ts,ui/store.ts,ui/pages/ContentCenter.vue}`、`electron/preload/index.ts`、`test/imagegen.accept.mjs`。
