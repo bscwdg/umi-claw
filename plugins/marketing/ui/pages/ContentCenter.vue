@@ -283,6 +283,60 @@
           </button>
         </div>
 
+        <!-- M3a：配图。L1 真出图；skill 不在/没 Key/调用失败 → 显式降级成提示词卡（不静默换图）。 -->
+        <div class="gen-row" v-if="editor && editor.content">
+          <span class="gen-label">配图</span>
+          <div class="tabs">
+            <button
+              v-for="n in 4"
+              :key="n"
+              class="tab"
+              :class="{ on: imageCount === n }"
+              @click="imageCount = n"
+            >
+              {{ n }} 张
+            </button>
+          </div>
+          <button class="btn" :disabled="imageBusy" @click="doGenerateImages()">
+            {{ imageBusy ? '生成中…' : '生成配图' }}
+          </button>
+        </div>
+
+        <div v-if="imageError" class="err">{{ imageError }}</div>
+        <div v-if="imageResult" class="text-sm" style="margin-top: 8px">
+          <template v-if="imageResult.level === 'L3'">
+            <span class="text-muted">未生成图片（{{ imageReasonText }}）。下面是配图提示词，可复制到任意生图工具：</span>
+          </template>
+          <template v-else>
+            <span class="text-muted">已生成 {{ imageResult.images.length }} 张（耗时 {{ imageResult.durationMs }}ms）</span>
+          </template>
+        </div>
+        <div v-if="imageResult && imageResult.level === 'L1'" class="gen-slots">
+          <div v-for="(img, i) in imageResult.images" :key="i" class="slot">
+            <img
+              v-if="img.assetRel && imageDataUrls[img.assetRel]"
+              :src="imageDataUrls[img.assetRel]"
+              alt="配图"
+              style="width: 100%; border-radius: 8px"
+            />
+            <div v-else class="text-sm text-muted">
+              {{ img.downloadOk ? '图片已落盘（路径见下）' : '下载失败，可用原链接' }}
+            </div>
+            <div v-if="img.localPath" class="text-sm" style="word-break: break-all">
+              {{ img.localPath }}
+            </div>
+            <div v-if="imageReadError" class="err">{{ imageReadError }}</div>
+            <div v-if="!img.downloadOk && img.url" class="text-sm">{{ img.url }}</div>
+          </div>
+        </div>
+        <div v-if="imageResult && imageResult.level === 'L3'" style="margin-top: 8px">
+          <div v-for="(card, i) in imageResult.cards" :key="i" style="margin-bottom: 6px">
+            <div class="text-sm text-muted">{{ card.note }} · {{ card.aspect }}</div>
+            <div class="text-sm" style="word-break: break-all">{{ card.prompt }}</div>
+            <button class="btn btn-sm" @click="copyImagePrompt(card.prompt)">复制提示词</button>
+          </div>
+        </div>
+
         <div class="edit-actions">
           <button class="btn btn-primary" :disabled="saving" @click="saveDraftEdit()">保存修改</button>
           <button v-if="editor.status === 'draft'" class="btn" :disabled="saving" @click="setStatus('review')">提交审核</button>
@@ -346,7 +400,8 @@ import {
   type ContentItem,
   type ContentAngleSlot,
   type ContentVersion,
-  type ContentRunRowView
+  type ContentRunRowView,
+  type ImageGenResultView
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
@@ -835,6 +890,69 @@ async function rejectAndRewrite() {
     void loadRuns()
   } catch (e) {
     editError.value = e instanceof MarketingIpcError ? humanize(e) : '按意见重写失败'
+  }
+}
+
+// ── M3a：配图（1–4 张）────────────────────────────────────────────────────────
+const imageCount = ref(1)
+const imageBusy = ref(false)
+const imageError = ref('')
+const imageResult = ref<ImageGenResultView | null>(null)
+const imageDataUrls = ref<Record<string, string>>({})
+const imageReadError = ref('')
+
+const IMAGE_REASON_TEXT: Record<string, string> = {
+  'imagery-disabled': '配图功能已关闭',
+  'skill-not-installed': '未安装 Seedream 技能（可到「技能」页安装）',
+  'skill-no-api-key': '没有可用的 Seedream Key',
+  'skill-failed': '技能调用失败',
+  'skill-empty-result': '技能没有返回图片'
+}
+
+const imageReasonText = computed(() => {
+  const reason = imageResult.value?.reason ?? ''
+  return IMAGE_REASON_TEXT[reason] ?? reason ?? '未知原因'
+})
+
+async function doGenerateImages() {
+  const pid = marketing.currentProjectId
+  const c = editor.value
+  if (!pid || !c) return
+  imageBusy.value = true
+  imageError.value = ''
+  imageResult.value = null
+  imageDataUrls.value = {}
+  try {
+    // 资产目录按 runId 隔离；runId 只含安全字符（进文件路径）
+    const runId = `img-${c.id.slice(0, 8)}-${Date.now().toString(36)}`
+    const topic = c.topic || c.title || '商家主推卖点'
+    const excerpt = (c.content || '').replace(/\s+/g, ' ').trim().slice(0, 300)
+    const prompt = excerpt ? `${topic}：${excerpt}` : `${topic}（小红书图文封面风格）`
+    const res = await marketing.generateImages(pid, { runId, prompts: [prompt], count: imageCount.value })
+    imageResult.value = res
+    // L1：把落盘图读成 dataURL（渲染端不直接碰文件系统）
+    for (const img of res.images) {
+      if (!img.assetRel) continue
+      try {
+        imageDataUrls.value[img.assetRel] = await marketing.readImageAsset(runId, img.assetRel)
+      } catch {
+        // 单张读失败不阻塞其它，但要让用户看到（否则「已落盘」是死胡同）
+        imageReadError.value = '有图片没能读取出来，可用上面的本地路径直接打开'
+      }
+    }
+  } catch (e) {
+    imageError.value = e instanceof MarketingIpcError ? humanize(e) : '生成配图失败'
+  } finally {
+    imageBusy.value = false
+  }
+}
+
+async function copyImagePrompt(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    showToast('提示词已复制', 'success')
+  } catch {
+    showToast('复制失败，请手动选中文本', 'error')
   }
 }
 

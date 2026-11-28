@@ -12,6 +12,7 @@ import { registerAdvisorIpc } from './main/ipc/advisor'
 import { registerScanIpc } from './main/ipc/scan'
 import { registerContentIpc } from './main/ipc/content'
 import { registerContentRunIpc } from './main/ipc/contentRun'
+import { registerImageIpc } from './main/ipc/image'
 import { setContentRunManager } from './main/ipc/content'
 import { registerHotIpc } from './main/ipc/hot'
 import { registerMarketingGatewayIpc } from './main/ipc/gateway'
@@ -102,6 +103,10 @@ export default definePlugin({
       getDailyhotBase: () => ctx.services.config?.get('dailyhotBase') ?? null,
       // F1：生成记录默认开（记录 fail-safe，不影响生成）；配置显式 false 时完全静默
       contentRunEnabled: ctx.services.config?.get('contentRunEnabled') !== false,
+      // M3a：配图 Key 从 safeStorage（插件 secrets 命名空间）读，只经 env 交给 skill 子进程，不落盘
+      readImageApiKey: async () =>
+        ctx.services.secrets ? await ctx.services.secrets.get('imageApiKey').catch(() => null) : null,
+      imageryEnabled: ctx.services.config?.get('imageryEnabled') !== false,
       logger: (m) => ctx.logger.info(m)
     })
 
@@ -172,6 +177,7 @@ export default definePlugin({
       // F1：生成记录单独注入（保持 registerContentIpc 的调用形状不被测试契约锁打断）
       setContentRunManager(marketing.contentRun)
       registerContentRunIpc(marketing.contentRun)
+      registerImageIpc(marketing.images)
       registerHotIpc(marketing.hot, marketing.hotScore)
       // marketing:gateway:* 也归本插件（宿主不再代劳，停用即摘）
       registerMarketingGatewayIpc(buildOpenClawGateway(openclaw))

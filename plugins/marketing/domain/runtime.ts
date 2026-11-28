@@ -18,6 +18,7 @@ import { createScanRecognizer, type ScanRecognizer } from './scanRecognizer'
 import { createHotManager, type HotManager } from './hotManager'
 import { createHotScoreManager, type HotScoreManager } from './hotScoreManager'
 import { createContentRunManager, type ContentRunManager } from './contentRun'
+import { createImageGenService, ImageGenService } from './imageGen'
 import type { MarketingDatabase } from './database'
 import type { GatewayClient } from '../../../plugin-sdk/src/official-gateway'
 
@@ -47,6 +48,12 @@ export interface MarketingRuntimeDeps {
   multimodalConfigured?: () => boolean
   /** 生成任务记录开关（ctx.config 注入；缺省 = 开，记录本身 fail-safe 不影响生成） */
   contentRunEnabled?: boolean
+  /** M3a 配图：读 Key（safeStorage → 主进程）；没有就 null，由 skill 自带平台检测兜底 */
+  readImageApiKey?: () => Promise<string | null>
+  /** M3a 配图开关（ctx.config 注入；缺省 = 开；前提不满足会显式降级到提示词卡） */
+  imageryEnabled?: boolean
+  /** skill 候选目录（装配层给：便携技能目录 / 内置技能目录 / 旧版 ~/.openclaw） */
+  imageSkillDirs?: string[]
   logger?: (message: string) => void
 }
 
@@ -63,6 +70,8 @@ export interface MarketingRuntime {
   hotScore: HotScoreManager
   /** F1：生成任务落库与续跑 */
   contentRun: ContentRunManager
+  /** M3a：配图（skill 适配 + 降级阶梯） */
+  images: ImageGenService
 }
 
 export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRuntime {
@@ -117,6 +126,15 @@ export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRun
     logger: log
   })
 
+  const images = createImageGenService({
+    dataDir: deps.dataDir,
+    nodePath: deps.nodePath,
+    skillDirs: deps.imageSkillDirs ?? ImageGenService.defaultSkillDirs(deps.dataDir),
+    readApiKey: deps.readImageApiKey,
+    enabled: deps.imageryEnabled !== false,
+    logger: log
+  })
+
   const contentRun = createContentRunManager({
     db: deps.database,
     enabled: deps.contentRunEnabled !== false,
@@ -134,6 +152,7 @@ export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRun
     scan,
     hot,
     hotScore,
-    contentRun
+    contentRun,
+    images
   }
 }

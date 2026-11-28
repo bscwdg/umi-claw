@@ -2966,3 +2966,40 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 - `npm run accept`：ACCEPT 81 套全绿 + e2e×4 全绿；packaged smoke 需 `UMI_ALLOW_PACKAGE_SKIP=1`（本机未跑 electron-builder）
 - `npm run check:boundary`：pluginHostBoundary=0 / pluginHostTypeOnly=0 / managerElectron=0（基线一致）
 - `npm run check:style-tokens`：全部计数 ≤ 基线
+
+### 5.x 增量 3 · M3a：配图（复用 byted-ark-seedream-skill）（2026-11-28）
+
+> 编号说明：本笔 M3a＝**配图**。上一笔 PROGRESS 里提到的「M3a 接多步」指同一计划编号下后续的接线工作；为避免歧义，后续统一写作「多步接线」。
+
+**做了什么**
+- 新增 `plugins/marketing/domain/imageGen.ts`：探测已安装的 seedream skill（便携技能目录 / 内置技能目录 / 旧版 `~/.openclaw`）→ 起 `node scripts/generate.js` 子进程 → 解析 stderr 进度（`(2/4)` 真格式）与 stdout（**平衡括号块**抽取，见下）→ 落 `<dataDir>/plugins/marketing/assets/<runId>/`。
+- 新增 `plugins/marketing/main/ipc/image.ts`：`marketing:content:images:generate`（1–4 张）与 `:asset:read`（本地图 → dataURL）。单开文件，不动 `content.ts`。
+- UI：内容中心编辑弹窗加「配图」区（1–4 张选择、缩略图、L3 提示词卡 + 复制、失败/读图失败可见、本地路径回显）。
+- 降级：L0 关闭 → **L1 skill 出图** → **L3 提示词卡**（reason 可分支：技能未安装 / 无 Key / 技能失败 / 空结果）。**不做**静默换兜底图。
+- 安全：Key 只经 env `ANTHROPIC_AUTH_TOKEN`（**永不** `--api-key`）；**永不** `--save-api-key`；**子进程 env 走白名单**（不把宿主其它密钥递给外部脚本）；保存目录强制指到 assets；`asset:read` 对 **runId 与 relPath 双重校验**（`resolve` 防 `..` + `realpath` 防软链；runId 白名单 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`）。
+- `plugin.json` inject 加 `secrets`（生产 `pluginRuntime.buildServiceFactories` 已提供该服务）；`test/plugin.accept.mjs` 的 8 处 fake services 补 `secrets`——属 **manifest.inject → hostServices 的夹具适配**，不是放宽断言（注册期校验 `inject ⊆ hostServices`，不补会红）。
+
+**对抗审查（独立子代理，结论「不能提交」）→ 处置**
+
+| 编号 | 问题（实测证据） | 处置 |
+| --- | --- | --- |
+| B1 | 真实 skill 用 `console.log(JSON.stringify(out, null, 2))` **多行美化**输出；原 parseStdout 逐行 parse → 真实调用 100% 降级（把真实 7 行 stdout 喂进去得到 L3/skill-failed） | 改为「字符串感知的平衡括号块抽取 + 取最后一个带 success 的对象」；夹具改用 `JSON.stringify(obj,null,2)` 生成，并加「stdout 前混日志」用例 |
+| B2 | `runId` 未校验且被直接 join 成 root → `readAsset('../../../..','claw-desktop/package.json')` **ALLOWED（6008 bytes）**，可读同盘任意文件 | runId 白名单 + 「固定 assets 根」双重前缀校验；补 runId 穿越（`..`/`.`/`a/b`/`C:`）与绝对路径/UNC 用例 |
+| B3 | 夹具单行 JSON 与真实形态不符 → 9/9 假绿；「软链」在测试里 0 命中；PROGRESS 声称已验 | 夹具换真实多行形态；补 disabled/noKey/spawn 抛错/exists 抛错/非 0 退出/空结果/超时/runId 穿越用例；软链用例在无权限环境显式 **SKIP**（不是假 PASS）；本节按修后实测重写 |
+| R1 | 全仓 0 处写 `secrets.imageApiKey` → 永远 null；「没 Key」被误报成「技能失败」 | 按 stderr 关键词把「无 Key」映射为 `skill-no-api-key`（与 `skill-failed` 分开）；写入侧仍缺（见已知欠缺） |
+| R2 | L3 卡片按张生成 N 张同文卡（每张都要求「生成 N 张一组」） | 组图只给**一张整组提示词卡**；单张一张卡 |
+| R3 | UI「已落盘（用下方路径打开）」下方无路径；读图失败静默吞 | 回显 `localPath`；读失败给可见提示 |
+| R10 | 注释与 interface 挤行；`main.ts`/`store.ts`/`plugin.accept.mjs` 混入 CRLF | 修挤行；本次改动文件统一 LF |
+| R11 | `ContentCenter.vue` 用 `ImageGenResultView` 但未导入（`tsc` 不解析 `.vue` 所以不红） | 补 import；`.vue` 无类型门禁是既有缺口，记入已知欠缺 |
+| R13 | `run-all` 注释写「4 级降级」；本次编号与前文「M3a」冲突 | 注释改「L1/L3 两级（L0 关闭）」；本节加编号说明 |
+
+**未处置/明确接受**
+- **配图 Key 无设置页入口**：`secrets.imageApiKey` 只在 `main.ts` 读、全仓 0 处写；未配置时依赖 skill 自带平台检测，通常显式降级到 L3。需要一轮 UI（或复用模型配置页）补写入。
+- **资产无清理/索引不落库**：runId 由渲染端临时生成，刷新即失去索引，`assets/<runId>` 会留孤儿。
+- **12MB 上限 × 4 张**：base64 后更大且常驻渲染端，无缩略图；后续按需加载。
+- **`.vue` 没有类型门禁**（devDeps 有 `vue-tsc` 但未接入脚本；直接跑 `vue-tsc -p tsconfig.web.json` 有既有 TS6307 噪声）。
+- **skill 分发**：仍需人工把 `byted-ark-seedream-skill` 上传到 `umi-claw-skills` 技能仓；本机用 Downloads 副本经 `imageSkillDirs` 探测。
+- **软链实链未验**：本机 EPERM 无法建符号链接，用例显式 SKIP（守卫代码为 `realpath` 双重校验）。
+- L2（内置直连 Ark 生图）未做（本轮计划即如此）。
+
+**验收（TEMP=系统临时目录）**：`imagegen` 10 项通过 + 1 项显式 SKIP（软链）；`npm run accept` **87 套全绿**（accept×82 + e2e×4 + smoke，smoke 需 `UMI_ALLOW_PACKAGE_SKIP=1`）；`npm run build` 通过（提交前重跑并记录时间戳）；双 typecheck 0；`check:boundary` 0/0/0；`check:style-tokens` ≤ 基线。

@@ -582,6 +582,15 @@ const api = {
       runs: {
         list: (projectId: string, options?: { status?: string | null; limit?: number }) =>
           ipcRenderer.invoke('marketing:content:run:list', projectId, options)
+      },
+      // M3a：配图（L1 真出图 / L3 提示词卡；assetRead 把本地图片读成 dataURL）
+      images: {
+        generate: (
+          projectId: string,
+          payload: { runId: string; prompts: string[]; count: number; size?: '2K' | '3K' }
+        ) => ipcRenderer.invoke('marketing:content:images:generate', projectId, payload),
+        assetRead: (runId: string, relPath: string) =>
+          ipcRenderer.invoke('marketing:content:images:asset:read', runId, relPath)
       }
     },
     // Commit 11：热点雷达。list 打开页看时间差决定是否立即采集（force 强制）；

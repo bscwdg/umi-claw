@@ -392,6 +392,24 @@ export interface UpdateContentPayload {
   effect_note?: string | null
 }
 
+/** M3a：配图入参（与主进程 ImageGeneratePayload 对齐） */
+export interface ImageGeneratePayload {
+  runId: string
+  prompts: string[]
+  count: number
+  size?: '2K' | '3K'
+}
+
+/** M3a：配图结果视图（L1 真出图 / L3 提示词卡） */
+export interface ImageGenResultView {
+  level: 'L1' | 'L3'
+  reason: string | null
+  images: Array<{ url: string; localPath: string | null; assetRel: string | null; downloadOk: boolean }>
+  cards: Array<{ prompt: string; aspect: string; note: string }>
+  progress: string[]
+  durationMs: number
+}
+
 /** 生成记录（主进程 ContentRunView 的渲染端子集；F1） */
 export interface ContentRunRowView {
   run_id: string
@@ -1660,6 +1678,28 @@ export const useMarketingStore = defineStore('marketing', () => {
     return Array.isArray(res.data) ? res.data : []
   }
 
+  /**
+   * M3a：生成配图（1–4 张）。
+   * 主进程可能降级到 L3（提示词卡）——这不是错误，调用方按 `level`/`reason` 展示即可。
+   */
+  async function generateImages(
+    projectId: string,
+    payload: ImageGeneratePayload
+  ): Promise<ImageGenResultView> {
+    const res = (await marketingApi().content.images.generate(projectId, payload)) as IpcEnvelope<ImageGenResultView>
+    if (!res?.ok) throw envelopeToError(res, '生成配图失败')
+    return res.data
+  }
+
+  /** M3a：把落盘图片读成 dataURL（渲染端 <img> 直接用） */
+  async function readImageAsset(runId: string, relPath: string): Promise<string> {
+    const res = (await marketingApi().content.images.assetRead(runId, relPath)) as IpcEnvelope<{
+      dataUrl: string
+    }>
+    if (!res?.ok) throw envelopeToError(res, '读取图片失败')
+    return String(res.data?.dataUrl ?? '')
+  }
+
   /** 存版本（老板改稿 source=user）；activate=true 同时写回正文 */
   async function saveContentVersion(
     projectId: string,
@@ -2030,6 +2070,9 @@ export const useMarketingStore = defineStore('marketing', () => {
     loadContentVersions,
     // F1：生成记录（列表/失败原因/重试依据）
     loadContentRuns,
+    // M3a：配图（生成 + 读回 dataURL）
+    generateImages,
+    readImageAsset,
     saveContentVersion,
     generateContent,
     stopGenerate,

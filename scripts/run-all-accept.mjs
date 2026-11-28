@@ -70,6 +70,8 @@ const ACCEPT = [
   ['content-run', 'test/content-run.accept.mjs'],
   // M1（增量 3）：审核驳回闭环 —— 上一版正文进 prompt（定点改）+ 修订上限
   ['content-revise', 'test/content-revise.accept.mjs'],
+  // M3a（增量 3）：配图 —— 复用 seedream skill + L1/L3 两级降级（L0 关闭）+ Key/路径红线 + asset:read
+  ['imagegen', 'test/imagegen.accept.mjs'],
   // M2a（增量 3）：流式增量去重（同 streamId 的 index 严格递增；重放不重复拼内容）
   ['chunk-dedupe', 'test/chunk-dedupe.accept.mjs'],
   ['hot', 'test/hot.accept.mjs'],
