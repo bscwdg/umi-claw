@@ -14,12 +14,12 @@
 - **离线评测**：`tools/eval` 60 条 golden（工作问答/日报/知识库/拒答）、Wilson 95% CI、P50/P95、成本、flaky、防复读/负例守卫；CI 中 mock 为门禁、真实模型非阻断。
 - **RAG A/B**：`tools/rag-ab` 向量/BM25/RRF/重排 5 变体 + bootstrap CI + 语料顺序不变性；结论阴性（混合/重排不显著），不默认开启。
 - **本地北极星**：6 事件字段白名单埋点（首启/会话/网关就绪/首答/模型配置/插件安装结果）、可关、轮转、汇总；运行指标页。
-- **可信执行（beta）**：`umi-approval` 随包插件 + 常驻 WS 审批投递路由 + 「待审批」卡片（allow-once/deny）+ 系统通知/侧栏角标/点击聚焦；真实 agent `write` 工具 allow/deny e2e。默认关闭；只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不能防本机恶意进程。
+- **可信执行（beta）**：`umi-approval` 随包插件 + 常驻 WS 审批投递路由 + 「待审批」卡片（allow-once/deny）+ 系统通知/侧栏角标/点击聚焦；聚焦在运行日志页时不重复弹通知（只更角标）、通知点击在渲染端启动早期/重载时 ready 后重放；真实 agent `write` 工具 allow/deny e2e。默认关闭；只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不能防本机恶意进程。审批审计「删除全部数据」时清理（轻量删除/卸载保留数据时保留）。
 - **诊断/权限/Windows**：一键脱敏诊断包（默认不含日志）；安装前权限能力清单（申请 vs 已授权、sha256 绑定）；Windows 卸载事务与空格路径 fail-closed。
 - **工程证据**：`services/lab` FastAPI + Dockerfile 样例；`tools/approval-e2e` 真机审批 e2e。
 
 ### 验收
-- 80 套（accept×75 + e2e×4 + smoke）+ 双 typecheck 0；审批规则 9/9、路由 5/5、通知 3/3、pending 生命周期 5/5；真机审批 e2e allow/deny。
+- 80 套（accept×75 + e2e×4 + smoke）+ 双 typecheck 0；审批规则 10/10、路由 5/5、通知 6/6、pending 生命周期 5/5；真机审批 e2e allow/deny。
 
 ### 已知限制
 - 审批闸门是 beta：opt-in e2e 需网关+模型 key，只拦文件写/删，公开固定 token + loopback 不防本机恶意进程。

@@ -241,6 +241,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 | 应用配置 | `<dataDir>/config/.openclaw/openclaw.json` | **单写入口**：`configManager` + `openClawConfigWriter.runSerializedOpenClawConfigWrite` |
 | 密钥 | `safeStorage` | 按 `plugin:<id>:<key>` 命名空间；永不写日志/配置/导出包 |
 | 群聊策略状态 | `<dataDir>/character/group-guard-state.json` | `feiyu-guard` 按群按天语音计数（原子写）；只由插件读写；读失败按空状态、写失败保留进程内计数（语音上限仍生效），不阻断私聊/宿主；「删除全部数据」时清理 |
+| 审批审计 | `<dataDir>/approval-audit.jsonl` | 由 `umi-approval` 插件写（>1MB 轮转 `.1`）；「删除全部数据」时清主文件与轮转文件；values/memory 轻量删除、卸载但保留数据时保留（安全记录）；路径单一真源 `services/approvalAudit.ts` |
 | 迁移 | `migrations/*.sql` | 幂等、可重入、失败可回滚；迁移前必须 `backup()` |
 
 **现状证据**：`openclaw.json` 的写盘调用集中在 `configManager.ts`（2 处 writeFileSync）+ `openClawConfigWriter.ts`（串行队列），其余文件只读或经它们写。

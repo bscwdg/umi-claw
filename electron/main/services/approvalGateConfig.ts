@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { applyOpenClawConfigPatch } from '../openClawConfigWriter'
 import { openClawPaths } from '../openClawPaths'
+import { approvalAuditPath } from './approvalAudit'
 
 export const APPROVAL_PLUGIN_ID = 'umi-approval'
 export const APPROVAL_PLUGIN_VERSION = 1
@@ -113,6 +114,7 @@ export function approvalGateTarget(dataDir: string, resourcesRoot: string): Appr
   return {
     dataDir,
     pluginDir: join(resourcesRoot, 'openclaw-plugins', APPROVAL_PLUGIN_ID),
-    auditPath: join(dataDir, 'approval-audit.jsonl')
+    // 审计路径与「删除全部数据」清理同源（services/approvalAudit），避免两处各拼一份
+    auditPath: approvalAuditPath(dataDir)
   }
 }

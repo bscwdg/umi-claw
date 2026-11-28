@@ -271,13 +271,18 @@ npm run e2e:approval:deny
    - `plugins.load.paths` 含 `resources/openclaw-plugins/umi-approval`；
    - `plugins.entries["umi-approval"].enabled = true`，`config.version = 1`。
 3. 新 pending 到达时：系统通知（静音，正文不含摘要/路径）+ 侧栏「运行日志」红角标；点通知跳转并高亮。
+   - 用户已聚焦在「运行日志」页时**不弹通知**（只看角标，避免重复打扰）；离开该页或窗口失焦后，同一批未弹过的会补弹一次。
+   - 通知点击发生在渲染端启动早期/页面重载时，主进程会保存最近一次待打开 id，渲染端 ready 后重放（窗口关闭到托盘只是隐藏，不销毁窗口）。
 4. 停用：页面上点「停用审批闸门」，会把当前 pending 全部拒绝，再写 `enabled=false`。
 
 ### 12.3 故障处置
 
 - **启用报“配置已写入但网关未确认加载”**：重启网关后重试；仍失败看 `health.plugins.loaded` 是否含 `umi-approval`。
 - **工具一直等待/超时被拒**：确认 App 在运行、路由在线；gate 是 fail-closed，超时/断线都会拒绝。
-- **审计**：`data/approval-audit.jsonl`；e2e 会留下测试记录（已知副作用）。
+- **审计**：`data/approval-audit.jsonl`（>1MB 轮转 `.1`）；e2e 会留下测试记录（已知副作用）。
+  - 「删除全部数据」会清掉主文件与 `.1`；`values`/`memory` 轻量删除、卸载但保留数据时**保留**审计（安全记录）。
+  - 审计清理失败只记日志、不阻断删除全部（文件可能被运行中的网关短暂占用）。
+  - 注意：写进 `openclaw.json` 的 `auditPath` 是**启用时数据目录的绝对路径**；更换/搬移数据目录后建议重新启用一次闸门，并手动确认旧目录下的 `approval-audit.jsonl` 是否残留。
 - **安全边界**：公开固定 token + loopback，不防本机恶意进程；只拦文件写/删；不要把“审批闸门”说成生产级沙箱。
 
 ## 5.0 GA 发布检查清单（2026-11-14）

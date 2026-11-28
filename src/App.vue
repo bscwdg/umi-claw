@@ -134,8 +134,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useClawStore } from '@/stores/claw'
 import { useConfigStore } from '@/stores/config'
 import { useApprovalsStore } from '@/stores/approvals'
@@ -159,8 +159,19 @@ const { toast: appToast, showToast } = useToast()
 // work 插件是否已启用且已激活：决定向导弹窗能否挂载（停用/激活失败时 work:* 通道不存在）
 const workPluginEnabled = computed(() => isPluginEnabled('work'))
 const router = useRouter()
-// 桌宠窗口复用同一个渲染端入口：按路由切成裸页面，不加载主壳（工具栏/侧栏/弹窗都不该出现在透明窗口里）
+const route = useRoute()
+// 桌宠窗口复用同一个渲染端入口：按路由切成裸页面，不加载主壳（工具栏/侧栏/弹窗都不该出现在透明窗口里）。
+// 先于路由上报定义：桌宠 preload 没有 api.app（只有 character），纯桌宠进程不该也不会上报路由。
 const isPetWindow = computed(() => router.currentRoute.value.path === '/character-pet')
+// P0-2：把当前路由同步给主进程——聚焦在运行日志页时不弹系统通知（只更新角标）。
+// 放在 setup 里而非 onMounted：首帧就能让主进程知道路由，避免启动早期误弹。
+if (!isPetWindow.value) {
+  watch(
+    () => route.path,
+    (path) => api.app.reportRoute(path),
+    { immediate: true }
+  )
+}
 const clawStore = useClawStore()
 const configStore = useConfigStore()
 const approvalsStore = useApprovalsStore()
@@ -367,8 +378,10 @@ onMounted(async () => {
   // §八 Day1：首启先过用户协议（阻断式，只出现一次）。
   // 不 await：弹窗在状态回来后自己弹，绝不阻塞应用启动（硬规则 17）。
   void ensureFirstRunWizard()
-  await Promise.all([configStore.load(), clawStore.fetchStatus()])
-  version.value = await api.app.getVersion()
+  // P0-2：即使配置/网关状态读取失败也要继续走到下面——否则审批订阅与 rendererReady 都不会发，
+  // 中继永远等不到 ready（通知点击丢失）。失败降级为空版本号，状态卡自行显示未知。
+  await Promise.all([configStore.load(), clawStore.fetchStatus()]).catch(() => undefined)
+  version.value = await api.app.getVersion().catch(() => '')
   cleanup = clawStore.setupListeners()
   // 待审批：主进程推 pending 数量（侧栏角标）；点系统通知 → 跳运行日志并聚焦
   approvalPushCleanup = api.approvals.onPending((payload) => approvalsStore.setPendingCount(payload?.count ?? 0))
@@ -376,6 +389,8 @@ onMounted(async () => {
     approvalsStore.focus(payload?.id ?? '')
     void router.push('/logs')
   })
+  // P0-2：订阅完成后再通知主进程 ready，重放启动早期点击通知丢失的 approvals:open
+  api.app.rendererReady()
   void api.approvals
     .status()
     .then((status) => approvalsStore.setPendingCount(status?.pending ?? 0))

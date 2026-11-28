@@ -238,7 +238,11 @@ const api = {
 
   // 应用信息
   app: {
-    getVersion: () => ipcRenderer.invoke('app:getVersion')
+    getVersion: () => ipcRenderer.invoke('app:getVersion'),
+    /** 渲染端订阅完成：主进程重放启动早期点击通知丢失的 approvals:open */
+    rendererReady: () => ipcRenderer.send('app:renderer:ready'),
+    /** 上报当前路由：主进程据此在「聚焦且停在 /logs」时不弹审批通知 */
+    reportRoute: (path: string) => ipcRenderer.send('app:route:changed', path)
   },
 
   dialog: {

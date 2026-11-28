@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Recorder, __dirname, assert, assertEq, printResult, repoRoot, writeJson } from './_lib.mjs'
+import { Recorder, __dirname, assert, assertDeepEq, assertEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
 
 const TMP = join(__dirname, '.tmp', 'approval-gate-accept')
 rmSync(TMP, { recursive: true, force: true })
@@ -19,6 +19,12 @@ mkdirSync(TMP, { recursive: true })
 const spikeDir = join(repoRoot, 'resources', 'openclaw-plugins', 'umi-approval')
 const guard = await import(pathToFileURL(join(spikeDir, 'guard.mjs')).href)
 const { registerApproval, parseConfig, PLUGIN_ID, CONFIG_VERSION } = guard
+const auditMod = await import(pathToFileURL(bundleEntry('electron/main/services/approvalAudit.ts', 'approval-audit.mjs')).href)
+const gateConfigMod = await import(pathToFileURL(bundleEntry('electron/main/services/approvalGateConfig.ts', 'approval-gate-config.mjs')).href)
+const legacyCleanupMod = await import(pathToFileURL(bundleEntry('electron/main/character/legacyGroupCleanup.ts', 'legacy-group-cleanup.mjs')).href)
+const { approvalAuditPath, approvalAuditCleanupPaths, APPROVAL_AUDIT_FILENAME, APPROVAL_AUDIT_ROTATED_SUFFIX } = auditMod
+const { approvalGateTarget } = gateConfigMod
+const { removePathsCollectingFailures } = legacyCleanupMod
 
 const r = new Recorder('工具审批闸门（规则 / 原生契约 / 审计 / 绕过矩阵 / 随包但不默认启用）')
 
@@ -228,6 +234,67 @@ await r.check('A9', '随包但不默认启用：文件完整；无自动注入',
     assert(!text.includes('umi-approval'), `${rel} 不应默认注入 umi-approval`)
   }
   return '随包 + 默认不启用 ✓'
+})
+
+// ── A10 审计清理（P0-3）：删除全部数据清主/轮转文件；轻量删除与卸载保留数据保留 ──
+await r.check('A10', '审计清理：删除全部清主/轮转文件、轻量删除与卸载保留数据保留、路径同源', async () => {
+  // 路径单一真源：插件配置里的 auditPath 与清理路径同源
+  const dataDir = join(TMP, 'audit-cleanup')
+  const base = approvalAuditPath(dataDir)
+  assertEq(
+    approvalGateTarget(dataDir, join(TMP, 'resources')).auditPath,
+    base,
+    '写进插件配置的 auditPath 与清理路径同源'
+  )
+  assert(
+    readFileSync(join(repoRoot, 'electron/main/services/approvalGateConfig.ts'), 'utf8').includes(
+      "from './approvalAudit'"
+    ),
+    'approvalGateConfig 从 approvalAudit 取路径（不是各拼一份）'
+  )
+  assertEq(APPROVAL_AUDIT_FILENAME, 'approval-audit.jsonl', '文件名')
+  assertEq(APPROVAL_AUDIT_ROTATED_SUFFIX, '.1', '轮转后缀')
+  // 与 guard.mjs 的轮转常量为 1 必须一致（否则清理漏掉 .1）
+  assert(
+    readFileSync(join(spikeDir, 'guard.mjs'), 'utf8').includes('AUDIT_ROTATED = 1'),
+    'guard 轮转后缀 = .1（与清理路径同口径）'
+  )
+
+  // 非「删除全部」不清理：values/memory 与卸载保留数据都保留审计
+  assertDeepEq(approvalAuditCleanupPaths(dataDir, false), [], '非删除全部返回空计划')
+  mkdirSync(dataDir, { recursive: true })
+  writeFileSync(base, '{"decision":"deny"}\n', 'utf8')
+  writeFileSync(`${base}${APPROVAL_AUDIT_ROTATED_SUFFIX}`, '{"decision":"allow-once"}\n', 'utf8')
+  assert(existsSync(base) && existsSync(`${base}.1`), '轻量删除/卸载保留数据时审计仍在')
+
+  // 删除全部：主文件与轮转文件都清掉（走真实清理助手），且不存在时再删不抛错
+  const plan = approvalAuditCleanupPaths(dataDir, true)
+  assertDeepEq(plan, [base, `${base}.1`], '删除全部返回主文件 + 轮转文件')
+  assertDeepEq(removePathsCollectingFailures(plan), [], '真实清理助手删除成功、无失败文案')
+  assert(!existsSync(base) && !existsSync(`${base}.1`), '删除全部后审计与轮转文件都不在')
+  assertDeepEq(removePathsCollectingFailures(plan), [], '目标已不存在时再删不报错')
+
+  // 接线：角色「删除全部数据」注入额外清理路径；失败只记日志（不拖垮删除全部）、不打完整路径
+  const wiring = readFileSync(join(repoRoot, 'electron/main/character/wiring.ts'), 'utf8')
+  assert(
+    wiring.includes('deps.deleteAllCleanupPaths(scope)') && wiring.includes('审批审计清理失败'),
+    '删除全部链路接入额外清理路径且失败只记日志'
+  )
+  assert(
+    !/failedRemovals\.push\([^)]*deleteAllCleanupPaths/.test(wiring),
+    '审计清理失败不得并入 deleted-all 的 failedRemovals（否则会整体判失败）'
+  )
+  const indexSource = readFileSync(join(repoRoot, 'electron/main/index.ts'), 'utf8')
+  assert(
+    indexSource.includes("approvalAuditCleanupPaths(configManager.getDataDir(), scope === 'all')"),
+    '宿主只注入 scope=all 的审计清理（卸载/轻量删除保留）'
+  )
+  const installer = readFileSync(join(repoRoot, 'electron/main/services/pluginInstaller.ts'), 'utf8')
+  assert(
+    !installer.includes('approval-audit') && !installer.includes('approvalAudit'),
+    '插件卸载保留数据路径不删审批审计'
+  )
+  return '主/轮转清理 + 轻量保留 + 路径同源 + 接线 ✓'
 })
 
 const result = r.toJSON({})

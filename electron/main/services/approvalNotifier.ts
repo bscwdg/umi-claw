@@ -21,10 +21,24 @@ export interface ApprovalNotifyEntry {
 export interface ApprovalNotifierDeps {
   notify: (payload: { approvalId: string; title: string; body: string }) => void
   onCount: (count: number) => void
+  /**
+   * 是否该弹系统通知（例如：窗口聚焦在运行日志页时只看角标）。
+   * 返回 false 时**不记住**这批 id——离开 /logs 后再评估时仍能补弹；
+   * 否则一次抑制会把同一批审批永久静默（用户永远等不到通知）。
+   */
+  shouldNotify?: () => boolean
   logger?: (message: string) => void
 }
 
 const MAX_NOTIFIED_IDS = 500
+
+/**
+ * 是否抑制系统通知：窗口聚焦且停在运行日志页时只看角标（P0-2）。
+ * 抽成纯函数便于验收锁真值，不把"路径判断"散在 index.ts 的闭包里。
+ */
+export function shouldSuppressApprovalToast(focused: boolean, routePath: string): boolean {
+  return focused === true && typeof routePath === 'string' && routePath.startsWith('/logs')
+}
 
 export function createApprovalNotifier(deps: ApprovalNotifierDeps) {
   /** 已通知过的 approval id；防止重连 list 重发导致重复弹窗 */
@@ -44,6 +58,8 @@ export function createApprovalNotifier(deps: ApprovalNotifierDeps) {
     deps.onCount(list.length)
     const fresh = list.filter((entry) => entry && typeof entry.id === 'string' && !notified.has(entry.id))
     if (fresh.length === 0) return
+    // 抑制场景（聚焦在 /logs）：只更角标，不 remember；之后离开页面再 update 时会补弹
+    if (deps.shouldNotify && !deps.shouldNotify()) return
     for (const entry of fresh) remember(entry.id)
 
     const first = fresh[0]

@@ -54,6 +54,7 @@ import {
   type CharacterPackTarget
 } from './packBundle'
 import type { GenerateProactiveText } from './proactiveWriter'
+import type { DeleteScope } from './safety'
 import {
   CHARACTER_CHANNELS,
   CharacterError,
@@ -141,6 +142,11 @@ export interface CharacterWiringDeps {
    * 缺省则跳过（纯测试装配/降级场景），失败只记日志，不阻塞启动与设置保存。
    */
   syncGroupPolicy?: (settings: CharacterSettings) => Promise<void>
+  /**
+   * 「删除全部数据」（scope=all）额外清理的宿主级路径（P0-3：审批审计等）。
+   * 由 index.ts 注入——角色模块不直接 import 其它宿主模块；scope 非 all 由注入方返回空数组。
+   */
+  deleteAllCleanupPaths?: (scope: DeleteScope) => string[]
   logger?: (message: string) => void
   onEvent?: (event: CharacterEvent) => void
   now?: () => number
@@ -525,6 +531,20 @@ async function registerCharacterInternal(
         failedRemovals.push(
           ...removePathsCollectingFailures(legacyGroupCleanupPaths(deps.dataDir, scope))
         )
+        // P0-3：审批审计是安全记录，只在「删除全部数据」时清（values/memory 与卸载保留数据都保留）。
+        // 失败只记日志、不并入 failedRemovals：审计文件可能被运行中的网关短暂占用（Windows EBUSY），
+        // 不能因此把「用户数据已删完」的删除全部判成失败；日志也不带完整路径。
+        if (deps.deleteAllCleanupPaths) {
+          for (const target of deps.deleteAllCleanupPaths(scope)) {
+            try {
+              rmSync(target, { force: true })
+            } catch (error) {
+              deps.logger?.(
+                `[character] 审批审计清理失败（不影响删除全部）：${basename(target)} ${(error as NodeJS.ErrnoException)?.code ?? 'unknown'}`
+              )
+            }
+          }
+        }
         if (scope === 'all') {
           for (const file of ['SOUL.md', 'IDENTITY.md', 'AGENTS.md', 'USER.md']) {
             removeSafe(join(workspaceDir, file))

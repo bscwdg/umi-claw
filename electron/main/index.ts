@@ -63,10 +63,13 @@ import { registerSkillsIpc } from './ipc/host/skills'
 import { registerChannelsIpc } from './ipc/host/channels'
 import { registerConfigIpc } from './ipc/host/config'
 import { registerApprovalIpc } from './ipc/host/approvals'
+import { registerAppRouteIpc } from './ipc/host/appRoute'
 import { createApprovalClient, readGatewayToken } from './services/approvalClient'
 import { createApprovalRoute } from './services/approvalRoute'
 import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
-import { createApprovalNotifier } from './services/approvalNotifier'
+import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
+import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
+import { approvalAuditCleanupPaths } from './services/approvalAudit'
 import { registerClawIpc } from './ipc/host/claw'
 import { registerModelConnectionIpc } from './ipc/host/modelConnection'
 import { registerTerminalIpc } from './ipc/host/terminal'
@@ -126,6 +129,12 @@ let characterManager: CharacterManager | null = null
 let characterDispose: (() => Promise<void>) | null = null
 /** 应用是否已进入退出流程：角色后台初始化迟到的完成必须 dispose 而不是回填 */
 let appShuttingDown = false
+
+// 审批通知体验（P0-2）：渲染端上报当前路由（聚焦 /logs 时不弹通知）+ 点击通知的 open 重放。
+// 三者都在 createWindow 的窗口事件与 registerIpcHandlers 的审批段之间共享，所以放模块作用域。
+let approvalOpenRelay: ApprovalOpenRelay | null = null
+let currentApprovalRoute = ''
+let refreshApprovalPendingNotifications: (() => void) | null = null
 
 // ── 单实例（4.0.1 P4）─────────────────────────────────────────────────────────
 // 注意：锁**必须**在 `app.setPath('userData', …)` 之后请求——Electron 的单实例锁绑定
@@ -976,6 +985,15 @@ function createWindow(): void {
     }
   })
 
+  // 通知抑制依赖「窗口是否聚焦」：聚焦/失焦都重新评估一次（聚焦在 /logs 时只更角标）
+  mainWindow.on('focus', () => refreshApprovalPendingNotifications?.())
+  mainWindow.on('blur', () => refreshApprovalPendingNotifications?.())
+  mainWindow.webContents.on('did-start-loading', () => {
+    // 页面重载：旧渲染端订阅已失效，路由与待重放的 approvals:open 都作废，等新页面 ready
+    currentApprovalRoute = ''
+    approvalOpenRelay?.rendererGone()
+  })
+
   mainWindow.on('ready-to-show', () => {
     // 开机自启（openAsHidden）场景下不弹出窗口，直接后台驻留托盘
     const launchedAtLogin = app.getLoginItemSettings().wasOpenedAsHidden
@@ -991,6 +1009,8 @@ function createWindow(): void {
   // 窗口完全关闭时，清理资源
   mainWindow.on('closed', () => {
     terminalSessions.killAll()
+    currentApprovalRoute = ''
+    approvalOpenRelay?.rendererGone()
     mainWindow = null
   })
 
@@ -1145,7 +1165,24 @@ function registerIpcHandlers(): void {
   // pending 变化 → 系统通知（同一 id 只弹一次）+ 渲染端角标；点击通知跳运行日志并聚焦
   // 保持通知对象引用到 close：避免仅局部变量被回收导致点击回调失效
   const activeApprovalNotifications = new Set<Notification>()
+  // P0-2：通知点击的 open 投递中继（渲染端未就绪时保存，ready 后重放）
+  const openRelay = createApprovalOpenRelay({
+    send: (approvalId) => {
+      const win = mainWindow
+      // 抛错而不是静默 return：send 若"假成功"，中继会把 id 当已投递丢掉、也不留 pending
+      if (!win || win.isDestroyed()) throw new Error('主窗口不可用，无法投递 approvals:open')
+      win.webContents.send('approvals:open', { id: approvalId })
+    },
+    logger: (line) => console.log(line)
+  })
+  approvalOpenRelay = openRelay
   const approvalNotifier = createApprovalNotifier({
+    // 聚焦在运行日志页时不弹系统通知（只更新角标）：用户正看着审批卡片，不需要再被 toast 打扰
+    shouldNotify: () => {
+      const win = mainWindow
+      const focused = !!win && !win.isDestroyed() && win.isFocused()
+      return !shouldSuppressApprovalToast(focused, currentApprovalRoute)
+    },
     notify: ({ approvalId, title, body }) => {
       try {
         if (!Notification.isSupported()) return
@@ -1167,11 +1204,16 @@ function registerIpcHandlers(): void {
         notification.on('click', () => {
           release()
           const win = mainWindow
-          if (!win || win.isDestroyed()) return
-          if (win.isMinimized()) win.restore()
-          win.show()
-          win.focus()
-          win.webContents.send('approvals:open', { id: approvalId })
+          if (!win || win.isDestroyed()) {
+            // 防御分支：当前关闭到托盘只 hide 不销毁（正常不会走到这里）；真销毁时重建窗口，
+            // 等渲染端 ready 后由中继重放 approvals:open
+            createWindow()
+          } else {
+            if (win.isMinimized()) win.restore()
+            win.show()
+            win.focus()
+          }
+          openRelay.open(approvalId)
         })
         notification.show()
       } catch (error) {
@@ -1195,6 +1237,25 @@ function registerIpcHandlers(): void {
   })
   approvalRoute.start()
   app.on('before-quit', () => approvalRoute.stop())
+  // P0-2：渲染端上报路由/ready。路由用于通知抑制；ready 用于重放启动早期点击丢的 approvals:open。
+  refreshApprovalPendingNotifications = () => approvalNotifier.update(approvalRoute.list())
+  registerAppRouteIpc(ipcMain, {
+    // 桌宠窗口复用同一渲染端，会发同样的报文：只认主窗口 sender
+    isPrimarySender: (event) => {
+      const win = mainWindow
+      if (!win || win.isDestroyed()) return false
+      return (event as { sender?: unknown } | null)?.sender === win.webContents
+    },
+    onRouteChanged: (path) => {
+      currentApprovalRoute = path
+      // 离开 /logs 后重新评估：被抑制过的 pending 这时才补通知（已通知过的不重复）
+      refreshApprovalPendingNotifications?.()
+    },
+    onRendererReady: () => {
+      openRelay.rendererReady()
+      refreshApprovalPendingNotifications?.()
+    }
+  })
   registerApprovalIpc(ipcMain, {
     client: createApprovalClient({
       dataDir: () => configManager.getDataDir(),
@@ -2021,8 +2082,8 @@ app.whenReady().then(async () => {
         }`
       )
     }
-    const characterPromise = registerCharacter(
-      buildCharacterDeps({
+    const characterPromise = registerCharacter({
+      ...buildCharacterDeps({
         kv: characterKv,
         dataDir: characterDataDir,
         isPackaged: app.isPackaged,
@@ -2039,8 +2100,11 @@ app.whenReady().then(async () => {
           }
         },
         logger: (message) => console.log(message)
-      })
-    )
+      }),
+      // P0-3：审批审计只在「删除全部数据」时清（卸载保留数据 / 轻量删除都保留安全记录）
+      deleteAllCleanupPaths: (scope) =>
+        approvalAuditCleanupPaths(configManager.getDataDir(), scope === 'all')
+    })
     // 启动体验：角色初始化最多等 3s；超时先开窗口，角色后台就绪后再接线
     let characterTimeoutId: NodeJS.Timeout | null = null
     const characterTimeout = new Promise<'timeout'>((resolve) => {
