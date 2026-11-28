@@ -242,7 +242,9 @@ const api = {
     /** 渲染端订阅完成：主进程重放启动早期点击通知丢失的 approvals:open */
     rendererReady: () => ipcRenderer.send('app:renderer:ready'),
     /** 上报当前路由：主进程据此在「聚焦且停在 /logs」时不弹审批通知 */
-    reportRoute: (path: string) => ipcRenderer.send('app:route:changed', path)
+    reportRoute: (path: string) => ipcRenderer.send('app:route:changed', path),
+    /** 渲染端诊断（开发态排查：onMounted 阶段/异常、approvals:open 是否收到） */
+    diag: (message: string) => ipcRenderer.send('app:renderer:diag', message)
   },
 
   dialog: {

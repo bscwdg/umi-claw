@@ -15,6 +15,7 @@ export interface ApprovalOpenRelayDeps {
 
 export function createApprovalOpenRelay(deps: ApprovalOpenRelayDeps) {
   let pendingId = ''
+  let pendingNavigate = false
   let ready = false
 
   function trySend(approvalId: string): boolean {
@@ -29,6 +30,17 @@ export function createApprovalOpenRelay(deps: ApprovalOpenRelayDeps) {
       pendingId = approvalId
       ready = false
       return false
+    }
+  }
+
+  /** 只跳运行日志页、不要求高亮（过期/兜底通知）；和主链路一样走 ready 重放 */
+  function sendNavigate(): void {
+    try {
+      deps.send('')
+    } catch (error) {
+      deps.logger?.(`[approval-open] 跳转投递失败：${(error as Error)?.message ?? error}`)
+      pendingNavigate = true
+      ready = false
     }
   }
 
@@ -47,26 +59,42 @@ export function createApprovalOpenRelay(deps: ApprovalOpenRelayDeps) {
     return trySend(id)
   }
 
+  /** 过期/兜底通知：只把用户带到运行日志页（渲染端按 id='' 不高亮） */
+  function openFallback(): boolean {
+    if (!ready) {
+      pendingNavigate = true
+      return false
+    }
+    sendNavigate()
+    return true
+  }
+
   /** 渲染端就绪（App 订阅完成）：重放启动早期/窗口重建期间的点击 */
   function rendererReady(): void {
     ready = true
-    if (!pendingId) return
-    const id = pendingId
-    pendingId = ''
-    trySend(id)
+    if (pendingId) {
+      const id = pendingId
+      pendingId = ''
+      trySend(id)
+    }
+    if (pendingNavigate) {
+      pendingNavigate = false
+      sendNavigate()
+    }
   }
 
   /**
    * 页面开始重载：旧订阅已失效，pending 也作废（新会话不该高亮旧审批）。
    *
-   * 注意：只有「已经 ready 过」的页面重载才作废。窗口重建的首次加载也会触发
-   * did-start-loading，但此时点击通知保存的 pending 必须保留给马上到来的 ready，
-   * 否则「窗口关到托盘外 → 点通知 → 重建窗口」的重放链路会丢。
+   * 注意：只有「已经 ready 过」的页面重载才作废。窗口重建的首次加载**不会**触发
+   * 本函数（did-start-navigation 的 isInPlace 过滤后，点击期间保存的 pending 必须
+   * 保留给马上到来的 ready，否则「窗口关到托盘外 → 点通知 → 重建窗口」的重放链路会丢）。
    */
   function rendererGone(): void {
     if (!ready) return
     ready = false
     pendingId = ''
+    pendingNavigate = false
   }
 
   /** 当前待重放的 approval id（验收/诊断用；空串表示无） */
@@ -74,7 +102,17 @@ export function createApprovalOpenRelay(deps: ApprovalOpenRelayDeps) {
     return pendingId
   }
 
-  return { open, rendererReady, rendererGone, pendingOpenId }
+  /** 是否有待重放的「只跳日志页」请求（诊断用） */
+  function hasPendingNavigate(): boolean {
+    return pendingNavigate
+  }
+
+  /** 渲染端是否已就绪（诊断用：点击通知时判断中继能否立即投递） */
+  function isRendererReady(): boolean {
+    return ready
+  }
+
+  return { open, openFallback, rendererReady, rendererGone, pendingOpenId, hasPendingNavigate, isRendererReady }
 }
 
 export type ApprovalOpenRelay = ReturnType<typeof createApprovalOpenRelay>

@@ -69,6 +69,11 @@ import { createApprovalRoute } from './services/approvalRoute'
 import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
+import {
+  notificationIdsToClose,
+  sanitizeDiagMessage,
+  shouldOpenApproval
+} from './services/approvalNotifyPolicy'
 import { approvalAuditCleanupPaths } from './services/approvalAudit'
 import { registerClawIpc } from './ipc/host/claw'
 import { registerModelConnectionIpc } from './ipc/host/modelConnection'
@@ -135,6 +140,26 @@ let appShuttingDown = false
 let approvalOpenRelay: ApprovalOpenRelay | null = null
 let currentApprovalRoute = ''
 let refreshApprovalPendingNotifications: (() => void) | null = null
+
+/**
+ * 审批通知链路诊断（P0-2 真机排查）：开发态额外落 data/tmp/approval-diag.log，
+ * 这样用户点完通知后执行者能直接读到「click 是否触发 / 中继是否 ready / 是否投递」，
+ * 不必让用户翻 dev 终端。打包版只写 console。
+ */
+function logApprovalDiag(line: string): void {
+  // 渲染端/审批 id 都可能带换行，先剥掉再落盘，避免伪造诊断证据行
+  const normalized = sanitizeDiagMessage(line)
+  if (!normalized) return
+  console.log(`[approval] ${normalized}`)
+  if (!is.dev) return
+  try {
+    const dir = join(configManager.getDataDir(), 'tmp')
+    mkdirSync(dir, { recursive: true })
+    appendFileSync(join(dir, 'approval-diag.log'), `${new Date().toISOString()} ${normalized}\n`, 'utf8')
+  } catch {
+    // 诊断日志写失败不影响审批主流程
+  }
+}
 
 // ── 单实例（4.0.1 P4）─────────────────────────────────────────────────────────
 // 注意：锁**必须**在 `app.setPath('userData', …)` 之后请求——Electron 的单实例锁绑定
@@ -988,8 +1013,12 @@ function createWindow(): void {
   // 通知抑制依赖「窗口是否聚焦」：聚焦/失焦都重新评估一次（聚焦在 /logs 时只更角标）
   mainWindow.on('focus', () => refreshApprovalPendingNotifications?.())
   mainWindow.on('blur', () => refreshApprovalPendingNotifications?.())
-  mainWindow.webContents.on('did-start-loading', () => {
-    // 页面重载：旧渲染端订阅已失效，路由与待重放的 approvals:open 都作废，等新页面 ready
+  // 页面重载才作废渲染端 ready；**不能用 did-start-loading**：Vue Router 的 hash 跳转
+  // 也会触发它（Electron 视为导航开始），会把 ready 误置为 false 且页面并不会重载，
+  // 结果之后所有通知点击都只暂存、不投递（真机踩过）。
+  mainWindow.webContents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
+    if (!isMainFrame || isInPlace) return
+    logApprovalDiag(`页面重载：${String(url).slice(0, 120)}`)
     currentApprovalRoute = ''
     approvalOpenRelay?.rendererGone()
   })
@@ -1163,8 +1192,11 @@ function registerIpcHandlers(): void {
 
   // 审批面：常驻路由（WS，真正能被 OpenClaw 投递）+ CLI 只读兜底
   // pending 变化 → 系统通知（同一 id 只弹一次）+ 渲染端角标；点击通知跳运行日志并聚焦
-  // 保持通知对象引用到 close：避免仅局部变量被回收导致点击回调失效
+  // 保持通知对象引用直到审批解决/被点击/被新通知挤出：Windows 上 toast 超时收进通知中心
+  // 也会触发 close 事件，若在 close 里释放引用，解决时就无法把通知中心里的条目移除
   const activeApprovalNotifications = new Set<Notification>()
+  // approvalId → 通知对象：pending 被解决/断线清空时主动 close，避免旧通知留在系统通知中心被点到
+  const notificationByApprovalId = new Map<string, Notification>()
   // P0-2：通知点击的 open 投递中继（渲染端未就绪时保存，ready 后重放）
   const openRelay = createApprovalOpenRelay({
     send: (approvalId) => {
@@ -1172,8 +1204,9 @@ function registerIpcHandlers(): void {
       // 抛错而不是静默 return：send 若"假成功"，中继会把 id 当已投递丢掉、也不留 pending
       if (!win || win.isDestroyed()) throw new Error('主窗口不可用，无法投递 approvals:open')
       win.webContents.send('approvals:open', { id: approvalId })
+      logApprovalDiag(`投递 approvals:open：id=${approvalId}`)
     },
-    logger: (line) => console.log(line)
+    logger: (line) => logApprovalDiag(`中继：${line}`)
   })
   approvalOpenRelay = openRelay
   const approvalNotifier = createApprovalNotifier({
@@ -1188,18 +1221,33 @@ function registerIpcHandlers(): void {
         if (!Notification.isSupported()) return
         const notification = new Notification({ title, body, silent: true })
         activeApprovalNotifications.add(notification)
+        notificationByApprovalId.set(approvalId, notification)
         while (activeApprovalNotifications.size > 20) {
           const oldest = activeApprovalNotifications.values().next().value as Notification | undefined
           if (!oldest) break
+          // 丢引用前先尝试从系统通知中心移除，避免第 21+ 条永远清不掉
+          try {
+            oldest.close()
+          } catch {
+            // 忽略：只是清理旧引用
+          }
           activeApprovalNotifications.delete(oldest)
+          for (const [id, mapped] of notificationByApprovalId) {
+            if (mapped === oldest) notificationByApprovalId.delete(id)
+          }
         }
         const release = (): void => {
           activeApprovalNotifications.delete(notification)
+          if (notificationByApprovalId.get(approvalId) === notification) {
+            notificationByApprovalId.delete(approvalId)
+          }
         }
-        notification.on('close', release)
+        // 注意：Windows 上 toast 超时收进通知中心也会触发 close。这里**不能**删引用表——
+        // 审批解决时还要靠这个对象 close() 才能把通知中心里的条目移除（真机对抗审查 P1）。
+        notification.on('close', () => logApprovalDiag(`系统通知收起：id=${approvalId}`))
         notification.on('failed', (_event, error) => {
           release()
-          console.log(`[approval] 系统通知未送达：${error ?? 'unknown'}`)
+          logApprovalDiag(`系统通知未送达：${error ?? 'unknown'}`)
         })
         notification.on('click', () => {
           release()
@@ -1213,11 +1261,32 @@ function registerIpcHandlers(): void {
             win.show()
             win.focus()
           }
-          openRelay.open(approvalId)
+          // 旧通知留存在系统通知中心时，点它对应的审批可能已解决：只把窗口带到前台，
+          // 不再要求渲染端高亮一个不存在的行（否则用户看到"点了没反应"）。
+          // 断线瞬断时宿主 pending 可能被清空但网关侧仍 pending → 仍按待审批打开。
+          const routeStatus = approvalRoute.status()
+          let pendingIds: string[] = []
+          try {
+            pendingIds = approvalRoute.list().map((item) => item.id)
+          } catch {
+            // 路由状态读取失败按"仍待审批"处理，宁可多一次高亮尝试
+          }
+          const stillPending = shouldOpenApproval(approvalId, routeStatus.connected, pendingIds)
+          logApprovalDiag(
+            `通知点击：id=${approvalId} pending=${stillPending ? 'yes' : 'no'} relayReady=${openRelay.isRendererReady() ? 'yes' : 'no'}`
+          )
+          if (stillPending) {
+            openRelay.open(approvalId)
+          } else {
+            // 过期/已解决通知被点到：仍把用户带到运行日志页（不要求高亮），避免"点了完全没反应"；
+            // 走中继的 fallback，页面正在重载时会在 ready 后重放
+            openRelay.openFallback()
+          }
         })
         notification.show()
+        logApprovalDiag(`系统通知已弹出：id=${approvalId}`)
       } catch (error) {
-        console.log(`[approval] 系统通知失败（不影响审批）：${(error as Error)?.message ?? error}`)
+        logApprovalDiag(`系统通知失败（不影响审批）：${(error as Error)?.message ?? error}`)
       }
     },
     onCount: (count) => {
@@ -1233,7 +1302,30 @@ function registerIpcHandlers(): void {
     gatewayUrl: () => `ws://127.0.0.1:${configManager.getConfig().port || 3213}`,
     gatewayToken: () => readGatewayToken(configManager.getDataDir()),
     logger: (line) => console.log(line),
-    onPendingChange: (entries) => approvalNotifier.update(entries)
+    onPendingChange: (entries) => {
+      approvalNotifier.update(entries)
+      // 只有「路由仍连接」时 pending 差集才说明审批真的被解决 → 关掉对应系统通知；
+      // 断线/重连窗口（offline/reset）不关，否则仍在等待的审批通知会被误清且不再补弹
+      // （审批通知去重不会重弹）。纯判定在 services/approvalNotifyPolicy，可被 accept 锁行为。
+      const routeConnected = approvalRoute.status().connected
+      const idsToClose = notificationIdsToClose({
+        routeConnected,
+        pendingIds: entries.map((item) => item.id),
+        notifiedIds: [...notificationByApprovalId.keys()]
+      })
+      for (const id of idsToClose) {
+        const notification = notificationByApprovalId.get(id)
+        if (!notification) continue
+        try {
+          notification.close()
+        } catch {
+          // 通知已关闭/不支持 close：忽略，下面从引用表里摘掉即可
+        }
+        notificationByApprovalId.delete(id)
+        activeApprovalNotifications.delete(notification)
+        logApprovalDiag(`关闭已解决审批的通知：id=${id}`)
+      }
+    }
   })
   approvalRoute.start()
   app.on('before-quit', () => approvalRoute.stop())
@@ -1248,13 +1340,16 @@ function registerIpcHandlers(): void {
     },
     onRouteChanged: (path) => {
       currentApprovalRoute = path
+      logApprovalDiag(`路由上报：${path}`)
       // 离开 /logs 后重新评估：被抑制过的 pending 这时才补通知（已通知过的不重复）
       refreshApprovalPendingNotifications?.()
     },
     onRendererReady: () => {
+      logApprovalDiag(`渲染端 ready：待重放=${openRelay.pendingOpenId() || 'none'}`)
       openRelay.rendererReady()
       refreshApprovalPendingNotifications?.()
-    }
+    },
+    onRendererDiag: (message) => logApprovalDiag(`[renderer] ${message}`)
   })
   registerApprovalIpc(ipcMain, {
     client: createApprovalClient({

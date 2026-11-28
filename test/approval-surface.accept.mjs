@@ -254,7 +254,14 @@ await r.check('S5', '接线：index/preload/Logs 轮询与清理；只支持 all
   const resolveBlock = logs.slice(logs.indexOf('async function resolveApproval'))
   const busyReset = resolveBlock.indexOf('approvalBusy.value = false')
   const fetchAfter = resolveBlock.indexOf('await fetchApprovals()')
-  assert(busyReset > 0 && fetchAfter > busyReset, '先释放 busy 再刷新')
+  assert(fetchAfter > 0, 'resolve 后强制刷新列表')
+  // 真机反馈：旧实现先释放 busy 再刷新，刷新窗口里按钮又可点（第二下只会"结果未知"）。
+  // 现在 busy 保持到刷新完成，且先本地移除卡片，立即反馈。
+  assert(busyReset > fetchAfter, '刷新完成前 busy 保持（防重复点击）')
+  assert(
+    resolveBlock.indexOf('approvals.value = approvals.value.filter') > 0,
+    'resolve 成功后先本地移除卡片（不依赖路由列表回包时序）'
+  )
   return '接线 + 清理 ✓'
 })
 

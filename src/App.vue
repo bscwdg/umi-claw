@@ -155,6 +155,14 @@ import {
 } from '@/composables/useAgreementGate'
 
 const api = window.api
+/** P0-2 真机诊断：主进程只在 dev 落盘，生产端只 console；失败不影响主流程 */
+function diag(message: string): void {
+  try {
+    api.app.diag?.(message)
+  } catch {
+    // 诊断通道不可用（旧 preload）时忽略
+  }
+}
 const { toast: appToast, showToast } = useToast()
 // work 插件是否已启用且已激活：决定向导弹窗能否挂载（停用/激活失败时 work:* 通道不存在）
 const workPluginEnabled = computed(() => isPluginEnabled('work'))
@@ -171,6 +179,13 @@ if (!isPetWindow.value) {
     (path) => api.app.reportRoute(path),
     { immediate: true }
   )
+  // 首屏脚本异常/未捕获 Promise 也送到主进程诊断日志：onMounted 中途失败会让
+  // approvals 订阅与 rendererReady 都不执行，表现为"点通知窗口前置但页面不跳"
+  window.addEventListener('error', (event) => diag(`renderer error：${event.message}`))
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason as Error | undefined
+    diag(`renderer unhandledrejection：${reason?.message ?? String(reason)}`)
+  })
 }
 const clawStore = useClawStore()
 const configStore = useConfigStore()
@@ -333,6 +348,7 @@ function onCloseConfirmTray() {
 onMounted(async () => {
   // 桌宠窗口走裸布局：主壳副作用（协议/向导/监听）一律不跑
   if (isPetWindow.value) return
+  diag('onMounted 主壳开始')
   // 桌宠右键菜单「聊两句/设置」→ 主窗跳到大肥鱼页
   characterCleanup = api.character.onOpenPage(() => {
     void router.push('/character')
@@ -383,14 +399,23 @@ onMounted(async () => {
   await Promise.all([configStore.load(), clawStore.fetchStatus()]).catch(() => undefined)
   version.value = await api.app.getVersion().catch(() => '')
   cleanup = clawStore.setupListeners()
+  diag('claw listeners 就绪')
   // 待审批：主进程推 pending 数量（侧栏角标）；点系统通知 → 跳运行日志并聚焦
+  diag('准备订阅 approvals')
   approvalPushCleanup = api.approvals.onPending((payload) => approvalsStore.setPendingCount(payload?.count ?? 0))
   approvalOpenCleanup = api.approvals.onOpen((payload) => {
-    approvalsStore.focus(payload?.id ?? '')
-    void router.push('/logs')
+    const openId = payload?.id ?? ''
+    diag(`收到 approvals:open：id=${openId || '(空=过期/兜底)'}`)
+    approvalsStore.focus(openId)
+    void router
+      .push('/logs')
+      .then(() => diag('已跳转 /logs'))
+      .catch((error) => diag(`跳转 /logs 失败：${(error as Error)?.message ?? error}`))
   })
+  diag('approvals 订阅完成')
   // P0-2：订阅完成后再通知主进程 ready，重放启动早期点击通知丢失的 approvals:open
   api.app.rendererReady()
+  diag('rendererReady 已发送')
   void api.approvals
     .status()
     .then((status) => approvalsStore.setPendingCount(status?.pending ?? 0))

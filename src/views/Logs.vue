@@ -168,8 +168,10 @@ const gateBusy = ref(false)
 const gateConfirmVisible = ref(false)
 let approvalTimer: ReturnType<typeof setInterval> | null = null
 let focusClearTimer: ReturnType<typeof setTimeout> | null = null
+/** focusClearTimer 是为哪个 approval id 排的：切换 focus 目标时要重排，同一目标不续期 */
+let focusClearId = ''
 
-/** 只刷新列表（resolve 后要在 busy 释放后调用，不能被 busy 早退挡住） */
+/** 只刷新列表（resolve 后要在 busy 释放前调用一并等它完成：刷新窗口里按钮不能恢复可点） */
 async function fetchApprovals() {
   try {
     const result = await window.api.approvals.list()
@@ -209,21 +211,33 @@ async function loadGateStatus() {
 function focusApprovalFromNotice(): void {
   const id = approvalsStore.focusId
   if (!id) return
-  if (focusClearTimer) clearTimeout(focusClearTimer)
   const scheduleClear = (ms: number): void => {
+    if (focusClearTimer) clearTimeout(focusClearTimer)
+    focusClearId = id
     focusClearTimer = setTimeout(() => {
       focusClearTimer = null
+      focusClearId = ''
       if (approvalsStore.focusId === id) approvalsStore.clearFocus()
     }, ms)
   }
   const selector = `[data-approval-id="${String(id).replace(/["\\]/g, '\\$&')}"]`
   const element = document.querySelector<HTMLElement>(selector)
+  try {
+    window.api.app.diag?.(`聚焦高亮：id=${id} found=${!!element}`)
+  } catch {
+    // 诊断通道不可用时忽略
+  }
   if (!element) {
-    scheduleClear(10_000)
+    // 同一目标已经在等列表刷新：不要每次轮询都重置 10s，否则 focus 会无限续期
+    if (focusClearId !== id || !focusClearTimer) scheduleClear(10_000)
     return
   }
   element.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  scheduleClear(2500)
+  // 同一目标已经排好清理：列表 10s 轮询触发 watch 时不再续期（否则高亮常亮）
+  if (focusClearId === id && focusClearTimer) return
+  // 真机反馈：2.5s 太短——用户点完通知再切回窗口时高亮已经消失，看起来像"没反应"。
+  // 保持 6s（小于列表 10s 轮询，避免轮询刷新时反复续期变成常亮）。
+  scheduleClear(6000)
 }
 
 watch(
@@ -271,14 +285,17 @@ async function resolveApproval(id: string, decision: 'allow-once' | 'deny') {
   approvalNotice.value = ''
   try {
     await window.api.approvals.resolve(id, decision)
+    // 先本地移除卡片：resolve 返回后路由列表可能还没刷新，这个窗口里按钮若恢复可点会导致
+    // 用户重复点（第二下只会拿到"结果未知"）。刷新完成前 busy 一直保持。
+    approvals.value = approvals.value.filter((item) => item.id !== id)
+    approvalsStore.setPendingCount(approvals.value.length)
     approvalNotice.value = decision === 'allow-once' ? '已允许一次（仅本次调用）' : '已拒绝本次调用'
+    await fetchApprovals()
   } catch (e) {
     approvalError.value = (e as Error)?.message ?? '提交审批失败'
   } finally {
     approvalBusy.value = false
   }
-  // busy 已释放，强制刷新：不能把刷新放在 finally 前（会被 busy 早退挡住）
-  await fetchApprovals()
 }
 
 const filteredLogs = computed(() => {

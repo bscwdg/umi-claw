@@ -510,7 +510,11 @@ await r.check('L4', '重连/重复：真实 reset→requested→ready 序下 lis
 await r.check('L5', '接线：pending→通知/角标、before-quit stop、App 订阅、角标 0 不显示', async () => {
   const index = readFileSync(join(repoRoot, 'electron/main/index.ts'), 'utf8')
   // 行首锚定：注释掉/改成文档字符串不应再算接线
-  assert(/^\s*onPendingChange: \(entries\) => approvalNotifier\.update\(entries\)$/m.test(index), '主进程 pending 变化接 notifier（通知去重/角标）')
+  assert(
+    /^\s*onPendingChange: \(entries\) => \{[\s\S]{0,500}?approvalNotifier\.update\(entries\)/m.test(index),
+    '主进程 pending 变化接 notifier（通知去重/角标）'
+  )
+  assert(index.includes('notification.close()'), 'pending 解决时关闭对应系统通知（防旧通知残留）')
   assert(/^\s*win\.webContents\.send\('approvals:pending', \{ count \}\)$/m.test(index), '角标数据源：主进程推送 approvals:pending')
   assert(/^\s*app\.on\('before-quit', \(\) => approvalRoute\.stop\(\)\)$/m.test(index), '退出时 stop 路由（清 pending）')
 
