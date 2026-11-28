@@ -94,22 +94,28 @@
 
       <div class="group">
         <h4>语音</h4>
-        <label class="check-row">
-          <input v-model="draft.voice.enabled" type="checkbox" />
-          <span>允许发送语音条</span>
-        </label>
-        <label class="check-row">
-          <input v-model="draft.voice.requestAllowed" type="checkbox" />
-          <span>她说「发条语音」时允许直接发</span>
-        </label>
-        <label class="check-row disabled">
-          <input v-model="draft.voice.sttEnabled" type="checkbox" disabled />
-          <span>接收语音消息时转文字（入站语音尚未接线，暂不生效）</span>
-        </label>
-        <div class="row">
-          <label class="lab">每天语音条上限</label>
-          <input v-model.number="draft.voice.dailyCap" class="form-input" type="number" min="0" max="100" />
-        </div>
+        <!-- 行为开关只在语音条真能发时出现：TTS Key 未配 → 整组收起（不是留个开关点了才报错） -->
+        <p v-if="!capabilities.ttsReady" class="hint">
+          TTS Key 还没配置，语音条不可用，这里的开关先不显示；去「语音」页保存 Key 后自动出现。
+        </p>
+        <template v-if="capabilities.ttsReady">
+          <label class="check-row">
+            <input v-model="draft.voice.enabled" type="checkbox" />
+            <span>允许发送语音条</span>
+          </label>
+          <label class="check-row">
+            <input v-model="draft.voice.requestAllowed" type="checkbox" />
+            <span>她说「发条语音」时允许直接发</span>
+          </label>
+          <label class="check-row disabled">
+            <input v-model="draft.voice.sttEnabled" type="checkbox" disabled />
+            <span>接收语音消息时转文字（入站语音尚未接线，暂不生效）</span>
+          </label>
+          <div class="row">
+            <label class="lab">每天语音条上限</label>
+            <input v-model.number="draft.voice.dailyCap" class="form-input" type="number" min="0" max="100" />
+          </div>
+        </template>
       </div>
 
       <div class="group">
@@ -122,13 +128,19 @@
           <input v-model="draft.group.requireMention" type="checkbox" />
           <span>群里必须 @ 她才回复（关掉=她可自主接话）</span>
         </label>
-        <label class="check-row">
-          <input v-model="draft.group.voiceEnabled" type="checkbox" />
-          <span>允许群聊语音（默认关；只放开私聊更安全）</span>
-        </label>
+        <!-- 群聊语音同样只读能力位：QQ 渠道或 TTS 缺一项就不显示这个开关 -->
+        <template v-if="capabilities.ttsReady && capabilities.qqVoiceReady">
+          <label class="check-row">
+            <input v-model="draft.group.voiceEnabled" type="checkbox" />
+            <span>允许群聊语音（默认关；只放开私聊更安全）</span>
+          </label>
+        </template>
+        <p v-else class="hint">群聊语音需要 TTS Key 与 QQ 渠道都就绪，配置好后这里才会出现开关。</p>
         <div class="row">
-          <label class="lab">每个群每天语音上限</label>
-          <input v-model.number="draft.group.dailyVoiceCap" class="form-input" type="number" min="0" max="20" />
+          <template v-if="capabilities.ttsReady && capabilities.qqVoiceReady">
+            <label class="lab">每个群每天语音上限</label>
+            <input v-model.number="draft.group.dailyVoiceCap" class="form-input" type="number" min="0" max="20" />
+          </template>
           <label class="lab">群历史缓存条数</label>
           <input v-model.number="draft.group.historyLimit" class="form-input" type="number" min="0" max="50" />
         </div>
@@ -246,10 +258,13 @@
 import { reactive, ref, watch } from 'vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
 import type { CharacterSettings, CharacterSettingsPatch } from '../../electron/main/character/types'
+import type { CharacterAbilities } from './capabilities'
 
 const props = defineProps<{
   settings: CharacterSettings | null
   enabled: boolean
+  /** 角色能力位（由 capabilities.ts 的纯函数推导；本组件只读，不自己判断配置） */
+  capabilities: CharacterAbilities
 }>()
 
 const emit = defineEmits<{

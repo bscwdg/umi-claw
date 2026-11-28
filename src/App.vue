@@ -33,6 +33,9 @@
       </button>
     </div>
 
+    <!-- H1：最近一次 IPC 失败错误条（含「复制诊断信息」；内容只有版本/时间/错误码/traceId/runId） -->
+    <DiagnosticErrorBar :version="version" />
+
     <!-- 主体 -->
     <div class="app-body">
       <!-- 侧边栏 -->
@@ -141,6 +144,7 @@ import { useConfigStore } from '@/stores/config'
 import { useApprovalsStore } from '@/stores/approvals'
 import { pluginNavGroups, pluginSlots, isPluginEnabled } from '@/renderer/pluginUi'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DiagnosticErrorBar from '@/views/components/DiagnosticErrorBar.vue'
 import UserAgreementModal from '@/views/components/UserAgreementModal.vue'
 import WizardModal from '@/views/components/WizardModal.vue'
 import { wizardVisible } from '@/composables/useWizardGate'

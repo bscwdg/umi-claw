@@ -24,7 +24,14 @@ import {
   type FactMatterInfo,
   type FactRecord
 } from './factAggregator'
-import type { GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import { describeStreamFailure } from './streamFailure'
+import {
+  WORK_STREAM_TIMEOUT_DEFAULTS,
+  resolveStreamTimeoutProfile,
+  streamTimeoutFields,
+  type StreamTimeoutProfile
+} from './timeouts'
 import { dateOf, normalizeDate } from './todoManager'
 import { addDays } from './contextEngine'
 
@@ -80,6 +87,11 @@ export interface ReportManagerOptions {
   database: WorkDatabase
   contextEngine: ContextEngine
   gateway: GatewayClient
+  /**
+   * 日报/周报流的分档超时（插件配置注入；缺省用 WORK_STREAM_TIMEOUT_DEFAULTS.reports）。
+   * 报告要聚合整期记录、产出长文，预算比问答/工具箱都宽。
+   */
+  timeouts?: Partial<StreamTimeoutProfile>
   newId?: () => string
   now?: () => number
   logger?: (message: string) => void
@@ -89,6 +101,7 @@ export class ReportManager {
   private readonly database: WorkDatabase
   private readonly contextEngine: ContextEngine
   private readonly gateway: GatewayClient
+  private readonly timeouts: StreamTimeoutProfile
   private readonly newId: () => string
   private readonly now: () => number
   private readonly logger?: (message: string) => void
@@ -112,6 +125,7 @@ export class ReportManager {
     this.database = options.database
     this.contextEngine = options.contextEngine
     this.gateway = options.gateway
+    this.timeouts = resolveStreamTimeoutProfile(options.timeouts, WORK_STREAM_TIMEOUT_DEFAULTS.reports)
     this.newId = options.newId ?? (() => globalThis.crypto.randomUUID())
     this.now = options.now ?? (() => Date.now())
     this.logger = options.logger
@@ -210,14 +224,17 @@ export class ReportManager {
 
     const runId = this.newId()
     const conversationKey = `conv:work:report:${type}:${period}:${runId}`
-    const stream = this.gateway.createChatStream({
+    // 分档超时随每次调用传下去（日报/周报 90s/240s，可被插件配置覆盖）
+    const input: GatewayChatInput = {
       conversationKey,
       messages: [
         { role: 'system', content: prompt },
         { role: 'user', content: `请基于上述事实生成${type === 'weekly' ? '周报' : '日报'}。` }
       ],
-      stream: true
-    })
+      stream: true,
+      ...streamTimeoutFields(this.timeouts)
+    }
+    const stream = this.gateway.createChatStream(input)
 
     const handle: ReportRunHandle = { runId, reportId, version, stream }
     this.runs.set(runId, handle)
@@ -275,7 +292,10 @@ export class ReportManager {
       await this.appendGeneration(handle.reportId, generation, result.text)
       this.log(`[report] run=${handle.runId} 完成 → v${handle.version}`)
     } catch (e) {
-      this.log(`[report] run=${handle.runId} 失败: ${(e as Error)?.message}`)
+      // 失败不追加 generation（append-only 快照里绝不留半截报告）；报告行只停在
+      // 生成前的空 draft，content/generation_context 都不写。原因按 code + reason 归类。
+      const failure = describeStreamFailure(e)
+      this.log(`[report] run=${handle.runId} 失败（${failure.text}）：${(e as Error)?.message ?? String(e)}`)
     } finally {
       this.runs.delete(handle.runId)
     }

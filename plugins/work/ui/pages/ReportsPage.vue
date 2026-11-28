@@ -62,47 +62,54 @@
           </div>
         </template>
 
-        <div v-else-if="!detail" class="empty detail-empty">选择一份报告查看，或生成新报告</div>
+        <div v-else-if="!detail && !failure" class="empty detail-empty">选择一份报告查看，或生成新报告</div>
 
         <template v-else>
-          <div class="detail-head">
-            <div class="detail-title">
-              <h2>{{ detail.type === 'daily' ? '日报' : '周报' }} · {{ detail.period }}</h2>
+          <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts）。
+               失败不落半截报告：主进程只在成功时追加 generation，这里只提示 + 重试 -->
+          <div v-if="failure" class="error-box failure-box">
+            <span>
+              {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
+            </span>
+            <button class="btn btn-primary" :disabled="stream.running.value" @click="retry">重试</button>
+          </div>
+
+          <template v-if="detail">
+            <div class="detail-head">
+              <div class="detail-title">
+                <h2>{{ detail.type === 'daily' ? '日报' : '周报' }} · {{ detail.period }}</h2>
+              </div>
+              <div class="version-tabs" v-if="detail.versions.length > 1">
+                <button
+                  v-for="v in [...detail.versions].reverse()"
+                  :key="v.version"
+                  class="version-btn"
+                  :class="{ active: selectedVersion === v.version }"
+                  @click="selectVersion(v.version)"
+                >v{{ v.version }}</button>
+              </div>
             </div>
-            <div class="version-tabs" v-if="detail.versions.length > 1">
-              <button
-                v-for="v in [...detail.versions].reverse()"
-                :key="v.version"
-                class="version-btn"
-                :class="{ active: selectedVersion === v.version }"
-                @click="selectVersion(v.version)"
-              >v{{ v.version }}</button>
+
+            <textarea
+              v-if="detail.status === 'draft'"
+              v-model="editingContent"
+              class="form-textarea editor"
+              placeholder="报告内容…"
+            ></textarea>
+            <div v-else class="readonly-content">{{ versionContent }}</div>
+
+            <!-- 操作 -->
+            <div class="detail-actions">
+              <template v-if="detail.status === 'draft'">
+                <button class="btn btn-primary" @click="saveDraft">保存草稿</button>
+                <button class="btn btn-primary" @click="confirm">确认报告</button>
+                <button class="btn" @click="regenerate">重生成</button>
+              </template>
+              <template v-else>
+                <button class="btn" @click="regenerate">重生成（新版本）</button>
+              </template>
             </div>
-          </div>
-
-          <textarea
-            v-if="detail.status === 'draft'"
-            v-model="editingContent"
-            class="form-textarea editor"
-            placeholder="报告内容…"
-          ></textarea>
-          <div v-else class="readonly-content">{{ versionContent }}</div>
-
-          <!-- 操作 -->
-          <div class="detail-actions">
-            <template v-if="detail.status === 'draft'">
-              <button class="btn btn-primary" @click="saveDraft">保存草稿</button>
-              <button class="btn btn-primary" @click="confirm">确认报告</button>
-              <button class="btn" @click="regenerate">重生成</button>
-            </template>
-            <template v-else>
-              <button class="btn" @click="regenerate">重生成（新版本）</button>
-            </template>
-          </div>
-
-          <div v-if="stream.error.value" class="error-box">
-            生成失败：{{ stream.error.value.message }}
-          </div>
+          </template>
         </template>
       </section>
     </div>
@@ -120,6 +127,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { ReportDetail, ReportSummary } from '../../domain/reportManager'
 import { useWorkStream } from '../composables/useWorkStream'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 const route = useRoute()
 const { toast, showToast } = useToast()
@@ -131,6 +139,10 @@ const currentId = ref<string | null>(null)
 const filter = ref<'all' | 'daily' | 'weekly'>('all')
 const selectedVersion = ref<number | null>(null)
 const editingContent = ref('')
+/** 最近一次失败（三态文案）；失败不展示半截报告 */
+const failure = ref<WorkStreamFailureView | null>(null)
+/** 上一次生成意图：重试按它重放（生成日报/周报 或 重生成某报告） */
+const lastAction = ref<{ type: 'daily' | 'weekly' } | { regenerateId: string } | null>(null)
 
 const tabs = [
   { id: 'all', label: '全部' },
@@ -186,8 +198,22 @@ function setFilter(id: 'all' | 'daily' | 'weekly'): void {
 }
 
 async function generate(type: 'daily' | 'weekly'): Promise<void> {
+  lastAction.value = { type }
+  await runGenerate(type)
+}
+
+/** 重试上一次生成意图（生成日报/周报，或重生成某个报告） */
+async function retry(): Promise<void> {
+  const action = lastAction.value
+  if (!action) return
+  if ('type' in action) await runGenerate(action.type)
+  else await runRegenerate(action.regenerateId)
+}
+
+async function runGenerate(type: 'daily' | 'weekly'): Promise<void> {
+  failure.value = null
+  generatingType.value = type
   try {
-    generatingType.value = type
     const res = await workApi().reports.generate({ type })
     stream.bind(res.runId)
     currentId.value = res.reportId
@@ -196,7 +222,8 @@ async function generate(type: 'daily' | 'weekly'): Promise<void> {
     await select(res.reportId)
     showToast(type === 'daily' ? '日报草稿已生成' : '周报草稿已生成', 'success')
   } catch (e: any) {
-    showToast(`生成失败：${e.message}`, 'error')
+    // 失败不落半截报告（主进程只在成功时追加 generation）；三态文案只按 code + reason 判别
+    failure.value = describeStreamFailure(e)
   } finally {
     stream.reset()
   }
@@ -235,14 +262,25 @@ async function confirm(): Promise<void> {
 
 async function regenerate(): Promise<void> {
   if (!detail.value) return
-  generatingType.value = detail.value.type === 'weekly' ? 'weekly' : 'daily'
-  const res = await workApi().reports.regenerate(detail.value.id)
-  stream.bind(res.runId)
-  await stream.done
-  await loadList()
-  await select(res.reportId)
-  showToast('新版本已生成', 'success')
-  stream.reset()
+  lastAction.value = { regenerateId: detail.value.id }
+  await runRegenerate(detail.value.id)
+}
+
+async function runRegenerate(id: string): Promise<void> {
+  failure.value = null
+  generatingType.value = detail.value?.type === 'weekly' ? 'weekly' : 'daily'
+  try {
+    const res = await workApi().reports.regenerate(id)
+    stream.bind(res.runId)
+    await stream.done
+    await loadList()
+    await select(res.reportId)
+    showToast('新版本已生成', 'success')
+  } catch (e: any) {
+    failure.value = describeStreamFailure(e)
+  } finally {
+    stream.reset()
+  }
 }
 
 function selectVersion(v: number): void {
@@ -311,6 +349,7 @@ onMounted(async () => {
 
 .detail-actions { display: flex; gap: 8px; }
 .error-box { color: var(--red); font-size: 13px; padding: 8px; border: 1px solid var(--red); border-radius: var(--radius-sm); }
+.failure-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 
 .toast {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);

@@ -57,6 +57,16 @@ export interface GatewayChatInput {
   temperature?: number
   /** 外部中止信号（组件卸载 / 切换会话）；与 `handle.cancel()` 等价 */
   signal?: AbortSignal
+  /**
+   * 单次覆盖：空闲超时（等响应头 + chunk 间隔）。
+   * 不传 = 沿用客户端默认（流式 120s / 非流式 120s）；非法值（≤0/NaN）同样回落默认。
+   */
+  idleTimeoutMs?: number
+  /**
+   * 单次覆盖：整体上限（从发起到结束）。
+   * 不传 = 无整体上限（保持既有行为）；传了才会出现 `details.reason='total-timeout'`。
+   */
+  totalTimeoutMs?: number
 }
 
 export interface GatewayStreamResult {

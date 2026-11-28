@@ -8,7 +8,7 @@
 import type { ErrorCode } from '../../services/errors'
 import type { ApprovalClient, ApprovalDecision } from '../../services/approvalClient'
 import type { ApprovalRoute } from '../../services/approvalRoute'
-import type { HostIpcRegistrar } from './types'
+import { withTracedIpc, type HostIpcRegistrar } from './types'
 
 export const APPROVAL_CHANNELS = {
   list: 'approvals:list',
@@ -35,6 +35,9 @@ function fail(code: ErrorCode, message: string): Envelope<never> {
 }
 
 export function registerApprovalIpc(ipc: HostIpcRegistrar, deps: ApprovalIpcDeps): void {
+  // trace：审批面的 fail() 信封在 IPC 出口统一补 traceId（排障时能和通知/日志对号）
+  ipc = withTracedIpc(ipc)
+
   const routeStatus = () => deps.route?.status() ?? { connected: false, connId: '', pending: 0, lastError: '' }
 
   ipc.handle(APPROVAL_CHANNELS.status, () => {

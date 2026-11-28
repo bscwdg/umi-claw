@@ -11,6 +11,8 @@ import { registerMarketingIpc } from './main/ipc/marketing'
 import { registerAdvisorIpc } from './main/ipc/advisor'
 import { registerScanIpc } from './main/ipc/scan'
 import { registerContentIpc } from './main/ipc/content'
+import { registerContentRunIpc } from './main/ipc/contentRun'
+import { setContentRunManager } from './main/ipc/content'
 import { registerHotIpc } from './main/ipc/hot'
 import { registerMarketingGatewayIpc } from './main/ipc/gateway'
 import { abortAllAdvisorStreams } from './main/ipc/advisor'
@@ -98,6 +100,8 @@ export default definePlugin({
         ? () => ctx.services.hostOps!.isMultimodalConfigured()
         : undefined,
       getDailyhotBase: () => ctx.services.config?.get('dailyhotBase') ?? null,
+      // F1：生成记录默认开（记录 fail-safe，不影响生成）；配置显式 false 时完全静默
+      contentRunEnabled: ctx.services.config?.get('contentRunEnabled') !== false,
       logger: (m) => ctx.logger.info(m)
     })
 
@@ -147,6 +151,12 @@ export default definePlugin({
     // 激活后立刻尝试一次（不阻塞激活：失败只记日志）
     void marketing.hot.tickDue().catch(() => undefined)
 
+    // F1：把上次进程留下的 running 收口成 failed（「死在半路」必须能识别）。
+    // 不 await：激活总预算 5000ms，扫描只是收尾工作，失败也不能把插件打成 failed。
+    void marketing.contentRun
+      .recoverOnStartup()
+      .catch((e) => ctx.logger.warn('生成记录启动扫描失败（不影响激活）', e))
+
     try {
       const facade = databaseFacade(db) as never
       registerMarketingIpc(
@@ -159,6 +169,9 @@ export default definePlugin({
       registerAdvisorIpc(marketing.advisor)
       registerScanIpc(marketing.scan, marketing.knowledge)
       registerContentIpc(marketing.content)
+      // F1：生成记录单独注入（保持 registerContentIpc 的调用形状不被测试契约锁打断）
+      setContentRunManager(marketing.contentRun)
+      registerContentRunIpc(marketing.contentRun)
       registerHotIpc(marketing.hot, marketing.hotScore)
       // marketing:gateway:* 也归本插件（宿主不再代劳，停用即摘）
       registerMarketingGatewayIpc(buildOpenClawGateway(openclaw))

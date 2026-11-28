@@ -32,6 +32,7 @@ import {
   type OpenClawSummaryManager
 } from './openclawSummaryManager'
 import type { GatewayClient } from '../../../plugin-sdk/src/official-gateway'
+import { resolveWorkStreamTimeouts } from './timeouts'
 import type { OldDbLocator, OldDbReader } from './wizardManager'
 import type { Notifier, PushChannelProvider, Pusher } from './reminderManager'
 export type { WorkDatabase } from './database'
@@ -54,6 +55,12 @@ export interface WorkRuntimeDeps {
    * 结构与 GatewayClient 的公开面一致（chat / createChatStream / getStatus / ensureReady）。
    */
   gateway: GatewayClient
+  /**
+   * 三个入口的流式超时分档（插件配置 `streamTimeouts` 整块，原样传进来）。
+   * 为什么在装配层解：Manager 只吃注入依赖，不读 env、不摸全局配置；
+   * 这里用 timeouts.ts 的默认值兜底并把三档分别注入对应 Manager。
+   */
+  streamTimeouts?: unknown
   dataDir: string
   pdfjsAssets: WorkPdfjsAssets
   logger?: (message: string) => void
@@ -98,6 +105,8 @@ export interface WorkRuntime {
 export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
   const log = deps.logger ?? ((m: string) => console.log(m))
   const database = deps.database
+  // 分档超时：配置整块解析一次，三入口各取自己那档（缺省/非法值在 timeouts.ts 里回落默认）
+  const streamTimeouts = resolveWorkStreamTimeouts(deps.streamTimeouts)
 
   const profile = createProfileManager({ database })
   const matters = createMatterManager({ database })
@@ -118,18 +127,21 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
     database,
     contextEngine,
     gateway: deps.gateway,
+    timeouts: streamTimeouts.reports,
     logger: log
   })
   const qa = createQaManager({
     database,
     contextEngine,
     gateway: deps.gateway,
+    timeouts: streamTimeouts.qa,
     logger: log
   })
   const tools = createToolManager({
     records,
     todos,
     gateway: deps.gateway,
+    timeouts: streamTimeouts.tools,
     logger: log
   })
 

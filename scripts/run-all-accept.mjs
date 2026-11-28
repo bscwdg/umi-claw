@@ -36,6 +36,8 @@ const ACCEPT = [
   ['terminal-sessions', 'test/terminal-sessions.accept.mjs'],
   // P45：宿主 IPC 行为级验收（env / claw / config / terminal 四组通道，fake registrar + 注入 deps）
   ['host-ipc', 'test/host-ipc.accept.mjs'],
+  // H1（增量 2）：traceId 贯通 + 诊断包/复制诊断（信封向后兼容）
+  ['trace-id', 'test/trace-id.accept.mjs'],
   // 5.0：数据目录覆盖解析/校验（CLAW_DATA_DIR > data-location 覆盖 > 便携/默认）
   ['data-dir', 'test/data-dir.accept.mjs'],
   // 4.5：群聊策略（GroupSettings 模型/迁移/编译成 OpenClaw 配置）+ 随包 feiyu-guard hook 插件
@@ -53,6 +55,8 @@ const ACCEPT = [
   ['today', 'test/today.accept.mjs'],
   ['report', 'test/report.accept.mjs'],
   ['openclaw-summary', 'test/openclaw-summary.accept.mjs'],
+  // W1（增量 2）：work 三入口分档超时 + code/reason 三态 + 失败零半截产物
+  ['work-timeout', 'test/work-timeout.accept.mjs'],
   ['qatool', 'test/qatool.accept.mjs'],
   ['knowledge:work', 'test/knowledge.work.accept.mjs'],
   ['knowledge:marketing', 'test/knowledge.marketing.accept.mjs'],
@@ -62,6 +66,12 @@ const ACCEPT = [
   ['scan', 'test/scan.accept.mjs'],
   ['content', 'test/content.accept.mjs'],
   ['shooting', 'test/shooting.accept.mjs'],
+  // F1（增量 1）：生成任务落库 / 续跑 / 重启收口 —— 打真 contentRun.ts + 真插件 schema 链路
+  ['content-run', 'test/content-run.accept.mjs'],
+  // M1（增量 3）：审核驳回闭环 —— 上一版正文进 prompt（定点改）+ 修订上限
+  ['content-revise', 'test/content-revise.accept.mjs'],
+  // M2a（增量 3）：流式增量去重（同 streamId 的 index 严格递增；重放不重复拼内容）
+  ['chunk-dedupe', 'test/chunk-dedupe.accept.mjs'],
   ['hot', 'test/hot.accept.mjs'],
   ['hotscore', 'test/hotscore.accept.mjs'],
   ['platform', 'test/platform.accept.mjs'],
@@ -69,6 +79,8 @@ const ACCEPT = [
   ['voice', 'test/voice.accept.mjs'],
   ['external-tts', 'test/external-tts.accept.mjs'],
   ['character', 'test/character.core.accept.mjs'],
+  // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
+  ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],
   // 5.0：大肥鱼统一资料包（人格/知识/主动消息/记忆 一键导入导出 + zip-slip/上限）
   ['character-pack', 'test/character-pack.accept.mjs'],

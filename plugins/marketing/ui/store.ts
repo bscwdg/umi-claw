@@ -16,6 +16,14 @@
 import { defineStore } from 'pinia'
 import { marketingApi } from '../../shared/hostBridge'
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import { createChunkGate } from './chunkDedupe'
+
+/**
+ * M2a：增量去重门（一次 store 一个）。
+ * 为什么在 store 级而不是页面级：三条流（顾问/扫描/内容三路）共用 07 的全局事件名，
+ * 只有在这里才能按 streamId 统一维护水位，页面重挂载也不会把水位丢掉。
+ */
+const chunkGate = createChunkGate()
 
 export interface Project {
   id: string
@@ -340,6 +348,8 @@ export interface ContentItem {
   status: string
   published_at: number | null
   effect_note: string | null
+  /** M1：累计驳回重写次数（主进程记账；UI 只读） */
+  revision_count: number | null
   created_at: number
   updated_at: number
 }
@@ -382,6 +392,16 @@ export interface UpdateContentPayload {
   effect_note?: string | null
 }
 
+/** 生成记录（主进程 ContentRunView 的渲染端子集；F1） */
+export interface ContentRunRowView {
+  run_id: string
+  kind: string
+  status: string
+  created_at: number
+  error_code: string | null
+  cursor: Record<string, unknown>
+}
+
 /** 生成入参（与主进程 GenerateContentSpec 一致；platform 必填） */
 export interface ContentGenerateSpec {
   contentId?: string | null
@@ -393,6 +413,10 @@ export interface ContentGenerateSpec {
   customer?: string | null
   sourceTopicId?: string | null
   query?: string | null
+  /** M1：上一版正文（定点修改依据）；序号由主进程记账，客户端不传 */
+  previousDraft?: string | null
+  /** M1：驳回意见 */
+  feedback?: string | null
 }
 
 /** 生成面板里一个版本位的流式状态 */
@@ -1085,11 +1109,14 @@ export const useMarketingStore = defineStore('marketing', () => {
     advisorOff = [
       marketingApi().advisor.onChunk((payload) => {
         if (!advisorStreamId || payload?.streamId !== advisorStreamId) return
+        // M2a：重放/双订阅时同 index 只收一次（增量是拼接语义，重复就多出半句）
+        if (!chunkGate.accept(payload.streamId, payload?.index)) return
         const last = advisorLastAssistant()
         if (last?.streaming) last.content += String(payload?.delta ?? '')
       }),
       marketingApi().advisor.onDone((payload) => {
         if (!advisorStreamId || payload?.streamId !== advisorStreamId) return
+        chunkGate.reset(payload.streamId)
         const last = advisorLastAssistant()
         if (last) {
           last.streaming = false
@@ -1102,6 +1129,8 @@ export const useMarketingStore = defineStore('marketing', () => {
       }),
       marketingApi().advisor.onError((payload) => {
         if (!advisorStreamId || payload?.streamId !== advisorStreamId) return
+        // M2a：失败/断流也要释放水位，否则每次失败泄漏一个 Map 项
+        chunkGate.reset(payload.streamId)
         const code = String(payload?.error?.code ?? 'DB_ERROR')
         const last = advisorLastAssistant()
         if (last) {
@@ -1271,10 +1300,12 @@ export const useMarketingStore = defineStore('marketing', () => {
     scanOff = [
       stream.onChunk((payload) => {
         if (!scanStreamId || payload?.streamId !== scanStreamId) return
+        if (!chunkGate.accept(payload.streamId, payload?.index)) return
         scanText.value += String(payload?.delta ?? '')
       }),
       stream.onDone((payload) => {
         if (!scanStreamId || payload?.streamId !== scanStreamId) return
+        chunkGate.reset(payload.streamId)
         scanStreamId = null
         scanStreaming.value = false
         scanAborted.value = payload?.aborted === true
@@ -1286,6 +1317,7 @@ export const useMarketingStore = defineStore('marketing', () => {
       }),
       stream.onError((payload) => {
         if (!scanStreamId || payload?.streamId !== scanStreamId) return
+        chunkGate.reset(payload.streamId)
         scanStreamId = null
         scanStreaming.value = false
         const code = String(payload?.error?.code ?? 'DB_ERROR')
@@ -1487,11 +1519,15 @@ export const useMarketingStore = defineStore('marketing', () => {
     contentOff = [
       stream.onChunk((payload) => {
         const slot = slotOf(payload?.streamId)
-        if (slot?.streaming) slot.text += String(payload?.delta ?? '')
+        if (!slot?.streaming) return
+        // M2a：三路并行各按自己 streamId 的 index 去重（不跨路串台）
+        if (!chunkGate.accept(payload.streamId, payload?.index)) return
+        slot.text += String(payload?.delta ?? '')
       }),
       stream.onDone((payload) => {
         const slot = slotOf(payload?.streamId)
         if (!slot) return
+        chunkGate.reset(payload.streamId)
         slot.streaming = false
         slot.aborted = payload?.aborted === true
         // 主进程 done 携带完整文本；中止态也带已收到部分（展示用，版本不落）
@@ -1503,6 +1539,7 @@ export const useMarketingStore = defineStore('marketing', () => {
       stream.onError((payload) => {
         const slot = slotOf(payload?.streamId)
         if (!slot) return
+        chunkGate.reset(payload.streamId)
         slot.streaming = false
         slot.done = true
         slot.errorCode = String(payload?.error?.code ?? 'DB_ERROR')
@@ -1608,6 +1645,19 @@ export const useMarketingStore = defineStore('marketing', () => {
     if (!res?.ok) throw envelopeToError(res, '加载版本失败')
     const rows = Array.isArray(res.data) ? res.data : []
     return rows.map(toContentVersion)
+  }
+
+  /**
+   * F1：生成记录（关窗/重启后仍能看到上次生成到哪、失败原因、可重试）。
+   * 走 hostBridge 而不是宿主全局对象——插件 UI 只准经这一层（plugin.accept P32 守着）。
+   */
+  async function loadContentRuns(
+    projectId: string,
+    options: { status?: string | null; limit?: number } = {}
+  ): Promise<ContentRunRowView[]> {
+    const res = (await marketingApi().content.runs.list(projectId, options)) as IpcEnvelope<ContentRunRowView[]>
+    if (!res?.ok) throw envelopeToError(res, '加载生成记录失败')
+    return Array.isArray(res.data) ? res.data : []
   }
 
   /** 存版本（老板改稿 source=user）；activate=true 同时写回正文 */
@@ -1978,6 +2028,8 @@ export const useMarketingStore = defineStore('marketing', () => {
     updateContent,
     removeContent,
     loadContentVersions,
+    // F1：生成记录（列表/失败原因/重试依据）
+    loadContentRuns,
     saveContentVersion,
     generateContent,
     stopGenerate,

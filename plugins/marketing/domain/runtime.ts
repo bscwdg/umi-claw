@@ -17,6 +17,7 @@ import { createContentManager, type ContentManager } from './contentManager'
 import { createScanRecognizer, type ScanRecognizer } from './scanRecognizer'
 import { createHotManager, type HotManager } from './hotManager'
 import { createHotScoreManager, type HotScoreManager } from './hotScoreManager'
+import { createContentRunManager, type ContentRunManager } from './contentRun'
 import type { MarketingDatabase } from './database'
 import type { GatewayClient } from '../../../plugin-sdk/src/official-gateway'
 
@@ -44,6 +45,8 @@ export interface MarketingRuntimeDeps {
   getDailyhotBase?: () => string | null
   /** 多模态是否已配置（扫描件识别用） */
   multimodalConfigured?: () => boolean
+  /** 生成任务记录开关（ctx.config 注入；缺省 = 开，记录本身 fail-safe 不影响生成） */
+  contentRunEnabled?: boolean
   logger?: (message: string) => void
 }
 
@@ -58,6 +61,8 @@ export interface MarketingRuntime {
   scan: ScanRecognizer
   hot: HotManager
   hotScore: HotScoreManager
+  /** F1：生成任务落库与续跑 */
+  contentRun: ContentRunManager
 }
 
 export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRuntime {
@@ -112,5 +117,23 @@ export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRun
     logger: log
   })
 
-  return { projects, business, watchlist, knowledge, contextEngine, advisor, content, scan, hot, hotScore }
+  const contentRun = createContentRunManager({
+    db: deps.database,
+    enabled: deps.contentRunEnabled !== false,
+    logger: log
+  })
+
+  return {
+    projects,
+    business,
+    watchlist,
+    knowledge,
+    contextEngine,
+    advisor,
+    content,
+    scan,
+    hot,
+    hotScore,
+    contentRun
+  }
 }

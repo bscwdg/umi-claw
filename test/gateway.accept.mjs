@@ -1404,6 +1404,84 @@ try {
       else process.env.CLAW_DATA_DIR = prev
     }
   })
+
+  // ── G33-G35：per-call 超时覆盖 + 整体上限（W1 新增；默认行为必须零变化） ──
+  await r.check('G33', 'per-call 覆盖生效：idleTimeoutMs=60 + chunk 间隔 200ms → idle-timeout', async () => {
+    fake.state.mode = 'normal'
+    fake.state.chunkCount = 3
+    fake.state.chunkDelayMs = 200
+    const client = makeClientNoTrack(baseUrl, {
+      timers: { streamIdleTimeoutMs: 10_000, requestTimeoutMs: 10_000 }
+    })
+    const handle = client.createChatStream({
+      conversationKey: 'conv:work:qa',
+      messages: [{ role: 'user', content: '慢流' }],
+      stream: true,
+      idleTimeoutMs: 60
+    })
+    const err = await handle.result.then(() => null, (e) => e)
+    assert(err, 'per-call 空闲超时应触发失败')
+    assertEq(err.code, 'OPENCLAW_TIMEOUT', '超时错误码保持既有码（不新增）')
+    assertEq(err.details?.reason, 'idle-timeout', 'reason 为 idle-timeout')
+    return 'idle 覆盖生效'
+  })
+
+  await r.check('G34', 'per-call 整体上限：流一直在出字（idle 不触发）但超过 totalTimeoutMs → total-timeout', async () => {
+    fake.state.mode = 'normal'
+    fake.state.chunkCount = 400
+    fake.state.chunkDelayMs = 10
+    const client = makeClientNoTrack(baseUrl, {
+      timers: { streamIdleTimeoutMs: 5_000, requestTimeoutMs: 5_000 }
+    })
+    const handle = client.createChatStream({
+      conversationKey: 'conv:work:qa',
+      messages: [{ role: 'user', content: '一直出字' }],
+      stream: true,
+      idleTimeoutMs: 1_000,
+      totalTimeoutMs: 120
+    })
+    const err = await handle.result.then(() => null, (e) => e)
+    assert(err, '整体上限应触发失败')
+    assertEq(err.code, 'OPENCLAW_TIMEOUT', '超时错误码保持既有码')
+    assertEq(err.details?.reason, 'total-timeout', 'reason 必须是 total-timeout（与「不出字」区分）')
+    return 'total 生效'
+  })
+
+  await r.check('G35', '兼容：不传 per-call 沿用默认 idle；totalTimeoutMs=0 视为不启用（不是立即超时）', async () => {
+    // ① 默认 idle=60 生效
+    fake.state.mode = 'normal'
+    fake.state.chunkCount = 3
+    fake.state.chunkDelayMs = 200
+    const slow = makeClientNoTrack(baseUrl, {
+      timers: { streamIdleTimeoutMs: 60, requestTimeoutMs: 10_000 }
+    })
+    const h1 = slow.createChatStream({ conversationKey: 'conv:work:qa', messages: [{ role: 'user', content: '默认' }], stream: true })
+    const e1 = await h1.result.then(() => null, (e) => e)
+    assert(e1, '不传 per-call 时应按默认 idle 超时')
+    assertEq(
+      e1.details?.reason,
+      'idle-timeout',
+      '默认仍是 idle-timeout（行为零变化）；实际=' +
+        JSON.stringify({ code: e1?.code, details: e1?.details, name: e1?.name, message: e1?.message })
+    )
+
+    // ② totalTimeoutMs=0 → 非法值回落 = 不启用整体上限；正常流应跑完
+    fake.state.chunkDelayMs = 20
+    fake.state.chunkCount = 3
+    const client = makeClientNoTrack(baseUrl, {
+      timers: { streamIdleTimeoutMs: 2_000, requestTimeoutMs: 2_000 }
+    })
+    const h2 = client.createChatStream({
+      conversationKey: 'conv:work:qa',
+      messages: [{ role: 'user', content: '正常' }],
+      stream: true,
+      totalTimeoutMs: 0
+    })
+    const ok = await h2.result
+    assertEq(ok.aborted, false, '正常流不应被中止')
+    assert(ok.text.includes('片'), '内容应完整收到')
+    return '默认与关闭语义都正确'
+  })
 } catch (e) {
   console.error('验收脚本自身异常:', e)
 } finally {

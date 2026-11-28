@@ -60,18 +60,75 @@ console.log('✅ preload loaded')
 class WorkError extends Error {
   code: string
   details?: unknown
-  constructor(code: string, message: string, details?: unknown) {
+  /** 主进程给这次失败分配的追踪号（H1；旧主进程无此字段时为 undefined） */
+  traceId?: string
+  /** 失败信封 details 里带的 runId（有则带，便于和流式输出/日志对号） */
+  runId?: string
+  constructor(code: string, message: string, details?: unknown, traceId?: string, runId?: string) {
     super(message)
     this.name = 'WorkError'
     this.code = code
     this.details = details
+    this.traceId = traceId
+    this.runId = runId
+  }
+}
+
+/** 最近一次 IPC 失败的诊断信息（宿主壳「复制诊断信息」按钮的数据源；只驻内存，不落盘） */
+export interface IpcFailure {
+  channel: string
+  code: string
+  message: string
+  traceId?: string
+  runId?: string
+  /** 失败时刻（渲染端时钟；复制诊断信息里的「时间」） */
+  at: number
+}
+
+let lastIpcFailure: IpcFailure | null = null
+const ipcFailureListeners = new Set<(failure: IpcFailure) => void>()
+
+/** 从任意 details 里取 runId：只认字符串，其它形态一概不暴露 */
+function readRunId(details: unknown): string | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const runId = (details as { runId?: unknown }).runId
+  return typeof runId === 'string' && runId ? runId : undefined
+}
+
+/**
+ * 记录一次 IPC 失败并通知订阅者。
+ *
+ * 为什么在 call() 里记：所有按信封通信的通道（work/marketing/fish/character/plugin:*）
+ * 都从这一个函数返回，用户最后看到的错误条内容与 preload 实际收到的一致；
+ * 订阅者在渲染端挂一个全局错误条即可，不用每个 catch 各记一次。
+ */
+function rememberIpcFailure(failure: IpcFailure): void {
+  lastIpcFailure = failure
+  for (const listener of ipcFailureListeners) {
+    try {
+      listener(failure)
+    } catch {
+      // 订阅者异常不能影响 IPC 调用本身
+    }
   }
 }
 
 async function call<T = unknown>(channel: string, ...args: unknown[]): Promise<T> {
   const res = await ipcRenderer.invoke(channel, ...args)
   if (res && res.ok) return res.data as T
-  throw new WorkError(res?.error?.code ?? 'UNKNOWN', res?.error?.message ?? `IPC ${channel} 失败`, res?.error?.details)
+  const error = res?.error as
+    | { code?: unknown; message?: unknown; details?: unknown; traceId?: unknown }
+    | undefined
+  const failure: IpcFailure = {
+    channel,
+    code: typeof error?.code === 'string' ? error.code : 'UNKNOWN',
+    message: typeof error?.message === 'string' && error.message ? error.message : `IPC ${channel} 失败`,
+    traceId: typeof error?.traceId === 'string' && error.traceId ? error.traceId : undefined,
+    runId: readRunId(error?.details),
+    at: Date.now()
+  }
+  rememberIpcFailure(failure)
+  throw new WorkError(failure.code, failure.message, error?.details, failure.traceId, failure.runId)
 }
 
 // 完整类型化的 API
@@ -174,7 +231,7 @@ const api = {
   },
   // 诊断包（一键导出脱敏 zip；includeLogs 默认 false，日志可能含会话/笔记正文）
   diagnostics: {
-    exportBundle: (options?: { includeLogs?: boolean }) =>
+    exportBundle: (options?: { includeLogs?: boolean; runId?: string }) =>
       call<{
         zipPath: string
         entries: string[]
@@ -184,7 +241,18 @@ const api = {
         auditLines: number
         includesTelemetry: boolean
         includesLogs: boolean
-      } | null>('diagnostics:export', options ?? {})
+      } | null>('diagnostics:export', options ?? {}),
+    // H1：最近一次 IPC 失败（宿主壳错误条的「复制诊断信息」按它拼内容）
+    lastError: (): IpcFailure | null => lastIpcFailure,
+    clearError: (): void => {
+      lastIpcFailure = null
+    },
+    onError: (cb: (failure: IpcFailure) => void) => {
+      ipcFailureListeners.add(cb)
+      return () => {
+        ipcFailureListeners.delete(cb)
+      }
+    }
   },
 
   // 环境
@@ -495,7 +563,7 @@ const api = {
       // 一次生成 3 版供选（三路并行流式；硬规则 10：产出一律人工采纳，永不自动发）
       generate: (
         projectId: string,
-        spec: { contentId?: string | null; contentType?: string; businessLine?: string | null; platform: string; topic?: string | null; title?: string | null; customer?: string | null; sourceTopicId?: string | null; query?: string | null }
+        spec: { contentId?: string | null; contentType?: string; businessLine?: string | null; platform: string; topic?: string | null; title?: string | null; customer?: string | null; sourceTopicId?: string | null; query?: string | null; previousDraft?: string | null; feedback?: string | null }
       ) => ipcRenderer.invoke('marketing:content:generate', projectId, spec),
       // 停止生成：两路定位（同 05b 口径）；幂等
       abortGenerate: (genTaskId?: string | null, projectId?: string | null) =>
@@ -507,7 +575,14 @@ const api = {
         options?: { activate?: boolean }
       ) => ipcRenderer.invoke('marketing:content:saveVersion', projectId, id, input, options),
       // §五 扩面：版本清单（历史面板）
-      versions: (projectId: string, id: string) => ipcRenderer.invoke('marketing:content:versions', projectId, id)
+      versions: (projectId: string, id: string) => ipcRenderer.invoke('marketing:content:versions', projectId, id),
+      // F1：生成任务记录（落库/续跑地基）。list 按 Project 新→旧并带步骤。
+      // get/cancel 等 M3a 真接了「续跑」再加：现在留着会让人以为 cancel 能中止真实 SSE（它不能）。
+      // 注意：这条通道不在 content.ts 里，故不影响「content.ts 仍是 9 通道」的既有契约。
+      runs: {
+        list: (projectId: string, options?: { status?: string | null; limit?: number }) =>
+          ipcRenderer.invoke('marketing:content:run:list', projectId, options)
+      }
     },
     // Commit 11：热点雷达。list 打开页看时间差决定是否立即采集（force 强制）；
     // Commit 12：score 懒评分（按批续评，force=手动重新分析）。

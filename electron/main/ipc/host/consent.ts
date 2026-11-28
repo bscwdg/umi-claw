@@ -11,7 +11,7 @@
 
 import { toErrorEnvelope } from '../../services/errors'
 import type { ConsentService } from '../../services/consent'
-import type { HostIpcRegistrar } from './types'
+import { withTracedIpc, type HostIpcRegistrar } from './types'
 
 export const CONSENT_CHANNELS = {
   status: 'consent:status',
@@ -24,6 +24,9 @@ export interface ConsentIpcDeps {
 }
 
 export function registerConsentIpc(ipc: HostIpcRegistrar, deps: ConsentIpcDeps): void {
+  // trace：三条通道的失败信封都带同一次 invoke 的 traceId（UI「复制诊断信息」用）
+  ipc = withTracedIpc(ipc)
+
   ipc.handle(CONSENT_CHANNELS.status, async () => {
     try {
       return { ok: true, data: await deps.consent.status() }

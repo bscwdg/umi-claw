@@ -5,7 +5,7 @@
 // 通道：plugin:import:status（读 work/marketing 的 import-status.json）、plugin:import:retry。
 
 import { AppError, ERROR_CODES, toErrorEnvelope } from '../../services/errors'
-import type { HostIpcRegistrar } from './types'
+import { withTracedIpc, type HostIpcRegistrar } from './types'
 
 export interface ImportStatusIpcDeps {
   /** 读各插件目录下的 import-status.json（不存在则不返回该项） */
@@ -18,6 +18,9 @@ export interface ImportStatusIpcDeps {
 const RETRYABLE_PLUGIN_IDS = ['work', 'marketing'] as const
 
 export function registerImportStatusIpc(ipc: HostIpcRegistrar, deps: ImportStatusIpcDeps): void {
+  // trace：重试失败的失败信封带上 traceId（App.vue 全局横幅「复制诊断信息」用）
+  ipc = withTracedIpc(ipc)
+
   ipc.handle('plugin:import:status', () => ({ ok: true, data: deps.listStatuses() }))
   ipc.handle('plugin:import:retry', async (_e, pluginId: string) => {
     try {

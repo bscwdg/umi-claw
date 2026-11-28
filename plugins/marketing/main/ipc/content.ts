@@ -34,6 +34,8 @@ import type {
   SaveVersionInput,
   UpdateContentInput
 } from '../../domain/contentManager'
+// F1：生成任务落库（观测型；记录失败不影响生成，故此处只做可选注入）
+import type { ContentRunManager } from '../../domain/contentRun'
 
 export type ContentIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
 
@@ -69,6 +71,17 @@ export interface ContentGenerateResult {
 const activeStreams = new Map<string, { cancel: () => void }>()
 const activeGens = new Map<string, string[]>()
 let registeredManager: ContentManager | null = null
+/**
+ * F1：生成任务记录器（可选）。单独 setter 注入而不是给 registerContentIpc 加参数，
+ * 是因为 `test/content.accept.mjs:610` 用 `/registerContentIpc\(marketing\.content\)/`
+ * 锁了注册形状——改断言要单独提交并说明理由，这里换个注入点更符合「一次只做一件事」。
+ */
+let registeredRuns: ContentRunManager | null = null
+
+/** F1：接入生成任务记录（观测型；未接入时生成链路行为完全不变） */
+export function setContentRunManager(runs: ContentRunManager | null): void {
+  registeredRuns = runs
+}
 
 async function wrap<T>(fn: () => Promise<T>): Promise<ContentIpcResult<T>> {
   try {
@@ -108,6 +121,7 @@ export function registerContentIpc(manager: ContentManager): void {
   handle(MARKETING_CONTENT_CHANNELS.generate, (event, projectId: string, spec: GenerateContentSpec) =>
     wrap<ContentGenerateResult>(async () => {
       const run: ContentGenerationRun = await manager.generate(projectId, spec ?? ({} as GenerateContentSpec))
+      const startedAt = Date.now()
       const sink = event.sender as unknown as GatewayStreamSink
       const streamIds: string[] = []
       run.streams.forEach((streamHandle, i) => {
@@ -118,7 +132,45 @@ export function registerContentIpc(manager: ContentManager): void {
         void forward.done.finally(() => activeStreams.delete(streamId))
       })
       activeGens.set(run.genTaskId, streamIds)
-      void Promise.allSettled(run.streams.map((s) => s.result)).finally(() => activeGens.delete(run.genTaskId))
+      // F1：记录**不阻塞首帧转发**——先按上面的循环把三路流挂上，再异步记账。
+      // 为什么不能先 await beginGeneration：那是 db-worker 一次往返，库慢时用户会看到
+      // 「点了生成没反应」（对抗审查 R8）。beginGeneration/endGeneration 内部都 fail-safe。
+      void (async () => {
+        const ledgerRunId = registeredRuns
+          ? await registeredRuns.beginGeneration({
+              projectId: run.projectId,
+              kind: run.contentType,
+              stage: 'generate',
+              cursor: {
+                genTaskId: run.genTaskId,
+                contentId: run.contentId,
+                contentType: run.contentType,
+                platform: run.platform,
+                topic: run.topic,
+                businessLine: run.businessLine ?? null
+              }
+            })
+          : null
+        // 三条流落定后收敛记录：全 fulfilled 且非 aborted = done；有 rejected = failed；
+        // 全 aborted（用户点了停止）= cancelled。
+        const settled = await Promise.allSettled(run.streams.map((s) => s.result))
+        const failure = settled.find((item) => item.status === 'rejected')
+        const aborted =
+          settled.length > 0 &&
+          settled.every(
+            (item) =>
+              item.status === 'rejected' ||
+              Boolean((item.value as { aborted?: boolean } | null)?.aborted)
+          )
+        await registeredRuns?.endGeneration(ledgerRunId, {
+          ok: !failure && !aborted,
+          cancelled: aborted,
+          errorCode: failure ? ((failure.reason as { code?: string } | null)?.code ?? null) : null,
+          durationMs: Date.now() - startedAt
+        })
+      })()
+        .catch(() => undefined)
+        .finally(() => activeGens.delete(run.genTaskId))
       return {
         genTaskId: run.genTaskId,
         contentId: run.contentId,

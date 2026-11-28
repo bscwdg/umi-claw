@@ -82,6 +82,8 @@ export const CONVERSATION_KEY_PATTERN = /^conv:[a-z0-9][a-z0-9:_-]*$/
 export const GATEWAY_TIMEOUT_REASONS = {
   request: 'timeout',
   idle: 'idle-timeout',
+  /** 整体上限（per-call 传入 totalTimeoutMs 才可能出现）：与「没有字」区分开 */
+  total: 'total-timeout',
   connect: 'connect-failed',
   endpointDisabled: 'endpoint-disabled',
   startFailed: 'start-failed',
@@ -368,13 +370,27 @@ export function isGatewayAbortedError(e: unknown): boolean {
 
 // ── 内部工具 ─────────────────────────────────────────────────────────────────
 
+/**
+ * per-call 超时覆盖的取值规则：只有「有限正数」才覆盖默认值。
+ * 为什么要校验：调用方传 0 / NaN / 负数时，直接透传会变成「立即超时」，
+ * 表现是「刚点生成就报错」，比不传更糟。
+ */
+function positiveTimeout(value: number | undefined, fallback: number): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
+
 /** 单次请求的中止域：区分「用户中止」「超时」「连接失败」，并支持流式逐帧重新计时 */
 class RequestScope {
   readonly controller = new AbortController()
   cancelled = false
   timedOut = false
   phase: string | null = null
+  /** 本次请求解析后的空闲超时（SSE 每读到一帧要用同一个值重新计时） */
+  idleMs = 0
   private timer: ReturnType<typeof setTimeout> | null = null
+  /** 整体上限计时器：与空闲计时器分离，idle 的 clear() 不能清它（否则整体上限形同虚设） */
+  private deadlineTimer: ReturnType<typeof setTimeout> | null = null
   private readonly external?: AbortSignal
   private readonly onExternalAbort?: () => void
 
@@ -406,6 +422,41 @@ class RequestScope {
     ;(this.timer as unknown as { unref?: () => void })?.unref?.()
   }
 
+  /** 空闲计时：等响应头 / chunk 间隔；每次调用覆盖上一次（并记住本次的毫秒数供 SSE 复用） */
+  armIdle(ms: number, phase: string): void {
+    const wait = Number.isFinite(ms) && ms > 0 ? ms : 1
+    this.idleMs = wait
+    this.arm(wait, phase)
+  }
+
+  /** 用上次解析好的空闲值重新计时（consumeSse 每读一帧调用） */
+  rearmIdle(phase = 'idle'): void {
+    if (this.idleMs > 0) this.arm(this.idleMs, phase)
+  }
+
+  /**
+   * 整体上限：只在调用方显式传 totalTimeoutMs 时启用（不传 = 保持既有行为，无整体上限）。
+   * 触发后 phase='total'，错误按 `details.reason='total-timeout'` 分支，与「没字」区分。
+   */
+  armDeadline(ms: number | undefined, phase = 'total'): void {
+    const wait = Number(ms)
+    if (!Number.isFinite(wait) || wait <= 0) return
+    this.clearDeadline()
+    this.deadlineTimer = setTimeout(() => {
+      this.timedOut = true
+      this.phase = phase
+      this.controller.abort()
+    }, wait)
+    ;(this.deadlineTimer as unknown as { unref?: () => void })?.unref?.()
+  }
+
+  clearDeadline(): void {
+    if (this.deadlineTimer) {
+      clearTimeout(this.deadlineTimer)
+      this.deadlineTimer = null
+    }
+  }
+
   clear(): void {
     if (this.timer) {
       clearTimeout(this.timer)
@@ -421,6 +472,7 @@ class RequestScope {
 
   dispose(): void {
     this.clear()
+    this.clearDeadline()
     if (this.external && this.onExternalAbort) {
       this.external.removeEventListener('abort', this.onExternalAbort)
     }
@@ -570,8 +622,16 @@ export class GatewayClient {
       })
     }
     if (scope.timedOut) {
-      const idle = scope.phase === 'idle'
       this.invalidateReadyCache('timeout')
+      // 整体上限：与「模型不出字」是两回事，前端要能分开提示（AGENTS §4.2 按 code+reason 分支）
+      if (scope.phase === 'total') {
+        return new AppError(ERROR_CODES.OPENCLAW_TIMEOUT, 'Gateway 调用整体超时（生成太慢已中止）', {
+          reason: GATEWAY_TIMEOUT_REASONS.total,
+          path,
+          phase: scope.phase
+        })
+      }
+      const idle = scope.phase === 'idle'
       return new AppError(
         ERROR_CODES.OPENCLAW_TIMEOUT,
         idle ? 'Gateway 流式响应空闲超时' : 'Gateway 请求超时',
@@ -657,7 +717,7 @@ export class GatewayClient {
     timeoutMs: number,
     phase = 'request'
   ): Promise<GatewayResponseLike> {
-    scope.arm(timeoutMs, phase)
+    scope.armIdle(timeoutMs, phase)
     try {
       return await this.fetchImpl(this.url(path), { ...init, signal: scope.controller.signal })
     } catch (e) {
@@ -722,6 +782,11 @@ export class GatewayClient {
       if (!res.ok) {
         const err = this.mapHttpError(res.status, await this.readBody(res), GATEWAY_ENDPOINTS.models)
         return { enabled: false, models: [], error: toEnvelope(err) }
+      }
+      // 整体上限可能在读 body 阶段触发：此时 parseJsonSafe 会吞掉 AbortError，
+      // 若不在这里判一次，就会出现「超时却返回空成功」（对抗审查 R7）。
+      if (scope.timedOut) {
+        throw this.mapTransferError(new Error('整体超时：读取响应体中'), scope, GATEWAY_ENDPOINTS.chatCompletions)
       }
       const json = await parseJsonSafe(res)
       if (!json || !Array.isArray(json.data)) {
@@ -994,6 +1059,9 @@ export class GatewayClient {
     const startedAt = this.now()
     const body = await this.buildChatBody({ ...input, stream: false }, false)
     const scope = new RequestScope(input?.signal)
+    // per-call 覆盖：非法值回落到客户端默认，避免调用方传 0 变成「立即超时」
+    const requestIdleMs = positiveTimeout(input?.idleTimeoutMs, this.timers.requestTimeoutMs)
+    scope.armDeadline(input?.totalTimeoutMs)
     try {
       const res = await this.send(
         GATEWAY_ENDPOINTS.chatCompletions,
@@ -1003,10 +1071,15 @@ export class GatewayClient {
           body: JSON.stringify(body)
         },
         scope,
-        this.timers.requestTimeoutMs,
+        requestIdleMs,
         'request'
       )
       if (!res.ok) throw this.mapHttpError(res.status, await this.readBody(res), GATEWAY_ENDPOINTS.chatCompletions)
+      // 整体上限可能在读 body 阶段触发：此时 parseJsonSafe 会吞掉 AbortError，
+      // 若不在这里判一次，就会出现「超时却返回空成功」（对抗审查 R7）。
+      if (scope.timedOut) {
+        throw this.mapTransferError(new Error('整体超时：读取响应体中'), scope, GATEWAY_ENDPOINTS.chatCompletions)
+      }
       const json = await parseJsonSafe(res)
       const content = json?.choices?.[0]?.message?.content ?? ''
       const text = typeof content === 'string' ? content : ''
@@ -1038,6 +1111,9 @@ export class GatewayClient {
   createChatStream(input: GatewayChatInput): GatewayStreamHandle {
     const queue = new AsyncEventQueue<GatewayStreamDelta>()
     const scope = new RequestScope(input?.signal)
+    // per-call 覆盖：不传则沿用客户端默认（既有调用点行为零变化，W1-R1 兼容断言守着）
+    const streamIdleMs = positiveTimeout(input?.idleTimeoutMs, this.timers.streamIdleTimeoutMs)
+    scope.armDeadline(input?.totalTimeoutMs)
     const startedAt = this.now()
     let chunks = 0
     let text = ''
@@ -1056,7 +1132,7 @@ export class GatewayClient {
             body: JSON.stringify(body)
           },
           scope,
-          this.timers.streamIdleTimeoutMs,
+          streamIdleMs,
           'idle'
         )
         if (!res.ok) {
@@ -1148,7 +1224,7 @@ export class GatewayClient {
 
     try {
       while (!done) {
-        scope.arm(this.timers.streamIdleTimeoutMs, 'idle')
+        scope.rearmIdle()
         let chunk: { done: boolean; value?: Uint8Array }
         try {
           chunk = await reader.read()

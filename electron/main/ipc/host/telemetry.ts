@@ -6,7 +6,7 @@
 // 首个参数是 IpcMainInvokeEvent，不是渲染端 payload（写错会让"关闭埋点"永远失败）。
 
 import type { ErrorCode } from '../../services/errors'
-import type { HostIpcRegistrar } from './types'
+import { withTracedIpc, type HostIpcRegistrar } from './types'
 
 export const TELEMETRY_CHANNELS = {
   /** 北极星汇总（只读；不含事件原文/路径） */
@@ -31,6 +31,10 @@ function fail(code: ErrorCode, message: string): Envelope<never> {
 }
 
 export function registerTelemetryIpc(ipc: HostIpcRegistrar, deps: TelemetryIpcDeps): void {
+  // trace：手写 fail() 信封在 IPC 出口统一补 traceId（不逐条改）；
+  // 成功信封/普通数据不受影响
+  ipc = withTracedIpc(ipc)
+
   ipc.handle(TELEMETRY_CHANNELS.summary, () => ({ ok: true, data: deps.summary() }))
 
   ipc.handle(TELEMETRY_CHANNELS.configSet, (_event, enabled: unknown) => {

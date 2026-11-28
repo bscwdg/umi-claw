@@ -18,7 +18,14 @@
 // 本模块不 import electron；DB / RecordManager / GatewayClient 注入，纯 Node 可测。
 
 import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
-import type { GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import { describeStreamFailure } from './streamFailure'
+import {
+  WORK_STREAM_TIMEOUT_DEFAULTS,
+  resolveStreamTimeoutProfile,
+  streamTimeoutFields,
+  type StreamTimeoutProfile
+} from './timeouts'
 import {
   OUTPUT_TYPE_CLASSIFICATION,
   type OutputType
@@ -78,6 +85,11 @@ export interface ToolManagerOptions {
   records: RecordManager
   todos: TodoManager
   gateway: GatewayClient
+  /**
+   * 工具箱流的分档超时（插件配置注入；缺省用 WORK_STREAM_TIMEOUT_DEFAULTS.tools）。
+   * 工具箱素材可能很长，预算比问答宽。
+   */
+  timeouts?: Partial<StreamTimeoutProfile>
   newId?: () => string
   logger?: (message: string) => void
 }
@@ -86,6 +98,7 @@ export class ToolManager {
   private readonly records: RecordManager
   private readonly todos: TodoManager
   private readonly gateway: GatewayClient
+  private readonly timeouts: StreamTimeoutProfile
   private readonly newId: () => string
   private readonly logger?: (message: string) => void
   private readonly runs = new Map<string, ToolRunHandle>()
@@ -106,6 +119,7 @@ export class ToolManager {
     this.records = options.records
     this.todos = options.todos
     this.gateway = options.gateway
+    this.timeouts = resolveStreamTimeoutProfile(options.timeouts, WORK_STREAM_TIMEOUT_DEFAULTS.tools)
     this.newId = options.newId ?? (() => globalThis.crypto.randomUUID())
     this.logger = options.logger
   }
@@ -147,14 +161,17 @@ export class ToolManager {
         ? params.conversationKey.trim()
         : `conv:work:tool:${tool.id}:${runId}`
 
-    const stream = this.gateway.createChatStream({
+    // 分档超时随每次调用传下去（工具箱 60s/180s，可被插件配置覆盖）
+    const input: GatewayChatInput = {
       conversationKey,
       messages: [
         { role: 'system', content: buildToolSystemPrompt(tool, params.instruction) },
         { role: 'user', content: text || params.instruction || '' }
       ],
-      stream: true
-    })
+      stream: true,
+      ...streamTimeoutFields(this.timeouts)
+    }
+    const stream = this.gateway.createChatStream(input)
     const handle: ToolRunHandle = { runId, toolId: tool.id, conversationKey, stream }
     this.runs.set(runId, handle)
     void this.finishRun(handle, tool)
@@ -205,7 +222,10 @@ export class ToolManager {
       }
       // 加工型：不落任何记录，结果已由流推给渲染端
     } catch (e) {
-      this.log(`[tool] run=${handle.runId} 失败: ${(e as Error)?.message}`)
+      // 失败（没响应/不出字/太慢/截断）不落任何产物：产出型不进候选队列，
+      // 否则失败结果会被当成「待确认」记录污染工作记忆。原因按 code + reason 归类。
+      const failure = describeStreamFailure(e)
+      this.log(`[tool] run=${handle.runId} 失败（${failure.text}）：${(e as Error)?.message ?? String(e)}`)
     } finally {
       this.runs.delete(handle.runId)
     }

@@ -102,9 +102,14 @@ export default definePlugin({
 
     await db.migrate()
 
+    // 分档超时来自插件配置（`<dataDir>/plugin-config.json` 的 work.streamTimeouts）：
+    // 这里是唯一读配置的地方，Manager 只吃解析后的值（默认值见 domain/timeouts.ts）。
+    const streamTimeouts = ctx.config?.get('streamTimeouts')
+
     const work = createWorkRuntime({
       database: db,
       gateway: gatewayAdapter(openclaw),
+      streamTimeouts,
       dataDir: ctx.host.dataDir,
       pdfjsAssets: resolvePdfjsAssets({
         isPackaged: ctx.host.paths.isPackaged,

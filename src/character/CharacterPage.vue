@@ -188,8 +188,14 @@
           <button v-if="!status.qqReady" class="btn btn-sm btn-outline" @click="go('/channelsPage')">去配置</button>
         </div>
         <div>
-          <span class="k">TTS</span><span class="v">{{ flag(status.ttsReady) }}</span>
-          <button v-if="!status.ttsReady" class="btn btn-sm btn-outline" @click="go('/voice')">去配置</button>
+          <span class="k">TTS</span><span class="v">{{ flag(capabilities.character.ttsReady) }}</span>
+          <button
+            v-if="!capabilities.character.ttsReady"
+            class="btn btn-sm btn-outline"
+            @click="go('/voice')"
+          >
+            去配置
+          </button>
         </div>
         <div>
           <span class="k">记忆检索</span><span class="v">{{ flag(status.memorySearchReady) }}</span>
@@ -518,9 +524,23 @@
       <div class="row">
         <button class="btn" :disabled="busy || !status.enabled" @click="interact('pat')">摸摸头</button>
         <button class="btn" :disabled="busy || !status.enabled" @click="interact('feed')">投喂</button>
-        <button class="btn" :disabled="busy || !status.enabled" @click="sendVoice">发一条语音</button>
+        <!-- 语音入口只读能力位：TTS Key 或 QQ 渠道缺任何一项，按钮直接不出现（不是点了才报错） -->
+        <button v-if="voiceSendReady" class="btn" :disabled="busy || !status.enabled" @click="sendVoice">
+          发一条语音
+        </button>
       </div>
-      <p class="hint">语音需要 QQ 机器人凭据；没配置会降级成文字，不会报错。</p>
+      <p v-if="voiceSendReady" class="hint">语音条已就绪（TTS Key + QQ 渠道都已配置）。</p>
+      <template v-else>
+        <p class="hint">语音入口需要 TTS Key 与 QQ 渠道都就绪；配置好后这里才会出现「发一条语音」。</p>
+        <div class="row">
+          <button v-if="!capabilities.character.ttsReady" class="btn btn-sm btn-outline" @click="go('/voice')">
+            去配置 TTS
+          </button>
+          <button v-if="!capabilities.character.qqVoiceReady" class="btn btn-sm btn-outline" @click="go('/channelsPage')">
+            去接 QQ 渠道
+          </button>
+        </div>
+      </template>
     </CollapsibleCard>
 
     <CollapsibleCard title="桌宠形象" default-collapsed>
@@ -674,6 +694,7 @@
       ref="settingsRef"
       :settings="settingsRaw"
       :enabled="status.enabled"
+      :capabilities="capabilities.character"
       @save="saveDetailSettings"
     />
 
@@ -935,6 +956,7 @@ import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
 import CharacterSettings from './CharacterSettings.vue'
 import FishState from './art/FishState.vue'
+import { deriveCapabilities } from './capabilities'
 import type { BootstrapReport } from '../../electron/main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../../electron/main/character/chat'
 import type { CharacterSettings as CharacterSettingsShape, CharacterSettingsPatch } from '../../electron/main/character/types'
@@ -966,6 +988,28 @@ const state = ref({
   mood: '',
   addressForm: '你'
 })
+// 能力位输入：语音 Key / 已转正克隆 / 已配置渠道都是别的页面能改的配置事实，
+// 进页时重取一次；任何一步读失败按「未配置」降级（fail-closed），绝不沿用旧值假装就绪。
+const voiceFacts = ref<{ hasTtsKey: boolean; hasCloneKey: boolean }>({
+  hasTtsKey: false,
+  hasCloneKey: false
+})
+const activatedCloneCount = ref(0)
+const configuredChannelKeys = ref<string[]>([])
+const capabilities = computed(() =>
+  deriveCapabilities({
+    character: {
+      voice: voiceFacts.value,
+      activatedCloneCount: activatedCloneCount.value,
+      configuredChannelKeys: configuredChannelKeys.value
+    }
+    // 营销能力位归营销页（同一纯函数推导）；角色页不读模型配置，不传即按未配置产出 false
+  })
+)
+/** 语音条入口的可见性只认能力位，不读宿主 status（status.ttsReady 只看语音模块是否初始化） */
+const voiceSendReady = computed(
+  () => capabilities.value.character.ttsReady && capabilities.value.character.qqVoiceReady
+)
 const addressDraft = ref('')
 const modeDraft = ref<'companion' | 'sister' | 'lover'>('companion')
 const tabooDraft = ref('')
@@ -1259,8 +1303,12 @@ const FLAG_FIX: Record<string, { label: string; to: string }> = {
   memorySearchReady: { label: '记忆检索', to: '/obsidian' }
 }
 const failedFlags = computed(() => {
-  // 用实时 status（而不是上次初始化报告）：配置改完这里立刻反映
-  const flags = status.value as Record<string, unknown>
+  // 用实时 status（而不是上次初始化报告）：配置改完这里立刻反映；
+  // 唯一例外是 TTS：status.ttsReady 只看语音模块是否初始化，真实可用性以能力位为准（Key 删掉就 false）
+  const flags = {
+    ...(status.value as unknown as Record<string, unknown>),
+    ttsReady: capabilities.value.character.ttsReady
+  }
   return Object.entries(FLAG_FIX)
     .filter(([key]) => flags[key] === false)
     .map(([key, meta]) => ({ key, ...meta }))
@@ -1285,6 +1333,7 @@ onMounted(async () => {
   })
   offStream = window.api.character.chat.onStream(onStreamEvent)
   await refresh()
+  void refreshCapabilities()
   void refreshKnowledgeHealth()
   void refreshMemories()
   void refreshPetAppearance()
@@ -1299,6 +1348,46 @@ onBeforeUnmount(() => {
   offStream?.()
   offStream = null
 })
+
+/**
+ * 读取能力位所需的配置事实（语音 Key / 克隆声线 / 渠道状态）。
+ *
+ * 为什么每次都重取而不是复用 status：这三个事实分散在语音与渠道模块，
+ * 用户去「语音」页删掉 Key 再回来时必须立刻变成 false，入口才会消失。
+ * 单个来源读失败只降级该来源（按未配置），不能整页报错——语音模块没接线时角色页仍要可用。
+ */
+async function refreshCapabilities(): Promise<void> {
+  let hasTtsKey = false
+  let hasCloneKey = false
+  try {
+    const voiceSettings = await window.api.fish.voice.settings.get()
+    hasTtsKey = voiceSettings?.hasTtsKey === true
+    hasCloneKey = voiceSettings?.hasCloneKey === true
+  } catch {
+    // 语音模块未初始化（IPC 未注册）→ 按未配置
+  }
+  let activatedCount = 0
+  try {
+    const records = await window.api.fish.voice.clone.list()
+    activatedCount = Array.isArray(records)
+      ? records.filter((record) => record?.activated === true).length
+      : 0
+  } catch {
+    // 同上：拿不到克隆列表就当没有可用克隆声线
+  }
+  let channelKeys: string[] = []
+  try {
+    const statuses = await window.api.channels.getStatuses()
+    channelKeys = Array.isArray(statuses)
+      ? statuses.filter((status) => status?.configured === true).map((status) => status.key)
+      : []
+  } catch {
+    // 渠道模块未接线 → 按未配置
+  }
+  voiceFacts.value = { hasTtsKey, hasCloneKey }
+  activatedCloneCount.value = activatedCount
+  configuredChannelKeys.value = channelKeys
+}
 
 async function refresh(): Promise<void> {
   try {

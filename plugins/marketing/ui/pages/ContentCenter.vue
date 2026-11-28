@@ -154,6 +154,41 @@
         </div>
       </div>
 
+      <!-- F1：生成记录。为什么在这：生成本来是「活的流」，关窗/退出后用户看不到发生过什么；
+           这里把落库的任务列出来，失败能看原因并一键重试（重试=复用原游标再发起一次生成）。 -->
+      <div class="card">
+        <div class="flex items-center justify-between" style="margin-bottom: 12px">
+          <h3>生成记录</h3>
+          <button class="btn btn-sm" :disabled="runsLoading" @click="loadRuns()">
+            {{ runsLoading ? '刷新中…' : '刷新' }}
+          </button>
+        </div>
+        <div v-if="runsError" class="text-sm" style="color: var(--danger, #d33)">{{ runsError }}</div>
+        <div v-else-if="!runs.length" class="text-sm text-muted">
+          还没有生成记录。每次生成都会在这里留一条（关窗或退出也保留）。
+        </div>
+        <div
+          v-for="run in runs"
+          :key="run.run_id"
+          class="flex items-center gap-2"
+          style="padding: 6px 0"
+        >
+          <span class="text-sm">{{ runStatusText(run.status) }}</span>
+          <span class="text-sm text-muted">{{ run.kind === 'shooting_script' ? '分镜脚本' : '图文文案' }}</span>
+          <span class="text-sm text-muted">{{ formatTime(run.created_at) }}</span>
+          <span v-if="run.error_code" class="text-sm text-muted">（{{ run.error_code }}）</span>
+          <span style="flex: 1" />
+          <button
+            v-if="run.status === 'failed'"
+            class="btn btn-sm"
+            :disabled="marketing.contentGenStreaming"
+            @click="retryRun(run)"
+          >
+            重试
+          </button>
+        </div>
+      </div>
+
       <!-- 内容列表 -->
       <div class="card">
         <div class="flex items-center justify-between" style="margin-bottom: 12px">
@@ -227,6 +262,27 @@
           </div>
         </div>
 
+        <!-- M1：驳回并按意见重写。要点是「带上上一版正文」，模型才能定点改而不是整篇重写；
+             修订上限 3 次（超限直接编辑正文或新建，避免无限烧模型）。 -->
+        <div
+          class="gen-row"
+          v-if="editor && (editor.status === 'review' || editor.status === 'draft') && editor.content"
+        >
+          <span class="gen-label">驳回</span>
+          <input
+            class="form-input"
+            v-model="rejectNote"
+            placeholder="写一句要改哪里（例：第二段太长；价格别写在正文里）"
+          />
+          <button
+            class="btn"
+            :disabled="saving || marketing.contentGenStreaming"
+            @click="rejectAndRewrite()"
+          >
+            驳回并按意见重写
+          </button>
+        </div>
+
         <div class="edit-actions">
           <button class="btn btn-primary" :disabled="saving" @click="saveDraftEdit()">保存修改</button>
           <button v-if="editor.status === 'draft'" class="btn" :disabled="saving" @click="setStatus('review')">提交审核</button>
@@ -289,7 +345,8 @@ import {
   PRICE_SUSPECT_REGEX,
   type ContentItem,
   type ContentAngleSlot,
-  type ContentVersion
+  type ContentVersion,
+  type ContentRunRowView
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
@@ -423,6 +480,8 @@ async function doGenerate() {
         contentType.value === 'shooting_script' ? '分镜脚本生成中，完成后可采用' : '3 个版本生成中，完成一个可用一个',
         'success'
       )
+      // F1：生成已落库，刷新记录（关窗/退出后再回来能看到这条）
+      void loadRuns()
     }
   } catch (e) {
     genError.value = e instanceof MarketingIpcError ? humanize(e) : (e as Error)?.message || '生成失败'
@@ -671,8 +730,117 @@ async function removeItem(c: ContentItem) {
   }
 }
 
+// ── F1：生成记录（关窗/退出后仍能看到上次生成到哪；失败可重试） ──────────────
+
+const runs = ref<ContentRunRowView[]>([])
+const runsLoading = ref(false)
+const runsError = ref('')
+
+const RUN_STATUS_TEXT: Record<string, string> = {
+  running: '生成中',
+  waiting: '等待确认',
+  done: '已完成',
+  failed: '失败',
+  cancelled: '已取消'
+}
+
+function runStatusText(status: string): string {
+  return RUN_STATUS_TEXT[status] ?? status
+}
+
+async function loadRuns() {
+  const pid = marketing.currentProjectId
+  if (!pid) {
+    runs.value = []
+    return
+  }
+  runsLoading.value = true
+  runsError.value = ''
+  try {
+    // 走 store（→ hostBridge）：插件 UI 只准经这一层，不直接碰宿主全局对象（plugin.accept P32）
+    runs.value = await marketing.loadContentRuns(pid, { limit: 10 })
+  } catch {
+    runsError.value = '生成记录读取失败'
+  } finally {
+    runsLoading.value = false
+  }
+}
+
+/** 重试 = 用落库的游标把**同一条草稿**再生成一次（不是新建内容）；失败任务本身没有可复用产物，会重新调用模型 */
+async function retryRun(run: ContentRunRowView) {
+  const pid = marketing.currentProjectId
+  if (!pid) return
+  const cursor = run.cursor ?? {}
+  const platformValue = typeof cursor.platform === 'string' ? cursor.platform : platform.value
+  const contentTypeValue = typeof cursor.contentType === 'string' ? cursor.contentType : 'post'
+  try {
+    await marketing.generateContent(pid, {
+      platform: platformValue,
+      contentType: contentTypeValue,
+      businessLine: typeof cursor.businessLine === 'string' ? cursor.businessLine : null,
+      topic: typeof cursor.topic === 'string' ? cursor.topic : null,
+      // 带上原 contentId：重跑落在同一条草稿上，不新建内容（对抗审查 R5）
+      contentId: typeof cursor.contentId === 'string' ? cursor.contentId : null
+    })
+    showToast('已按上次记录重试生成', 'success')
+    void loadRuns()
+  } catch (e) {
+    showToast(e instanceof MarketingIpcError ? humanize(e) : '重试失败', 'error')
+  }
+}
+
+// ── M1：驳回并按意见重写 ───────────────────────────────────────────────────
+// 为什么不是「把状态改回 draft」就完事：只回状态，下一版还是整篇重写。这里把
+// 上一版正文 + 驳回意见一起交给生成链路，模型才能定点改；修订次数有上限，防无限烧。
+const rejectNote = ref('')
+const CONTENT_MAX_REVISIONS = 3
+
+async function rejectAndRewrite() {
+  const pid = marketing.currentProjectId
+  const c = editor.value
+  if (!pid || !c) return
+  const note = rejectNote.value.trim()
+  if (!note) {
+    editError.value = '请写一句驳回意见（模型按它改；不写就只能整篇重写）'
+    return
+  }
+  const previousDraft = typeof c.content === 'string' ? c.content : ''
+  if (!previousDraft.trim()) {
+    editError.value = '还没有正文可改，先让 AI 生成一版'
+    return
+  }
+  // 序号只做**UI 预判**（真上限由主进程按 contents.revision_count 记账并拒绝）。
+  // 不能用「ai 版本行数 + 1」：一次图文生成并行落 3 条 ai 版本，会让首轮就显示「到上限」。
+  const nextRevision = (c.revision_count ?? 0) + 1
+  if (nextRevision > CONTENT_MAX_REVISIONS) {
+    editError.value = `已到修订上限（${CONTENT_MAX_REVISIONS} 次），请直接编辑正文或新建内容`
+    return
+  }
+  editError.value = ''
+  const ok = await persistEditor({ status: 'draft' }, '已驳回，正在按意见重写')
+  if (!ok) return
+  try {
+    await marketing.generateContent(pid, {
+      contentId: c.id,
+      platform: c.platform || platform.value,
+      contentType: c.content_type,
+      businessLine: null,
+      topic: c.topic ?? null,
+      previousDraft,
+      feedback: note,
+      revision
+    })
+    rejectNote.value = ''
+    showToast(`已按驳回意见重写（第 ${nextRevision} 次修订）`, 'success')
+    void loadRuns()
+  } catch (e) {
+    editError.value = e instanceof MarketingIpcError ? humanize(e) : '按意见重写失败'
+  }
+}
+
 onMounted(async () => {
   if (!marketing.projects.length) await marketing.load()
+  void loadRuns()
   businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
   // 热点 payload 一次性消费（11 未上线前不会有真值；路径先行）
   const p = consumeContentPrefill()

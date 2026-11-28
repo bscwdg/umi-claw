@@ -10,6 +10,10 @@
 //   - 这是"默认脱敏"，不是匿名化：不保证覆盖所有未知格式，README 会明确写、并要求发送前自查。
 //   - 不含会话内容/知识库原文/密钥原文；任何读文件失败只跳过该段，不阻断整包。
 //   - zip 先写临时文件再 rename；entry 名做字符白名单；IPC 单飞防并发弹框。
+//
+// H1 起 meta.json 可携带本次导出的 traceId / runId（便于把诊断包和某次 IPC 失败/某次
+// 生成对上号）。两者只接受白名单字符（`[A-Za-z0-9._:-]`，≤64），非法值整项丢弃——
+// 宁可少一个字段，也不让路径/正文顺着"诊断标识"混进包里。
 
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
@@ -35,6 +39,23 @@ export interface SupportBundleDeps {
 export interface SupportBundleOptions {
   /** 是否包含日志尾部；默认 false（日志可能含正文） */
   includeLogs?: boolean
+  /** 本次导出的 IPC traceId（可选；白名单清洗后进 meta.json） */
+  traceId?: string
+  /** 关联的 runId（可选；白名单清洗后进 meta.json） */
+  runId?: string
+}
+
+/**
+ * 诊断标识白名单：只保留程序生成的 id 形态（UUID / runId / 错误码）。
+ *
+ * 为什么必须洗：traceId/runId 会从 IPC/渲染端一路传进来，若不作限制，`C:\Users\...`
+ * 或整段会话正文也能塞进 meta.json —— 诊断包"默认脱敏"的承诺就破了。
+ */
+export function safeTraceValue(value: unknown, maxLength = 64): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > maxLength) return undefined
+  return /^[A-Za-z0-9._:-]+$/.test(trimmed) ? trimmed : undefined
 }
 
 export interface SupportBundleEntry {
@@ -232,6 +253,9 @@ export function createSupportBundle(deps: SupportBundleDeps) {
     includesLogs: boolean
   } {
     const includeLogs = options.includeLogs === true
+    // 诊断标识：旧调用方不传 → meta.json / README 与旧版逐字节一致；非法形态整项丢弃
+    const traceId = safeTraceValue(options.traceId)
+    const runId = safeTraceValue(options.runId)
     const dataDir = deps.dataDir()
     const home = process.env.USERPROFILE || process.env.HOME || ''
     const extraPaths = [dataDir, home].filter(Boolean)
@@ -255,6 +279,8 @@ export function createSupportBundle(deps: SupportBundleDeps) {
           node: deps.nodeVersion,
           electron: deps.electronVersion,
           includeLogs,
+          ...(traceId ? { traceId } : {}),
+          ...(runId ? { runId } : {}),
           redaction: 'keys/paths/emails/phones replaced; logs are opt-in and tail-only'
         },
         null,
@@ -343,6 +369,17 @@ export function createSupportBundle(deps: SupportBundleDeps) {
         '注意：这是"默认脱敏"，不保证覆盖所有未知格式；日志/审计里仍可能有业务文本或可识别信息，',
         '发送给他人前请自己打开 zip 逐项确认。',
         '',
+        ...(traceId || runId
+          ? [
+              `诊断标识：${[
+                traceId ? `traceId=${traceId}` : '',
+                runId ? `runId=${runId}` : ''
+              ]
+                .filter(Boolean)
+                .join('；')}`,
+              ''
+            ]
+          : []),
         `includeLogs=${includeLogs}；生成时间：${new Date(now()).toISOString()}`
       ].join('\n')
     })

@@ -2907,3 +2907,62 @@ npm 重装/升级会覆盖）的 `resolveVoiceSource`/`resolveVoiceSource2` 把 
   - ⚠️ 网关热重载卡顿：停用/启用闸门会触发 `openclaw.json` 的 config patch 热重载（`approvalGateConfig` → `openClawConfigWriter` spawn 官方 patch）；配置热重载期间网关可能出现数秒级 event-loop/DB 卡顿（现场网关日志，未留原始文件，量级为约数）。用户看到的 `gateway timeout after 10000ms` 是 **openclaw CLI 自身对网关 RPC 的 10s 超时（错误文本自带）**，不是 App 审批页兜底（App 侧 `approvalClient` 为 list 20s / resolve 45s）。健康恢复后自动消失，切页重进即好；与 P0-2 通知中继/notifier 代码无关，已写入 RUNBOOK 故障处置。
 - 证据可复核性说明：`data/tmp/approval-diag.log` 与 `data/approval-audit.jsonl` 的测试行已按用户要求清理，本条目时间戳来自当次实测；后续复验需重跑 P0-4 清单。
 - 文档同步：RUNBOOK §12.2 停用语义 + §12.3 热重载超时处置；workspace 计划 P0-4 状态更新（30s 点击标记为 dev 环境限制）。
+---
+
+## 5.x 增量 1+2+3：生成任务地基 / 超时分档 / traceId / 能力位 / 驳回闭环 / 增量去重（2026-11-28）
+
+> 计划与审查见本地 `UmiClaw-施工计划.md` v6（不入库）；本节只记「落了什么、怎么验的、哪些还没接」。
+
+### 交付
+
+| 增量 | 内容 | 新增套件 |
+| --- | --- | --- |
+| 1 · F1 | 生成任务 `content_run` / `content_run_step` 落库 + 重启收口 + 生成记录 UI；插件库迁移 v4 | `content-run`（8 项） |
+| 2 · W1 | AI 请求分档超时：`GatewayChatInput` 增可选 `idleTimeoutMs` / `totalTimeoutMs`；`RequestScope` 双计时器（idle 不冲掉整体上限）；`total-timeout` reason；work 三入口按档传值 + UI 三态 | `gateway` 增 G33–G35；`work-timeout`（13 项） |
+| 2 · H1 | traceId：一次 IPC 一个；失败信封可选 `traceId`；诊断包与「复制诊断信息」 | `trace-id`（8 项） |
+| 2 · C1 | 配置 → 能力位派生（禁手填）；角色页/设置页只读能力位 | `capabilities`（26 项） |
+| 3 · M1 | 审核驳回 → 带上版正文定点重写；修订次数**服务端记账**（`contents.revision_count`，迁移 004） | `content-revise`（5 项） |
+| 3 · M2a | 流式增量去重（同 streamId 的 index 严格递增；done/**error**/stop 都释放水位） | `chunk-dedupe`（4 项） |
+
+套数：80 → **86 套**（ACCEPT 75 → 81 + e2e×4 + smoke）；`test/*.accept.mjs` 76 → 82 个。
+
+### 硬规则 24 例外裁决（必须报备）
+
+PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `content_run` / `content_run_step` 的理由与边界：
+
+- 产品需求：内容生成是活的 SSE，关窗/退出后连「刚才生成过」都看不到，也无法按步重试；`contents.status` + `content_versions` 只表达「结果与审核态」，**表达不了运行态**。
+- 边界：`cursor_json`（观测路径）只存最小游标（genTaskId/contentId/平台/选题/业务线），**不存正文与审核结论**；正文仍以 `content_versions` 为唯一真源。
+- 残余风险（诚实登记）：多步引擎 `startRun` 会把调用方 state 全量写进 `cursor_json`；本批无生产调用方，M3a 接多步时必须先给 state 加白名单/尺寸上限，否则会形成第二真源。
+
+### 对抗审查（独立子代理，红队）与处置
+
+审查结论：**不能提交**；4 项阻断 + 12 项风险。本批处置：
+
+| 编号 | 问题 | 处置 |
+| --- | --- | --- |
+| Z1 | `errors.ts` 引入 `node:async_hooks` → 经 plugin-sdk 进 renderer bundle，**`npm run build` 红** | trace 上下文拆到 `services/trace.ts`，`errors.ts` 回到零 import；`trace-id` 套件改为「errors.ts 零 import」回归锁；**实跑 `npm run build` 通过** |
+| Z2 | 角色页读 `window.api.voice.*`（真实是 `fish.voice`）→ 能力位恒 false、语音入口永久消失（功能回退） | 改 `window.api.fish.voice.*`；同步更正 `capabilities` 套件里写错的断言 |
+| Z3 | M1 用「ai 版本行数 + 1」当修订序号 → 首轮 3 路生成后即顶满，图文永远改不了 | 改为**服务端记账**：迁移 004 加 `contents.revision_count`，`resolveRevision(stored, feedback)` 判定；渲染端只做预判 |
+| Z4 | 三处格式回退（注释与代码同行/两语句一行）、测试文件混入 CRLF | 已还原 |
+| R1 | 自定义步名 → resume 定位回落 0 → 重放撞主键，run 报废 | pending 里持久化 `seq`；步骤行改 `ensureStepRow`（先 update 再 create） |
+| R2 | `recoverOnStartup` 无进程栅栏，会误杀本进程正在跑的 run | 加 `processStartedAt` 栅栏（只收口 `updated_at` 更早的行）；套件加「新记录不被误杀」断言 |
+| R6 | `onError`/stop 不释放去重水位 | 三条 `onError` 均 reset |
+| R7 | 非流式 `chat()` 在 body 读取阶段超时被 `parseJsonSafe` 吞成成功 | 读取后判 `scope.timedOut` 抛 `OPENCLAW_TIMEOUT + total-timeout` |
+| R8 | 记录落库 `await` 在首帧转发之前，库慢时「点了没反应」 | 改为先转发、再异步记账 |
+| R10 | `runs.get/cancel` 无调用方且 cancel 不中止真实 SSE | 只保留 `run:list`；get/cancel 留到 M3a |
+| R12 | 三套新套件写 `test/.tmp/accept-result-*.json`（对账找不到） | 统一写 `test/accept-result-*.json` |
+
+未处置并明确记录：
+- **R9**：`contentRunEnabled` 默认 **true**（计划写默认 false）。理由：记录本身 fail-safe（写失败只记日志），默认关等于功能不存在；回滚改为把该配置置 false。
+- **R4**：修订上限现由服务端记账（Z3 已修），但**失败尝试**也会计数一次；未做独立限流。
+- **R5**：`startRun`/`resumeRun` 目前**只有验收调用**（F1 交付的是地基 + 观测型记录）；「等待确认」状态在生产暂不可达，M3a 接多步时再接生产路径。
+- `ipc/host/dataDir.ts` 是唯一未带 traceId 的信封（其套件锁精确形状，覆盖需另改既有断言）。
+- runId 目前只从 `details.runId` 取，流式 `work:stream:error` 路径未带。
+
+### 门禁证据
+
+- `npm run typecheck:node` / `typecheck:web`：0 错
+- `npm run build`：通过（Z1 的最终验证）
+- `npm run accept`：ACCEPT 81 套全绿 + e2e×4 全绿；packaged smoke 需 `UMI_ALLOW_PACKAGE_SKIP=1`（本机未跑 electron-builder）
+- `npm run check:boundary`：pluginHostBoundary=0 / pluginHostTypeOnly=0 / managerElectron=0（基线一致）
+- `npm run check:style-tokens`：全部计数 ≤ 基线

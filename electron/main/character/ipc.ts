@@ -30,6 +30,7 @@ import {
 import type { CharacterManager } from './manager'
 import type { PetWindowController } from './petWindow'
 import type { CharacterChatService } from './chat'
+import { traceIpcCall } from '../services/trace'
 
 export type CharacterIpcDisposer = () => void
 
@@ -192,13 +193,16 @@ export function registerCharacterIpc(
   const channels = Object.values(CHARACTER_CHANNELS)
 
   const handle = <T>(channel: string, fn: (...args: unknown[]) => Promise<T> | T): void => {
-    ipcMain.handle(channel, async (_event, ...args: unknown[]) => {
-      try {
-        return toCharacterEnvelope(await fn(...args))
-      } catch (error) {
-        return toCharacterErrorEnvelope(error)
-      }
-    })
+    // trace：character:* 全部通道都走这里注册；失败信封在出口补 traceId（H1）
+    ipcMain.handle(channel, (_event, ...args: unknown[]) =>
+      traceIpcCall(async () => {
+        try {
+          return toCharacterEnvelope(await fn(...args))
+        } catch (error) {
+          return toCharacterErrorEnvelope(error)
+        }
+      })
+    )
   }
 
   handle(CHARACTER_CHANNELS.statusGet, () => ({

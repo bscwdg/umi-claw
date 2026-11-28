@@ -5,6 +5,7 @@ import {
   VoiceError,
   type VoiceIpcResult
 } from './core/errors'
+import { traceIpcCall } from '../../services/trace'
 import type {
   VoiceCloneActivateInput,
   VoiceCloneSample,
@@ -66,7 +67,8 @@ function handle(
   fn: (...args: any[]) => Promise<VoiceIpcResult<unknown>>
 ): void {
   ipcMain.removeHandler(channel)
-  ipcMain.handle(channel, (_event, ...args) => fn(...args))
+  // trace：fish:voice:* 全部通道走这里注册；失败信封在出口补 traceId（H1）
+  ipcMain.handle(channel, (_event, ...args) => traceIpcCall(() => fn(...args)))
 }
 
 function validateKeyKind(kind: unknown): VoiceKeyKind {

@@ -83,6 +83,15 @@ export const CONTENT_PROMPT_MAX_LENGTH = 200_000
 export const CONTENT_EFFECT_NOTE_MAX_LENGTH = 500
 /** 列表默认条数（worker 上限 5000） */
 export const DEFAULT_LIST_LIMIT = 500
+/**
+ * 修订次数上限（M1）：驳回一次 = 一次修订。
+ * 为什么要有上限：没有它可无限驳回，模型费用无上限（对照项目就缺这条）。
+ */
+export const CONTENT_MAX_REVISIONS = 3
+/** 上一版正文进 prompt 的上限：够定点改，又不至于把预算吃光 */
+export const CONTENT_REVISION_DRAFT_MAX = 8_000
+/** 驳回意见上限（老板手写，一句到一段） */
+export const CONTENT_REVISION_FEEDBACK_MAX = 500
 
 /** 一次生成固定 3 个角度（§七 v1.12「3 个版本供选」；改数量要连 UI 文案一起动，故不设参数） */
 export const CONTENT_GENERATION_VERSIONS = 3 as const
@@ -163,6 +172,8 @@ export interface ContentRow {
   status: string
   published_at: number | null
   effect_note: string | null
+  /** M1：累计「驳回并按意见重写」次数（0 = 从未驳回）；主进程记账，客户端只读；旧库行可能没有该列 */
+  revision_count?: number | null
   created_at: number
   updated_at: number
 }
@@ -242,6 +253,13 @@ export interface GenerateContentSpec {
   query?: string | null
   /** 外部中止信号（面板卸载/切商家，08 同款） */
   signal?: AbortSignal
+  /**
+   * M1 修订（驳回后重写）：上一版正文 + 驳回意见。
+   * 为什么必须带上一版：只给 feedback 时模型只能「整篇重写」，改不到点上。
+   * **序号由主进程按库里的 revision_count 记账**（见 resolveRevision），客户端传 revision 会被忽略。
+   */
+  previousDraft?: string | null
+  feedback?: string | null
 }
 
 export interface GenerationStreamInfo {
@@ -368,6 +386,8 @@ export class ContentManager {
       status: 'draft',
       published_at: null,
       effect_note: null,
+      // 不显式传 revision_count：旧库 worker 的列白名单不含它（插库走 DB 默认 0），
+      // 计数由 generate() 的记账逻辑递增。
       created_at: now,
       updated_at: now
     }
@@ -536,6 +556,31 @@ export class ContentManager {
       contentId = created.id
     }
 
+    // M1 修订记账（**主进程唯一真源**）：驳回一次 = 一次修订，按库里 `revision_count` 递增。
+    // 两个坑都在这里绕开：
+    //   ① 不采信客户端传来的序号（否则永远传 1 就能无限重写，模型费用不受控）；
+    //   ② 不按「ai 版本行数」推导（一次图文生成并行落 3 条 ai 版本，会让首轮生成完就顶上限）。
+    // 计数发生在**请求被接受时**（失败尝试也计一次）：重试本身就要花一次模型调用，宁严不松。
+    const previousDraft = normalizeOptionalText(spec?.previousDraft, CONTENT_REVISION_DRAFT_MAX, 'previousDraft')
+    const feedback = normalizeOptionalText(spec?.feedback, CONTENT_REVISION_FEEDBACK_MAX, 'feedback')
+    const currentRow = await this.getContent(pid, contentId)
+    const storedRevision = Number(currentRow.revision_count) || 0
+    const revision = resolveRevision(storedRevision, feedback)
+    if (revision > CONTENT_MAX_REVISIONS) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        `已到修订上限（最多 ${CONTENT_MAX_REVISIONS} 次），请直接编辑正文或新建内容`,
+        { field: 'revision', max: CONTENT_MAX_REVISIONS, actual: revision }
+      )
+    }
+    if (revision > 0) {
+      await this.database.request('contents.update', {
+        keys: { id: contentId },
+        data: { revision_count: revision }
+      })
+    }
+    const revisionCtx = revision ? { revision, previousDraft, feedback } : null
+
     // Context Pack（06）：task 固定 + query 用选题（超预算 LIKE 裁剪，§六）
     const pack = await this.contextEngine.buildContextPack(pid, {
       platform,
@@ -577,7 +622,7 @@ export class ContentManager {
           projectId: pid,
           // 唯一会话键：单路同样不进商家 sticky 历史，也不与其它任务并发穿插
           conversationKey: `content-${genTaskId}-script`,
-          messages: buildShootingScriptMessages(pack, platform, topic, businessLine),
+          messages: buildShootingScriptMessages(pack, platform, topic, businessLine, revisionCtx),
           temperature: 0.4,
           signal: controller.signal
         })
@@ -594,7 +639,7 @@ export class ContentManager {
             // 每角度独立会话键：三路并行不共用 sticky user（并发写会互相穿插），
             // 也不进商家 Advisor 的历史（05b 同口径）
             conversationKey: `content-${genTaskId}-a${i}`,
-            messages: buildGenerationMessages(pack, platform, topic, angle, promptSnapshot),
+            messages: buildGenerationMessages(pack, platform, topic, angle, promptSnapshot, revisionCtx),
             temperature: 0.8, // 创作允许发挥；护栏在 system 里兜底（08 的 0 是给「忠实转录/回答」的）
             signal: controller.signal
           })
@@ -823,18 +868,42 @@ export function wrapHandleSaveVersion(
 
 // ── 消息组装（纯函数，验收直接断言） ─────────────────────────────────────────
 
+/** M1：修订上下文（驳回后重写用；null = 首次生成） */
+export interface GenerationRevisionContext {
+  /** 第几次修订（1 起；上限 CONTENT_MAX_REVISIONS） */
+  revision: number
+  /** 上一版正文（定点修改的依据；过长已在入口截断） */
+  previousDraft: string | null
+  /** 驳回意见（老板写的那句） */
+  feedback: string | null
+}
+
+/**
+ * 修订区块：只给意见 = 模型只能整篇重写，改不到点上；
+ * 带上上一版正文才是「定点修改」。这是 M1 的核心差异，别退化成只拼 feedback。
+ */
+function renderRevisionSection(ctx: GenerationRevisionContext | null | undefined): string {
+  if (!ctx || !Number.isFinite(ctx.revision) || ctx.revision <= 0) return ''
+  const lines = [`本版是第 ${ctx.revision} 次修订：只改用户指出的问题，其余段落保持与上一版一致，不要整篇重写。`]
+  if (ctx.feedback) lines.push(`用户驳回意见：${ctx.feedback}`)
+  if (ctx.previousDraft) lines.push('', '上一版正文（据此定点修改）：', ctx.previousDraft)
+  return lines.join('\n')
+}
+
 export function buildGenerationMessages(
   pack: ContextPack,
   platform: Platform,
   topic: string | null,
   angle: GenerationAngle,
-  promptSnapshot: string
+  promptSnapshot: string,
+  revisionCtx?: GenerationRevisionContext | null
 ): GatewayChatMessage[] {
   void promptSnapshot // system 里只放护栏；Context Pack 快照随版本落库，不重复塞进每条请求
   const instruction = [
     `发布平台：${platform}。`,
     topic ? `选题/主题：${topic}。` : '选题：由你从商家资料里挑一个最能打的点。',
     `本版风格：${angle.label}。${angle.instruction}`,
+    renderRevisionSection(revisionCtx),
     pack.businessCompleteness.missing.length
       ? `资料缺口：${pack.businessCompleteness.missing.join('、')}（涉及缺口时按护栏第 2 条诚实处理）。`
       : '',
@@ -859,12 +928,14 @@ export function buildShootingScriptMessages(
   pack: ContextPack,
   platform: Platform,
   topic: string | null,
-  businessLine: BusinessLine | null
+  businessLine: BusinessLine | null,
+  revisionCtx?: GenerationRevisionContext | null
 ): GatewayChatMessage[] {
   const instruction = [
     `发布平台：${platform}。`,
     topic ? `选题/主题：${topic}。` : '选题：由你从商家资料里挑一个最适合拍短视频的点。',
     businessLineText(businessLine),
+    renderRevisionSection(revisionCtx),
     '',
     shootingScriptContractText(),
     '',
@@ -964,8 +1035,30 @@ function optionalPlatform(value: unknown): string | null {
   return requirePlatform(raw)
 }
 
-function requireStatus(value: string): string {
-  const s = typeof value === 'string' ? value.trim().toLowerCase() : ''
+/**
+ * 修订序号（M1 服务端记账的唯一判定）。
+ *
+ * 输入是**库里已记的次数**与本次是否带驳回意见：
+ *   - 没带意见（普通生成/重试生成）→ 0（不算修订）
+ *   - 带了意见 → stored + 1，超过上限显式报错
+ * 为什么不再接受客户端传序号：客户端传 1 就能无限重写，费用不受控；
+ * 而按「ai 版本行数 + 1」推导又会在首轮三路生成后直接顶满（一次生成落 3 条 ai 版本）。
+ */
+export function resolveRevision(storedRevision: number, feedback: string | null): number {
+  if (!feedback) return 0
+  const stored = Number.isFinite(Number(storedRevision)) && Number(storedRevision) > 0 ? Math.floor(Number(storedRevision)) : 0
+  const next = stored + 1
+  if (next > CONTENT_MAX_REVISIONS) {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      `已到修订上限（最多 ${CONTENT_MAX_REVISIONS} 次），请直接编辑正文或新建内容`,
+      { field: 'revision', max: CONTENT_MAX_REVISIONS, actual: next }
+    )
+  }
+  return next
+}
+
+function requireStatus(value: string): string {  const s = typeof value === 'string' ? value.trim().toLowerCase() : ''
   if (!(CONTENT_STATUSES as readonly string[]).includes(s)) {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, `非法内容状态: ${value}`, {
       field: 'status',
@@ -975,8 +1068,7 @@ function requireStatus(value: string): string {
   return s
 }
 
-function normalizeVersionSource(value: unknown): ContentVersionSource {
-  const s = typeof value === 'string' ? value.trim().toLowerCase() : ''
+function normalizeVersionSource(value: unknown): ContentVersionSource {  const s = typeof value === 'string' ? value.trim().toLowerCase() : ''
   if (!s) return 'user' // 老板手存版本是主路径
   if (!(CONTENT_VERSION_SOURCES as readonly string[]).includes(s)) {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, `版本来源只支持 ai/user（实际 ${s}）`, {

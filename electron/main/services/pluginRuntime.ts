@@ -53,6 +53,7 @@ import { buildPluginPermissionEnv } from './pluginPermissions'
 import { describePermissions } from './pluginPermissionText'
 import { createPluginServiceBridge, type PluginServiceBridge } from './pluginServiceBridge'
 import { ERROR_CODES, errorCodeOf } from './errors'
+import { traceIpcCall } from './trace'
 import {
   collectPluginDiagnostics,
   inspectPluginPackage,
@@ -189,7 +190,29 @@ export interface PluginRuntime {
   devMode(): DevModeState
 }
 
-export function createPluginRuntime(deps: PluginRuntimeDeps): PluginRuntime {
+export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
+  // H1 traceId：`plugin:*` 通道全部由本 runtime 的 registerHostIpc（下方）经 `deps.ipc` 注册。
+  // 用 Proxy 只在读取 `ipc` 时换成带 trace 上下文/出口补 traceId 的包装：
+  //   - 不复制 deps：调用方（index.ts / 验收）会在创建后替换其它依赖（如 pickPackage），
+  //     浅拷贝会把后续赋值冻住（R7 实测过 data 恒为 null）；
+  //   - 不原地改 deps.ipc：注入对象不该被被注入方改写，其余属性一律实时转发。
+  let tracedIpc: PluginRuntimeDeps['ipc'] | null = null
+  const deps: PluginRuntimeDeps = new Proxy(rawDeps, {
+    get(target, prop, receiver) {
+      if (prop !== 'ipc') return Reflect.get(target, prop, receiver)
+      if (!tracedIpc) {
+        const raw = target.ipc
+        tracedIpc = {
+          handle: (channel, listener) =>
+            raw.handle(channel, (event, ...args) =>
+              traceIpcCall(() => listener(event, ...args))
+            ),
+          removeHandler: (channel) => raw.removeHandler(channel)
+        }
+      }
+      return tracedIpc
+    }
+  })
   let host: PluginHost | null = null
   let registry: PluginRegistry | null = null
   let configStore: ReturnType<typeof createPluginConfigStore> | null = null

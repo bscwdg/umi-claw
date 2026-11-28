@@ -18,8 +18,12 @@
         </div>
       </div>
 
-      <div v-if="stream.error.value" class="error-box">
-        出错了：{{ stream.error.value.message }}
+      <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts） -->
+      <div v-if="failure" class="error-box failure-box">
+        <span>
+          {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
+        </span>
+        <button class="btn btn-primary" :disabled="stream.running.value" @click="retry">重试</button>
       </div>
     </div>
 
@@ -48,6 +52,7 @@ import { workApi } from '../../../shared/hostBridge'
 import { useRoute } from 'vue-router'
 import { useWorkStream } from '../composables/useWorkStream'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 interface Msg {
   role: 'user' | 'assistant'
@@ -61,6 +66,10 @@ const stream = useWorkStream()
 const messages = ref<Msg[]>([])
 const question = ref('')
 const listRef = ref<HTMLElement | null>(null)
+/** 最近一次失败（三态文案，只按 code + details.reason 判别） */
+const failure = ref<WorkStreamFailureView | null>(null)
+/** 上一次提问：重试复用它，不重复插 user 气泡 */
+const lastQuestion = ref('')
 
 async function scrollBottom(): Promise<void> {
   await nextTick()
@@ -68,12 +77,25 @@ async function scrollBottom(): Promise<void> {
 }
 
 async function ask(): Promise<void> {
-  const q = question.value.trim()
-  if (!q || stream.running.value) return
+  await runAsk(question.value.trim(), true)
+}
 
-  messages.value.push({ role: 'user', text: q })
+/** 重试上一次提问：用户气泡已在列表里，只补一条新的 assistant 气泡 */
+async function retry(): Promise<void> {
+  const q = lastQuestion.value
+  if (!q || stream.running.value) return
+  await runAsk(q, false)
+}
+
+async function runAsk(q: string, pushUser: boolean): Promise<void> {
+  if (!q || stream.running.value) return
+  failure.value = null
+  lastQuestion.value = q
+  if (pushUser) {
+    messages.value.push({ role: 'user', text: q })
+    question.value = ''
+  }
   messages.value.push({ role: 'assistant', text: '' })
-  question.value = ''
   await scrollBottom()
 
   // 增量实时写进最后一条 assistant
@@ -93,9 +115,11 @@ async function ask(): Promise<void> {
     if (last) last.text = done.text || stream.text.value
     if (done.aborted) showToast('已停止', 'warning')
   } catch (e: any) {
-    // 启动失败：移除空 assistant 气泡
-    messages.value.pop()
-    showToast(`发送失败：${e.message}`, 'error')
+    // 失败收口：撤回半截 assistant 气泡（失败不留在对话里被当回答），
+    // 三态文案只按 code + details.reason 判别，不解析 message
+    const last = messages.value[messages.value.length - 1]
+    if (last && last.role === 'assistant') messages.value.pop()
+    failure.value = describeStreamFailure(e)
   } finally {
     stopWatch()
     stream.reset()
@@ -155,6 +179,7 @@ onMounted(async () => {
 .msg.assistant .bubble { background: var(--bg-base); border: 1px solid var(--border-muted); }
 .msg-text { flex: 1; }
 .error-box { color: var(--red); font-size: 13px; padding: 8px; border: 1px solid var(--red); border-radius: var(--radius-sm); }
+.failure-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 
 .qa-input { display: flex; gap: 10px; padding: 12px 16px; align-items: center; }
 </style>

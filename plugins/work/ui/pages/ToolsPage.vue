@@ -60,8 +60,12 @@
           ✅ 结果已作为候选记录进入「待确认」，可在今日页确认；若提取出待办也会一并进入队列。
         </div>
 
-        <div v-if="stream.error.value" class="error-box">
-          处理失败：{{ stream.error.value.message }}
+        <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts） -->
+        <div v-if="failure" class="error-box failure-box">
+          <span>
+            {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
+          </span>
+          <button class="btn btn-primary" :disabled="stream.running.value" @click="retry">重试</button>
         </div>
 
         <!-- 操作 -->
@@ -89,6 +93,7 @@ import { workApi } from '../../../shared/hostBridge'
 import { useRoute } from 'vue-router'
 import { useWorkStream } from '../composables/useWorkStream'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 interface ToolInfo {
   id: string
@@ -107,6 +112,10 @@ const selectedId = ref<string | null>(null)
 const sourceText = ref('')
 const resultText = ref('')
 const productiveDone = ref(false)
+/** 最近一次失败（三态文案）；失败时清空半截结果 */
+const failure = ref<WorkStreamFailureView | null>(null)
+/** 上一次运行的入参：重试用同一工具 + 同一份素材 */
+const lastRun = ref<{ toolId: string; text: string } | null>(null)
 
 const current = computed(() => tools.value.find((t) => t.id === selectedId.value) ?? null)
 
@@ -127,24 +136,44 @@ function selectTool(id: string): void {
   selectedId.value = id
   resultText.value = ''
   productiveDone.value = false
+  failure.value = null
+  lastRun.value = null
 }
 
 async function run(): Promise<void> {
   if (!current.value) return
+  lastRun.value = { toolId: current.value.id, text: sourceText.value }
+  await execute()
+}
+
+/** 重试上一次运行：同一工具、同一份素材（素材还在输入框里，可改了再跑则走 run） */
+async function retry(): Promise<void> {
+  if (!lastRun.value || stream.running.value) return
+  await execute()
+}
+
+async function execute(): Promise<void> {
+  const req = lastRun.value
+  if (!req) return
+  const tool = tools.value.find((t) => t.id === req.toolId) ?? current.value
   resultText.value = ''
   productiveDone.value = false
+  failure.value = null
   try {
-    const res = await workApi().tools.run({ toolId: current.value.id, text: sourceText.value })
+    const res = await workApi().tools.run({ toolId: req.toolId, text: req.text })
     stream.bind(res.runId)
     const done = await stream.done
-    if (current.value?.kind === 'processing') {
+    if (tool?.kind === 'processing') {
       resultText.value = done.text || stream.text.value
     } else {
       productiveDone.value = true
     }
     if (done.aborted) showToast('已停止', 'warning')
   } catch (e: any) {
-    showToast(`运行失败：${e.message}`, 'error')
+    // 失败不展示半截结果（产出型不进候选由主进程保证），三态文案只按 code + reason 判别
+    resultText.value = ''
+    productiveDone.value = false
+    failure.value = describeStreamFailure(e)
   } finally {
     stream.reset()
   }
@@ -223,6 +252,7 @@ onMounted(async () => {
   border: 1px solid rgba(88,166,250,0.3); border-radius: var(--radius-sm); padding: 10px 12px;
 }
 .error-box { color: var(--red); font-size: 13px; padding: 8px; border: 1px solid var(--red); border-radius: var(--radius-sm); }
+.failure-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 
 .actions { display: flex; gap: 8px; }
 

@@ -9,6 +9,7 @@
 import { pluginIpcChannel, type PluginContext, type PluginJobs, type PluginModule } from './plugin'
 import type { PluginRecord, PluginRegistry } from './registry'
 import type { PluginServiceBag, ServiceFactories } from './services'
+import { traceIpcCall } from '../services/trace'
 
 /** 宿主注入的 IPC 面（真实 electron.ipcMain 或测试假件） */
 export interface KernelIpc {
@@ -429,7 +430,10 @@ export class PluginHost {
         const channel = pluginIpcChannel(id, method)
         this.ipc.removeHandler(channel)
         // 第三个参数是原始参数数组：work/marketing 的通道有 (id, patch) 这种多参形态
-        this.ipc.handle(channel, (event, ...args) => handler(args[0], event, args))
+        // trace：插件通道只在这里注册，包一层后同一次 invoke 的所有失败信封共享一个 traceId
+        this.ipc.handle(channel, (event, ...args) =>
+          traceIpcCall(() => handler(args[0], event, args))
+        )
         record.ipcMethods.add(method)
         active.disposers.push({
           label: `ipc ${channel}`,
@@ -461,7 +465,10 @@ export class PluginHost {
         this.owners().set(channel, id)
         this.ipc.removeHandler(channel)
         // 第三个参数是原始参数数组：work/marketing 的通道有 (id, patch) 这种多参形态
-        this.ipc.handle(channel, (event, ...args) => handler(args[0], event, args))
+        // trace：与 registerIpc 同口径——租约通道的失败信封也带同一次 invoke 的 traceId
+        this.ipc.handle(channel, (event, ...args) =>
+          traceIpcCall(() => handler(args[0], event, args))
+        )
         record.channels.add(channel)
         active.disposers.push({
           label: `channel ${channel}`,

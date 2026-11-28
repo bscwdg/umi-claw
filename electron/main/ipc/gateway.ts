@@ -12,6 +12,7 @@
 
 import { ipcMain } from 'electron'
 import { toErrorEnvelope, type ErrorEnvelope } from '../services/errors'
+import { traceIpcCall } from '../services/trace'
 import type { GatewayClient, GatewayStatusSnapshot } from '../gatewayClient'
 
 /** IPC 统一返回信封 */
@@ -37,7 +38,8 @@ function hostHandle(
   fn: (...args: any[]) => Promise<GatewayIpcResult<unknown>>
 ): void {
   ipcMain.removeHandler(channel)
-  ipcMain.handle(channel, (_e, ...args) => fn(...args))
+  // trace：网关未就绪/超时的失败信封带上 traceId（渲染端错误条「复制诊断信息」用）
+  ipcMain.handle(channel, (_e, ...args) => traceIpcCall(() => fn(...args)))
 }
 
 /** 注册 work 域 Gateway 只读面（宿主级；marketing 面见插件侧 gateway.ts） */

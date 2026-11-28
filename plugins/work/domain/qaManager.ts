@@ -12,7 +12,14 @@ import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
 import type { WorkDatabase } from './database'
 import { type ContextEngine, type ContextPack, type SnapshotScope, renderContextPackText } from './contextEngine'
 import { toView } from './contextManager'
-import type { GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import { describeStreamFailure } from './streamFailure'
+import {
+  WORK_STREAM_TIMEOUT_DEFAULTS,
+  resolveStreamTimeoutProfile,
+  streamTimeoutFields,
+  type StreamTimeoutProfile
+} from './timeouts'
 
 /** QA 会话键（长期、滚动摘要，§6.4） */
 export const QA_CONVERSATION_KEY = 'conv:work:qa'
@@ -33,6 +40,11 @@ export interface QaManagerOptions {
   database: WorkDatabase
   contextEngine: ContextEngine
   gateway: GatewayClient
+  /**
+   * 问答流的分档超时（插件配置注入；缺省用 WORK_STREAM_TIMEOUT_DEFAULTS.qa）。
+   * 只吃已解析值，由 runtime 从 ctx.config 的 `streamTimeouts` 解出来。
+   */
+  timeouts?: Partial<StreamTimeoutProfile>
   newId?: () => string
   now?: () => number
   logger?: (message: string) => void
@@ -42,6 +54,7 @@ export class QaManager {
   private readonly database: WorkDatabase
   private readonly contextEngine: ContextEngine
   private readonly gateway: GatewayClient
+  private readonly timeouts: StreamTimeoutProfile
   private readonly newId: () => string
   private readonly now: () => number
   private readonly logger?: (message: string) => void
@@ -63,6 +76,7 @@ export class QaManager {
     this.database = options.database
     this.contextEngine = options.contextEngine
     this.gateway = options.gateway
+    this.timeouts = resolveStreamTimeoutProfile(options.timeouts, WORK_STREAM_TIMEOUT_DEFAULTS.qa)
     this.newId = options.newId ?? (() => globalThis.crypto.randomUUID())
     this.now = options.now ?? (() => Date.now())
     this.logger = options.logger
@@ -114,14 +128,18 @@ export class QaManager {
 
     const runId = this.newId()
     // system = 渲染后的 Pack（grounding），user = 问题
-    const stream = this.gateway.createChatStream({
+    // 分档超时随每次调用传下去：首 chunk 等 30s、整条 120s（可被插件配置覆盖），
+    // 网关侧据此中止，避免用户对着空回答无限等。
+    const input: GatewayChatInput = {
       conversationKey,
       messages: [
         { role: 'system', content: buildQaSystemPrompt(pack) },
         { role: 'user', content: question }
       ],
-      stream: true
-    })
+      stream: true,
+      ...streamTimeoutFields(this.timeouts)
+    }
+    const stream = this.gateway.createChatStream(input)
     const handle: QaRunHandle = { runId, conversationKey, stream }
     this.runs.set(runId, handle)
     void this.finishRun(handle, pack)
@@ -181,7 +199,10 @@ export class QaManager {
       })
       this.log(`[qa] run=${handle.runId} 完成 → assistant + snapshot`)
     } catch (e) {
-      this.log(`[qa] run=${handle.runId} 失败: ${(e as Error)?.message}`)
+      // 失败（网关/模型没响应、不出字、太慢中止、流截断）一律不落 assistant 行：
+      // 半截回答会被下一次提问当作既有事实读回，比不落更糟。只按 code + reason 记原因。
+      const failure = describeStreamFailure(e)
+      this.log(`[qa] run=${handle.runId} 失败（${failure.text}）：${(e as Error)?.message ?? String(e)}`)
     } finally {
       this.runs.delete(handle.runId)
     }

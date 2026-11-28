@@ -6,6 +6,14 @@
 // 3.0 相对 2.0 的两处差异（§14.2）：
 //   - 去掉与 3.0 无关的 HOT_SOURCE_ERROR（营销热点采集专属）
 //   - 新增 STREAM_TRUNCATED：流式响应体已开始后的传输中断（2.0 v1.21 已从 connect-failed 拆出）
+//
+// H1（2026-11-28）失败信封可带 traceId：一次 IPC 调用一个，用户在错误条点「复制诊断信息」
+// 时能和主进程日志对上号。为什么用 AsyncLocalStorage：信封由 100+ 个 handler 的 catch 各写各的
+// （toErrorEnvelope / 手写信封混用），逐点传参会污染全部调用点；在 IPC 注册层进入 trace 上下文后，
+// 同一次 invoke 的同步/异步续体读到同一个 id，handler 一行不用改。
+// **向后兼容红线**：不传 traceId 且不在 trace 上下文里时，toErrorEnvelope 的输出与旧版逐字节一致
+// （没有 traceId 键），老调用方/老断言不受影响。
+
 
 /** §14.2 错误码表（唯一的 code 真相来源，共 22 项） */
 export const ERROR_CODES = {
@@ -68,6 +76,13 @@ export interface ErrorEnvelope {
   code: ErrorCode
   message: string
   details?: unknown
+  /**
+   * 本次 IPC 调用的追踪号（可选，仅失败信封带）。
+   *
+   * 为什么可选：老调用方（包括验收里对信封做深比较的断言）不该因为这次改动多出字段；
+   * 只有在 IPC 包裹层进入了 trace 上下文、或显式传参时才出现。
+   */
+  traceId?: string
 }
 
 /**
@@ -110,7 +125,8 @@ export function errorCodeOf(e: unknown): ErrorCode | null {
 }
 
 /** 任意异常 → 统一信封（未知异常兜底 DB_ERROR，不把原始堆栈泄漏给渲染端） */
-export function toErrorEnvelope(e: unknown): ErrorEnvelope {
+export function toErrorEnvelope(e: unknown, traceId?: string): ErrorEnvelope {
+  const trace = traceId
   const code = errorCodeOf(e)
   if (code) {
     const env: ErrorEnvelope = {
@@ -119,8 +135,17 @@ export function toErrorEnvelope(e: unknown): ErrorEnvelope {
     }
     const details = (e as { details?: unknown } | null | undefined)?.details
     if (details !== undefined) env.details = details
+    if (trace) env.traceId = trace
     return env
   }
   const message = e instanceof Error ? e.message : String(e)
-  return { code: ERROR_CODES.DB_ERROR, message }
+  const env: ErrorEnvelope = { code: ERROR_CODES.DB_ERROR, message }
+  if (trace) env.traceId = trace
+  return env
 }
+
+// ── traceId 上下文在哪 ──────────────────────────────────────────────────────
+// H1 的 AsyncLocalStorage / traceIpcCall **不在本文件**：官方插件渲染端会经
+// `plugin-sdk/src/official-errors.ts`（`export *`）把本文件打进 renderer bundle，
+// 一旦这里 import `node:async_hooks`，Vite 浏览器构建直接失败。
+// 因此本文件保持**零 import**；trace 上下文见 `services/trace.ts`（仅主进程使用）。
