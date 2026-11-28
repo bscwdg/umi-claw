@@ -1,6 +1,6 @@
-# 4.0 运维手册（升级 / 回滚 / 卸载 / 故障处置）
+# 运维手册（4.0 / 5.x：升级 / 回滚 / 卸载 / 故障处置）
 
-> 适用版本：Umi Claw 4.0（插件化内核）。读者是「要帮用户处置现场问题」的维护者。
+> 适用版本：Umi Claw 4.0 / 5.x（5.0 GA + 5.x 增补）。读者是「要帮用户处置现场问题」的维护者。
 > 相关背景见 `PLAN-4.0.md`（架构）与 `doc/PROGRESS-4.0.md`（施工记录）。
 
 ---
@@ -111,7 +111,7 @@ npm run build               # 生成 + 构建（含插件代码）
 npm run typecheck:node      # 主进程
 npm run typecheck:web       # 渲染端（tsc 只管 .ts；.vue 由构建期 vite/vue 编译检查）
 node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（71 项）
-npm run accept               # 全量验收（2026-11-28 本机基线：79 套 = ACCEPT 74 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json（Recorder（74 个 result JSON）+ obsidian 16 项未落 JSON；config-writer node:test 21 条另计）
+npm run accept               # 全量验收（2026-11-28 本机基线：79 套 = ACCEPT 74 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json（当前 77 个 result JSON；obsidian 16 项未落 JSON；config-writer node:test 21 条另计））
 node test/packaged.smoke.mjs# 打包态静态冒烟
 node test/one-day.e2e.mjs   # 「一天」端到端
 ```
@@ -242,6 +242,42 @@ falling back to sendFile`，随后同一份音频以 `file_type=4` 文件形式�
    无关，说明 agent 没走网关 `tts` 工具，按通道合规问题处理。
 
 ---
+
+## 12. 5.x 审批闸门（beta）
+
+> 默认关闭；只拦文件写/删（message/config 策略首版关闭）。启用后危险工具会等「运行日志 → 待审批」里的 allow-once/deny。
+
+### 12.1 运行/验收命令
+
+```powershell
+# 规则/路由/IPC/通知（默认验收，不启网关）
+node test/approval-gate.accept.mjs
+node test/approval-route.accept.mjs
+node test/approval-notify.accept.mjs
+node test/approval-surface.accept.mjs
+
+# 真实工具 e2e（需网关 :3213 + 本机模型 key；会临时 patch 配置并恢复）
+npm run e2e:approval
+npm run e2e:approval:deny
+```
+
+### 12.2 现场检查
+
+1. 运行日志页：先看路由状态。
+   - 「审批路由未连接」：网关没起来/没连上；此时只能看 OpenClaw 原生 pending，不能启用闸门。
+   - 「路由已连接，可安全启用」：可点「启用审批闸门（beta）」。
+2. 启用后检查 `data/config/.openclaw/openclaw.json`：
+   - `plugins.load.paths` 含 `resources/openclaw-plugins/umi-approval`；
+   - `plugins.entries["umi-approval"].enabled = true`，`config.version = 1`。
+3. 新 pending 到达时：系统通知（静音，正文不含摘要/路径）+ 侧栏「运行日志」红角标；点通知跳转并高亮。
+4. 停用：页面上点「停用审批闸门」，会把当前 pending 全部拒绝，再写 `enabled=false`。
+
+### 12.3 故障处置
+
+- **启用报“配置已写入但网关未确认加载”**：重启网关后重试；仍失败看 `health.plugins.loaded` 是否含 `umi-approval`。
+- **工具一直等待/超时被拒**：确认 App 在运行、路由在线；gate 是 fail-closed，超时/断线都会拒绝。
+- **审计**：`data/approval-audit.jsonl`；e2e 会留下测试记录（已知副作用）。
+- **安全边界**：公开固定 token + loopback，不防本机恶意进程；只拦文件写/删；不要把“审批闸门”说成生产级沙箱。
 
 ## 5.0 GA 发布检查清单（2026-11-14）
 

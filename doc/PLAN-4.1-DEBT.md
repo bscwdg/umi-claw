@@ -1,6 +1,9 @@
+> 🗄️ **历史归档（只读）**：4.1 欠账已在 4.2/4.4 收尾；本文档仅作执行历史参考。
+> 现行架构见 `PLAN-4.0.md`，5.x 施工见 `doc/PROGRESS-4.0.md` 末尾。
+
 # PLAN-4.1-DEBT —— 4.0 插件化减负执行计划（可执行版）
 
-> 状态：**执行中**（2026-11-02 立）｜分支：`release/4.0`
+> 状态：**已完成（历史归档，只读）**｜原分支：`release/4.0`
 > 定位：`PLAN-4.0.md` 的**施工分册**。4.0 是架构契约（宿主/插件边界、启停语义），本文件是**欠账清偿的执行顺序、每步命令与验收判据**。冲突时以 `PLAN-4.0.md` 为准，本文件不新增架构决定。
 > 依据：`PLAN-4.0.md §18.3`（承诺未落地清单）、`§18.4`（发布工程清单）、`§17`（硬规则）
 > 关联：`doc/PROGRESS-4.0.md`（施工日志，本文件每完成一包在其中追加一条）、`doc/RUNBOOK-4.0.md`（运维手册）
@@ -333,7 +336,7 @@ plugins/work/main.ts:13       ../../electron/main/work/migrate
 
 **C3.1 装 lint**（只装两个包，不引 vue plugin）
 
-> **v4 校正（2026-11-02 阶段 A）**：本段**未按原文执行**。`NODE_ENV=production` 下 `npm i -D` 会删掉 devDependencies（实测 449 packages removed、双 typecheck 变红）。实际落地是零依赖脚本 [check-boundaries.mjs](../../scripts/check-boundaries.mjs) + `scripts/boundary-baseline.json`（ratchet 11/0），覆盖范围比下面的 eslint 配置更严（4 类写法 + 路径归一 + 扫描目录非空校验），并已接入 `npm run accept` 首套与 CI。下面的 eslint 方案仅作历史存档。
+> **v4 校正（2026-11-02 阶段 A）**：本段**未按原文执行**。`NODE_ENV=production` 下 `npm i -D` 会删掉 devDependencies（实测 449 packages removed、双 typecheck 变红）。实际落地是零依赖脚本 [check-boundaries.mjs](../scripts/check-boundaries.mjs) + `scripts/boundary-baseline.json`（ratchet 11/0），覆盖范围比下面的 eslint 配置更严（4 类写法 + 路径归一 + 扫描目录非空校验），并已接入 `npm run accept` 首套与 CI。下面的 eslint 方案仅作历史存档。
 
 ```powershell
 npm i -D eslint@8 @typescript-eslint/parser@7 @typescript-eslint/eslint-plugin@7

@@ -1,10 +1,30 @@
 # 更新日志（CHANGELOG）
 
-本日志记录面向使用者的版本变化。开发细节见 `PLAN-2.0.md`。
+本日志记录面向使用者的版本变化。开发细节见 `doc/PROGRESS-4.0.md`。
 
 格式参考 Keep a Changelog，版本号遵循语义化版本。
 
 ---
+
+## [5.x]（未发布，2026-11-28）
+
+> 5.0 GA 之后的能力补充：评测/检索度量、本地观测、可信执行与工程证据。默认行为不变（审批闸门 beta，默认关闭）。
+
+### 新增
+- **离线评测**：`tools/eval` 60 条 golden（工作问答/日报/知识库/拒答）、Wilson 95% CI、P50/P95、成本、flaky、防复读/负例守卫；CI 中 mock 为门禁、真实模型非阻断。
+- **RAG A/B**：`tools/rag-ab` 向量/BM25/RRF/重排 5 变体 + bootstrap CI + 语料顺序不变性；结论阴性（混合/重排不显著），不默认开启。
+- **本地北极星**：6 事件字段白名单埋点（首启/会话/网关就绪/首答/模型配置/插件安装结果）、可关、轮转、汇总；运行指标页。
+- **可信执行（beta）**：`umi-approval` 随包插件 + 常驻 WS 审批投递路由 + 「待审批」卡片（allow-once/deny）+ 系统通知/侧栏角标/点击聚焦；真实 agent `write` 工具 allow/deny e2e。默认关闭；只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不能防本机恶意进程。
+- **诊断/权限/Windows**：一键脱敏诊断包（默认不含日志）；安装前权限能力清单（申请 vs 已授权、sha256 绑定）；Windows 卸载事务与空格路径 fail-closed。
+- **工程证据**：`services/lab` FastAPI + Dockerfile 样例；`tools/approval-e2e` 真机审批 e2e。
+
+### 验收
+- 79 套（accept×74 + e2e×4 + smoke）+ 双 typecheck 0；审批规则 9/9、路由 5/5、通知 3/3；真机审批 e2e allow/deny。
+
+### 已知限制
+- 审批闸门是 beta：opt-in e2e 需网关+模型 key，只拦文件写/删，公开固定 token + loopback 不防本机恶意进程。
+- RAG fixture 为自造 25 文档/20 query；不对外说“RAG 提升 X%”。
+- `services/lab` 只跑 mock、无认证/限流，Docker 镜像未在本机 build。
 
 ## [5.0.0]（GA，2026-11-14）
 

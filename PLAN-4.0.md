@@ -3,8 +3,8 @@
 > 状态：v1.1 修订（2026-10-30）｜**v1.2 增补（2026-11-01）：见 §十八**（正文契约不改，只做状态校准、勘误与欠账登记）｜基线：**改为 `release/3.0`（`5f578e3`）合并 `release/2.0`（`4410888`）后的单体**，见 §〇.5；v1.0 的「以 1.0 为基线、分别迁 2.0/3.0」作废
 > 定位：以「合并后的单体」为宿主（Host），把 2.0 营销域、3.0 工作域做成**官方内置插件**，运行期启停，但**不开放第三方插件安装**。
 > 第三方方向：本文件 §〇 第2/3/9条对 4.x 继续有效；5.0 的受控第三方路线由 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md) 接管（修订指针见该文件 §10）。
-> 配套：冲突清单与仲裁依据 `doc/MERGE-INVENTORY.md`；v1.1 变更说明见 §十六
-> 关联：`PLAN-2.0.md`、`PLAN-3.0.md`、`PLAN-VOICE.md`
+> 配套：冲突清单与仲裁依据 `doc/MERGE-INVENTORY.md`（历史快照）；v1.1 变更说明见 §十六
+> 关联：`PLAN-3.0.md`（现行）、`PLAN-2.0.md` / `PLAN-VOICE.md`（历史归档）
 
 ## 〇、已拍板结论
 
@@ -326,7 +326,7 @@ umi-claw/                       # 保持单个 package.json（延续 1.0/2.0/3.0
 ### Phase 0.5：基线合并（v1.1 新增，3–5 人天）｜✅ 已完成（2026-10-30）
 
 **结果**：`release/4.0` 已并入 3.0+2.0 合并基线（`1d9bff4`），并补齐多 schema 数据层（`55fdaae`）。
-`typecheck` node/web 均 0 错；`npm run build` 通过；17 套验收 **291 项全绿**（db 38 / gateway 29 / work 20 / ui 17 / context.work 12 / knowledge.work 10 / context.marketing 22 / knowledge.marketing 23 / project 18 / business 16 / content 12 / advisor 10 / hot 16 / hotscore 14 / scan 18 / platform 7 / shooting 9）。详见 `doc/MERGE-LOG.md`。
+`typecheck` node/web 均 0 错；`npm run build` 通过；17 套验收 **291 项全绿**（db 38 / gateway 29 / work 20 / ui 17 / context.work 12 / knowledge.work 10 / context.marketing 22 / knowledge.marketing 23 / project 18 / business 16 / content 12 / advisor 10 / hot 16 / hotscore 14 / scan 18 / platform 7 / shooting 9）。详见 `doc/archive/MERGE-LOG.md`。
 
 原始计划（保留作记录）：
 
@@ -480,7 +480,7 @@ Phase 0.5 / 0 / 1 / 2 / 3 / 4 全部完成；此外有**三块计划外已落地
 | 工作流 | 落点 | 证据 |
 | --- | --- | --- |
 | 启动可靠性与性能（就绪态/阶段/ETA/webhook 标记/adopt 保留网关/日志 tail） | 宿主 | `doc/OPT-STARTUP-4.0.md`、`doc/PROGRESS-4.0.md` |
-| 语音（TTS / 复刻 / 预算 / 缓存 / 音色热更） | 宿主 `fish/voice` + `/voice` 页 | `PLAN-VOICE.md`、`voice.accept` |
+| 语音（TTS / 复刻 / 预算 / 缓存 / 音色热更） | 宿主 `fish/voice` + `/voice` 页 | `doc/voice/OPENCLAW-VOICE-GUIDE.md`、`voice.accept` |
 | QQ 机器人渠道（扫码/手填/群策略/受管安装） | 宿主渠道 | `doc/PROGRESS-4.0.md`（2026-11-01 条） |
 
 验收数字：`accept` 28 套 + e2e 11 + smoke 6 = **30 套**；`plugin.accept` **61 项**；双 typecheck 0 错、`npm run build` 通过。

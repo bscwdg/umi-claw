@@ -2847,3 +2847,11 @@ npm 重装/升级会覆盖）的 `resolveVoiceSource`/`resolveVoiceSource2` 把 
 - 实现：`services/approvalNotifier.ts`（id 去重、批量合并、计数回调、通知异常只记日志）；`approvalRoute.ts` 新增 `onPendingChange`（reset/ready 后/requested/resolved/resolve-result/offline/close/stop 全覆盖）；`index.ts` 发 Electron Notification（点击 restore/show/focus + `approvals:open`，close/failed/click 释放引用、上限 20、silent）；preload `onPending/onOpen`；`stores/approvals.ts`；App.vue 侧栏红角标 + 通知点击跳 /logs；Logs.vue 订阅 focusId、按 id 串 watch、scrollIntoView 高亮、未命中 10s 清理；status IPC 增加 pending 供启动初始化（不再启动即 spawn CLI）。
 - 验收：新增 `test/approval-notify.accept.mjs` 3/3（去重/批量/脱敏正文/异常不影响计数、route 回调、接线）；全套 79 套（ACCEPT 74 + e2e×4 + smoke）全绿；双 typecheck 0；build 绿。
 - 对抗审查 c5a1a3ef（只读）：P0=0；P1-1（硬规则 22）已按用户拍板补 PLAN-3.0 v0.20 + 本条目；P1-2（通知正文隐私）已改为纯通用文案 + silent；P2 已修 click/failed/上限、startup 计数走 status.pending、watch 按 id 串、focus 未命中清理、文档数字/字面 `\n`；未做：focused+/logs 抑制 toast、lastOpenId 重放、vue-tsc（记为后续）。
+## 2026-11-28 · 文档整理（归档 / 去过期 / 数字同步）
+
+- README：目录树按当前结构重写（electron/main 分层、plugins、src、resources/openclaw-plugins+approval-route、tools、services/lab、doc/archive、docs 样式规范）；文档索引补 AGENTS/PLAN-3.0/CHANGELOG/PROGRESS/RUNBOOK/archive；新增「5.x 能力」段（eval/RAG/审批 beta/埋点/工程证据/79 套）；修正「能力中心 /skills = 插件管理」误写（实际 `/plugins` 才是插件管理）。
+- CHANGELOG：新增 `[5.x]（未发布，2026-11-28）` 段；开发细节指针从 PLAN-2.0 改为 PROGRESS。
+- 归档：`PLAN-FISH.md`、`doc/MERGE-LOG.md` 移入 `doc/archive/`；`spikes/000-gateway-client`、`spikes/011-hot-sources` 移入 `doc/archive/spikes/`；新增 `doc/archive/README.md` 索引；PLAN-2.0/PLAN-VOICE/PLAN-4.1-DEBT/PLAN-4.2/MERGE-INVENTORY 与 `docs/*` 旧 2.0 报告加「历史归档（只读）」横幅并修正正文自称「当前/唯一/执行中」。
+- 过期修正：PLAN-4.0 的 MERGE-LOG 路径改 archive；PLAN-5.0/大肥鱼指南不再把 4.2 当「当前」；RUNBOOK 标题/审批章节/79 套/77 个 result JSON；AGENTS index.ts 行数 2,258（已超 1,800 目标）；README 树补 resources/plugins、claw、obsidian、plugin-sdk/src。
+- 本地 workspace：交付/计划/简历/demo 数字统一 79 套，补齐通知/角标口径，清理字面 `\n` 渲染坏点。
+- 验收：文档链接/代码围栏/数字检查；本轮仅文档，不改变代码与 79 套验收。

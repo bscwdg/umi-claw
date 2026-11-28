@@ -1,7 +1,9 @@
+> 🗄️ **历史草案（只读）**：语音规划已被后续 OpenClaw tts 接入与 `doc/voice/OPENCLAW-VOICE-GUIDE.md` 取代，仅作历史参考。
+
 # Umi Claw 语音功能开发规划（PLAN-VOICE v1.0）
 
-> 状态：v1.0 草案（2026-10-28），待拍板后冻结 ｜ 关联：`PLAN-FISH.md` §13（产品意图）、`PLAN-3.0.md`（工作域基线）、`doc/voice/VOICE-REFERENCE-v1.md`（接口核对与音色归档）
-> 本文是语音功能的**实现基线**：与 PLAN-FISH §13 冲突时，以本文为准；§13 只保留产品意图与不做项。
+> 状态：v1.0 草案（2026-10-28），待拍板后冻结 ｜ 关联：`doc/archive/PLAN-FISH.md` §13（产品意图，历史）、`PLAN-3.0.md`（工作域基线）、`doc/voice/VOICE-REFERENCE-v1.md`（接口核对与音色归档）
+> 本文是语音功能的**历史草案（只读）**：现行口径以 `doc/voice/OPENCLAW-VOICE-GUIDE.md` 为准；正文状态均为当时口径。
 > 适用：`release/1.0` / `release/2.0` / `release/3.0` **三版本均为交付范围**（3.0 起手 → 2.0 → 1.0，但一个都不能少）
 
 ## 〇、拍板结论（v1）

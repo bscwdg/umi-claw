@@ -13,7 +13,7 @@
 **4.0 插件化能力**
 
 - 🖥️ **控制台** — 网关状态、启动阶段与预计耗时、Token、日志、常用入口一屏掌握
-- 🧩 **能力中心** — 查看已安装插件，按需启用/禁用、懒加载；插件拥有独立路由、导航、IPC 与数据迁移
+- 🧩 **能力中心 / 插件管理** — 技能管理（`/skills`）与插件管理（`/plugins`）；插件拥有独立路由、导航、IPC 与数据迁移
 - 🏪 **官方内置插件 + 受控第三方** — 营销工作台（marketing）与工作版（work）随宿主构建；5.0 起可安装签名 `.umi-plugin`（自签需 TOFU 确认，隔离进程运行）
 - 🐟 **deepseek大肥鱼** — 小孩子才做选择，养小龙虾和养大肥鱼我全都要，默认关闭；应用内与外部渠道聊天、关系成长、每日日记与记忆、主动消息、表情包、语音条、人格包与备份（见下文「大肥鱼角色」）
 - 📦 **大肥鱼归档（5.0）** — 人格 / 知识 / 主动消息 / 记忆合成一个 `umi-character-pack/1` 目录或 zip，角色页顶部先预览、按类勾选再一键导入；当前内容可一键导出备份、随时恢复
@@ -71,7 +71,7 @@
 2.0 营销域、3.0 工作域装箱为官方内置插件，运行期可启停。
 
 - **控制台（`/dashboard`）**：网关状态、启动阶段与 ETA、Token、日志、快速入口
-- **能力中心（`/skills`）**：插件列表、启用/禁用、懒加载；插件可注册独立路由/导航/IPC/插槽与数据迁移
+- **能力中心（`/skills`）**：技能列表 / 安装 / 启停；**插件管理（`/plugins`）**：已安装插件列表、启用/禁用、懒加载；插件可注册独立路由/导航/IPC/插槽与数据迁移
 - **官方内置插件**：marketing（营销工作台）、work（工作版）；插件源码随宿主构建，`resources/plugins/` 只放 manifest 与 migrations
 - **宿主服务**：db / gateway / knowledge / context / voice 由宿主提供，插件通过 `ctx` 使用；配置与密钥不交给插件
 - 规划与边界见 [PLAN-4.0.md](PLAN-4.0.md)
@@ -89,6 +89,16 @@
 - **运维**：安装/更新/回滚/卸载审计 JSONL、诊断、备份保留 5 份、吊销列表与 kill switch。
 - **已知限制**：含空格的数据目录/Windows 用户名下无法注入 NODE_OPTIONS，会显式拒绝启动；官方/伙伴根密钥由发布流水线注入，开源仓库默认只支持 self-TOFU；第三方 UI 隔离与在线市场属 Phase 3。
 - 规划与边界见 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)，API 见 [doc/PLUGIN-API.md](doc/PLUGIN-API.md)。
+
+## 5.x 能力（2026-11，release/5.0）
+
+- **离线评测**：`tools/eval`（60 条 golden、Wilson 95% CI、P50/P95、成本、flaky；mock 门禁 + 真实模型非阻断 CI）。
+- **RAG A/B**：`tools/rag-ab`（5 变体、bootstrap CI、语料顺序不变性；当前结论阴性，不默认开混合召回）。
+- **可信执行（beta）**：`resources/openclaw-plugins/umi-approval` + 常驻 WS 审批路由 + 待审批页；真实 agent `write` 工具 allow/deny e2e 已跑通，默认关闭、只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不是生产级隔离。
+- **可观测**：6 事件本地埋点（可关/轮转/汇总）+ 运行指标页；诊断包默认不含日志、脱敏 zip。
+- **工程证据**：`services/lab` FastAPI + Dockerfile 样例；`tools/approval-e2e` 真机审批 e2e。
+- 验收：79 套（accept×74 + e2e×4 + smoke），`npm run accept` 可本地复跑。
+
 ## 大肥鱼角色（默认关闭）
 
 > 📖 **用户使用指南**：[doc/大肥鱼-使用指南.md](doc/大肥鱼-使用指南.md) —— 启用 / 首启三问 / 日常使用 / 配置依赖 / FAQ。
@@ -128,120 +138,38 @@
 ```
 umi-claw/
 ├── electron/
-│   ├── main/
-│   │   ├── index.ts              # 主进程入口 / 窗口 / 托盘
-│   │   ├── clawManager.ts        # OpenClaw 进程管理
-│   │   ├── configManager.ts      # 配置读写管理
-│   │   ├── downloadManager.ts    # 环境下载安装（含 Node 版本管理）
-│   │   ├── channelManager.ts     # 渠道（微信等）安装与管理
-│   │   ├── channelCatalog.ts     # 渠道目录 / 元信息
-│   │   ├── modelConfig.ts        # 模型预设键位/命名避让（预设数据已外置）
-│   │   ├── modelPresets.ts       # 预设加载/校验/「拉取最新」（上游：Gitee awesome-llm-models，快照在 resources/model-presets/）
-│   │   ├── gatewayClient.ts      # 网关 HTTP 客户端（token 仅留在主进程）
-│   │   ├── openClawPaths.ts      # OpenClaw 路径解析（安装版/便携版）
-│   │   ├── skillSyncService.ts   # 技能远程同步更新
-│   │   ├── subprocessRegistry.ts # 子进程登记 / 统一清理
-│   │   ├── services/             # 宿主能力层（pluginDb 经 ctx 注入；knowledge 由域代码直引）
-│   │   │   └── knowledge/        # 文档解析 / pdfjs 资产 / URL 抓取（两域共用一份）
-│   │   │       ├── index.ts      # 公共面（具名白名单）
-│   │   │       └── parsers/      # Word/Excel/PDF/TXT + pdfjs 资产 + URL 抓取
-│   │   ├── ipc/                  # IPC handler 分组注册
-│   │   │   ├── index.ts          # 汇总注册
-│   │   │   ├── gateway.ts        # 窗口/进程/配置/环境/技能等管理侧
-│   │   │   └── work.ts           # 3.0 工作版域
-│   │   ├── obsidian/             # Obsidian 知识库管理
-│   │   │   ├── obsidianManager.ts    # 配置/索引/检索测试/MCP 配置生成
-│   │   │   └── types.ts              # 类型定义
-│   │   ├── database/             # 3.0 数据层：schema / Worker 通信 / 迁移 / 错误码
-│   │   │   ├── database.ts       # DB 句柄 / Worker 通信
-│   │   │   ├── schema.ts         # 表结构
-│   │   │   ├── migration.ts      # 迁移
-│   │   │   └── errors.ts         # 错误码
-│   │   └── work/                 # 3.0 工作版域
-│   │       ├── contextEngine.ts  # Context Pack 组装 / 预算裁剪
-│   │       ├── contextManager.ts # 上下文快照
-│   │       ├── factAggregator.ts # 事实确定性聚合
-│   │       ├── profileManager.ts # 工作画像
-│   │       ├── matterManager.ts  # 事项
-│   │       ├── todoManager.ts    # 待办（含 daily/weekly 例事、AI 候选）
-│   │       ├── recordManager.ts  # 工作记录（候选确认、LIKE 检索）
-│   │       ├── todayManager.ts   # 新的一天聚合
-│   │       ├── routerManager.ts  # 一句话智能入口路由
-│   │       ├── qaManager.ts      # 工作问答
-│   │       ├── reportManager.ts  # 日报/周报 + 不可变快照
-│   │       ├── toolManager.ts    # AI 工具箱
-│   │       ├── knowledgeManager.ts   # 工作知识库
-│   │       ├── wizardManager.ts  # 首启向导 / 用户协议
-│   │       ├── reminderManager.ts    # 到点提醒 / 外发推送
-│   │       └── openclawSummaryManager.ts # 桥接 OpenClaw 总结当天工作 → 候选
-│   └── preload/
-│       ├── index.ts           # Preload / IPC 桥接
-│       └── index.d.ts         # window.api 类型声明
+│   ├── main/                 # 宿主主进程（只做组装；目标 ≤ 1800 行）
+│   │   ├── index.ts          # 入口 / 窗口 / 托盘 / IPC 组装（2026-11-28 实测 2,258 行，已超 1,800 目标，待拆）
+│   │   ├── kernel/           # 插件内核（manifest / registry / lifecycle / plugin）
+│   │   ├── services/         # 宿主能力（pluginDb / pluginRuntime / gateway / approvalRoute / approvalNotifier …）
+│   │   ├── database/         # schema / migration / db-worker 封装
+│   │   ├── ipc/host/         # 宿主 IPC（含 approvals / diagnostics / claw 等）
+│   │   ├── claw/             # clawManager 拆出的纯模块（reclaim/doctor/gatewayRuntime/skills/…）
+│   │   ├── obsidian/         # Obsidian 知识库管理
+│   │   ├── character/ fish/  # 大肥鱼宿主模块 + 语音
+│   │   └── clawManager.ts / configManager.ts / downloadManager.ts / channelManager.ts …
+│   └── preload/              # contextBridge API + window.api 类型
+├── plugins/                  # 官方内置插件（work / marketing / hello / shared）
+├── plugin-sdk/               # 插件 SDK（src/ 下 public / official-* / client / testing 入口）
 ├── src/
-│   ├── views/
-│   │   ├── Dashboard.vue      # 控制台
-│   │   ├── Config.vue         # 模型配置
-│   │   ├── Skills.vue         # 技能管理
-│   │   ├── Logs.vue           # 运行日志
-│   │   ├── Setup.vue          # 环境初始化
-│   │   ├── ChannelsPage.vue   # 渠道接入（微信/企微/飞书）
-│   │   ├── TerminalPage.vue   # OpenClaw 终端（支持 openclaw/npx 双运行时）
-│   │   ├── ObsidianPage.vue   # 知识库（Obsidian）
-│   │   ├── About.vue          # 关于
-│   │   ├── work/              # 3.0 工作版页面
-│   │   │   ├── TodayPage.vue       # 新的一天
-│   │   │   ├── RecordsPage.vue     # 工作记录
-│   │   │   ├── QaPage.vue          # 工作问答
-│   │   │   ├── ReportsPage.vue     # 报告
-│   │   │   ├── ToolsPage.vue       # 工具箱
-│   │   │   ├── KnowledgePage.vue   # 工作知识库
-│   │   │   ├── ContextPage.vue     # AI 的世界
-│   │   │   └── SettingsPage.vue    # 工作设置
-│   │   └── components/        # 通用组件
-│   │       ├── ConfirmDialog.vue       # 确认对话框（关闭确认等）
-│   │       ├── ModelPickerModal.vue    # 模型选择弹窗
-│   │       ├── UserAgreementModal.vue  # 用户协议弹窗
-│   │       └── WizardModal.vue         # 首启向导弹窗
-│   ├── types/
-│   │   └── terminal.ts        # 终端运行时类型（TerminalRuntime）
-│   ├── stores/
-│   │   ├── claw.ts            # OpenClaw 状态
-│   │   └── config.ts          # 配置状态
-│   ├── composables/
-│   │   └── useToast.ts        # 全局提示
-│   ├── theme/
-│   │   └── themes.ts          # 主题系统
-│   ├── assets/style.css       # 全局样式
-│   ├── App.vue                # 根组件（标题栏+侧边栏+关闭确认）
-│   └── renderer/
-│       ├── main.ts            # Vue 入口 / 路由
-│       └── index.html         # 渲染进程 HTML
-├── resources/                 # 应用资源（打包为 extraResources）
-│   ├── icon.ico / tray.png    # 应用 / 托盘图标
-│   ├── umiIcon.svg
-│   ├── database/              # 3.0 数据层 Worker
-│   │   ├── db-worker.mjs      # Worker 子进程（sqlite 操作）
-│   │   └── read-old-db.mjs    # 旧库读取（迁移用）
-│   ├── model-presets/         # 模型预设内置快照
-│   ├── pdfjs/                 # pdfjs 资源（cmaps / standard_fonts / build）
-│   └── obsidian/              # 知识库子进程脚本（零依赖，绿色 node 拉起）
-│       ├── indexer.mjs        # 索引器：扫描 vault、切块、embedding、写向量库
-│       ├── mcp-server.mjs     # MCP server（stdio JSON-RPC），OpenClaw 拉起
-│       ├── db.mjs             # sqlite 向量库封装（node:sqlite）
-│       ├── embeddings.mjs     # embedding API 适配（OpenAI 兼容 / Cohere）
-│       ├── markdown.mjs       # front matter / 切块 / 标签 / wikilink 解析
-│       └── search.mjs         # 检索测试脚本（与 search_notes 同链路）
-├── electron.vite.config.ts
-├── build/
-│   └── installer.nsh           # NSIS 钩子：升级时自动搬迁旧版数据目录
-├── scripts/
-│   └── run-all-accept.mjs      # 一键跑全部验收
-├── test/                       # 验收：75 个 accept 文件（run-all 注册 74 + db-client 串跑）+ e2e×4 + 打包态 smoke（合计 79 套 / 2026-11-28 实测）
-│   ├── _lib.mjs                # 验收公共库
-│   ├── _ui.mjs                 # UI 验收公共库
-│   └── fixtures/               # 验收夹具
-├── AGENTS.md / PLAN-3.0.md    # Agent 开发指引 / 3.0 规划
-├── run-shared.bat             # 共享运行脚本
+│   ├── views/                # 宿主页面（Dashboard / Config / Logs / Metrics / PluginManager / …）
+│   ├── character/            # 大肥鱼页面与桌宠窗口
+│   ├── renderer/             # Vue 入口 / 路由 / 插件 UI 装配（*.generated.ts）
+│   └── stores/               # 状态（claw / config / approvals …）
+├── resources/                # 打包为 extraResources（只放数据与脚本）
+│   ├── plugins/              # 官方内置插件的 manifest + migrations
+│   ├── openclaw-plugins/     # 随包 OpenClaw 原生插件（feiyu-guard / umi-approval）
+│   ├── approval-route*.mjs   # 常驻审批投递路由（宿主用绿色 node 拉起）
+│   └── database/ model-presets/ pdfjs/ obsidian/
+├── tools/                    # 离线评测（eval）/ RAG A/B（rag-ab）/ 审批真机 e2e（approval-e2e）
+├── services/lab/             # FastAPI + Docker 评测服务样例
+├── test/                     # 79 套验收（accept×74 + e2e×4 + smoke；零 npm 依赖）
+├── scripts/                  # 构建 / 验收 / 生成 / 边界门禁
+├── doc/                      # 计划、施工日志、运维、调研、归档（doc/archive）
+├── docs/                     # 现行样式规范（ui-style-guide.md；test/ui.accept 直接读取）
+├── templates/                # 插件模板
+├── build/                    # 安装器钩子
+├── AGENTS.md / PLAN-3.0.md / PLAN-4.0.md / CHANGELOG.md
 └── package.json
 ```
 
@@ -261,15 +189,19 @@ umi-claw/
 ## 文档
 
 - [master 全版本总览](https://github.com/bscwdg/umi-claw/blob/master/README.md)
+- [AGENTS.md（代码 / 验收 / 审查规范）](AGENTS.md)
+- [3.0 产品骨架与硬规则](PLAN-3.0.md)
 - [4.0 插件化架构规划](PLAN-4.0.md)
 - [5.0 第三方插件扩展规划](doc/PLAN-5.0-EXTENSIBILITY.md)
 - [插件 API v1.0](doc/PLUGIN-API.md)
-- [5.0 更新日志](CHANGELOG.md)
+- [更新日志（含 5.x）](CHANGELOG.md)
 - [大肥鱼使用指南](doc/大肥鱼-使用指南.md)
 - [4.0 启动优化与排障](doc/OPT-STARTUP-4.0.md)
-- [4.0 开发进度](doc/PROGRESS-4.0.md)
-- [4.0 运行手册](doc/RUNBOOK-4.0.md)
+- [开发进度（4.0 / 5.x）](doc/PROGRESS-4.0.md)
+- [运维手册（4.0 / 5.x）](doc/RUNBOOK-4.0.md)
 - [语音接入指南](doc/voice/OPENCLAW-VOICE-GUIDE.md)
+- [样式规范（现行门禁依据）](docs/ui-style-guide.md)
+- [历史归档索引](doc/archive/README.md)
 
 ## 快速开始
 

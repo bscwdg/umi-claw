@@ -17,7 +17,7 @@ npm run accept         # 79 套验收（ACCEPT 74 + e2e×4 + smoke；Recorder �
 npm run build          # 构建（含 plugin:gen）
 ```
 
-**开工前必读**：本文件 → `PLAN-4.0.md §〇`（已拍板结论）→ `doc/PLAN-4.2.md`（当前欠账与顺序）→ `doc/PLAN-4.1-DEBT.md`（历史）。
+**开工前必读**：本文件 → `PLAN-4.0.md §〇`（已拍板结论）→ `doc/PROGRESS-4.0.md` 末尾（5.x 施工）→ `doc/PLAN-4.2.md`（4.2 历史，只读）。
 
 ---
 
@@ -50,7 +50,7 @@ electron/main/
 ├── marketing/       # 已删除：marketing 域代码在 plugins/marketing/domain/
 ├── claw/            # clawManager 拆出的纯模块（reclaim/doctor/migrations/gatewayRuntime/skills/probe/status/…；J2（clawManager 2543→1484）拆分产物，详见 PLAN-4.2 §四 #7）
 ├── clawManager.ts / configManager.ts / downloadManager.ts / channelManager.ts ...
-└── index.ts         # 只做组装；目标 ≤ 1,800 行（现状 1,753 ✅，2026-11-10 实测）
+└── index.ts         # 只做组装；目标 ≤ 1,800 行（2026-11-28 实测 2,258 行 / 非空 2,139，已超目标，待拆）
 
 plugins/             # 官方内置插件（同仓源码，参与宿主构建）
 ├── work/  main.ts + renderer.ts + ui/
@@ -214,7 +214,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 
 它需要 `petWindow`（透明置顶窗口）、`screen`（多屏定位）、`globalShortcut`（点击穿透逃生键）。而插件契约**刻意不给窗口控制**（`PLAN-4.0 §4.2` 只给 db/openclaw/notifications/voice/config）。
 
-**结论**：保留为宿主模块 `electron/main/character/`，但依赖仍走契约注入（`doc/PLAN-4.1-DEBT.md` C4.3），不得在 `index.ts` 里堆裸函数。**不要把它"顺手装箱"——那会破掉 §4.2 这条边界。**
+**结论**：保留为宿主模块 `electron/main/character/`，但依赖仍走契约注入（历史依据：`doc/PLAN-4.1-DEBT.md` C4.3，已归档），不得在 `index.ts` 里堆裸函数。**不要把它"顺手装箱"——那会破掉 §4.2 这条边界。**
 
 ### 5.4 随包 OpenClaw 原生 hook 插件（feiyu-guard）
 
@@ -259,7 +259,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 改 Manager / IPC / 数据层 → **必须**有对应 `test/*.accept.mjs` 断言
 - 新增 `test/*.accept.mjs` → **必须**在 `scripts/run-all-accept.mjs` 的 `ACCEPT` 数组注册（否则 `npm run accept` 不跑它）
 - 验收脚本**零 npm 依赖**，只用 `node:` 内置 + `test/_lib.mjs`
-- 断言打**真源码**：`bundleEntry('electron/main/work/todoManager.ts', 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
+- 断言打**真源码**：`bundleEntry(workSrc('todoManager.ts'), 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
 
 **现状证据**：75 个 `.accept.mjs`、run-all `ACCEPT` 74 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-11-28 release/5.0 实测：79 套全绿（74 ACCEPT + 4 e2e + smoke，TEMP 指系统临时目录）+ `node:test` 21 条（openclaw-config-writer 套件）。
 
@@ -324,7 +324,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 
 ### 8.2 一次提交只做一件事
 
-特别地：**搬家（只改路径）与改逻辑绝不混在一个提交**。这是 `PLAN-4.1-DEBT` WP3 的核心纪律——出问题时才能判断是"路径错了"还是"逻辑坏了"。
+特别地：**搬家（只改路径）与改逻辑绝不混在一个提交**。这条纪律来自 `PLAN-4.1-DEBT` WP3（历史依据）；出问题时才能判断是"路径错了"还是"逻辑坏了"。
 
 ### 8.3 提交信息里写可验收的事实
 
@@ -388,7 +388,7 @@ Get-ChildItem *.md | ForEach-Object {
 3. **改断言 = 改契约**：发现断言写错了，单独提交，并在 `doc/PROGRESS-4.0.md` 写明「原断言错在哪」。
 4. **别把"能跑"当"完成"**：`npm run build` 通过不等于通过；`npm run accept` 全绿才算。
 5. **别猜路径**：域代码已搬到 `plugins/<id>/domain/`（旧 `electron/main/{work,marketing}/` 已删除），用 `_lib.mjs:workSrc()/mkSrc()/anySrc()` 而不是硬编码；`domainSrc()` 只剩历史兼容。
-6. **别新增文档**：新计划/新规范先问；`doc/PLAN-4.1-DEBT.md` 与 `doc/PROGRESS-4.0.md` 已覆盖施工与日志。
+6. **别新增文档**：新计划/新规范先问；`doc/PROGRESS-4.0.md` 覆盖施工与日志，历史计划见 `doc/archive/`。
 7. **不确定就停**：涉及 `PLAN-4.0 §17` 硬规则的改动，先回报，不要自作主张。
 
 ---
@@ -454,10 +454,11 @@ Select-String doc\PROGRESS-4.0.md -Pattern '事实核对|对抗复核'
 
 - 架构契约：[PLAN-4.0.md](PLAN-4.0.md)
 - 扩展性/第三方路线：[doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)
-- 当前欠账执行：[doc/PLAN-4.2.md](doc/PLAN-4.2.md)
-- 欠账历史：[doc/PLAN-4.1-DEBT.md](doc/PLAN-4.1-DEBT.md)
+- 4.2 收尾（历史，只读）：[doc/PLAN-4.2.md](doc/PLAN-4.2.md)
+- 欠账历史（只读）：[doc/PLAN-4.1-DEBT.md](doc/PLAN-4.1-DEBT.md)
 - 施工日志：[doc/PROGRESS-4.0.md](doc/PROGRESS-4.0.md)
 - 运维手册：[doc/RUNBOOK-4.0.md](doc/RUNBOOK-4.0.md)
-- 合并仲裁：[doc/MERGE-INVENTORY.md](doc/MERGE-INVENTORY.md)
+- 合并仲裁（历史快照）：[doc/MERGE-INVENTORY.md](doc/MERGE-INVENTORY.md)
+- 历史归档索引：[doc/archive/README.md](doc/archive/README.md)
 - 3.0 硬规则：[PLAN-3.0.md](PLAN-3.0.md)（§十三，4.0 继续沿用）
 - 角色计划：[PLAN-FISH-CHARACTER.md](PLAN-FISH-CHARACTER.md)

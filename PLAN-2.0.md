@@ -1,6 +1,9 @@
+> 🗄️ **历史归档（只读）**：本文档描述 2.0 阶段，已被 3.0/4.0/5.0 取代，仅作决策历史参考；
+> 现行架构/规范见 `README.md`、`AGENTS.md`、`PLAN-3.0.md`、`PLAN-4.0.md`、`doc/PLAN-5.0-EXTENSIBILITY.md`。
+
 # Umi Claw 2.0 施工基线（持续记录）
 
-> 本文档是 2.0 的唯一规划基线，随开发进度持续更新。
+> 本文档是 2.0 当时的规划基线（历史归档，只读），不再随进度更新。
 > 基线版本：v1.34 ｜ 更新日期：2026-09-23 ｜ 状态：**一期 Commit 00-12 全部通过验收；二阶段「分镜脚本生成」落地，真网关冒烟待端点开启后跑一次**
 
 ## 修订记录
@@ -853,7 +856,7 @@ test/platform.accept.mjs + `npm run accept:platform`   7 项验收（P1-P7；打
 ### Commit 11 落点与验收（✅ 2026-09-19）
 
 ```text
-spikes/011-hot-sources/                   SPIKE 证据：spike-hot.mjs 可复跑 + spike-result.json（各源可达性/字段/条数）
+doc/archive/spikes/011-hot-sources/        SPIKE 证据：spike-hot.mjs 可复跑 + spike-result.json（各源可达性/字段/条数）
 resources/collector/index.mjs             新增：短命子进程入口（参数/环境双通道；--sources/--base/--routes/
                                           --toutiao-url/--bili-url/--calendar-path/--now/--timeout-ms；
                                           成功描述符显式 ok:true，dailyhot 无 base 只 stderr SKIP）
