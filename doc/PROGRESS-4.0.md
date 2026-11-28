@@ -2835,7 +2835,15 @@ npm 重装/升级会覆盖）的 `resolveVoiceSource`/`resolveVoiceSource2` 把 
   - `d6a1ceb`：工具审批闸门 **spike 原型**（OpenClaw 原生 `before_tool_call.requireApproval`；`resources/openclaw-plugins/umi-approval/`，随包但默认关闭、不开放启用入口；规则/审计/绕过矩阵/`随包但不默认启用` 断言 9/9）。App 内审批面（CLI pending/allow-once/deny）在本批次接入，但常驻审批投递路由未做，gate 仍不启用（见 ADR）。
   - `65790cf`：Windows 卸载事务（rename tombstone / 失败不半删 / ENOENT 直接清状态 / IPC 卸载 revoke grant）；空格路径 8.3 方案经两轮审查**否决**，维持显式 `PLUGIN_PERMISSION_CONFIG_INVALID`；`test/windows-path.accept.mjs` 5/5。
   - `1de5059`：`services/lab`（FastAPI 四端点 + pydantic + async + 无数据 503；Dockerfile 非 root/HEALTHCHECK；stdlib unittest 12 项含真实 mock 评测端到端；`test/lab.accept.mjs` 5/5）；`workspace/DEMO-3min.md` 为本地演示脚本（不进仓库）。
-- 验收口径（2026-11-28 本机实测）：双 typecheck 0 错；`npm run build` 绿；`npm run accept` **78 套全绿**（ACCEPT 73 + e2e×4 + smoke）；`check:boundary` 0/0/0。
-- 事实核对：执行者本地实测（双 typecheck 0、build 绿、78 套全绿、边界 0/0/0）；**未单独派独立事实核对子代理（披露）**。对抗审查（独立子代理，id 见各提交 message）：`35fdd7c3` / `66ef51cb` / `e1946d51` / `e24ace0c` / `ba73a233` / `c458e9d9` / `3beebb61` / `1b0a7903` / `fdb6d510` / `269ae6a9` / `6543b5b1`；本轮新增 `test/telemetry-events.accept.mjs`、`test/lab.accept.mjs`、`test/windows-path.accept.mjs`、`test/plugin-permission-ui.accept.mjs`、`test/approval-gate.accept.mjs` 均已注册 `scripts/run-all-accept.mjs`。
+- 验收口径（2026-11-28 本机实测）：双 typecheck 0 错；`npm run build` 绿；`npm run accept` **79 套全绿**（ACCEPT 74 + e2e×4 + smoke）；`check:boundary` 0/0/0。
+- 事实核对：执行者本地实测（双 typecheck 0、build 绿、79 套全绿、边界 0/0/0）；**未单独派独立事实核对子代理（披露）**。对抗审查（独立子代理，id 见各提交 message）：`35fdd7c3` / `66ef51cb` / `e1946d51` / `e24ace0c` / `ba73a233` / `c458e9d9` / `3beebb61` / `1b0a7903` / `fdb6d510` / `269ae6a9` / `6543b5b1`；本轮新增 `test/telemetry-events.accept.mjs`、`test/lab.accept.mjs`、`test/windows-path.accept.mjs`、`test/plugin-permission-ui.accept.mjs`、`test/approval-gate.accept.mjs` 均已注册 `scripts/run-all-accept.mjs`。
 - 对抗复核处置摘要：诊断包默认日志泄漏（P0）、权限预览静默丢弃非法声明（P0）、审批 scope 不合法（P0）、8.3 短路径与 child 长路径不匹配（P0）已修或回退；RAG 同义词/顺序偏差、telemetry IPC 真实形状、lab 验收读本地 ignored 文件（P0）已修。**审批规则扩到 16 类命令特征，但变量拼接/base64/脚本内调用仍可绕过（EXPECTED，模式摩擦层），不能写成"规则绕过已修"**。未采纳/顺延项见各提交 message 与 `workspace/ADR-工具审批闸门.md`。
 - 已知限制：审批路由/配置写入/真实 write 工具 allow+deny e2e 已验证（`npm run e2e:approval[:deny]`，需网关+模型 key；会写测试审计/主会话）；gate 仅 beta/默认关闭；审批规则是模式摩擦层（可绕过）；含空格路径显式失败；RAG 为自造语料（阴性结论，不代表真实业务）；真实模型基线需 CI secrets；`services/lab` 未装 fastapi/uvicorn、镜像未 build（本机无 docker CLI）；`npm run accept` 为 Windows 本机 + TEMP 指系统临时目录口径。
+
+## 2026-11-28 · 5.x P3 补充：待审批系统通知 + 侧栏角标 + 点击聚焦（用户拍板）
+
+- 背景：待审批此前只有运行日志页卡片；用户停在其它页面会错过，危险调用 120s 超时失败。用户 2026-11-28 明确要求「像日报一样的应用通知」。
+- 硬规则 22 增补（用户拍板，PLAN-3.0 v0.20）：新增第四类「待审批安全通知」；仅 pending approval 可发，正文不放工具摘要/路径（通知会进系统通知中心/锁屏），静音；仍禁其它事件/cron/自定义规则。
+- 实现：`services/approvalNotifier.ts`（id 去重、批量合并、计数回调、通知异常只记日志）；`approvalRoute.ts` 新增 `onPendingChange`（reset/ready 后/requested/resolved/resolve-result/offline/close/stop 全覆盖）；`index.ts` 发 Electron Notification（点击 restore/show/focus + `approvals:open`，close/failed/click 释放引用、上限 20、silent）；preload `onPending/onOpen`；`stores/approvals.ts`；App.vue 侧栏红角标 + 通知点击跳 /logs；Logs.vue 订阅 focusId、按 id 串 watch、scrollIntoView 高亮、未命中 10s 清理；status IPC 增加 pending 供启动初始化（不再启动即 spawn CLI）。
+- 验收：新增 `test/approval-notify.accept.mjs` 3/3（去重/批量/脱敏正文/异常不影响计数、route 回调、接线）；全套 79 套（ACCEPT 74 + e2e×4 + smoke）全绿；双 typecheck 0；build 绿。
+- 对抗审查 c5a1a3ef（只读）：P0=0；P1-1（硬规则 22）已按用户拍板补 PLAN-3.0 v0.20 + 本条目；P1-2（通知正文隐私）已改为纯通用文案 + silent；P2 已修 click/failed/上限、startup 计数走 status.pending、watch 按 id 串、focus 未命中清理、文档数字/字面 `\n`；未做：focused+/logs 抑制 toast、lastOpenId 重放、vue-tsc（记为后续）。

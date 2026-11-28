@@ -66,6 +66,7 @@ import { registerApprovalIpc } from './ipc/host/approvals'
 import { createApprovalClient, readGatewayToken } from './services/approvalClient'
 import { createApprovalRoute } from './services/approvalRoute'
 import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
+import { createApprovalNotifier } from './services/approvalNotifier'
 import { registerClawIpc } from './ipc/host/claw'
 import { registerModelConnectionIpc } from './ipc/host/modelConnection'
 import { registerTerminalIpc } from './ipc/host/terminal'
@@ -632,7 +633,9 @@ function asString(v: unknown): string | undefined {
 }
 
 /**
- * 发本地通知（硬规则 22：只有三类——早上汇总 / 日报草稿 / **待办到点提醒**，无其他通知）。
+ * 发本地通知（硬规则 22：三类——早上汇总 / 日报草稿 / **待办到点提醒**）。
+ * 5.x 第四类安全通知「待审批」由 approvalNotifier 单独发 Notification（点击跳运行日志、
+ * 正文不含摘要），不走本函数的 reminder payload/语音链路。
  * id 仅用于日志与将来的点击跳转，通知内容全在 payload 里。
  */
 function showReminderNotification(
@@ -1139,12 +1142,56 @@ function registerIpcHandlers(): void {
   })
 
   // 审批面：常驻路由（WS，真正能被 OpenClaw 投递）+ CLI 只读兜底
+  // pending 变化 → 系统通知（同一 id 只弹一次）+ 渲染端角标；点击通知跳运行日志并聚焦
+  // 保持通知对象引用到 close：避免仅局部变量被回收导致点击回调失效
+  const activeApprovalNotifications = new Set<Notification>()
+  const approvalNotifier = createApprovalNotifier({
+    notify: ({ approvalId, title, body }) => {
+      try {
+        if (!Notification.isSupported()) return
+        const notification = new Notification({ title, body, silent: true })
+        activeApprovalNotifications.add(notification)
+        while (activeApprovalNotifications.size > 20) {
+          const oldest = activeApprovalNotifications.values().next().value as Notification | undefined
+          if (!oldest) break
+          activeApprovalNotifications.delete(oldest)
+        }
+        const release = (): void => {
+          activeApprovalNotifications.delete(notification)
+        }
+        notification.on('close', release)
+        notification.on('failed', (_event, error) => {
+          release()
+          console.log(`[approval] 系统通知未送达：${error ?? 'unknown'}`)
+        })
+        notification.on('click', () => {
+          release()
+          const win = mainWindow
+          if (!win || win.isDestroyed()) return
+          if (win.isMinimized()) win.restore()
+          win.show()
+          win.focus()
+          win.webContents.send('approvals:open', { id: approvalId })
+        })
+        notification.show()
+      } catch (error) {
+        console.log(`[approval] 系统通知失败（不影响审批）：${(error as Error)?.message ?? error}`)
+      }
+    },
+    onCount: (count) => {
+      const win = mainWindow
+      if (!win || win.isDestroyed()) return
+      win.webContents.send('approvals:pending', { count })
+    },
+    logger: (line) => console.log(line)
+  })
   const approvalRoute = createApprovalRoute({
     nodePath: () => configManager.getNodePath(),
     scriptPath: () => join(resourcesRoot(), 'approval-route.mjs'),
     gatewayUrl: () => `ws://127.0.0.1:${configManager.getConfig().port || 3213}`,
     gatewayToken: () => readGatewayToken(configManager.getDataDir()),
-    logger: (line) => console.log(line)
+    logger: (line) => console.log(line),
+    onPendingChange: (entries) => approvalNotifier.update(entries)
   })
   approvalRoute.start()
   app.on('before-quit', () => approvalRoute.stop())

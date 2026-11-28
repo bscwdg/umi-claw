@@ -63,6 +63,7 @@
             >
               <span class="nav-icon">{{ item.icon }}</span>
               <span class="nav-label">{{ item.label }}</span>
+              <span v-if="item.to === '/logs' && approvalsStore.pendingCount > 0" class="nav-badge">{{ approvalsStore.pendingCount }}</span>
             </router-link>
           </template>
         </nav>
@@ -137,6 +138,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useClawStore } from '@/stores/claw'
 import { useConfigStore } from '@/stores/config'
+import { useApprovalsStore } from '@/stores/approvals'
 import { pluginNavGroups, pluginSlots, isPluginEnabled } from '@/renderer/pluginUi'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import UserAgreementModal from '@/views/components/UserAgreementModal.vue'
@@ -161,6 +163,7 @@ const router = useRouter()
 const isPetWindow = computed(() => router.currentRoute.value.path === '/character-pet')
 const clawStore = useClawStore()
 const configStore = useConfigStore()
+const approvalsStore = useApprovalsStore()
 const version = ref('')
 // 4.0.2 P2：旧库导入失败可见 + 重试入口（宿主壳全局横幅）
 type ImportFailure = { pluginId: string; error?: string; at: number }
@@ -287,6 +290,8 @@ let closeCleanup: (() => void) | null = null
 let autoSpeakCleanup: (() => void) | null = null
 let characterCleanup: (() => void) | null = null
 let characterNavCleanup: (() => void) | null = null
+let approvalPushCleanup: (() => void) | null = null
+let approvalOpenCleanup: (() => void) | null = null
 
 /** 大肥鱼启用状态 → 侧栏入口显隐（停用后隐藏；仍可从插件管理卡片重新启用） */
 async function refreshCharacterNav(): Promise<void> {
@@ -365,6 +370,16 @@ onMounted(async () => {
   await Promise.all([configStore.load(), clawStore.fetchStatus()])
   version.value = await api.app.getVersion()
   cleanup = clawStore.setupListeners()
+  // 待审批：主进程推 pending 数量（侧栏角标）；点系统通知 → 跳运行日志并聚焦
+  approvalPushCleanup = api.approvals.onPending((payload) => approvalsStore.setPendingCount(payload?.count ?? 0))
+  approvalOpenCleanup = api.approvals.onOpen((payload) => {
+    approvalsStore.focus(payload?.id ?? '')
+    void router.push('/logs')
+  })
+  void api.approvals
+    .status()
+    .then((status) => approvalsStore.setPendingCount(status?.pending ?? 0))
+    .catch(() => undefined)
   // 主进程请求关闭时弹出确认框
   closeCleanup = api.window.onCloseRequest(() => {
     rememberCloseChoice.value = false
@@ -393,6 +408,8 @@ onUnmounted(() => {
   autoSpeakCleanup?.()
   characterCleanup?.()
   characterNavCleanup?.()
+  approvalPushCleanup?.()
+  approvalOpenCleanup?.()
 })
 
 /**
@@ -593,6 +610,19 @@ async function onAgreementAgreed(): Promise<void> {
   color: var(--accent);
 }
 .nav-icon { font-size: var(--text-md); width: 20px; text-align: center; }
+.nav-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+  color: var(--text-on-accent);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  text-align: center;
+  font-weight: 600;
+}
 
 .sidebar-footer {
   padding-top: var(--space-2);

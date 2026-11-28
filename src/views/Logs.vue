@@ -72,7 +72,12 @@
       <p v-if="approvalError" class="text-sm approval-error">{{ approvalError }}</p>
       <p v-else-if="approvalLoaded && !approvals.length" class="text-sm text-muted">没有待审批的工具调用</p>
       <ul v-if="approvals.length" class="approval-list">
-        <li v-for="item in approvals" :key="item.id">
+        <li
+          v-for="item in approvals"
+          :key="item.id"
+          :data-approval-id="item.id"
+          :class="{ 'approval-focus': approvalsStore.focusId === item.id }"
+        >
           <pre class="approval-summary" :title="item.summary">{{ item.summary }}</pre>
           <div v-if="item.summaryTruncated" class="text-xs approval-warn">摘要过长已截断，请到 OpenClaw 控制台查看完整内容</div>
           <div class="text-xs text-muted">
@@ -128,8 +133,10 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { useClawStore } from '@/stores/claw'
+import { useApprovalsStore } from '@/stores/approvals'
 
 const clawStore = useClawStore()
+const approvalsStore = useApprovalsStore()
 const logViewerRef = ref<HTMLDivElement>()
 const autoScroll = ref(true)
 const filterType = ref<'all' | 'stdout' | 'stderr' | 'system'>('all')
@@ -160,6 +167,7 @@ const routeConnected = ref(false)
 const gateBusy = ref(false)
 const gateConfirmVisible = ref(false)
 let approvalTimer: ReturnType<typeof setInterval> | null = null
+let focusClearTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 只刷新列表（resolve 后要在 busy 释放后调用，不能被 busy 早退挡住） */
 async function fetchApprovals() {
@@ -172,6 +180,7 @@ async function fetchApprovals() {
     approvals.value = []
   } finally {
     approvalLoaded.value = true
+    approvalsStore.setPendingCount(approvals.value.length)
   }
 }
 
@@ -195,6 +204,34 @@ async function loadGateStatus() {
     routeConnected.value = false
   }
 }
+
+/** 点系统通知后：滚动到对应审批并高亮；找不到就等下一次列表刷新（最多 10s 后清 focus） */
+function focusApprovalFromNotice(): void {
+  const id = approvalsStore.focusId
+  if (!id) return
+  if (focusClearTimer) clearTimeout(focusClearTimer)
+  const scheduleClear = (ms: number): void => {
+    focusClearTimer = setTimeout(() => {
+      focusClearTimer = null
+      if (approvalsStore.focusId === id) approvalsStore.clearFocus()
+    }, ms)
+  }
+  const selector = `[data-approval-id="${String(id).replace(/["\\]/g, '\\$&')}"]`
+  const element = document.querySelector<HTMLElement>(selector)
+  if (!element) {
+    scheduleClear(10_000)
+    return
+  }
+  element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  scheduleClear(2500)
+}
+
+watch(
+  () => [approvalsStore.focusId, approvals.value.map((item) => item.id).join(',')] as const,
+  () => {
+    void nextTick(focusApprovalFromNotice)
+  }
+)
 
 async function enableGate() {
   gateConfirmVisible.value = false
@@ -323,6 +360,8 @@ onMounted(async () => {
 onUnmounted(() => {
   if (approvalTimer) clearInterval(approvalTimer)
   approvalTimer = null
+  if (focusClearTimer) clearTimeout(focusClearTimer)
+  focusClearTimer = null
 })
 </script>
 
@@ -341,6 +380,7 @@ onUnmounted(() => {
 .approval-summary { margin: 0; padding: var(--space-2); background: var(--bg-base); border-radius: var(--radius-sm); max-height: 140px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: var(--text-sm); }
 .approval-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .approval-list li { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-1); }
+.approval-focus { outline: 2px solid var(--danger); box-shadow: 0 0 0 3px var(--danger); }
 .approval-summary { font-weight: 600; word-break: break-word; }
 .approval-actions { display: flex; gap: var(--space-2); }
 

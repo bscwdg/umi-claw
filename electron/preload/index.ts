@@ -157,8 +157,20 @@ const api = {
       ),
     resolve: (id: string, decision: 'allow-once' | 'deny') => call<{ resolved: boolean }>('approvals:resolve', { id, decision }),
     status: () =>
-      call<{ enabled: boolean; loadPathPresent: boolean; entryPresent: boolean; routeConnected: boolean; routeLastError: string }>('approvals:status'),
-    setGate: (enabled: boolean) => call<{ enabled: boolean }>('approvals:set-gate', { enabled })
+      call<{ enabled: boolean; loadPathPresent: boolean; entryPresent: boolean; routeConnected: boolean; routeLastError: string; pending: number }>('approvals:status'),
+    setGate: (enabled: boolean) => call<{ enabled: boolean }>('approvals:set-gate', { enabled }),
+    /** 主进程推送当前 pending 数量（侧栏角标） */
+    onPending: (cb: (payload: { count: number }) => void) => {
+      const handler = (_: unknown, data: { count: number }) => cb(data)
+      ipcRenderer.on('approvals:pending', handler)
+      return () => ipcRenderer.off('approvals:pending', handler)
+    },
+    /** 点击系统通知 → 主进程要求打开运行日志并聚焦某条审批 */
+    onOpen: (cb: (payload: { id: string }) => void) => {
+      const handler = (_: unknown, data: { id: string }) => cb(data)
+      ipcRenderer.on('approvals:open', handler)
+      return () => ipcRenderer.off('approvals:open', handler)
+    }
   },
   // 诊断包（一键导出脱敏 zip；includeLogs 默认 false，日志可能含会话/笔记正文）
   diagnostics: {

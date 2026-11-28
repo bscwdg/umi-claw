@@ -40,6 +40,8 @@ export interface ApprovalRouteDeps {
   spawn?: (command: string, args: string[], options: Record<string, unknown>) => ChildProcessWithoutNullStreams
   logger?: (line: string) => void
   restartDelayMs?: number
+  /** pending 列表变化（新增/解决/断线清空）；用于系统通知与侧栏角标 */
+  onPendingChange?: (entries: ApprovalRouteEntry[]) => void
 }
 
 export function createApprovalRoute(deps: ApprovalRouteDeps) {
@@ -57,6 +59,15 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
   let gateCheckWaiters: Array<(loaded: boolean) => void> = []
 
   const log = (line: string): void => deps.logger?.(`[approval-route] ${line}`)
+
+  /** pending 变化统一出口：通知去重/角标只看这个快照，避免各分支漏推 */
+  function emitPending(): void {
+    try {
+      deps.onPendingChange?.(list())
+    } catch (error) {
+      log(`onPendingChange failed: ${(error as Error)?.message ?? error}`)
+    }
+  }
 
   function spawnChild(): void {
     if (stopped) return
@@ -115,6 +126,8 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
       capable = false
       connId = ''
       child = null
+      pending.clear()
+      emitPending()
       for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer)
         waiter.resolve({ ok: false, message: '审批路由已断开' })
@@ -153,6 +166,7 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     const type = typeof message.type === 'string' ? message.type : ''
     if (type === 'reset') {
       pending.clear()
+      emitPending()
       return
     }
     if (type === 'ready') {
@@ -173,6 +187,7 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
       capable = false
       connId = ''
       pending.clear()
+      emitPending()
       return
     }
     if (type === 'error') {
@@ -182,14 +197,16 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     if (type === 'requested' && message.entry && typeof message.entry === 'object') {
       const entry = message.entry as ApprovalRouteEntry
       if (typeof entry.id === 'string' && entry.id) pending.set(entry.id, entry)
+      emitPending()
       return
     }
     if (type === 'resolved' && typeof message.id === 'string') {
       pending.delete(message.id)
+      emitPending()
       return
     }
     if (type === 'resolve-result' && typeof message.id === 'string') {
-      if (message.ok === true) pending.delete(message.id)
+      if (message.ok === true) { pending.delete(message.id); emitPending() }
       const waiter = waiters.get(message.id)
       if (waiter) {
         waiters.delete(message.id)
@@ -219,6 +236,8 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
     child = null
     connected = false
     connId = ''
+    pending.clear()
+    emitPending()
   }
 
   function status(): ApprovalRouteStatus {

@@ -39,7 +39,8 @@ export function registerApprovalIpc(ipc: HostIpcRegistrar, deps: ApprovalIpcDeps
 
   ipc.handle(APPROVAL_CHANNELS.status, () => {
     const gate = deps.client.gateStatus()
-    return { ok: true, data: { ...gate, routeConnected: routeStatus().connected, routeLastError: routeStatus().lastError } }
+    const status = routeStatus()
+    return { ok: true, data: { ...gate, routeConnected: status.connected, routeLastError: status.lastError, pending: status.pending } }
   })
 
   ipc.handle(APPROVAL_CHANNELS.list, async () => {

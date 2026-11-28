@@ -111,7 +111,7 @@ npm run build               # 生成 + 构建（含插件代码）
 npm run typecheck:node      # 主进程
 npm run typecheck:web       # 渲染端（tsc 只管 .ts；.vue 由构建期 vite/vue 编译检查）
 node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（71 项）
-npm run accept               # 全量验收（2026-11-28 本机基线：76 套 = ACCEPT 71 + e2e×4 + smoke；1099 项 Recorder（74 个 result JSON）+ obsidian 16 项未落 JSON；config-writer node:test 21 条另计）
+npm run accept               # 全量验收（2026-11-28 本机基线：79 套 = ACCEPT 74 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json（Recorder（74 个 result JSON）+ obsidian 16 项未落 JSON；config-writer node:test 21 条另计）
 node test/packaged.smoke.mjs# 打包态静态冒烟
 node test/one-day.e2e.mjs   # 「一天」端到端
 ```
@@ -248,7 +248,7 @@ falling back to sendFile`，随后同一份音频以 `file_type=4` 文件形式�
 - [x] `package.json`/`package-lock.json` = `5.0.0`
 - [x] `CHANGELOG.md` 有 `[5.0.0]` GA 段
 - [x] 双 typecheck 0；`npm run build` 通过
-- [x] 全量 `npm run accept`：76 套 / 1099 项（0 失败；74 个 result JSON，obsidian 16 项未落 JSON）+ `node:test` 21
+- [x] 全量 `npm run accept`：79 套（0 失败；Recorder 项数见 result JSON，obsidian 16 项未落 JSON）+ `node:test` 21
 - [x] `npm run check:boundary` 9/9（扫描目录非空）
 - [x] 插件边界：生产 NODE_OPTIONS + env 白名单；安装器保留 id/独立 plugin-data；TOFU 指纹持久化
 - [x] C1 自签/TOFU 包签名与 CLI；C2 安装/更新/回滚；C3 矩阵；C4 索引/吊销框架（官方/伙伴根密钥由发布流水线注入）；C6 schema/配置；C8 审计/诊断/kill switch；C5 安装→启动→更新→回滚 e2e

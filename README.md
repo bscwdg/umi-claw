@@ -236,7 +236,7 @@ umi-claw/
 │   └── installer.nsh           # NSIS 钩子：升级时自动搬迁旧版数据目录
 ├── scripts/
 │   └── run-all-accept.mjs      # 一键跑全部验收
-├── test/                       # 验收：74 个 accept 文件（run-all 注册 73 + db-client 串跑）+ e2e×4 + 打包态 smoke（合计 78 套 / 2026-11-28 实测）
+├── test/                       # 验收：75 个 accept 文件（run-all 注册 74 + db-client 串跑）+ e2e×4 + 打包态 smoke（合计 79 套 / 2026-11-28 实测）
 │   ├── _lib.mjs                # 验收公共库
 │   ├── _ui.mjs                 # UI 验收公共库
 │   └── fixtures/               # 验收夹具
@@ -294,7 +294,7 @@ npm run dev
 # 类型检查
 npm run typecheck
 
-# 一键跑全部验收（78 套：accept×73 + e2e×4 + smoke；另有 node:test 21 条）
+# 一键跑全部验收（79 套：accept×74 + e2e×4 + smoke；另有 node:test 21 条）
 npm run accept
 ```
 
