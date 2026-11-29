@@ -268,6 +268,192 @@ try {
     return '收起/重开/丢弃/genStarting/上游错误信息 均已接线'
   })
 
+  await r.check('A10', '生成步骤推导：资料包 → 生成 → 落库 → 采用（含流式/部分/失败/已采用）', async () => {
+    const modPath = bundleEntry('plugins/marketing/ui/generationSteps.ts', 'generation-steps.mjs')
+    const mod = await import(pathToFileURL(modPath).href)
+    const { deriveGenerationSteps, nextContentAction, CONTENT_WORKFLOW_STAGES, contentWorkflowIndex } = mod
+
+    const angle = (over = {}) => ({ streaming: false, done: false, aborted: false, errorCode: null, text: '', ...over })
+    const base = { knowledgeIncluded: 3, knowledgeTotal: 5, packReady: true, adoptedCount: 0, streaming: false }
+
+    // 还没开始
+    const idle = deriveGenerationSteps({ ...base, packReady: false, angles: [] })
+    assertEq(idle.length, 4, '固定 4 步')
+    assertEq(idle[0].status, 'pending', '资料包没就绪时不能显示已完成')
+    assert(idle[0].detail.includes('3/5'), '资料包显示注入条数')
+    assertEq(idle[1].status, 'pending', '没角度时生成 = pending')
+
+    // 流式中：一路在流、两路还没返回
+    const streaming = deriveGenerationSteps({
+      ...base,
+      streaming: true,
+      angles: [angle({ streaming: true, text: '已经写了 12 个字' }), angle(), angle()]
+    })
+    assertEq(streaming[1].status, 'active', '生成中')
+    assert(streaming[1].detail.includes('流式输出中'), '步骤条要显示流式输出中')
+    assertEq(streaming[2].status, 'pending', '一版都没完成时落库 = pending')
+    assertEq(streaming[3].status, 'pending', '未落库时采用 = pending')
+
+    // 部分完成
+    const partial = deriveGenerationSteps({
+      ...base,
+      streaming: true,
+      angles: [angle({ done: true, text: 'a' }), angle({ done: true, text: 'b' }), angle({ streaming: true, text: 'c' })]
+    })
+    assert(partial[1].detail.includes('2/3'), '显示已返回 2/3')
+    assertEq(partial[2].status, 'active', '部分落库 = active')
+
+    // 全部完成 → 采用步骤变 active（提示用户点采用）
+    const done = deriveGenerationSteps({
+      ...base,
+      angles: [angle({ done: true, text: 'a' }), angle({ done: true, text: 'b' }), angle({ done: true, text: 'c' })]
+    })
+    assertEq(done[1].status, 'done', '生成完成')
+    assertEq(done[2].status, 'done', '落库完成')
+    assertEq(done[3].status, 'active', '待采用 = active')
+    assert(done[3].detail.includes('采用为正文'), '待采用时给出动作提示')
+
+    // 已采用
+    const adopted = deriveGenerationSteps({
+      ...base,
+      adoptedCount: 1,
+      angles: [angle({ done: true, text: 'a' }), angle({ done: true, text: 'b' }), angle({ done: true, errorCode: 'DB_ERROR', text: '' })]
+    })
+    assertEq(adopted[3].status, 'done', '已采用 = done')
+    assert(adopted[1].detail.includes('2/3'), '部分失败也要如实显示成功数')
+
+    // 全失败
+    const failed = deriveGenerationSteps({
+      ...base,
+      angles: [angle({ done: true, errorCode: 'OPENCLAW_TIMEOUT' }), angle({ done: true, errorCode: 'DB_ERROR' })]
+    })
+    assertEq(failed[1].status, 'failed', '全失败 = failed')
+    assertEq(failed[2].status, 'failed', '没落库 = failed')
+
+    // 中止（用户点停止）：中止 ≠ 成功，也不等于失败；主进程不落库
+    const allAborted = deriveGenerationSteps({
+      ...base,
+      angles: [angle({ done: true, aborted: true }), angle({ done: true, aborted: true }), angle({ done: true, aborted: true })]
+    })
+    assertEq(allAborted[1].status, 'failed', '全部中止 = 未完成')
+    assert(allAborted[1].detail.includes('已停止'), '全部中止要写明「已停止」')
+    assertEq(allAborted[2].status, 'failed', '中止不落库 → 落库步 failed')
+    assert(allAborted[2].detail.includes('0/3'), '中止时已落库 0 版')
+
+    // 部分中止 + 部分成功：成功数要扣掉中止的版本
+    const partialAborted = deriveGenerationSteps({
+      ...base,
+      angles: [angle({ done: true, text: 'a' }), angle({ done: true, text: 'b' }), angle({ done: true, aborted: true })]
+    })
+    assertEq(partialAborted[1].status, 'done', '有成功版本时生成步 done')
+    assert(partialAborted[1].detail.includes('2/3'), '成功数 2/3（不是 3/3）')
+    assert(partialAborted[1].detail.includes('中止'), '要标注 1 版中止')
+    assert(partialAborted[2].detail.includes('2/3'), '落库 2/3（中止版不落库）')
+
+    // 下一步动作映射
+    const cases = {
+      draft: ['submit-review', '提交审核'],
+      review: ['approve', '审核通过'],
+      approved: ['publish', '标记已发布'],
+      published: ['done', '已完成'],
+      archived: ['restore', '恢复为草稿'],
+      weird: ['unknown', '状态未知']
+    }
+    for (const [status, [key, label]] of Object.entries(cases)) {
+      const action = nextContentAction(status)
+      assertEq(action.key, key, `status=${status} 的动作 key`)
+      assert(action.label.includes(label), `status=${status} 的动作文案含「${label}」`)
+      assert(action.hint.length > 0, '每个动作都要有 hint')
+    }
+    assertEq(CONTENT_WORKFLOW_STAGES.length, 4, '流水线 4 段')
+    assertEq(contentWorkflowIndex('draft'), 0, 'draft 在第 1 段')
+    assertEq(contentWorkflowIndex('published'), 3, 'published 在第 4 段')
+    assertEq(contentWorkflowIndex('archived'), -1, 'archived 不在流水线')
+    return '步骤/下一步/流水线推导正确'
+  })
+
+  await r.check('A11', '界面接线：步骤条/下一步入口/工作流条/流式字数/生成记录自动刷新', async () => {
+    const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
+    const code = stripComments(pageSrc)
+    // 步骤条
+    assert(/class="step-bar"/.test(code) && /genSteps/.test(code), '生成面板要有步骤条')
+    assert(/deriveGenerationSteps\(/.test(code), '步骤由纯函数推导（不是模板里堆 v-if）')
+    // 流式可见
+    assert(/slot\.text\.length/.test(code), '流式时要显示已接收字数')
+    const storeSrc = read('plugins/marketing/ui/store.ts')
+    assert(/slot\.text \+=/.test(stripComments(storeSrc)), 'store 逐段追加 delta（真流式）')
+    // 采用后下一步
+    assert(/openAdoptedEditor/.test(code), '采用后要有「打开编辑」入口')
+    const nextBarIdx = code.indexOf('next-step-bar')
+    assert(nextBarIdx > 0, '要有下一步提示条')
+    assert(/已采用为正文/.test(code) && /提交审核/.test(code), '提示里要写清下一步链路')
+    // 编辑弹窗工作流
+    assert(/class="workflow-bar"/.test(code) && /CONTENT_WORKFLOW_STAGES/.test(code), '编辑弹窗要有状态流水线')
+    assert(/runEditorNext\(/.test(code) && /nextContentAction\(/.test(code), '下一步按钮走统一动作映射')
+    // 生成记录自动刷新（DB 已 done，UI 必须刷新）——锁「watch 块体里真的调了 loadRuns」
+    assert(/scheduleRunsPoll/.test(code), '要有生成记录轮询（否则一直显示生成中）')
+    assert(
+      /watch\(\s*\(\) => marketing\.contentGenStreaming,[\s\S]{0,400}loadRuns\(\)/.test(code),
+      '流式结束的 watch 块体里要真的调用 loadRuns（不能只提到名字）'
+    )
+    // 轮询生命周期守卫（卸载后不得重生、切商家要清）
+    assert(/runsDisposed/.test(code), '轮询要有卸载守卫')
+    const schedBody = sliceFn(pageSrc, 'scheduleRunsPoll')
+    assert(/runDisposed|if \(runsDisposed\) return/.test(schedBody), 'scheduleRunsPoll 首行要有 runsDisposed 守卫')
+    // 两个新入口的接线（不能只锁函数存在）
+    assert(/@click="openAdoptedEditor\(\)"/.test(pageSrc), '「打开编辑」按钮要接 openAdoptedEditor')
+    assert(/@click="runEditorNext\(\)"/.test(pageSrc), '「下一步」按钮要接 runEditorNext')
+    // 资料包不能恒 done：UI 要传 packReady
+    assert(/packReady:/.test(pageSrc), '步骤条要传 packReady（生成失败时不能显示资料包已完成）')
+    return '步骤/下一步/流式/轮询 接线齐全'
+  })
+
+  await r.check('A12', 'run 结果判定：中止 ≠ 失败；全 rejected 必须算 failed（否则记录显示已取消且无重试）', async () => {
+    const modPath = bundleEntry('plugins/marketing/domain/runOutcome.ts', 'run-outcome.mjs')
+    const mod = await import(pathToFileURL(modPath).href)
+    const derive = mod.deriveGenerationOutcome
+
+    const ok = derive([
+      { status: 'fulfilled', value: { aborted: false } },
+      { status: 'fulfilled', value: { aborted: false } }
+    ])
+    assertEq(ok.ok, true, '全部成功 = ok')
+    assertEq(ok.cancelled, false, '不是取消')
+
+    const cancelled = derive([
+      { status: 'fulfilled', value: { aborted: true } },
+      { status: 'fulfilled', value: { aborted: true } }
+    ])
+    assertEq(cancelled.cancelled, true, '全部中止 = cancelled')
+    assertEq(cancelled.errorCode, null, '取消没有 errorCode')
+
+    // 关键回归：三路全 reject（模型/网关整体失败）不能记成 cancelled
+    const failed = derive([
+      { status: 'rejected', reason: { code: 'OPENCLAW_NOT_READY' } },
+      { status: 'rejected', reason: { code: 'DB_ERROR' } },
+      { status: 'rejected', reason: null }
+    ])
+    assertEq(failed.ok, false, '全失败不是 ok')
+    assertEq(failed.cancelled, false, '全失败不能算取消（否则 UI 无重试入口）')
+    assertEq(failed.errorCode, 'OPENCLAW_NOT_READY', '取第一个失败码')
+
+    const mixed = derive([
+      { status: 'fulfilled', value: { aborted: false } },
+      { status: 'rejected', reason: { code: 'OPENCLAW_TIMEOUT' } },
+      { status: 'fulfilled', value: { aborted: true } }
+    ])
+    assertEq(mixed.cancelled, false, '有失败时优先算失败')
+    assertEq(mixed.errorCode, 'OPENCLAW_TIMEOUT', '失败码透传')
+
+    const partialAbort = derive([
+      { status: 'fulfilled', value: { aborted: false } },
+      { status: 'fulfilled', value: { aborted: true } }
+    ])
+    assertEq(partialAbort.ok, true, '部分中止但有成功版本：任务不算失败')
+    assertEq(partialAbort.cancelled, false, '不是整体取消')
+    return '中止/失败/混合/部分中止 判定正确'
+  })
+
   await r.check('A8', '体验项结构锁：分页真渲染 / 恢复按钮接线 / regen 成功后关弹窗 / 历史去重限量 / a11y', async () => {
     const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
     // 分页：必须真的用切片渲染，而不只是定义 computed

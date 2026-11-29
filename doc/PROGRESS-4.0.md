@@ -3163,3 +3163,35 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 另：审查建议的「main 优先 / `/default` 别名 / 非对象 entry」均在上述条目里覆盖。
 
 **验证**：`gateway` **37/37**（G36 归一化、G37 目录读取、G38 生产装配）；`content-images` 9/9；全量 `npm run accept` **90 套全绿**；`typecheck:node`/`web` 0；`typecheck:vue` 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线。真机配置解析实测：`agentIds=main,feiyu / systemAgent=main / resolved=openclaw/main`。
+**真机体验修复（2026-11-29）：生成记录卡「生成中」+ 步骤条 + 采用后下一步 + 流式可见**
+
+用户反馈：生成完成后「生成记录」仍显示生成中；不知道生成到哪一步；点「采用为正文」后不知道下一步点哪；怀疑没有流式输出。
+
+- **生成记录卡住**：根因是 UI 不刷新——主进程 `endGeneration` 在三条流 settle 后会写 `status=done`，但页面只在生成开始时 `loadRuns()` 一次。
+  修法：`watch(marketing.contentGenStreaming)` 变为 false 时立刻 `loadRuns()`+`reload()`；并在「有 running/waiting 记录」时每 3s 轻量轮询一次（无轮询记录时自动停止；卸载/切商家清理定时器）。
+- **步骤条**：新增纯函数 `ui/generationSteps.ts` 的 `deriveGenerationSteps`，把一次生成拆成 4 步并在面板实时展示：
+  `① 构建资料包（资料 x/y 注入）→ ② 生成版本（n/N 已返回，流式中）→ ③ 落库版本（已落库 n/N）→ ④ 采用为正文（待采用/已采用 n 版）`；
+  失败时步骤变红并显示「n/N 版成功（m 版失败）」。
+- **采用后下一步**：采用后生成面板出现「已采用为正文（草稿）。下一步：打开编辑 → 提交审核 → 审核通过 → 标记发布」+「打开编辑」按钮（`openAdoptedEditor` 自动定位该内容，找不到会再拉列表）。
+  编辑弹窗顶部新增**状态流水线**（草稿→审核中→已通过→已发布）+ 随状态变化的**主「下一步」按钮**（`nextContentAction` 映射：draft→提交审核 / review→审核通过 / approved→标记已发布 / published→已完成 / archived→恢复为草稿）。
+- **流式输出**：本来就有（gateway SSE → store `onChunk` 里 `slot.text += delta`），只是缺可见反馈；现在每路显示「流式输出中 · N 字」，步骤条第 2 步显示「n/N 版已返回（流式输出中）」。
+
+**验收**：`content-images` **11/11**（新增 A10 纯函数行为：idle/流式中/部分完成/全完成/已采用/全失败/下一步映射/流水线索引；A11 界面接线锁：步骤条、下一步入口、工作流条、流式字数、记录轮询）；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`：未跑 electron-builder 时 packaged smoke S6/S7 会按设计失败）；typecheck:node/web 0；typecheck:vue 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线（新样式全部 token）。
+
+**审查处置（步骤条/记录刷新，2026-11-29）**：红队结论「需改 3 项后提交」，共 13 条（含既有缺陷）全部处置：
+
+1. **步骤条把 aborted 当成功**（属实，真 bug）：`okCount = settled - failed` 没扣中止 → 用户点停止后同屏出现「3 版全部完成」与「已停止（此版不落库）」。已改为 `okCount = settled - failed - aborted`；全中止 → 生成/落库步 `failed` + 「已停止（用户中止，未落库）」；部分中止如实标注。A10 补「全中止 / 部分中止」用例。
+2. **A11 半假锁**（属实）：原断言在改动前 HEAD 上就为真，删掉 `watch(contentGenStreaming)` 整块仍全绿。已改真锁：watch 块体必须真的调用 `loadRuns`；`@click="openAdoptedEditor()"` / `@click="runEditorNext()"` 接线锁；`runsDisposed` 守卫锁；`packReady` 传参锁。五条均做变异验证（删实现会红）。
+3. **轮询定时器卸载后重生 / 切商家不清**（属实）：`scheduleRunsPoll` 无生命周期守卫，in-flight `loadRuns` 返回后会再排一个。已加 `runsDisposed`（卸载置 true，调度首行拦截）+ 切商家 watch 里 `clearTimeout`。
+4. **全失败被写成 cancelled**（属实，既有缺陷但正在本链路上）：原判定 `every(rejected || aborted)` 对「全 rejected」也为真 → 记录显示「已取消」、errorCode 为空、UI 无重试按钮。已抽纯函数 `domain/runOutcome.ts`（中止 ≠ 失败；失败优先；取第一个失败码），`content.ts` 改用它；新增 A12 行为用例（全成功/全中止/全失败/混合/部分中止）。
+5. **筛选态下「打开编辑」死路**（属实）：`reload()` 仍带筛选 → 永远找不到。已在 `openAdoptedEditor` 里先复位 `filterStatus` 与页码再 reload。
+6. **下一步文案写死「草稿」**（属实）：regen 可在 review/published 上发生。已改为按该内容当前状态给 `nextContentAction(status).hint`。
+7. **retryRun 没清 adopted**（属实）：步骤条第 4 步计数虚增。已与 doGenerate 同口径清空。
+8. **资料包步骤恒真死分支**（属实）：`A ? 'done' : 'done'`。已改为 `packReady`（`contentGen.pack !== null`），生成失败时显示 pending；A10 同步更正期望。
+9. **unknown hint 重复渲染**（属实）：顶部按钮区与下方 hint 各一次。已给下方 hint 也排除 `unknown`。
+10. **A11 里遮蔽模块级 `stripComments`**（属实）：已改用外层 helper。
+11. **头注释「刷新后仍可用」误导**（属实）：已改为「本次面板生命周期内可用；历史进度看生成记录」。
+12. **重复入口（顶部下一步 + 底部按钮）**（接受）：两处调用同一 handler，`saving` 守卫下不会双触发；保留底部按钮作为「不看引导也能操作」的冗余，登记为已知冗余。
+13. **文档口径**（属实）：`UMI_ALLOW_PACKAGE_SKIP=1` 前置已写入；「切商家清理定时器」现已真实实现；另记录本轮 `content.accept` 的 C10 曾因卸载顺序被撑破（`clearTimeout` 插在 clearGenerate→disposeContent 之间超过断言窗口）——已把定时器清理移到其后，C10 复绿。
+
+**验证**：`content-images` **12/12**（A10 含中止、A11 真锁、A12 run 结果判定）；`content` 12/12（C10 复绿）；`content-run` 8/8；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）；typecheck:node/web 0；typecheck:vue 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线。

@@ -125,10 +125,23 @@
               · 缺口：{{ marketing.contentGen.pack.businessCompleteness.missing.map((f: string) => BUSINESS_FIELD_LABELS[f] || f).join('、') }}
             </template>
           </div>
+          <!-- 步骤条：资料包 → 生成 → 落库 → 采用（纯函数推导，见 generationSteps.ts） -->
+          <div class="step-bar">
+            <div
+              v-for="(step, i) in genSteps"
+              :key="step.key"
+              class="step"
+              :class="'step-' + step.status"
+            >
+              <span class="step-index">{{ i + 1 }}</span>
+              <span class="step-label">{{ step.label }}</span>
+              <span class="step-detail">{{ step.detail }}</span>
+            </div>
+          </div>
           <div v-for="slot in marketing.contentGen.angles" :key="slot.streamId" class="slot">
             <div class="slot-head">
               <span class="badge">{{ slot.label }}</span>
-              <span v-if="slot.streaming" class="text-sm text-muted">生成中…</span>
+              <span v-if="slot.streaming" class="text-sm text-muted">流式输出中 · {{ slot.text.length }} 字</span>
               <span v-else-if="slot.aborted" class="text-sm" style="color: var(--yellow)">已停止（此版不落库）</span>
               <span v-else-if="slot.errorCode" class="text-sm" style="color: var(--red)">{{ errorText(slot) }}</span>
               <span v-else-if="slot.done" class="text-sm text-muted">完成</span>
@@ -148,6 +161,13 @@
               <span v-if="adopted[slot.streamId] === true" class="text-sm" style="color: var(--green)">已采用 ✓</span>
             </div>
             <pre class="slot-body">{{ slot.text || '…' }}</pre>
+          </div>
+          <!-- 采用之后要明确「下一步点哪」：直接给入口，而不是让用户自己找 -->
+          <div v-if="adoptedCount > 0" class="next-step-bar">
+            <span class="text-sm">
+              已采用为正文。下一步：<b>打开编辑</b> → {{ adoptedNextStepHint }}。
+            </span>
+            <button class="btn btn-sm btn-primary" @click="openAdoptedEditor()">打开编辑</button>
           </div>
           <div class="gen-actions">
             <button class="btn btn-sm" @click="closeGen()">收起面板（结果保留）</button>
@@ -266,6 +286,38 @@
             <button class="btn btn-sm" @click="requestCloseEditor()">关闭</button>
           </div>
         </div>
+        <!-- 内容工作流：草稿 → 审核中 → 已通过 → 已发布；主按钮 = 当前状态的下一步 -->
+        <div class="workflow-bar">
+          <template v-if="editor.status !== 'archived'">
+            <span
+              v-for="(stage, i) in CONTENT_WORKFLOW_STAGES"
+              :key="stage.key"
+              class="wf-stage"
+              :class="{ done: i < workflowIndex, current: i === workflowIndex }"
+            >
+              {{ stage.label }}
+            </span>
+          </template>
+          <span v-else class="wf-stage current">已归档</span>
+          <span style="flex: 1"></span>
+          <button
+            v-if="editorNext && editorNext.key !== 'done' && editorNext.key !== 'unknown'"
+            class="btn btn-sm btn-primary"
+            :disabled="saving"
+            @click="runEditorNext()"
+          >
+            {{ editorNext.label }}
+          </button>
+          <span v-else-if="editorNext" class="text-sm text-muted">{{ editorNext.hint }}</span>
+        </div>
+        <div
+          v-if="editorNext && editorNext.key !== 'done' && editorNext.key !== 'unknown'"
+          class="text-sm text-muted"
+          style="margin-top: 2px"
+        >
+          {{ editorNext.hint }}
+        </div>
+
         <!-- M3a：配图。L1 真出图；skill 不在/没 Key/调用失败 → 显式降级成提示词卡（不静默换图）。
              注意：不要用 `editor.content` 当前置条件——空正文的草稿也要能看到 1–4 张选择器
              （生图 prompt 在空正文时会回落到标题/选题，见 doGenerateImages）。 -->
@@ -521,6 +573,12 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { diffLines, diffStats, type DiffRow } from '../versionDiff'
 import {
+  CONTENT_WORKFLOW_STAGES,
+  contentWorkflowIndex,
+  deriveGenerationSteps,
+  nextContentAction
+} from '../generationSteps'
+import {
   useMarketingStore,
   MarketingIpcError,
   ERROR_TEXT,
@@ -591,6 +649,31 @@ function deriveBusinessLine(industry: string | null | undefined): string {
 }
 const genError = ref('')
 const adopted = reactive<Record<string, boolean>>({})
+/** 已采用的版数（步骤条第 4 步用） */
+const adoptedCount = computed(() => Object.values(adopted).filter(Boolean).length)
+/** 生成步骤（纯函数推导；资料包/生成/落库/采用） */
+const genSteps = computed(() =>
+  marketing.contentGen
+    ? deriveGenerationSteps({
+        angles: marketing.contentGen.angles,
+        knowledgeIncluded: marketing.contentGen.pack?.knowledgeIncluded ?? 0,
+        knowledgeTotal: marketing.contentGen.pack?.knowledgeTotal ?? 0,
+        // 资料包没就绪（生成失败/还在建）时步骤条不能显示「已完成」
+        packReady: Boolean(marketing.contentGen.pack),
+        adoptedCount: adoptedCount.value,
+        streaming: marketing.contentGenStreaming
+      })
+    : []
+)
+/** 采用后的下一步提示（按该内容当前状态给，不写死「草稿」） */
+const adoptedNextStepHint = computed(() => {
+  const cid = marketing.contentGen?.contentId
+  const status = marketing.contents.find((c) => c.id === cid)?.status ?? 'draft'
+  return nextContentAction(status).hint
+})
+/** 编辑弹窗里的当前状态在流水线的位置 / 下一步动作 */
+const workflowIndex = computed(() => contentWorkflowIndex(editor.value?.status))
+const editorNext = computed(() => (editor.value ? nextContentAction(editor.value.status) : null))
 /** 三路面板是否收起（收起后结果仍保留，可重新打开；区别于「丢弃」） */
 const genCollapsed = ref(false)
 /**
@@ -713,6 +796,34 @@ async function doGenerate() {
   } finally {
     genStarting.value = false
   }
+}
+
+/** 采用后「打开编辑」：内容可能刚 reload 过，找不到就再拉一次列表 */
+async function openAdoptedEditor() {
+  const cid = marketing.contentGen?.contentId
+  if (!cid) return
+  let item = marketing.contents.find((c) => c.id === cid) ?? null
+  if (!item) {
+    // 可能在「审核中/已发布」筛选下：reload 仍带同一筛选会永远找不到 → 先复位到全部
+    filterStatus.value = ''
+    page.value = 1
+    await reload()
+    item = marketing.contents.find((c) => c.id === cid) ?? null
+  }
+  if (!item) {
+    showToast('找不到这条内容，请刷新列表后重试', 'error')
+    return
+  }
+  await openEditor(item)
+}
+
+/** 编辑弹窗右上角的「下一步」= 当前状态对应的动作（与底部按钮同一套 handler） */
+function runEditorNext() {
+  const key = editorNext.value?.key
+  if (key === 'submit-review') return setStatus('review')
+  if (key === 'approve') return setStatus('approved')
+  if (key === 'publish') return markPublished()
+  if (key === 'restore') return setStatus('draft')
 }
 
 function humanize(e: MarketingIpcError): string {
@@ -1113,6 +1224,22 @@ function runStatusText(status: string): string {
   return RUN_STATUS_TEXT[status] ?? status
 }
 
+let runsPollTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 有「生成中/等待中」记录时轻量轮询：记录在主进程异步收口，UI 不刷新就会一直显示生成中 */
+let runsDisposed = false
+
+function scheduleRunsPoll() {
+  // 组件已卸载：in-flight 的 loadRuns 返回后不得再排新定时器（否则离开页面还每 3s 打 DB）
+  if (runsDisposed) return
+  if (runsPollTimer) return
+  if (!runs.value.some((run) => run.status === 'running' || run.status === 'waiting')) return
+  runsPollTimer = setTimeout(() => {
+    runsPollTimer = null
+    void loadRuns()
+  }, 3000)
+}
+
 async function loadRuns() {
   const pid = marketing.currentProjectId
   if (!pid) {
@@ -1132,6 +1259,8 @@ async function loadRuns() {
     runsError.value = '生成记录读取失败'
   } finally {
     if (seq === runsSeq) runsLoading.value = false
+    // 仍有生成中的记录 → 3s 后自动刷新一次（主进程异步收口，不轮询会一直显示「生成中」）
+    if (seq === runsSeq) scheduleRunsPoll()
   }
 }
 
@@ -1140,6 +1269,8 @@ async function retryRun(run: ContentRunRowView) {
   const pid = marketing.currentProjectId
   if (!pid) return
   genCollapsed.value = false
+  // 与 doGenerate 同口径：新一轮生成前清掉上一轮的「已采用」标记（否则步骤条第 4 步虚增）
+  for (const key of Object.keys(adopted)) delete adopted[key]
   const cursor = run.cursor ?? {}
   const platformValue = typeof cursor.platform === 'string' ? cursor.platform : platform.value
   const contentTypeValue = typeof cursor.contentType === 'string' ? cursor.contentType : 'post'
@@ -1446,6 +1577,10 @@ watch(
     // 四路中止之二：切商家 → 停生成 + 收面板（未采纳的流式文本丢弃，防串到别家）
     marketing.clearGenerate()
     genCollapsed.value = false
+    if (runsPollTimer) {
+      clearTimeout(runsPollTimer)
+      runsPollTimer = null
+    }
     closeEditor()
     prefill.value = null
     filterStatus.value = ''
@@ -1458,15 +1593,63 @@ watch(
   }
 )
 
+watch(
+  () => marketing.contentGenStreaming,
+  (streaming) => {
+    // 流式结束：主进程会把 run 收口成 done/failed，这里立刻刷新一次（不再等手动刷新）
+    if (!streaming && marketing.contentGen) {
+      void loadRuns()
+      void reload()
+    }
+  }
+)
+
 onBeforeUnmount(() => {
+  runsDisposed = true
   window.removeEventListener('keydown', onEditorKeydown)
   // 四路中止之三：组件卸载 → 停生成 + 注销订阅（退出那路在主进程 before-quit）
   marketing.clearGenerate()
   marketing.disposeContent()
+  // 最后清轮询定时器：放在中止之后，保持「卸载=停生成+注销订阅」的既有契约形状
+  if (runsPollTimer) {
+    clearTimeout(runsPollTimer)
+    runsPollTimer = null
+  }
 })
 </script>
 
 <style scoped>
+.step-bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+.step {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--surface-1);
+  font-size: var(--text-sm);
+}
+.step-index {
+  width: 18px; height: 18px; border-radius: var(--radius-pill);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: var(--text-xs); background: var(--surface-3);
+}
+.step-detail { color: var(--text-muted); font-size: var(--text-xs); }
+.step-done { border-color: var(--green); }
+.step-done .step-index { background: var(--green); color: var(--bg-base); }
+.step-active { border-color: var(--accent); }
+.step-active .step-index { background: var(--accent); color: var(--bg-base); }
+.step-failed { border-color: var(--red); }
+.step-failed .step-index { background: var(--red); color: var(--bg-base); }
+.next-step-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 10px 0 4px; padding: 10px 12px;
+  border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent-muted);
+}
+.workflow-bar { display: flex; align-items: center; gap: 6px; margin: 10px 0 6px; flex-wrap: wrap; }
+.wf-stage {
+  padding: 3px 10px; border-radius: var(--radius-pill); font-size: var(--text-xs);
+  border: 1px solid var(--border); color: var(--text-muted);
+}
+.wf-stage.done { border-color: var(--green); color: var(--green); }
+.wf-stage.current { border-color: var(--accent); color: var(--accent); background: var(--accent-muted); }
 .diff-body { padding: 0; overflow: auto; max-height: 320px; }
 .diff-row { padding: 1px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-xs); white-space: pre-wrap; }
 .diff-add { color: var(--green); }

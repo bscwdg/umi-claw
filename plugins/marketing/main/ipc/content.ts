@@ -38,6 +38,7 @@ import type {
 import type { ContentRunManager } from '../../domain/contentRun'
 // M3c-1：配图资产索引（可选注入；删内容时级联清索引与文件）
 import type { ContentImagesStore } from '../../domain/contentImages'
+import { deriveGenerationOutcome } from '../../domain/runOutcome'
 
 export type ContentIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
 
@@ -174,21 +175,22 @@ export function registerContentIpc(manager: ContentManager): void {
               }
             })
           : null
-        // 三条流落定后收敛记录：全 fulfilled 且非 aborted = done；有 rejected = failed；
-        // 全 aborted（用户点了停止）= cancelled。
+        // 三条流落定后收敛记录：用纯函数判定（中止 ≠ 失败；全 rejected 必须记 failed 才能给重试）
         const settled = await Promise.allSettled(run.streams.map((s) => s.result))
-        const failure = settled.find((item) => item.status === 'rejected')
-        const aborted =
-          settled.length > 0 &&
-          settled.every(
-            (item) =>
-              item.status === 'rejected' ||
-              Boolean((item.value as { aborted?: boolean } | null)?.aborted)
+        const outcome = deriveGenerationOutcome(
+          settled.map((item) =>
+            item.status === 'fulfilled'
+              ? { status: 'fulfilled' as const, value: (item.value ?? null) as { aborted?: boolean } | null }
+              : {
+                  status: 'rejected' as const,
+                  reason: (item.reason ?? null) as { code?: string } | null
+                }
           )
+        )
         await registeredRuns?.endGeneration(ledgerRunId, {
-          ok: !failure && !aborted,
-          cancelled: aborted,
-          errorCode: failure ? ((failure.reason as { code?: string } | null)?.code ?? null) : null,
+          ok: outcome.ok,
+          cancelled: outcome.cancelled,
+          errorCode: outcome.errorCode,
           durationMs: Date.now() - startedAt
         })
       })()
