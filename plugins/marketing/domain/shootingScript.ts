@@ -10,7 +10,7 @@
 //     contents.content 由「采用」写回 renderScriptText 的渲染文本（人工可编辑交付物）。
 //   - JSON 解析失败：抛 VALIDATION_ERROR（reason='shooting-script-unparsable'）→ 不落版本行；
 //     已上屏的原始流文本由渲染端保留可复制（软失败，不删已见文本）。
-//   - businessLine（photography/fashion）：生成参数不落 schema，进 prompt 快照；
+//   - businessLine（photography/fashion/ai）：生成参数不落 schema，进 prompt 快照；
 //     预选由 project.industry 经 deriveBusinessLine 推导，UI 可改。
 //   - 防护：shots 1-30、durationSec 1-300（坏条目丢弃/越界夹紧，防垃圾 JSON 撑爆渲染）。
 //   - 本期只做分镜脚本；AI 视频提示词（video_prompt）走枚举+模板扩展，下一轮。
@@ -23,12 +23,13 @@ import { extractJsonObject } from './jsonExtract'
 export const CONTENT_TYPES = ['post', 'shooting_script'] as const
 export type ContentType = (typeof CONTENT_TYPES)[number]
 
-export const BUSINESS_LINES = ['photography', 'fashion'] as const
+export const BUSINESS_LINES = ['photography', 'fashion', 'ai'] as const
 export type BusinessLine = (typeof BUSINESS_LINES)[number]
 
 export const BUSINESS_LINE_LABELS: Record<BusinessLine, string> = {
   photography: '摄影',
-  fashion: '服饰'
+  fashion: '服饰',
+  ai: 'AI/知识'
 }
 
 // ── JSON 契约字段上限（防垃圾 JSON 撑爆渲染/存储） ─────────────────────────────
@@ -203,14 +204,20 @@ export function renderScriptText(script: ShootingScript): string {
 // ── 业务线推导 / 校验 ──────────────────────────────────────────────────────────
 
 /**
- * 从 project.industry 推导预选业务线（产品原则「他填过的，AI 必须用上」）：
- * 含「摄」→ photography；含「服/衣」→ fashion；其余/空 → null（通用模板）。
+ * 从 project.industry 推导预选业务线（产品原则「他填过的，AI 必须用上」）。
+ * 顺序与 industryPresets 一致：**具体行业优先于 AI**——「AI 摄影」按摄影、「AI 教育」不硬套 AI；
+ * 只有纯 AI/知识服务（AI 教学、大模型咨询）才落到 ai；其余/空 → null（通用模板，绝不默认摄影）。
  */
 export function deriveBusinessLine(industry: unknown): BusinessLine | null {
   const s = String(industry ?? '')
   if (!s) return null
-  if (s.includes('摄')) return 'photography'
-  if (s.includes('服') || s.includes('衣')) return 'fashion'
+  if (/摄|婚纱|写真|照相/.test(s)) return 'photography'
+  if (/服装|服饰|女装|男装|童装|穿搭|鞋包|箱包|配饰/.test(s)) return 'fashion'
+  // 餐饮/教育/美业没有对应业务线 → 通用；不能因为行业名里带 AI 就硬套 AI 业务线
+  if (/餐|饮|咖啡|茶|烘焙|甜品|小吃|火锅|教育|培训|课程|学校|辅导|考试|考研|考公|美容|美业|美甲|美睫|美发|皮肤|健身|养生|医美/.test(s)) {
+    return null
+  }
+  if (/AI|人工智能|大模型|智能体|科技|软件|互联网|知识|自媒体|数字化|自动化/i.test(s)) return 'ai'
   return null
 }
 
@@ -243,9 +250,11 @@ export function normalizeBusinessLine(value: unknown): BusinessLine | null {
 
 /** prompt 用业务线说明（快照复盘可辨识） */
 export function businessLineText(line: BusinessLine | null): string {
-  return line
-    ? `业务线：${BUSINESS_LINE_LABELS[line]}（${line}）——分镜与口播贴合该业态。`
-    : '业务线：通用（未指定行业预设，按商家资料本身处理）。'
+  if (!line) return '业务线：通用（未指定行业预设，按商家资料本身处理）。'
+  if (line === 'ai') {
+    return '业务线：AI/知识（ai）——分镜强调「工具演示 / 步骤讲解 / 前后效果对比」，口播像老师把一件事讲清楚，不摆拍。'
+  }
+  return `业务线：${BUSINESS_LINE_LABELS[line]}（${line}）——分镜与口播贴合该业态。`
 }
 
 // ── JSON 契约文本（注入请求 + prompt 快照） ───────────────────────────────────

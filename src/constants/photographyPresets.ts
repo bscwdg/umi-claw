@@ -1,8 +1,10 @@
 /**
- * 摄影行业首套预设（Commit 04）
+ * 摄影行业首套预设（Commit 04，历史保留）
  *
  * 只做「点一下就能填」的快捷筹码，**不替老板做决定**：填进去的还是可编辑的文本。
- * 关注词预设 ≤ WATCHLIST_MAX（10），避免一键补齐直接撞上限。
+ * 注意：营销插件的商家大脑已改为按 project.industry 自适应
+ * （plugins/marketing/ui/industryPresets.ts）；本文件仅保留给 SDK 兼容导出，
+ * 新代码不要直接用它当全行业预设。
  */
 
 export const PHOTOGRAPHY_INDUSTRY = '摄影'

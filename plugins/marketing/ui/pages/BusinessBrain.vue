@@ -123,7 +123,7 @@
             class="form-input"
             :value="newKeyword"
             :disabled="atLimit"
-            placeholder="加一个关注词（如 婚纱摄影）"
+            placeholder="加一个关注词（如 AI 工具 / 本地生活）"
             @input="newKeyword = ($event.target as HTMLInputElement).value"
             @keyup.enter="add()"
           />
@@ -147,9 +147,9 @@
         </div>
 
         <div class="wl-presets">
-          <span class="text-sm text-muted">行业预设词：</span>
+          <span class="text-sm text-muted">行业预设词（{{ industryPresets.label }}）：</span>
           <button
-            v-for="p in WATCHLIST_INDUSTRY_PRESETS"
+            v-for="p in industryPresets.watchlist"
             :key="p"
             class="chip"
             :disabled="atLimit || hasWord(p)"
@@ -199,26 +199,24 @@ import {
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
-import {
-  BUSINESS_FIELD_LABELS,
-  BUSINESS_POSITIONING_PRESETS,
-  BUSINESS_TARGET_CUSTOMER_PRESETS,
-  BUSINESS_TONE_PRESETS,
-  WATCHLIST_INDUSTRY_PRESETS,
-  WATCHLIST_TYPE_LABELS
-} from '../../../../plugin-sdk/src/client-official'
+import { BUSINESS_FIELD_LABELS, WATCHLIST_TYPE_LABELS } from '../../../../plugin-sdk/src/client-official'
+import { resolveIndustryPresets } from '../industryPresets'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()
 const { toast, showToast } = useToast()
 
+// 预设词跟着「当前商家行业」走：摄影店看到摄影词，AI 工作室看到 AI 词，行业留空/不认识用通用词。
+// 之前这里直接用宿主摄影预设，AI 工作室会看到婚纱/写真/证件照（用户实测反馈）。
+const industryPresets = computed(() => resolveIndustryPresets(marketing.currentProject?.industry))
+
 /** 表单字段（与 businesses 表白名单一致） */
-const FIELDS = [
+const FIELDS = computed(() => [
   {
     key: 'name',
     label: '商家名称',
     hint: '对外叫的名字',
-    placeholder: '如 XX 摄影工作室',
+    placeholder: '如 XX 工作室 / 公司',
     presets: [] as string[]
   },
   { key: 'brand', label: '品牌名', hint: '有品牌就填', placeholder: '如 XX STUDIO', presets: [] as string[] },
@@ -229,27 +227,27 @@ const FIELDS = [
     key: 'positioning',
     label: '业务定位',
     hint: '你主要靠什么挣钱',
-    placeholder: '如 婚纱摄影 + 个人写真',
-    presets: BUSINESS_POSITIONING_PRESETS,
+    placeholder: '如 AI 工具教学 + 企业落地咨询',
+    presets: industryPresets.value.positioning,
     multiline: true
   },
   {
     key: 'target_customer',
     label: '目标客群',
     hint: '你想服务谁',
-    placeholder: '如 25-35 岁备婚女性',
-    presets: BUSINESS_TARGET_CUSTOMER_PRESETS,
+    placeholder: '如 25-35 岁职场人 / 中小企业主',
+    presets: industryPresets.value.targetCustomer,
     multiline: true
   },
   {
     key: 'tone',
     label: '沟通语气',
     hint: 'AI 写文案的口吻',
-    placeholder: '如 温暖亲切、不油腻',
-    presets: BUSINESS_TONE_PRESETS,
+    placeholder: '如 专业但不说教、口语化',
+    presets: industryPresets.value.tone,
     multiline: true
   }
-] as Array<{ key: string; label: string; hint?: string; placeholder?: string; presets: string[]; multiline?: boolean }>
+]) as unknown as Array<{ key: string; label: string; hint?: string; placeholder?: string; presets: string[]; multiline?: boolean }>
 
 type FormState = Record<string, string>
 const emptyForm = (): FormState => ({
@@ -356,7 +354,7 @@ async function addPreset(keyword: string) {
 async function addAllPresets() {
   const projectId = marketing.currentProjectId
   if (!projectId) return
-  for (const p of WATCHLIST_INDUSTRY_PRESETS) {
+  for (const p of industryPresets.value.watchlist) {
     if (atLimit.value) break
     if (hasWord(p)) continue
     try {

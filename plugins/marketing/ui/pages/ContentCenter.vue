@@ -69,6 +69,7 @@
               <button class="tab" :class="{ on: businessLine === '' }" @click="businessLine = ''">通用</button>
               <button class="tab" :class="{ on: businessLine === 'photography' }" @click="businessLine = 'photography'">摄影</button>
               <button class="tab" :class="{ on: businessLine === 'fashion' }" @click="businessLine = 'fashion'">服饰</button>
+              <button class="tab" :class="{ on: businessLine === 'ai' }" @click="businessLine = 'ai'">AI/知识</button>
             </div>
             <span class="text-sm text-muted">按商家行业预选，可改；只影响本次生成</span>
           </div>
@@ -710,8 +711,10 @@ const topic = ref('')
 const customer = ref('')
 /** 产物类型（post=三路图文；shooting_script=单路分镜脚本） */
 const contentType = ref<'post' | 'shooting_script'>('post')
-/** 业务线预选：''=通用 / photography / fashion（从 project.industry 推导，UI 可改） */
+/** 业务线预选：''=通用 / photography / fashion / ai（从 project.industry 推导，UI 可改） */
 const businessLine = ref('')
+/** 价格核对已提示过的正文签名：同一正文第二次点发布才放行（避免误报卡死老板） */
+const priceConflictSignature = ref('')
 
 function setContentType(type: 'post' | 'shooting_script'): void {
   contentType.value = type
@@ -722,8 +725,15 @@ function setContentType(type: 'post' | 'shooting_script'): void {
 /** 从行业推导业务线预选（与主进程 deriveBusinessLine 同口径，渲染端本地副本） */
 function deriveBusinessLine(industry: string | null | undefined): string {
   const s = String(industry ?? '')
-  if (s.includes('摄')) return 'photography'
-  if (s.includes('服') || s.includes('衣')) return 'fashion'
+  if (!s) return ''
+  // 与主进程 deriveBusinessLine 同序：具体行业优先 AI（AI 摄影→摄影；K12 辅导→通用）
+  if (/摄|婚纱|写真|照相/.test(s)) return 'photography'
+  if (/服装|服饰|女装|男装|童装|穿搭|鞋包|箱包|配饰/.test(s)) return 'fashion'
+  // 餐饮/教育/美业没有对应业务线 → 通用；不能因为行业名里带 AI 就硬套 AI 业务线
+  if (/餐|饮|咖啡|茶|烘焙|甜品|小吃|火锅|教育|培训|课程|学校|辅导|考试|考研|考公|美容|美业|美甲|美睫|美发|皮肤|健身|养生|医美/.test(s)) {
+    return ''
+  }
+  if (/AI|人工智能|大模型|智能体|科技|软件|互联网|知识|自媒体|数字化|自动化/i.test(s)) return 'ai'
   return ''
 }
 const genError = ref('')
@@ -1197,16 +1207,35 @@ function setStatus(status: string) {
   })
 }
 
-function markPublished() {
+async function markPublished(): Promise<void> {
   const e = editor.value
   if (!e) return
   if (!e.content.trim()) {
     editError.value = '还没有正文，不能标记为已发布（发布 = 人工对成稿的确认动作）'
     return
   }
-  void persistEditor({ ...draftPatch(e), status: 'published' }, '已标记发布 —— 复制发布由你完成，我们不自动发').then((ok) => {
-    if (ok) void reload()
-  })
+  const pid = marketing.currentProjectId
+  if (pid) {
+    try {
+      // phase 3 尾巴：发布前价格一致性提示（只提示，不拦截；同一正文提示过一次后仍可发布）
+      const res = await marketing.checkPriceConflicts(pid, (e.title || '') + '\n' + e.content)
+      const signature = e.id + ':' + e.content
+      if (res.checked && res.conflicts.length > 0 && priceConflictSignature.value !== signature) {
+        priceConflictSignature.value = signature
+        const list = res.conflicts.map((item) => item.amount + ' 元').slice(0, 5).join('、')
+        editError.value = '价格核对：正文里的 ' + list + ' 未在价目资料中找到（再点一次「标记发布」可继续）'
+        showToast('价格与价目资料不一致：' + list + '（再点一次仍可发布）', 'warning')
+        return
+      }
+    } catch {
+      // 检查失败不阻塞发布（本地文件/资料缺失时宁可让老板发出去）
+    }
+  }
+  const ok = await persistEditor(
+    { ...draftPatch(e), status: 'published' },
+    '已标记发布 —— 复制发布由你完成，我们不自动发'
+  )
+  if (ok) void reload()
 }
 
 function saveEffectNote() {

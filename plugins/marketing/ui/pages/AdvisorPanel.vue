@@ -64,7 +64,7 @@
       <!-- 对话 -->
       <div class="card chat">
         <div v-if="!messages.length" class="text-muted text-sm" style="line-height: 1.9">
-          试着问：「客户嫌贵怎么回？」「给我三个适合小红书的选题角度」「我的套系怎么讲卖点？」
+          试着问：「客户嫌贵怎么回？」「给我三个适合小红书的选题角度」「我的产品怎么讲卖点？」
         </div>
         <div v-for="m in messages" :key="m.id" class="msg" :class="m.role">
           <div class="msg-role">{{ m.role === 'user' ? '你' : 'AI' }}</div>

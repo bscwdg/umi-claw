@@ -208,7 +208,8 @@ try {
     contextEngine,
     gateway,
     logger: () => {},
-    now: () => clock.t
+    now: () => clock.t,
+    analysisKeywords: async () => ['AI 工具', '大模型', '提示词工程']
   })
   const pid = project.id
 
@@ -229,6 +230,8 @@ try {
     const sys = gateway.calls[0].messages[0].content
     assert(sys.includes('光影婚纱摄影'), 'system 注入商家资料（Context Pack 真打包）')
     assert(sys.includes('杭州婚纱'), 'system 含关注词')
+  assert(sys.includes('商家资料关键词'), 'system 含资料分析关键词')
+  assert(sys.includes('AI 工具'), '关键词内容要进 prompt')
     assert(sys.includes('小红书'), 'system 标明发布平台')
     assert(gateway.calls[0].temperature === 0.2, '低温求稳定 JSON')
     const rows = await listScores(pid, 'xiaohongshu')
@@ -335,6 +338,16 @@ try {
     }
     assert(caught && caught.code === 'VALIDATION_ERROR', '校验错误码')
     assertEq(caught.details && caught.details.reason, 'score-unparsable', 'details.reason 固定')
+  })
+
+  // ── S15 接线锁：main.ts 真注入分析关键词（剥注释，注释不能冒充）──
+  await r.check('S15', '热线关键词接线锁：main.ts 注入 setAnalysisKeywords（剥注释）', async () => {
+    const src = readFileSync('plugins/marketing/main.ts', 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:])\/\/.*$/gm, '$1')
+    assert(/marketing\.hotScore\.setAnalysisKeywords\(async/.test(src), 'main 要真的注入关键词读取器')
+    assert(/analysisStore\.list\(projectId\)/.test(src), '关键词来自分析存储（不是写死示例）')
+    return 'main 接线存在 ✓'
   })
 
   // ── S8 纯函数 ──────────────────────────────────────────────────────────────

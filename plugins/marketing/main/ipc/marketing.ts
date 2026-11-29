@@ -25,6 +25,7 @@ import {
   type KnowledgeAnalysisRecord,
   type KnowledgeAnalysisStore
 } from '../../domain/knowledgeAnalysis'
+import { checkPriceConflicts, type PriceConflictResult } from '../../domain/priceConflict'
 import type { AnalyzeDocResult, AnalyzeManyResult, KnowledgeAnalyzer } from '../../domain/knowledgeAnalyzer'
 import type { ContentImagesStore } from '../../domain/contentImages'
 import type { BackupResult, DatabaseLike, DatabaseStatus } from '../../../../plugin-sdk/src/official-db'
@@ -115,7 +116,8 @@ export const MARKETING_KNOWLEDGE_CHANNELS = {
   analysisList: 'marketing:knowledge:analysis:list',
   analyze: 'marketing:knowledge:analysis:analyze',
   analyzeBatch: 'marketing:knowledge:analysis:batch',
-  analysisPending: 'marketing:knowledge:analysis:pending'
+  analysisPending: 'marketing:knowledge:analysis:pending',
+  priceConflict: 'marketing:knowledge:price-conflict'
 } as const
 
 async function wrap<T>(fn: () => Promise<T>): Promise<IpcResult<T>> {
@@ -292,6 +294,32 @@ export function registerMarketingIpc(
         .filter((doc) => needsAnalysis(byId.get(doc.id) ?? null, analysisContentHash(doc)))
         .map((doc) => doc.id)
       return { count: ids.length, ids }
+    })
+  )
+  // 发布前价格检查（phase 3 尾巴）：正文金额 vs 价目资料金额；只提示，不拦截发布
+  handle(MARKETING_KNOWLEDGE_CHANNELS.priceConflict, (projectId: string, contentText: string) =>
+    wrap<PriceConflictResult>(async () => {
+      // 价目资料要取「最新」：listKnowledge 的 DB 查询是 created_at ASC 取 limit 再排序，
+      // 用 500 会让 >500 篇的商家漏掉最新价目 → 假绿；5000 是 Manager 的 clamp 上限。
+      const rows = await knowledgeManager.listKnowledge(projectId, { limit: 5000 })
+      const all = rows.map((row) => ({
+        id: String(row.id),
+        title: String(row.title ?? ''),
+        content: String(row.content ?? '')
+      }))
+      // 优先用「分析为 price」的资料；没有分析结果时退化为「含价格线索」的资料（不静默漏检）
+      let priceDocs = all
+      if (registeredAnalysisStore) {
+        const records = await registeredAnalysisStore.list(projectId)
+        const priceIds = new Set(
+          records.filter((record) => record.status === 'done' && record.docType === 'price').map((record) => record.knowledgeId)
+        )
+        if (priceIds.size > 0) priceDocs = all.filter((doc) => priceIds.has(doc.id))
+      }
+      if (priceDocs === all) priceDocs = all.filter((doc) => /价|报|收费|费用|套餐|套系|元|¥|￥/.test(doc.title + doc.content))
+      // 正文按字符长度夹紧，避免渲染端传入超大文本占用 IPC
+      // contents.content 上限 100k（contentManager），这里放宽到 120k，避免截掉后半段价格
+      return checkPriceConflicts(String(contentText ?? '').slice(0, 120_000), priceDocs)
     })
   )
   handle(MARKETING_KNOWLEDGE_CHANNELS.analyzeBatch, (projectId: string) =>

@@ -722,6 +722,64 @@ const runtimeSrc = readFileSync(join(repoRoot, mkSrc('runtime.ts')), 'utf-8')
     }
     return '整体中止 + 两路定位 + 幂等不双计 ✓'
   })
+  await r.check('C30', '发布前价格检查（纯函数）：金额抽取/对照/无资料不误报', async () => {
+    const priceMod = await import(
+      pathToFileURL(bundleEntry(mkSrc('priceConflict.ts'), 'price-conflict.mjs')).href
+    )
+    const mentions = priceMod.extractMoneyMentions('套系 5999 元，加购 ¥1,299，定金 300块，含 20 张精修')
+    const amounts = mentions.map((item) => item.amount)
+    assert(amounts.includes('5999') && amounts.includes('1299'), '要抽到 元/¥ 两种写法')
+    assert(amounts.includes('300'), '要抽到「块」')
+    assert(!amounts.includes('20'), '没货币单位的数字不算价格')
+
+    const docs = [{ title: '套系价目表', content: '婚纱套系 5999 元，亲子 1999 元' }]
+    const ok = priceMod.checkPriceConflicts('婚纱套系 5999 元，亲子 1999 元。', docs)
+    assertEq(ok.checked, true, '有价目资料就检查')
+    assertEq(ok.conflicts.length, 0, '金额一致不报冲突')
+
+    const bad = priceMod.checkPriceConflicts('婚纱套系 6999 元，亲子 1999 元。', docs)
+    assertEq(bad.conflicts.length, 1, '差一个金额报一个冲突')
+    assertEq(bad.conflicts[0].amount, '6999', '报出差异金额')
+
+    // 裸数字价目表（最常见）也要能对照，不能 checked=false 假绿
+    const bareDoc = [{ title: '套系价目表', content: '婚纱套系 5999\n亲子 1999' }]
+    const bare = priceMod.checkPriceConflicts('婚纱套系 5999 元', bareDoc)
+    assertEq(bare.checked, true, '价目表裸数字也要检查')
+    assertEq(bare.conflicts.length, 0, '裸数字价目一致不误报')
+
+    // 小数/千分位/万：5999.00 == 5999；1.5万 == 15000；9.9 元不能漏
+    const decimalOk = priceMod.checkPriceConflicts('套系 5999.00 元', [{ title: '价目', content: '5999 元' }])
+    assertEq(decimalOk.conflicts.length, 0, '5999.00 与 5999 视为同一金额')
+    const wan = priceMod.extractMoneyMentions('收费 1.5万，合计 ¥1,299，定金 9.9 元')
+    const wanAmounts = wan.map((item) => item.amount)
+    assert(wanAmounts.includes('15000'), '1.5万 应归一为 15000')
+    assert(wanAmounts.includes('1299'), '千分位应去掉逗号')
+    assert(wanAmounts.includes('9.9'), '1 位整数小数不能漏')
+    // 优惠不是价格：满 5999 减 500 元，500 不能报成冲突
+    const discount = priceMod.checkPriceConflicts('满 5999 减 500 元', [{ title: '价目', content: '5999 元' }])
+    assertEq(discount.conflicts.length, 0, '优惠金额（减 500）不应报冲突')
+
+    const noDocs = priceMod.checkPriceConflicts('5999 元', [])
+    assertEq(noDocs.checked, false, '没有价目资料不误报')
+    assertEq(noDocs.conflicts.length, 0, '没有资料就不列冲突')
+    return '金额抽取/对照/裸数字/小数/万/优惠/无资料 均正确'
+  })
+
+  await r.check('C31', '发布前价格检查接线：IPC 通道/preload/store/发布按钮提示（不自动发布，剥注释）', async () => {
+    const ipcSrc = stripComments(readFileSync('plugins/marketing/main/ipc/marketing.ts', 'utf8'))
+    assert(ipcSrc.includes("priceConflict: 'marketing:knowledge:price-conflict'"), 'IPC 通道存在')
+    assert(/checkPriceConflicts/.test(ipcSrc), 'IPC handler 真调用纯函数')
+    const preloadSrc = stripComments(readFileSync('electron/preload/index.ts', 'utf8'))
+    assert(preloadSrc.includes('marketing:knowledge:price-conflict'), 'preload 透传通道')
+    const storeSrc = stripComments(readFileSync('plugins/marketing/ui/store.ts', 'utf8'))
+    assert(/function checkPriceConflicts|checkPriceConflicts,/.test(storeSrc), 'store 暴露检查方法')
+    const uiSrc = stripComments(readFileSync('plugins/marketing/ui/pages/ContentCenter.vue', 'utf8'))
+    assert(/marketing\.checkPriceConflicts\(pid,/.test(uiSrc), '发布前调用检查（剥注释后仍存在）')
+    assert(/价格与价目资料不一致/.test(uiSrc), '不一致时要提示老板')
+    assert(/status: 'published'/.test(uiSrc), '仍是人工确认发布（不自动发）')
+    return 'IPC/preload/store/UI 全链路接线正确（注释不能冒充）'
+  })
+
 } catch (e) {
   console.error('验收脚本自身异常:', e)
 } finally {

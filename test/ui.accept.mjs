@@ -2589,6 +2589,42 @@ await r.check('U33', '数据目录「更改…/立即重启」在环境任务运
   return '数据目录两按钮在任务运行期间均禁用 ✓'
 })
 
+await r.check('U37', '商家大脑/分镜按行业自适应：AI 工作室不再看到摄影预设词', async () => {
+  // 预设词按 project.industry 解析：AI 行业给 AI 词、留空给通用词、摄影行业才给摄影词
+  const bundle = esbuildBundle(join(repoRoot, 'plugins/marketing/ui/industryPresets.ts'), 'ui-industry-presets.mjs')
+  const presetsMod = await import(pathToFileURL(bundle).href)
+  const ai = presetsMod.resolveIndustryPresets('AI 工具教学')
+  assertEq(ai.label, 'AI / 科技 / 知识', 'AI 行业要命中 AI 预设组')
+  assert(ai.watchlist.includes('AI 工具'), 'AI 行业关注词要有 AI 工具')
+  assert(!ai.watchlist.some((w) => w.includes('婚纱')), 'AI 行业不能出现婚纱词')
+
+  const generic = presetsMod.resolveIndustryPresets('')
+  assertEq(generic.label, '通用', '行业留空 → 通用组')
+  assert(!generic.watchlist.some((w) => w.includes('婚纱')), '行业留空不能默认摄影词')
+
+  const photo = presetsMod.resolveIndustryPresets('婚纱摄影工作室')
+  assertEq(photo.label, '摄影', '摄影行业仍命中摄影组')
+
+  // 子串反例：单字关键词不能把「服务/洗衣/包装」判成服饰
+  assertEq(presetsMod.resolveIndustryPresets('餐饮服务').label, '餐饮 / 本地生活', '餐饮服务 → 餐饮（不是服饰）')
+  assertEq(presetsMod.resolveIndustryPresets('教育服务').label, '教育 / 培训', '教育服务 → 教育')
+  assertEq(presetsMod.resolveIndustryPresets('洗衣店').label, '通用', '洗衣店不能误命中服饰（单字「衣」）')
+  assertEq(presetsMod.resolveIndustryPresets('包装设计').label, '通用', '包装设计不能误命中服饰（单字「包」）')
+  // 具体行业优先 AI：AI 摄影按摄影、K12 辅导不硬套 AI
+  assertEq(presetsMod.resolveIndustryPresets('AI 摄影').label, '摄影', 'AI 摄影 → 摄影（具体行业优先）')
+  assertEq(presetsMod.resolveIndustryPresets('AI 工具教学').label, 'AI / 科技 / 知识', '纯 AI 服务 → AI 组')
+
+  const brain = readFileSync(join(repoRoot, 'plugins/marketing/ui/pages/BusinessBrain.vue'), 'utf8')
+  assert(!brain.includes('WATCHLIST_INDUSTRY_PRESETS'), 'BusinessBrain 不能再直接用摄影预设')
+  assert(brain.includes('resolveIndustryPresets'), 'BusinessBrain 要按行业解析预设')
+  assert(!brain.includes('如 XX 摄影工作室'), '商家名占位符不能写死摄影')
+
+  const ui = readFileSync(join(repoRoot, 'plugins/marketing/ui/pages/ContentCenter.vue'), 'utf8')
+  assert(ui.includes("businessLine = 'ai'"), '分镜脚本要有 AI/知识 业务线')
+  assert(/AI\/知识/.test(ui), '业务线标签要出现 AI/知识')
+  return 'AI/通用/摄影 分组正确；BusinessBrain/分镜不再写死摄影 ✓'
+})
+
 const result = r.toJSON({})
 
 const ok = printResult(result)

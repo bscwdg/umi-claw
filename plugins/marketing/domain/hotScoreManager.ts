@@ -106,6 +106,8 @@ export interface HotScoreManagerOptions {
   scoreWindowMs?: number
   /** 热点表/Context Pack 缓存 TTL（默认 60s）；显式 0 关闭（冻结时钟的测试用） */
   cacheTtlMs?: number
+  /** phase 3：资料分析出的关键词（用于选题匹配提示；可选，未注入时评分不受影响） */
+  analysisKeywords?: (projectId: string, limit?: number) => Promise<string[]>
 }
 
 interface ScoredTopic extends HotTopicRow {
@@ -301,6 +303,8 @@ export class HotScoreManager {
   private readonly ttlMs: number
   private readonly scoreWindowMs: number
   private readonly cacheTtlMs: number
+  /** phase 3：资料分析关键词（可选，主进程可后置注入） */
+  private analysisKeywords?: (projectId: string, limit?: number) => Promise<string[]>
   private readonly packCaches = new Map<string, HotScoreCacheEntry>()
   /** force 水位：force 调用的时间戳；续批（非 force）仍须重评水位之前的旧评分（复审 1） */
   private readonly forceWatermarks = new Map<string, number>()
@@ -330,6 +334,7 @@ export class HotScoreManager {
     this.cacheTtlMs =
       options.cacheTtlMs === undefined ? SCORE_CACHE_TTL_MS : Math.max(0, Number(options.cacheTtlMs) || 0)
     this.now = options.now ?? (() => Date.now())
+    this.analysisKeywords = options.analysisKeywords
   }
 
   private log(message: string): void {
@@ -402,7 +407,10 @@ export class HotScoreManager {
       pack = await this.contextEngine.buildContextPack(pid, { platform, task: 'hot-scoring' })
       cacheEntry.pack = pack
     }
-    const messages = this.buildMessages(pack, platform, batch)
+    const analysisKeywords = this.analysisKeywords
+      ? await this.analysisKeywords(pid, 20).catch(() => [])
+      : []
+    const messages = this.buildMessages(pack, platform, batch, analysisKeywords)
 
     // 走 SSE 拼完整 JSON（30 条输出量大，非流式 120s 整体超时在真网上会整批挂掉、续批永不启动；
     // 流式只有 chunk 空闲超时，模型边生成边保活）。独立会话键，不污染 Advisor 的 sticky 历史。
@@ -481,17 +489,26 @@ export class HotScoreManager {
     return v
   }
 
+  /** phase 3：主进程分析存储就绪后注入关键词提供方（不注入则 prompt 不变） */
+  setAnalysisKeywords(provider: ((projectId: string, limit?: number) => Promise<string[]>) | null): void {
+    this.analysisKeywords = provider ?? undefined
+  }
+
   /** system=护栏+商家资料+平台规则；user=编号热点清单+严格 JSON 输出契约 */
   private buildMessages(
     pack: Awaited<ReturnType<ContextEngine['buildContextPack']>>,
     platform: Platform,
-    batch: ScoredTopic[]
+    batch: ScoredTopic[],
+    analysisKeywords: string[] = []
   ): GatewayChatMessage[] {
     const system = [
       SCORE_GUARDRAILS,
       '',
       '——— 以下是这位商家的资料（评分唯一事实来源） ———',
       renderContextPackText(pack),
+      ...(analysisKeywords.length
+        ? ['', '商家资料关键词（资料分析产出，供选题匹配参考）：' + analysisKeywords.join('、')]
+        : []),
       '',
       '本次评分的发布平台：' + PLATFORM_LABELS[platform] + '（platform_fit 必须按该平台的内容形态判）',
       renderPackRuleSection(platform, pack.platformRule)

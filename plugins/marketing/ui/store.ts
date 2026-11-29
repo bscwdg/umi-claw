@@ -1126,6 +1126,8 @@ export const useMarketingStore = defineStore('marketing', () => {
   const knowledgeAnalysisLoading = ref(false)
   /** 待分析篇数（主进程按 contentHash/stale analyzing 算，UI 不重复实现） */
   const knowledgeAnalysisPending = ref(0)
+  /** 发布前价格检查结果（只是提示，不改变发布状态） */
+  const knowledgePriceConflict = ref<{ checked: boolean; priceDocs: number; conflicts: Array<{ amount: string; context: string }> } | null>(null)
 
   async function loadKnowledgeAnalysis(projectId: string): Promise<void> {
     knowledgeAnalysisLoading.value = true
@@ -1157,6 +1159,21 @@ export const useMarketingStore = defineStore('marketing', () => {
     if (index >= 0) knowledgeAnalysis.value[index] = res.data.record
     else knowledgeAnalysis.value.push(res.data.record)
     return res.data.record
+  }
+
+  /** 发布前价格检查：正文金额 vs 价目资料金额（只提示，不拦截发布） */
+  async function checkPriceConflicts(
+    projectId: string,
+    contentText: string
+  ): Promise<{ checked: boolean; priceDocs: number; conflicts: Array<{ amount: string; context: string }> }> {
+    const res = (await marketingApi().knowledge.priceConflict(projectId, contentText)) as IpcEnvelope<{
+      checked: boolean
+      priceDocs: number
+      conflicts: Array<{ amount: string; context: string }>
+    }>
+    if (!res?.ok) throw envelopeToError(res, '价格检查失败')
+    knowledgePriceConflict.value = res.data
+    return res.data
   }
 
   async function analyzeKnowledgeBatch(projectId: string): Promise<KnowledgeAnalysisBatchView> {
@@ -2179,9 +2196,11 @@ export const useMarketingStore = defineStore('marketing', () => {
     knowledgeAnalysis,
     knowledgeAnalysisLoading,
     knowledgeAnalysisPending,
+    knowledgePriceConflict,
     loadKnowledgeAnalysis,
     analyzeKnowledge,
     analyzeKnowledgeBatch,
+    checkPriceConflicts,
     importKnowledge,
     removeKnowledge,
     searchKnowledge,

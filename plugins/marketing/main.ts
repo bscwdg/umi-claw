@@ -121,6 +121,16 @@ export default definePlugin({
     const analysisStore = createKnowledgeAnalysisStore({ kv: ctx.services.kv ?? null })
     // phase 2/3：内容生成用分析结果做 doc_type 过滤 / keywords 加权 / 分块检索
     marketing.contextEngine.setKnowledgeAnalysisSource(analysisStore)
+    // phase 3 尾巴：热点评分用资料分析 keywords 做选题匹配（分析结果只读，不写业务数据）
+    marketing.hotScore.setAnalysisKeywords(async (projectId, limit = 20) => {
+      const records = await analysisStore.list(projectId)
+      const seen = new Set<string>()
+      for (const record of records) {
+        if (record.status !== 'done') continue
+        for (const keyword of record.keywords) seen.add(keyword)
+      }
+      return [...seen].slice(0, limit)
+    })
     const analysisGateway = buildOpenClawGateway(openclaw)
     const knowledgeAnalyzer = createKnowledgeAnalyzer({
       gateway: analysisGateway,

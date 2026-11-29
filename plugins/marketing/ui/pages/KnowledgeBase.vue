@@ -6,7 +6,7 @@
         <p class="text-muted text-sm" style="margin-top: 4px">
           {{
             marketing.currentProject
-              ? `${marketing.currentProject.name} · 商家事实资料（套系 / 价目 / FAQ 等，供 AI 生成/顾问引用）`
+              ? `${marketing.currentProject.name} · 商家事实资料（价目 / 套餐 / FAQ 等，供 AI 生成/顾问引用）`
               : '商家资料库按商家隔离，先选一个商家'
           }}
         </p>
@@ -181,7 +181,7 @@
 
         <div v-if="knowledgeLoading && !marketing.knowledge.length" class="text-sm text-muted">加载中…</div>
         <div v-else-if="!marketing.knowledge.length" class="text-sm text-muted">
-          还没有资料。先导入一份价目表或套系单试试。
+          还没有资料。先导入一份价目表、产品介绍或常见问答试试。
         </div>
         <div v-else class="items">
           <div

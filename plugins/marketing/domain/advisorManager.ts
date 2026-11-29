@@ -45,7 +45,7 @@ export const WATCH_CANDIDATE_PROMPT = [
   '请根据下面的【商家资料】，给出若干个「老板值得关注的行业词」候选。',
   '要求：①每个词不超过 12 个字；②不要与【已有的关注词】重复；③按类型标注。',
   '只输出 JSON 数组，不要任何解释或代码块围栏，格式：',
-  '[{"keyword":"杭州婚纱","type":"industry","reason":"一句话理由"}]',
+  '[{"keyword":"本地行业词","type":"industry","reason":"一句话理由"}]',
   'type 只能是 industry（行业）/ product（产品）/ audience（受众）/ region（地域）。'
 ].join('\n')
 

@@ -31,7 +31,7 @@
 //
 // 二阶段（content_type 扩面）：`post` 维持三路角度；`shooting_script` = 单路 SSE 流 + 严格 JSON
 // 契约（temp 0.4）——版本行存原始 JSON、正文由「采用」写回渲染文本；解析失败不落版本行、
-// 原始流文本保留可复制。content_type 创建后不可改；businessLine（摄影/服饰）只进 prompt 快照。
+// 原始流文本保留可复制。content_type 创建后不可改；businessLine（摄影/服饰/AI）只进 prompt 快照。
 
 import { randomUUID } from 'node:crypto'
 import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
@@ -248,7 +248,7 @@ export interface GenerateContentSpec {
   contentId?: string | null
   /** 产物类型：post（三路角度，默认）/ shooting_script（单路 JSON 契约） */
   contentType?: string
-  /** 业务线预设（photography/fashion/空=通用）；不落 schema，进 prompt 快照 */
+  /** 业务线预设（photography/fashion/ai/空=通用）；不落 schema，进 prompt 快照 */
   businessLine?: string | null
   /** 发布平台（必填：内容总得是给某个平台的） */
   platform: string

@@ -58,7 +58,7 @@
         <input
           v-model="form.industry"
           class="form-input"
-          placeholder="行业（如 摄影 / 女装）"
+          placeholder="行业（如 AI 教学 / 摄影 / 餐饮）"
           @keyup.enter="submit"
         />
         <textarea

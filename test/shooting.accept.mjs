@@ -89,6 +89,7 @@ const {
   deriveBusinessLine,
   normalizeContentType,
   normalizeBusinessLine,
+  businessLineText,
   shootingScriptContractText
 } = pureMod
 const { createContextEngine } = ctxMod
@@ -320,6 +321,11 @@ try {
     assertEq(deriveBusinessLine('女装服饰'), 'fashion')
     assertEq(deriveBusinessLine('服装批发'), 'fashion')
     assertEq(deriveBusinessLine('餐饮'), null)
+  assertEq(deriveBusinessLine('AI 工具教学'), 'ai', 'AI/知识行业 → ai 业务线')
+  assertEq(deriveBusinessLine('企业大模型落地咨询'), 'ai', '大模型 → ai')
+  assertEq(deriveBusinessLine('AI 摄影'), 'photography', '具体行业优先 AI：AI 摄影→摄影')
+  assertEq(deriveBusinessLine('K12 辅导'), null, '教育/辅导不硬套 AI（走通用）')
+  assertEq(deriveBusinessLine('AI 教育'), null, 'AI 教育不硬套 AI（通用，避免误配）')
     assertEq(deriveBusinessLine(null), null)
 
     assertEq(normalizeContentType(undefined), 'post', '缺省 → post')
@@ -328,11 +334,13 @@ try {
     assertEq(badType.ok, false, '非法类型抛错')
     assertEq(normalizeBusinessLine(''), null, '空业务线 → null')
     assertEq(normalizeBusinessLine('fashion'), 'fashion')
+  assertEq(normalizeBusinessLine('ai'), 'ai', 'ai 业务线可写入')
     const badLine = await outcome(Promise.resolve().then(() => normalizeBusinessLine('food')))
     assertEq(badLine.ok, false, '非法业务线抛错')
 
     const contract = shootingScriptContractText()
     assert(contract.includes('"shots"'), '契约含 shots')
+  assert(businessLineText('ai').includes('AI/知识'), 'ai 业务线要有专属 prompt 说明')
     assert(contract.includes('1-300'), '契约含时长范围')
     assert(SHOOTING_SCRIPT_GUARDRAILS.includes('脚本文案'), '护栏点明产物是文案不是视频')
     return '纯模块 30+ 断言全过 ✓'

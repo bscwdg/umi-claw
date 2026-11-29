@@ -6659,3 +6659,22 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 - 效果（诚实口径）：知识预算仍以 8k 为上限；分块检索的价值在「相关性 + 可解释 + 事实段保障」，不是无脑降 token。4 篇 56k 字时按 8k 预算取片段（不再整篇）；单篇 4.3k 字在 8k 预算内则按篇全量（价格段保留），避免审查发现的「分块反而丢价格」。
 - **验收**：context **30/30**（C26 切块/全量/事实段/严格预算/角色排除/keywords 加权、C27 引擎多段价目表全量+紧预算保价格段+excluded+过期分析、C28 接线锁（剥注释）、C29 长标题/极小 cap 保险丝）；knowledge-analysis 10/10（K10 增补建议采纳锁）；content 13/13（单片段场景；多段场景由 C27 覆盖）；content-images 16/16；advisor 10/10；imagegen 21/22（1 SKIP）；ui 36/36；三项 typecheck；build；boundary 0/0/0；style ≤ 基线；全量 `npm run accept` **91 套全绿**。
 - **登记（phase 3 尾巴，未做）**：热点雷达用分析 keywords 做选题匹配；发布前「正文价格 vs 价目资料」冲突提示。均属增强项，不影响分块检索主链路。
+
+**行业预设/分镜自适应 + phase 3 尾巴（2026-11-30 凌晨）**
+
+- **商家大脑预设词按行业自适应**（用户实测反馈：AI 工作室看到的全是婚纱/写真/证件照）：
+  - 根因：`BusinessBrain.vue` 不分行业直接用宿主 `src/constants/photographyPresets.ts` 的摄影首套预设。
+  - 新增 `plugins/marketing/ui/industryPresets.ts`：按 `project.industry` 匹配 AI/科技/知识、摄影、服饰、餐饮、教育、美业六组 + 通用兜底（**留空/不认识 → 通用，不再默认摄影**）；业务定位/目标客群/关注词三组随之切换；UI 显示当前匹配组名；一键补齐用同一组词。
+  - 占位符/示例去摄影化：商家名、关注词、行业输入、顾问示例、平台规则示例、分析提示词示例。
+- **分镜脚本业务线加 `ai`**：`BUSINESS_LINES` 增加 `ai`（AI/知识），`deriveBusinessLine` 命中 AI/大模型/科技/软件/知识/教育/内容/自媒体 → `ai`；`businessLineText('ai')` 用「工具演示/步骤讲解/前后对比、像老师讲清楚」的分镜口径；内容中心业务线 tabs 增「AI/知识」；未知行业仍为通用（不默认摄影）。
+- **phase 3 尾巴 1：热点雷达用分析 keywords**：`HotScoreManager` 支持注入 `analysisKeywords`（main 注入分析存储读取），评分 system prompt 增加「商家资料关键词（资料分析产出，供选题匹配参考）」；不注入时 prompt 不变。
+- **phase 3 尾巴 2：发布前价格一致性检查**：新增 `domain/priceConflict.ts`（抽取带货币单位的金额、对照价目资料、无价目资料不误报）；新增 IPC `marketing:knowledge:price-conflict` + preload + store + UI：点「标记发布」时先检查，正文金额不在价目资料中 → warning 提示并列出差异，**再点一次仍可发布**（只提示不拦截、绝不自动发布）。
+- **验收**：新增/更新断言——ui **37/37**（U37 AI/通用/摄影分组 + BusinessBrain 不再用摄影预设 + 分镜 AI 业务线）、content **15/15**（C30 金额抽取/对照/无资料不误报、C31 全链路接线）、shooting **9/9**（ai 业务线推导/归一/专属 prompt）、hotscore **15/15**（关键词进评分 prompt + main 接线锁）、context 30/30、knowledge-analysis 10/10、content-images 16/16、advisor 10/10、imagegen 21/22（1 SKIP）；三项 typecheck；build；boundary 0/0/0；style ≤ 基线；全量 `npm run accept` **91 套全绿**。
+- **审查处置（对抗审查中途预警，全部属实→已修）**：
+  1. 行业子串误命中：`服/衣/包` 单字把「餐饮服务/洗衣店/包装设计」判成服饰 → 改为多字词（服装/服饰/女装/…/箱包/配饰/面料）；U37 加反例（餐饮服务→餐饮、教育服务→教育、洗衣店/包装设计→通用）。
+  2. 分镜与预设口径不一致（预设「具体行业优先 AI」，derive 却 AI 优先）→ 主进程与 UI 的 `deriveBusinessLine` 同序；餐饮/教育/美业显式走通用，不因行业名带 AI 硬套；shooting 测试加「AI 摄影→摄影、K12 辅导→通用、AI 教育→通用」。
+  3. 价格检查假绿/误报：裸数字价目表（5999）原来 checked=false → 标题像价目时裸数字也计入 known；支持 5999.00==5999、1.5万=15000、9.9元、满减优惠跳过；UI 检查带标题；IPC 价目列表上限 500→5000（DB 按 created_at ASC 取限再排序，500 会漏最新价目）；正文上限 20000→120000。
+  4. 测试假锁：C31 改为剥注释 + 端点断言（注释掉 UI 调用会红，已变异验证）；hotscore 加 S15「main 真注入 setAnalysisKeywords」接线锁（注释掉会红，已变异验证）；U37 不变异时另测反例。
+  5. 遗留文案：宿主 photographyPresets 标注「历史保留、营销已用 industryPresets」；contentManager 注释补 ai；KnowledgeBase「套系」文案改「价目/套餐」。
+- 变异验证：M1 行业预设恒通用 → UI 36/37；M2 注释 hotScore 注入 → hotscore 14/15；M3 价格检查恒无冲突 → content 14/15；M4 注释 UI 发布前检查 → content 14/15；恢复后分别 37/37、15/15、15/15。
+- phase 3 主链路与尾巴均完成；后续只剩增强（chunk 落库换表、热点关键词更细的匹配策略）。

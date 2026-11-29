@@ -135,7 +135,7 @@ export function buildAnalysisMessages(doc: AnalysisPromptInput): {
   const content = truncated ? raw.slice(0, ANALYSIS_MAX_CONTENT_CHARS) : raw
   const system = [
     '你是「商家资料分析器」。只做信息整理，不创作、不补全、不猜。',
-    '输入是一份商家资料（可能是价目表/套系/FAQ/品牌介绍/案例/角色说明）。',
+    '输入是一份商家资料（可能是价目表/套餐、课程/工具介绍、FAQ/品牌介绍/案例/角色说明）。',
     '输出必须是单个 JSON 对象，不要 markdown、不要解释文字。字段：',
     '{',
     '  "doc_type": "price|package|faq|brand|case|character|other",',
