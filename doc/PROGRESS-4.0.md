@@ -3234,3 +3234,13 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 5. **数字口径**：上文「content-images 13/13」是 A14 加入前的历史批次；当前为 **14/14**（A14 为 `modalA11y` 行为用例）。「全量 90 套」本轮由 `npm run accept` 实测通过（前置 `UMI_ALLOW_PACKAGE_SKIP=1`；若先跑 `content.accept` 遇到便携 node 低完整性导致 DB worker 异常，可 `UMI_ACCEPT_NODE=<系统 node>`，属环境问题非本次 diff）。
 6. **登记为已知限制（不阻塞）**：L3 降级卡当场点「复制配图」会取历史图（文案未区分）；焦点陷阱未做（Tab 可到遮罩后）；确认框自身无 `role=dialog`（沿用既有内联实现）。
 7. **断言表述更正**：上文第 4 条「删 addEventListener、焦点归还改空操作…已补」在补锁前不成立；现已由 A8/I18 的接线锁 + 变异验证兜住。
+
+**热修（2026-11-29 晚）：确认框 ESC 的 watch 写在声明前导致白屏（TDZ）**
+
+用户真机进入营销内容中心白屏，控制台 `Cannot access 'confirmDialog' before initialization`（`ContentCenter.vue:915:23`，`Unhandled error during execution of watcher getter`）。
+
+- **根因**：上一批为「删除确认框支持 ESC」加的 `watch(() => confirmDialog.open, ...)` 被插在 `const confirmDialog = reactive({...})` **之前**；`watch` 的 getter 在 `setup` 阶段**立即执行** → 访问尚未初始化的 `const` → TDZ 抛错 → 整个页面 setup 失败白屏。typecheck/build 都抓不到（运行时初始化顺序）。
+- **修法**：把 `onConfirmKeydown` + `watch(...)` 整块移到 `confirmDialog` 声明之后（注释写明「watch getter 在 setup 立即执行」）。
+- **防回归锁**：`content-images` A13 新增顺序断言——先剥注释、定位 `const confirmDialog = reactive` 与 `<script setup` 起点，断言声明前**没有任何 watch 引用 confirmDialog**（正则允许跨行/换写法，函数体懒引用不算），并断言 `() => confirmDialog.open` 在声明之后。变异验证：①原样移回声明前 ②换排版移回（`() => confirmDialog\n .open`）③删掉 watch 三种都会红（实测）。
+- **验证**：`content-images` **14/14**；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）；typecheck:node/web 0；typecheck:vue 52=基线；build 通过；boundary 0/0/0；style ≤ 基线。
+- 排障提示：若 `content.accept` 在本机默认便携 node 下出现 DB Worker `ping` 崩（0/0 假红），设 `UMI_ACCEPT_NODE=<系统 node>` 重跑（环境问题，与本热修无关）。

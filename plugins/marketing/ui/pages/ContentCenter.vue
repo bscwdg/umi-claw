@@ -904,21 +904,6 @@ function runEditorNext() {
   if (key === 'restore') return setStatus('draft')
 }
 
-/** 确认框自己的 ESC（删除确认等场景没有 ModalShell 外层监听）；repeat 守卫防长按来回切 */
-function onConfirmKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || event.isComposing || event.repeat) return
-  event.preventDefault()
-  cancelConfirm()
-}
-
-watch(
-  () => confirmDialog.open,
-  (open) => {
-    if (open) window.addEventListener('keydown', onConfirmKeydown)
-    else window.removeEventListener('keydown', onConfirmKeydown)
-  }
-)
-
 /** 弹窗关闭：未保存确认框开着时，ESC/遮罩只取消确认框（否则会重新 openConfirm 卡死） */
 function onModalClose() {
   if (confirmDialog.open) {
@@ -1258,6 +1243,22 @@ const confirmDialog = reactive({
   danger: false,
   action: null as null | (() => void)
 })
+
+/** 确认框自己的 ESC（删除确认等场景没有 ModalShell 外层监听）；repeat 守卫防长按来回切 */
+function onConfirmKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.isComposing || event.repeat) return
+  event.preventDefault()
+  cancelConfirm()
+}
+
+// 必须放在 confirmDialog 声明之后：watch getter 在 setup 阶段立即执行，早引用会 TDZ 白屏
+watch(
+  () => confirmDialog.open,
+  (open) => {
+    if (open) window.addEventListener('keydown', onConfirmKeydown)
+    else window.removeEventListener('keydown', onConfirmKeydown)
+  }
+)
 
 function openConfirm(opts: {
   title: string

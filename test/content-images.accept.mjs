@@ -494,6 +494,21 @@ try {
     )
     assert(/latestImageDataUrl[\s\S]{0,600}level === 'L1'[\s\S]{0,200}return null/.test(code), '本次 L1 在场时不得回落历史图')
 
+    // 顺序回归：任何 watch 都不得在 confirmDialog 声明之前引用它
+    // （曾因写在声明前导致 setup 里 TDZ：Cannot access 'confirmDialog' before initialization → 白屏）
+    const codeNoComments = stripComments(pageSrc)
+    const confirmDecl = codeNoComments.indexOf('const confirmDialog = reactive')
+    assert(confirmDecl > 0, '找到 confirmDialog 声明')
+    const scriptStart = codeNoComments.indexOf('<script setup')
+    assert(scriptStart >= 0, '找到 script setup')
+    const beforeDecl = codeNoComments.slice(scriptStart, confirmDecl)
+    assert(
+      !/watch\s*\([\s\S]{0,400}?confirmDialog/.test(beforeDecl),
+      'confirmDialog 声明前不得有 watch 引用它（任何写法都会 TDZ；函数体懒引用不算）'
+    )
+    const confirmWatch = codeNoComments.indexOf('() => confirmDialog.open')
+    assert(confirmWatch > confirmDecl, 'confirmDialog 的 watch 必须写在声明之后')
+
     // 按钮高度：workflow 主按钮与 Key 行不得再用 btn-sm（只保留紧凑区的 btn-sm）
     assert(/class="btn btn-primary"\s*\n\s*:disabled="saving"/.test(pageSrc), 'workflow 主按钮要用 .btn（不得 btn-sm）')
     const keyRow = pageSrc.slice(pageSrc.indexOf('@click="saveImageKey()"') - 300, pageSrc.indexOf('@click="saveImageKey()"'))
