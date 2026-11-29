@@ -36,6 +36,8 @@ import type {
 } from '../../domain/contentManager'
 // F1：生成任务落库（观测型；记录失败不影响生成，故此处只做可选注入）
 import type { ContentRunManager } from '../../domain/contentRun'
+// M3c-1：配图资产索引（可选注入；删内容时级联清索引与文件）
+import type { ContentImagesStore } from '../../domain/contentImages'
 
 export type ContentIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
 
@@ -83,6 +85,16 @@ export function setContentRunManager(runs: ContentRunManager | null): void {
   registeredRuns = runs
 }
 
+/**
+ * M3c-1：配图资产索引（可选）。删除内容时级联删索引与 `assets/<runId>` 目录，
+ * 否则「删内容不删图」会让目录越积越多。同样用 setter，不动注册形状断言。
+ */
+let registeredImages: ContentImagesStore | null = null
+
+export function setContentImagesStore(store: ContentImagesStore | null): void {
+  registeredImages = store
+}
+
 async function wrap<T>(fn: () => Promise<T>): Promise<ContentIpcResult<T>> {
   try {
     return { ok: true, data: await fn() }
@@ -114,7 +126,18 @@ export function registerContentIpc(manager: ContentManager): void {
     wrap<ContentRow>(() => manager.updateContent(projectId, id, patch ?? {}))
   )
   handle(MARKETING_CONTENT_CHANNELS.delete, (_e, projectId: string, id: string) =>
-    wrap<{ projectId: string; id: string; deleted: boolean }>(() => manager.deleteContent(projectId, id))
+    wrap<{ projectId: string; id: string; deleted: boolean }>(async () => {
+      const result = await manager.deleteContent(projectId, id)
+      // 级联清配图索引与文件目录（仅当真的删掉了）：失败不影响删除结果
+      if (result.deleted) {
+        try {
+          await registeredImages?.removeForContent(projectId, id)
+        } catch (e) {
+          console.warn('[content] 配图资产级联清理失败：', (e as Error)?.message ?? e)
+        }
+      }
+      return result
+    })
   )
 
   // ── 生成：一次 3 版供选（三路并行；每条流独立 streamId，面板各自渲染） ──

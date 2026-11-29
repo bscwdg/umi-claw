@@ -212,7 +212,7 @@
         </div>
         <div v-else class="items">
           <div
-            v-for="c in marketing.contents"
+            v-for="c in pagedContents"
             :key="c.id"
             class="item"
             :class="{ on: editor?.id === c.id }"
@@ -229,14 +229,21 @@
             <button class="btn btn-sm" @click.stop="askRemoveItem(c)">删除</button>
           </div>
         </div>
+        <div v-if="marketing.contents.length > PAGE_SIZE" class="flex items-center gap-2" style="margin-top: 10px">
+          <button class="btn btn-sm" :disabled="page <= 1" @click="page -= 1">上一页</button>
+          <span class="text-sm text-muted">
+            第 {{ page }} / {{ totalPages }} 页（共 {{ marketing.contents.length }} 条）
+          </span>
+          <button class="btn btn-sm" :disabled="page >= totalPages" @click="page += 1">下一页</button>
+        </div>
       </div>
     </template>
 
     <!-- 编辑弹窗：成稿编辑 + 状态推进 + 版本历史 -->
-    <div v-if="editor" class="modal-mask" @click.self="requestCloseEditor()">
-      <div class="modal">
+    <div v-if="editor" class="modal-mask" role="presentation" @click.self="requestCloseEditor()">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="content-editor-title">
         <div class="flex items-center justify-between">
-          <h3>编辑内容</h3>
+          <h3 id="content-editor-title">编辑内容</h3>
           <div class="flex items-center gap-2">
             <span class="badge">{{ CONTENT_STATUS_LABELS[editor.status] || editor.status }}</span>
             <button class="btn btn-sm" @click="requestCloseEditor()">关闭</button>
@@ -345,8 +352,27 @@
           </div>
         </div>
 
+        <!-- M3c-1：历史配图（落索引后可回显；之前刷新一次就丢） -->
+        <div v-if="visibleImageHistory.length" style="margin-top: 10px">
+          <div class="text-sm text-muted">
+            历史配图（最近 {{ visibleImageHistory.length }} 张，刷新/重开后仍保留）
+          </div>
+          <div class="gen-slots">
+            <div v-for="rec in visibleImageHistory" :key="rec.id" class="slot">
+              <img
+                v-if="imageHistoryUrls[rec.runId + ':' + rec.assetRel]"
+                :src="imageHistoryUrls[rec.runId + ':' + rec.assetRel]"
+                alt="历史配图"
+                style="width: 100%; max-height: 180px; object-fit: contain; border-radius: 8px"
+              />
+              <div v-else class="text-sm text-muted">图片未能读取（可看本地路径）</div>
+              <div v-if="rec.localPath" class="text-sm" style="word-break: break-all">{{ rec.localPath }}</div>
+            </div>
+          </div>
+        </div>
+
         <div class="edit-grid">
-          <input class="form-input" placeholder="标题" v-model="editor.title" />
+          <input ref="titleInput" class="form-input" placeholder="标题" v-model="editor.title" />
           <input class="form-input" placeholder="选题/主题" v-model="editor.topic" />
           <div class="gen-row">
             <span class="gen-label">平台</span>
@@ -395,6 +421,7 @@
           <button v-if="editor.status === 'review'" class="btn" :disabled="saving" @click="setStatus('approved')">审核通过</button>
           <button v-if="editor.status === 'approved' || editor.status === 'draft'" class="btn" :disabled="saving" @click="markPublished()">标记已发布</button>
           <button v-if="editor.status !== 'archived'" class="btn btn-sm" :disabled="saving" @click="setStatus('archived')">归档</button>
+          <button v-else class="btn btn-sm" :disabled="saving" @click="setStatus('draft')">恢复为草稿</button>
           <button class="btn btn-sm" @click="regenOnEditor()" :disabled="marketing.contentGenStreaming">
             {{ editor.content_type === 'shooting_script' ? '在此草稿上重新生成脚本' : '在此草稿上再生成 3 版' }}
           </button>
@@ -427,8 +454,21 @@
               <span class="text-sm text-muted">{{ formatTime(v.created_at) }}</span>
               <span style="flex: 1"></span>
               <button class="btn btn-sm" @click="useVersion(v)">用这版</button>
+              <button class="btn btn-sm" @click="toggleDiff(v)">{{ diffFor === v.id ? '收起对比' : '对比当前' }}{{ diffFor === v.id ? ` (${diffStatsText})` : '' }}</button>
+              <button class="btn btn-sm" @click="toggleVersionBody(v)">
+                {{ expandedVersion === v.id ? '收起全文' : '查看全文' }}
+              </button>
               <button class="btn btn-sm" @click="showPrompt(v)" v-if="v.source === 'ai'">当时提示词</button>
             </div>
+            <pre v-if="diffFor === v.id" class="ver-body diff-body">
+              <div
+                v-for="(row, i) in diffRows"
+                :key="i"
+                :class="'diff-row diff-' + row.type"
+              >
+                {{ row.type === 'add' ? '+ ' : row.type === 'del' ? '- ' : '  ' }}{{ row.text }}
+              </div>
+            </pre>
             <pre v-if="expandedVersion === v.id" class="ver-body">{{ v.rendered_content || v.content }}</pre>
           </div>
           <pre v-if="promptText" class="ver-body prompt-box">{{ promptText }}</pre>
@@ -461,7 +501,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { diffLines, diffStats, type DiffRow } from '../versionDiff'
 import {
   useMarketingStore,
   MarketingIpcError,
@@ -474,7 +515,8 @@ import {
   type ContentAngleSlot,
   type ContentVersion,
   type ContentRunRowView,
-  type ImageGenResultView
+  type ImageGenResultView,
+  type ContentImageItem
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
@@ -560,6 +602,18 @@ const expandedVersion = ref<string | null>(null)
 const promptText = ref('')
 const saving = ref(false)
 const editError = ref('')
+/** #4 版本对比：当前展开对比的版本 id 与 diff 行 */
+const diffFor = ref<string | null>(null)
+const diffRows = ref<DiffRow[]>([])
+/** #6 列表分页（渲染端切片；列表一次最多拉 listLimit 条） */
+const PAGE_SIZE = 10
+const page = ref(1)
+const totalPages = computed(() => Math.max(1, Math.ceil(marketing.contents.length / PAGE_SIZE)))
+const pagedContents = computed(() =>
+  marketing.contents.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
+)
+/** #5 a11y：打开弹窗时把焦点放到标题输入框 */
+const titleInput = ref<HTMLInputElement | null>(null)
 
 const dirty = computed(() => {
   const e = editor.value
@@ -591,6 +645,7 @@ async function reload() {
 
 function setFilter(s: string) {
   filterStatus.value = s
+  page.value = 1
   reload()
 }
 
@@ -620,6 +675,7 @@ async function doGenerate() {
       // 新草稿要立刻出现在列表里：否则用户「生成完看不到内容」，也就打不开编辑弹窗去用配图。
       // 若当前在「审核中/已发布」等筛选下，先复位到「全部」，否则新草稿（draft）仍被过滤掉
       if (filterStatus.value) filterStatus.value = ''
+      page.value = 1
       await reload()
     }
   } catch (e) {
@@ -689,6 +745,7 @@ async function openEditor(c: ContentItem) {
   expandedVersion.value = null
   // 配图结果按内容隔离：否则 A 的图会显示在 B 的弹窗里
   resetImageState()
+  void loadImageHistory(pid, c.id)
   await loadVersionsFor(c.id)
 }
 
@@ -739,6 +796,8 @@ function closeEditor() {
   promptText.value = ''
   expandedVersion.value = null
   rejectNote.value = ''
+  diffFor.value = null
+  diffRows.value = []
   resetImageState()
 }
 
@@ -858,10 +917,38 @@ function useVersion(v: ContentVersion) {
   if (!e) return
   // shooting_script AI 版本行存的是 JSON：优先载入主进程的重渲染文本
   e.content = v.rendered_content || v.content
+  diffFor.value = null
+  diffRows.value = []
   editError.value = ''
   showToast('已载入该版本到编辑框（保存修改后生效）', 'success')
 }
 
+function toggleDiff(v: ContentVersion) {
+  if (diffFor.value === v.id) {
+    diffFor.value = null
+    diffRows.value = []
+    return
+  }
+  diffFor.value = v.id
+  // 与「查看全文」互斥：两个都展开会把版本行撑得很长，且信息重复
+  expandedVersion.value = null
+  diffRows.value = diffLines(v.rendered_content || v.content, editor.value?.content ?? '')
+}
+
+/** diff 的增删统计（版本行按钮上显示 +x/-y） */
+const diffStatsText = computed(() => {
+  const stats = diffStats(diffRows.value)
+  return `+${stats.added} / -${stats.removed}`
+})
+
+function toggleVersionBody(v: ContentVersion) {
+  expandedVersion.value = expandedVersion.value === v.id ? null : v.id
+  // 同理：看全文时收起对比面板
+  if (expandedVersion.value) {
+    diffFor.value = null
+    diffRows.value = []
+  }
+}
 function showPrompt(v: ContentVersion) {
   promptText.value = promptText.value === (v.prompt ?? '') ? '' : String(v.prompt ?? '（无快照）')
 }
@@ -871,6 +958,13 @@ async function regenOnEditor() {
   const e = editor.value
   if (!pid || !e) return
   genError.value = ''
+  // 先把当前编辑落库：生成用的是这些值，随后收弹窗也不至于丢掉改动
+  if (dirty.value) {
+    // 用默认 keepSnapshot=false：draftPatch 是全量正文，保存后 dirty 应归零，
+    // 否则生成失败后关闭弹窗会误报「有未保存改动」
+    const ok = await persistEditor({ ...draftPatch(e) }, '已保存当前编辑')
+    if (!ok) return
+  }
   for (const k of Object.keys(adopted)) delete adopted[k]
   try {
     // 类型取编辑器自己带着的 content_type —— 不去列表里反查：列表受 filterStatus 过滤，
@@ -892,6 +986,8 @@ async function regenOnEditor() {
       'success'
     )
     void loadRuns()
+    // 三路结果面板在弹窗后面：收起弹窗，用户马上能看到流式结果
+    closeEditor()
   } catch (err) {
     genError.value = err instanceof MarketingIpcError ? humanize(err) : (err as Error)?.message || '生成失败'
   }
@@ -1014,6 +1110,9 @@ async function retryRun(run: ContentRunRowView) {
     })
     showToast('已按上次记录重试生成', 'success')
     void loadRuns()
+    // 同 doGenerate：筛选态下新草稿会被过滤掉，复位到全部并回第 1 页
+    if (filterStatus.value) filterStatus.value = ''
+    page.value = 1
     await reload()
   } catch (e) {
     showToast(e instanceof MarketingIpcError ? humanize(e) : '重试失败', 'error')
@@ -1076,6 +1175,16 @@ const imageError = ref('')
 const imageResult = ref<ImageGenResultView | null>(null)
 const imageDataUrls = ref<Record<string, string>>({})
 const imageReadError = ref('')
+// M3c-1：历史配图（主进程按内容索引；刷新/重开内容后回显）
+const imageHistory = ref<ContentImageItem[]>([])
+const imageHistoryUrls = ref<Record<string, string>>({})
+/** 最近一次生成的 runId：历史区要排除它，避免和「本次结果」重复显示 */
+const lastImageRunId = ref<string | null>(null)
+/** 历史区最多展示多少张（避免一次把 60 张全读成 dataURL 撑内存） */
+const IMAGE_HISTORY_SHOW = 8
+const visibleImageHistory = computed(() =>
+  imageHistory.value.filter((item) => item.runId !== lastImageRunId.value).slice(-IMAGE_HISTORY_SHOW)
+)
 // 在途配图请求序号：关窗/切内容后在途响应必须丢弃，否则 A 的图会落到 B 的弹窗
 let imageSeq = 0
 
@@ -1152,6 +1261,30 @@ function resetImageState() {
   imageDataUrls.value = {}
   imageReadError.value = ''
   imageKeyDraft.value = ''
+  imageHistory.value = []
+  imageHistoryUrls.value = {}
+}
+
+/** 读某条内容的历史配图并转 dataURL（单张失败不影响其它） */
+async function loadImageHistory(pid: string, contentId: string) {
+  try {
+    const rows = await marketing.listContentImages(pid, contentId)
+    // 期间切了内容？丢弃
+    if (editor.value?.id !== contentId) return
+    imageHistory.value = rows
+    // 只读最近 IMAGE_HISTORY_SHOW 张，且已缓存的跳过：否则每生成一次都会重读全部历史图
+    for (const rec of rows.slice(-IMAGE_HISTORY_SHOW)) {
+      const key = rec.runId + ':' + rec.assetRel
+      if (imageHistoryUrls.value[key]) continue
+      try {
+        imageHistoryUrls.value[key] = await marketing.readImageAsset(rec.runId, rec.assetRel)
+      } catch {
+        /* 单张读失败：界面显示「未能读取」，不阻塞其它 */
+      }
+    }
+  } catch {
+    imageHistory.value = []
+  }
 }
 
 async function doGenerateImages() {
@@ -1172,10 +1305,17 @@ async function doGenerateImages() {
     const topic = c.topic || c.title || '商家主推卖点'
     const excerpt = (c.content || '').replace(/\s+/g, ' ').trim().slice(0, 300)
     const prompt = excerpt ? `${topic}：${excerpt}` : `${topic}（小红书图文封面风格）`
-    const res = await marketing.generateImages(pid, { runId, prompts: [prompt], count: imageCount.value })
+    const res = await marketing.generateImages(pid, {
+      runId,
+      prompts: [prompt],
+      count: imageCount.value,
+      contentId: c.id
+    })
+    // 本次 run 的图已经显示在「本次结果」区，历史区不再重复展示
     // 期间关过弹窗/切过内容？直接丢弃，别把结果写到别人的弹窗里
     if (seq !== imageSeq || editor.value?.id !== contentId) return
     imageResult.value = res
+    if (res.level === 'L1') lastImageRunId.value = runId
     // L1：把落盘图读成 dataURL（渲染端不直接碰文件系统）
     for (const img of res.images) {
       if (!img.assetRel) continue
@@ -1192,7 +1332,11 @@ async function doGenerateImages() {
     }
   } finally {
     // 只有最新请求能复位 busy，否则旧请求会把新请求的「生成中」提前结束
-    if (seq === imageSeq) imageBusy.value = false
+    if (seq === imageSeq) {
+      imageBusy.value = false
+      // 索引是主进程写的：生成后重读，历史配图区立刻出现（不用关弹窗再开）
+      if (editor.value?.id === contentId) void loadImageHistory(pid, contentId)
+    }
   }
 }
 
@@ -1205,6 +1349,36 @@ async function copyImagePrompt(text: string) {
   }
 }
 
+// 列表变短（删除/筛选）后页码可能越界：夹紧到最后一页
+watch(
+  () => marketing.contents.length,
+  () => {
+    if (page.value > totalPages.value) page.value = totalPages.value
+  }
+)
+
+// #5 a11y：ESC 关闭弹窗；打开时聚焦标题输入框
+function onEditorKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  // 中文输入法用 ESC 取消候选词：这时不能顺手把弹窗关掉（会误丢编辑上下文）
+  if (event.isComposing) return
+  event.preventDefault()
+  requestCloseEditor()
+}
+
+/** 打开弹窗前的焦点位置：关闭后归还，键盘用户不至于「焦点消失」 */
+let focusBeforeEditor: HTMLElement | null = null
+watch(editor, (current) => {
+  if (current) {
+    focusBeforeEditor = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    window.addEventListener('keydown', onEditorKeydown)
+    void nextTick(() => titleInput.value?.focus())
+  } else {
+    window.removeEventListener('keydown', onEditorKeydown)
+    focusBeforeEditor?.focus?.()
+    focusBeforeEditor = null
+  }
+})
 onMounted(async () => {
   if (!marketing.projects.length) await marketing.load()
   void loadRuns()
@@ -1230,6 +1404,7 @@ watch(
     closeEditor()
     prefill.value = null
     filterStatus.value = ''
+    page.value = 1
     contentType.value = 'post'
     businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
     reload()
@@ -1239,6 +1414,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onEditorKeydown)
   // 四路中止之三：组件卸载 → 停生成 + 注销订阅（退出那路在主进程 before-quit）
   marketing.clearGenerate()
   marketing.disposeContent()
@@ -1246,6 +1422,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.diff-body { padding: 0; overflow: auto; max-height: 320px; }
+.diff-row { padding: 1px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-xs); white-space: pre-wrap; }
+.diff-add { color: var(--green); }
+.diff-del { color: var(--red); text-decoration: line-through; }
+.diff-same { opacity: 0.72; }
 .cc { display: flex; flex-direction: column; gap: 20px; width: 100%; }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; }
 

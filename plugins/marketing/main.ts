@@ -12,9 +12,11 @@ import { registerAdvisorIpc } from './main/ipc/advisor'
 import { registerScanIpc } from './main/ipc/scan'
 import { registerContentIpc } from './main/ipc/content'
 import { registerContentRunIpc } from './main/ipc/contentRun'
-import { registerImageIpc } from './main/ipc/image'
+import { registerImageIpc, setImageAssetsStore } from './main/ipc/image'
+import { createContentImagesStore } from './domain/contentImages'
 import { pickImageApiKey } from './domain/imageGen'
-import { setContentRunManager } from './main/ipc/content'
+import { setContentImagesStore, setContentRunManager } from './main/ipc/content'
+import { setProjectImagesStore } from './main/ipc/marketing'
 import { registerHotIpc } from './main/ipc/hot'
 import { registerMarketingGatewayIpc } from './main/ipc/gateway'
 import { abortAllAdvisorStreams } from './main/ipc/advisor'
@@ -108,6 +110,14 @@ export default definePlugin({
       // 只经 env 交给 skill 子进程（不落盘、不进命令行），见 imageGen 的安全红线。
       readImageApiKey: async () => (await resolveImageKey()).key,
       imageryEnabled: ctx.services.config?.get('imageryEnabled') !== false,
+      logger: (m) => ctx.logger.info(m)
+    })
+
+    // M3c-1：配图资产索引（内容 → 图片记录）。用插件 KV 持久化，避免加表带来的
+    // db-worker 白名单 / MARKETING_TABLES 断言连锁改动；KV 未注入时索引自动关闭。
+    const contentImages = createContentImagesStore({
+      kv: ctx.services.kv ?? null,
+      assetsRoot: join(ctx.host.dataDir, 'plugins', 'marketing', 'assets'),
       logger: (m) => ctx.logger.info(m)
     })
 
@@ -212,8 +222,13 @@ export default definePlugin({
       registerContentIpc(marketing.content)
       // F1：生成记录单独注入（保持 registerContentIpc 的调用形状不被测试契约锁打断）
       setContentRunManager(marketing.contentRun)
+      // M3c-1：删内容 / 删商家时级联清配图索引与文件
+      setContentImagesStore(contentImages)
+      setProjectImagesStore(contentImages)
       registerContentRunIpc(marketing.contentRun)
       registerImageIpc(marketing.images, imageKeyStore)
+      // M3c-1：生成成功后把资产索引到内容下（刷新/重开后还能看到历史配图）
+      setImageAssetsStore(contentImages)
       registerHotIpc(marketing.hot, marketing.hotScore)
       // marketing:gateway:* 也归本插件（宿主不再代劳，停用即摘）
       registerMarketingGatewayIpc(buildOpenClawGateway(openclaw))

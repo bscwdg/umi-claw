@@ -18,6 +18,7 @@
 import { showOpenDialog } from '../../../../plugin-sdk/src/official-host'
 import { channelHandle } from './channelRegistrar'
 import { toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
+import type { ContentImagesStore } from '../../domain/contentImages'
 import type { BackupResult, DatabaseLike, DatabaseStatus } from '../../../../plugin-sdk/src/official-db'
 import type {
   CreateProjectInput,
@@ -53,6 +54,16 @@ export const MARKETING_SYSTEM_CHANNELS = {
 } as const
 
 /** §五 project 面（Commit 03） */
+/**
+ * M3c-1：配图资产索引（可选注入）。删商家时用它按前缀清索引与目录。
+ * 与 content 面同一套路：setter 注入，不改注册契约。
+ */
+let projectImages: ContentImagesStore | null = null
+
+export function setProjectImagesStore(store: ContentImagesStore | null): void {
+  projectImages = store
+}
+
 export const MARKETING_PROJECT_CHANNELS = {
   list: 'marketing:project:list',
   get: 'marketing:project:get',
@@ -139,7 +150,18 @@ export function registerMarketingIpc(
     wrap<ProjectRow>(() => projectManager.updateProject(projectId, patch))
   )
   handle(MARKETING_PROJECT_CHANNELS.delete, (projectId: string) =>
-    wrap<DeleteProjectResult>(() => projectManager.deleteProject(projectId))
+    wrap<DeleteProjectResult>(async () => {
+      const result = await projectManager.deleteProject(projectId)
+      // 级联清该商家的全部配图索引与 assets 目录（否则删商家后整棵 assets 变孤儿）
+      if (result.rowDeleted) {
+        try {
+          await projectImages?.removeForProject(projectId)
+        } catch (e) {
+          console.warn('[marketing] 删商家时配图级联清理失败：', (e as Error)?.message ?? e)
+        }
+      }
+      return result
+    })
   )
 
   // ── context（Commit 03） ──────────────────────────────────────────────────

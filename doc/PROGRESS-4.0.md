@@ -3084,3 +3084,54 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 7. **静态锁偏弱**（P3）：`closeEditor` 那条 `[\s\S]*?` 是假锁（跨函数匹配到 `resetImageState` 声明本身）→ 改为 `sliceFn` 截函数体；删除按钮/遮罩/`formatTime` 改成「模板接线 + 函数体」结构锁，并做了变异验证（删掉实现会红）。
 
 **最终验证（2026-11-29 01:2x，TEMP=系统临时目录）**：`npm run accept` → **87 套全绿**（accept×82 + e2e×4 + smoke）；`check:boundary` 0/0/0；`check:style-tokens` ≤ 基线；`plugin-api` **4/4**；`imagegen` 16/17（1 SKIP 软链）、`content` 12/12、`ui` 36/36、`plugin` 74/74；`npm run build` 通过；双 typecheck 0 错（`.vue` 仍不在 tsc program 内，属既有缺口）。
+
+---
+
+### 5.x 增量 3 · M3c-1：内容中心体验收口（用户列出的 7 项全做，2026-11-29）
+
+用户明确「之前列出的 1–7 都需要优化」，逐项落地：
+
+| # | 原问题 | 处置 |
+| --- | --- | --- |
+| 1 | 配图资产不落库/无索引：刷新后缩略图消失，`assets/<runId>` 成孤儿 | 新增 `domain/contentImages.ts`：用**插件 KV** 按内容索引配图（`content-images:<projectId>:<contentId>`），生成成功后由 IPC 落索引；打开内容回显「历史配图」；**删内容级联删索引 + `assets/<runId>` 目录**（目录前缀与 runId 双重校验）。不加表：避免 db-worker 列白名单 / `MARKETING_TABLES`（11 张表）断言连锁改动，KV 足够承载当前查询 |
+| 2 | 流式结果面板在弹窗后面，弹窗内点「再生成」看不到反应 | `regenOnEditor` 改为「先落库当前编辑 → 起生成 → 收起弹窗」，用户立刻看到三路面板；同时保留原提示文案 |
+| 3 | 归档无恢复入口 | 归档态显示「恢复为草稿」（`setStatus('draft')`），不再只能改库 |
+| 4 | 版本历史无 diff | 新增 `ui/versionDiff.ts`（逐行 LCS，纯函数）+ 版本行「对比当前」按钮，+/- 行高亮；>400 行降级为提示（不跑大 DP） |
+| 5 | 弹窗无可访问性 | `role="dialog"` / `aria-modal` / `aria-labelledby`；ESC 关闭（走未保存确认）；打开聚焦标题输入框；卸载摘监听 |
+| 6 | 列表无分页 | 渲染端分页（`PAGE_SIZE=10`）+「第 x/y 页（共 n 条）」；切筛选/切商家重置页码，列表变短自动夹紧 |
+| 7 | `.vue` 无类型门禁（本轮 ReferenceError bug 的根因） | 新增 `tsconfig.vue.json` + `scripts/check-vue-types.mjs`（vue-tsc + **ratchet 基线**）+ `npm run typecheck:vue` + accept 套件 `vue-types`。历史 52 条 `.vue` 类型错误写进 `scripts/vue-types-baseline.json`（16 文件，**只准降不准升**）；本轮改动的 `ContentCenter.vue` / `ui/store.ts` / `versionDiff.ts` 均为 0 错 |
+
+**新增验收**
+- `version-diff` 套件 5 项（纯函数行为：相同/替换/新增删除/CRLF 与时序稳定/超长降级）
+- `vue-types` 套件 1 项（真跑 vue-tsc + 基线校验，约 25s）
+- `imagegen` 增 I16（资产索引行为：写入/读取/级联删目录/runId 穿越拒绝/KV 缺省）与 I17（接线静态锁）、I18（体验项接线锁）
+- 套数：87 → **89 套**（ACCEPT 82 → 84）；`test/*.accept.mjs` 83 → 85
+
+**已知边界（接受）**
+- 索引 KV 与文件删除不是事务：生成成功但索引写失败时，图在盘上、索引缺失（只影响历史回显）；进程在「生成成功」与「删除内容」之间崩溃可能留下孤儿目录，后续可加启动清理（本轮未做）。
+- diff 是逐行 LCS，不理解「行内改字」；同一行的少量修改会显示为整行 -/+（可接受的精度）。
+- 分页是渲染端切片：`content.list` 仍按 `listLimit` 一次拉取（服务端已支持 offset，但本轮未接，量大再切）。
+- `.vue` 门禁是 ratchet 而非「必须 0 错」：52 条历史错误集中在 `src/views/*` 旧页面，一次性全修风险大于收益；新增错误会红。
+- `vue-types` 套件让 accept 多约 16s。
+
+**验证**：双 typecheck 0；`npm run typecheck:vue` 52=基线；`npm run build` 通过；`npm run accept` **89 套全绿**（ACCEPT 84 + e2e×4 + smoke）；`check:boundary` 0/0/0；style-tokens ≤ 基线；`plugin` 74/74、`plugin-api` 4/4。
+
+**审查处置（红队第二轮，2026-11-29）**：结论「修 7 项后提交」，13 项全部属实并已改：
+
+1. **B1 门禁可能空转假绿**（最严重）：tsconfig 写坏时 vue-tsc 输出 `error TS18003`（无文件位置），原实现解析到 0 条错误 → 打印「比基线更干净」并 exit 0。已抽 `scripts/vue-types-compare.mjs` 做纯判定：空跑（解析文件数 < 基线文件数）、无位置诊断、vue-tsc 崩溃/超时一律红；新增 V4「坏配置必须真红」用例（临时 tsconfig include 不存在目录 → exit 1）。
+2. **B3 `--update` 可无条件放行**：上调必须 `--allow-raise --note "<原因>"`（对齐 check-boundaries），空跑/工程级错误拒绝写基线；V2/V3 用纯函数做行为锁。
+3. **B2 测试多为文本锁**：新增 `test/content-images.accept.mjs`（8 项）。A2/A4/A5/A6 是行为锁（cap 截断补删目录、穿越 runId 守卫、删内容/删商家级联、生成→按 level/contentId 落索引），A8 改为结构锁（分页必须 `v-for="c in pagedContents"`、恢复按钮锁 `v-else + setStatus('draft')`、`closeEditor()` 必须在 `await generateContent` 之后且 catch 之前、`keepSnapshot` 不得为 true、历史去重/限量/缓存）。
+4. **R1 历史配图重复显示且全量重读**：历史区排除本次 runId（`lastImageRunId`）、最多展示 8 张、已缓存 URL 跳过 IPC。
+5. **R2 cap 截断系统性孤儿 / 删商家不清理**：cap 挤掉的 runId 目录随记录一起删；新增 `removeForProject`（KV 前缀），接到 `marketing:project:delete`（`rowDeleted` 才级联）。
+6. **R3 regen 用 keepSnapshot:true 导致 dirty 永不归零**：改用默认 false。
+7. **R4 分页后「生成完看不到新草稿」回归**：doGenerate/retryRun 复位筛选后同时 `page.value = 1`。
+8. **R5 tsconfig 范围过宽**：去掉 `electron/main/**` 显式 include，靠 import 链带出类型；仍是 52 条/16 文件。
+9. **R6 a11y 半成品**：ESC 增加 `event.isComposing` 守卫（中文输入法取消候选不会误关弹窗）；关闭时归还焦点。
+10. **R7 文档/注释与实测不符**：16s→约 25s；AGENTS 改「三项类型检查」；`diffStats` 真正接进 UI（对比按钮显示 +x/-y）。
+11. **R8 恢复按钮缩进/尺寸**：对齐 `btn-sm`。
+12. **R9 KV 键与 id 校验**：projectId/contentId 加字符白名单（防 `a:b` 键碰撞、超长键）；runId 过滤前判 `typeof string`。
+13. **R10 删除并发/静默失败**：级联只在 `deleted:true`（删商家用 `rowDeleted`）时执行。
+
+**明确接受**：计数式 ratchet（同文件「修 1 个新增 1 个」计数不变会放行，属设计权衡）；无焦点陷阱（只做焦点归还与 ESC，完整 trap 留后续）；`versionDiff` 是逐行对比（行内改字显示为整行 -/+）；分页仍是渲染端切片（服务端 offset 未接）；`plugin.accept` 8 处 fake 补 `kv` 有 5 处非必需（复制粘贴噪声，不构成放宽断言）。
+
+**最终验证（2026-11-29（TEMP=系统临时目录））**：三项类型检查 0（node / web / `.vue` 门禁 52=基线）；`npm run build` 通过；`npm run accept` **90 套全绿**（ACCEPT 85 + e2e×4 + smoke）；`check:boundary` 0/0/0；`check:style-tokens` ≤ 基线；`imagegen` 19/20（1 SKIP 软链）、`content-images` 8/8、`version-diff` 5/5、`vue-types` 4/4、`plugin` 74/74、`plugin-api` 4/4。

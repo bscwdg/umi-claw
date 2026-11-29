@@ -480,6 +480,11 @@ await r.check('P9', '真插件：hello 清单可解析，入口激活后 ping / 
       keys: async () => [],
       available: () => false
     }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
+    }),
     legacyDb: () => ({ list: async () => [] }),
     config: () => ({
       get: (k, fallback) => (helloConfig.has(k) ? helloConfig.get(k) : fallback),
@@ -1483,6 +1488,11 @@ await r.check('P37', 'work 插件：激活后 work:* 通道可用，停用后全
       keys: async () => [],
       available: () => false
     }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
+    }),
     legacyDb: () => ({ list: async () => [] }),
     db: () => fakeDb,
     openclaw: () => gateway,
@@ -1545,6 +1555,11 @@ await r.check('P38', 'work 插件启停循环：停用摘通道，重新启用�
       keys: async () => [],
       available: () => false
     }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
+    }),
     legacyDb: () => ({ list: async () => [] }),
     db: () => pluginDb.forPlugin({ id: 'work', dir: join(repoRoot, 'plugins', 'work') }),
     abort: () => fakeAbortService(),
@@ -1563,6 +1578,11 @@ await r.check('P38', 'work 插件启停循环：停用摘通道，重新启用�
       clear: async () => undefined,
       keys: async () => [],
       available: () => false
+    }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
     }),
     legacyDb: () => ({ list: async () => [] }),
     hostOps: () => ({
@@ -1874,6 +1894,11 @@ await r.check('P41', 'marketing 插件：默认开启；启用后 marketing:* �
       clear: async () => undefined,
       keys: async () => [],
       available: () => false
+    }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
     }),
     legacyDb: () => ({ list: async () => [] }),
     db: () => fakeDb,
@@ -2335,6 +2360,11 @@ await r.check('P43', '两个插件都在 inject 里声明 legacyDb，且激活�
       keys: async () => [],
       available: () => false
     }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
+    }),
     legacyDb: () => ({ list: async () => [] }),
     db: () => fakeDb,
     abort: () => fakeAbortService(),
@@ -2353,6 +2383,11 @@ await r.check('P43', '两个插件都在 inject 里声明 legacyDb，且激活�
       clear: async () => undefined,
       keys: async () => [],
       available: () => false
+    }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
     }),
     legacyDb: () => ({ list: async () => [] }),
     hostOps: () => ({
@@ -2848,6 +2883,11 @@ await r.check('P52', '通道注册器只在激活阶段存在：营销插件就�
       clear: async () => undefined,
       keys: async () => [],
       available: () => false
+    }),
+    kv: () => ({
+      get: async () => null,
+      set: async () => undefined,
+      keys: async () => []
     }),
     legacyDb: () => ({ list: async () => [] }),
     config: () => ({ get: () => undefined, set: () => undefined, all: () => ({}) })

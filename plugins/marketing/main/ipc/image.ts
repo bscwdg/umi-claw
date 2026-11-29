@@ -8,12 +8,14 @@
 //   - `marketing:content:images:key:status`  Key 来源（plugin=单独配置 / model=复用模型配置 / none）
 //   - `marketing:content:images:key:set`     写 Key（safeStorage，**永不落配置/日志**）
 //   - `marketing:content:images:key:clear`   清除单独配置（清除后自动回落到模型配置）
+//   - `marketing:content:images:list`        某条内容的历史配图（刷新/重开后还能看到）
 //
 // 失败统一信封；`reason`/`source` 放 data 供渲染端按值分支（不解析 message）。
 
 import { channelHandle } from './channelRegistrar'
 import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
 import { isArkKey, type ImageApiKeySource, type ImageGenResult, type ImageGenService } from '../../domain/imageGen'
+import type { ContentImageRecord, ContentImagesStore } from '../../domain/contentImages'
 
 export type ImageIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
 
@@ -22,14 +24,28 @@ export const MARKETING_IMAGE_CHANNELS = {
   assetRead: 'marketing:content:images:asset:read',
   keyStatus: 'marketing:content:images:key:status',
   keySet: 'marketing:content:images:key:set',
-  keyClear: 'marketing:content:images:key:clear'
+  keyClear: 'marketing:content:images:key:clear',
+  list: 'marketing:content:images:list'
 } as const
+
+/**
+ * 资产索引（可选）。用 setter 注入而不是给 registerImageIpc 加参数：
+ * 既有的「通道/接线」断言按固定调用形状锁着，加参数会连带改断言；setter 与
+ * `setContentRunManager` 同一套路。
+ */
+let imageAssets: ContentImagesStore | null = null
+
+export function setImageAssetsStore(store: ContentImagesStore | null): void {
+  imageAssets = store
+}
 
 export interface ImageGeneratePayload {
   runId: string
   prompts: string[]
   count: number
   size?: '2K' | '3K'
+  /** 归属内容：生成成功后把资产索引到这条内容下（缺省不索引，兼容旧调用） */
+  contentId?: string | null
 }
 
 /** 当前模型与配图的关系（不含 Key 本体） */
@@ -68,18 +84,42 @@ async function wrap<T>(fn: () => Promise<T> | T): Promise<ImageIpcResult<T>> {
 }
 
 export function registerImageIpc(images: ImageGenService, keyStore?: ImageKeyStore): void {
-  channelHandle(MARKETING_IMAGE_CHANNELS.generate, (_projectId: string, payload: ImageGeneratePayload) =>
-    wrap<ImageGenResult>(() =>
-      images.generate({
+  channelHandle(MARKETING_IMAGE_CHANNELS.generate, async (projectId: string, payload: ImageGeneratePayload) =>
+    wrap<ImageGenResult>(async () => {
+      const result = await images.generate({
         runId: String(payload?.runId ?? ''),
         prompts: Array.isArray(payload?.prompts) ? payload.prompts : [],
         count: Number(payload?.count),
         size: payload?.size === '3K' ? '3K' : '2K'
       })
-    )
+      // 落索引失败不影响本次出图（图已落盘、本次也能显示）；下次打开内容时才会缺历史
+      const contentId = typeof payload?.contentId === 'string' ? payload.contentId.trim() : ''
+      if (contentId && result.level === 'L1' && imageAssets) {
+        try {
+          await imageAssets.add(projectId, contentId, {
+            runId: String(payload?.runId ?? ''),
+            prompt: Array.isArray(payload?.prompts) ? payload.prompts[0] ?? '' : '',
+            images: result.images.map((img) => ({
+              assetRel: img.assetRel,
+              localPath: img.localPath,
+              url: img.url
+            }))
+          })
+        } catch (e) {
+          // 只记日志，不把「索引失败」当生成失败
+          console.warn('[images] 资产索引写入失败：', (e as Error)?.message ?? e)
+        }
+      }
+      return result
+    })
   )
   channelHandle(MARKETING_IMAGE_CHANNELS.assetRead, (runId: string, relPath: string) =>
     wrap(() => images.readAsset(runId, relPath))
+  )
+
+  // 历史配图：刷新/重开内容后仍能回显（之前只有「本次响应」有路径）
+  channelHandle(MARKETING_IMAGE_CHANNELS.list, (projectId: string, contentId: string) =>
+    wrap<ContentImageRecord[]>(async () => (imageAssets ? imageAssets.list(projectId, contentId) : []))
   )
 
   channelHandle(MARKETING_IMAGE_CHANNELS.keyStatus, () =>

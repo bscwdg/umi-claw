@@ -398,6 +398,19 @@ export interface ImageGeneratePayload {
   prompts: string[]
   count: number
   size?: '2K' | '3K'
+  /** 归属内容：生成成功后主进程会把资产索引到这条内容下 */
+  contentId?: string | null
+}
+
+/** M3c-1：一条内容的历史配图记录（与主进程 ContentImageRecord 对齐） */
+export interface ContentImageItem {
+  id: string
+  runId: string
+  assetRel: string
+  localPath: string | null
+  url: string
+  prompt: string
+  createdAt: number
 }
 
 /** M3a：配图结果视图（L1 真出图 / L3 提示词卡） */
@@ -1703,6 +1716,13 @@ export const useMarketingStore = defineStore('marketing', () => {
     return String(res.data?.dataUrl ?? '')
   }
 
+  /** M3c-1：某条内容的历史配图（刷新/重开后回显；索引不可用时返回空数组） */
+  async function listContentImages(projectId: string, contentId: string): Promise<ContentImageItem[]> {
+    const res = (await marketingApi().content.images.list(projectId, contentId)) as IpcEnvelope<ContentImageItem[]>
+    if (!res?.ok) throw envelopeToError(res, '读取历史配图失败')
+    return Array.isArray(res.data) ? res.data : []
+  }
+
   /**
    * M3a：配图 Key 状态。
    * source=plugin 表示插件设置里单独填过；source=model 表示正在复用模型配置页的 ark- Key；
@@ -2119,6 +2139,7 @@ export const useMarketingStore = defineStore('marketing', () => {
     // M3a：配图（生成 + 读回 dataURL）
     generateImages,
     readImageAsset,
+    listContentImages,
     // M3a：配图 Key 设置入口（状态只回来源）
     getImageKeyStatus,
     setImageKey,

@@ -71,7 +71,8 @@
     "eval:mock": "node scripts/eval.mjs --provider mock",
     "rag:ab": "node tools/rag-ab/run.mjs",
     "lab:test": "python -m unittest services.lab.test_lab_core -v",
-    "lab:serve": "python -m uvicorn services.lab.app:app --host 127.0.0.1 --port 8010"
+    "lab:serve": "python -m uvicorn services.lab.app:app --host 127.0.0.1 --port 8010",
+    "typecheck:vue": "node scripts/check-vue-types.mjs"
   },
   "dependencies": {
     "@vueuse/core": "^10.9.0",

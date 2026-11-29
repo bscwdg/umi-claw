@@ -591,6 +591,9 @@ const api = {
         ) => ipcRenderer.invoke('marketing:content:images:generate', projectId, payload),
         assetRead: (runId: string, relPath: string) =>
           ipcRenderer.invoke('marketing:content:images:asset:read', runId, relPath),
+        // M3c-1：某条内容的历史配图（刷新/重开后回显）
+        list: (projectId: string, contentId: string) =>
+          ipcRenderer.invoke('marketing:content:images:list', projectId, contentId),
         // M3a：Key 设置入口（只回来源，不回 Key 本体）
         keyStatus: () => ipcRenderer.invoke('marketing:content:images:key:status'),
         keySet: (value: string) => ipcRenderer.invoke('marketing:content:images:key:set', value),

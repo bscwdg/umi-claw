@@ -535,6 +535,116 @@ try {
     return 'marketing 有 / work 与第三方没有 / 缺省安全'
   })
 
+  await r.check('I16', 'M3c-1 资产索引：生成后落索引、重开能列、删内容级联清索引与目录', async () => {
+    const modPath = bundleEntry('plugins/marketing/domain/contentImages.ts', 'marketing-content-images.mjs')
+    const { createContentImagesStore, CONTENT_IMAGES_MAX } = await import(pathToFileURL(modPath).href)
+    const dir = join(repoRoot, 'test', '.tmp', 'content-images')
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir, { recursive: true })
+    const assetsRoot = join(dir, 'assets')
+    mkdirSync(join(assetsRoot, 'img-a'), { recursive: true })
+    mkdirSync(join(assetsRoot, 'img-b'), { recursive: true })
+    const mem = new Map()
+    const kv = {
+      get: async (k) => mem.get(k) ?? null,
+      set: async (k, v) => { if (v === null) mem.delete(k); else mem.set(k, v) }
+    }
+    const removed = []
+    const store = createContentImagesStore({
+      kv,
+      assetsRoot,
+      exists: () => true,
+      removeDir: (d) => removed.push(d),
+      now: () => 1700000000000
+    })
+    const fresh = await store.add('p1', 'c1', {
+      runId: 'img-a',
+      prompt: '一只猫',
+      images: [
+        { assetRel: '2026-11-28/a.png', localPath: '/x/a.png', url: 'https://x/a.png' },
+        { assetRel: null, localPath: null, url: 'https://x/b.png' }
+      ]
+    })
+    assertEq(fresh.length, 1, '只索引可回显的受控路径（无 assetRel 的跳过）')
+    const listed = await store.list('p1', 'c1')
+    assertEq(listed.length, 1, '重开后能列出同一条内容的配图（刷新不丢）')
+    assertEq(listed[0].runId, 'img-a', 'runId 落库（assets 目录名）')
+    assertEq(listed[0].assetRel, '2026-11-28/a.png', 'assetRel 落库')
+    assertEq(listed[0].createdAt, 1700000000000, '时间可注入（测试确定性）')
+    assertEq((await store.list('p1', 'other')).length, 0, '按内容隔离')
+
+    // 同一条内容再生成一次 → 追加而不是覆盖
+    await store.add('p1', 'c1', { runId: 'img-b', prompt: '', images: [{ assetRel: 'b.png', localPath: null, url: '' }] })
+    assertEq((await store.list('p1', 'c1')).length, 2, '多次生成是追加索引')
+
+    // 删除内容级联：清索引 + 删对应 runId 目录
+    const del = await store.removeForContent('p1', 'c1')
+    assertEq(del.records, 2, '级联删 2 条索引')
+    assertEq(del.dirs, 2, '级联删 2 个 assets/<runId> 目录')
+    assertEq(removed.length, 2, '目录删除被调用')
+    assertEq((await store.list('p1', 'c1')).length, 0, '索引已清空')
+
+    // runId 穿越必须拒绝（它会拼进删除路径）
+    let code = null
+    try {
+      await store.add('p1', 'c1', { runId: '../evil', prompt: '', images: [{ assetRel: 'a.png', localPath: null, url: '' }] })
+    } catch (e) { code = e?.code ?? null }
+    assertEq(code, 'VALIDATION_ERROR', 'runId 穿越拒绝')
+
+    // KV 不可用：索引功能关闭但不报错（不能因为宿主没注入 kv 就把生成搞挂）
+    const noKv = createContentImagesStore({ kv: null, assetsRoot })
+    assertEq(noKv.isEnabled(), false, '未注入 kv 时索引关闭')
+    assertEq((await noKv.list('p1', 'c1')).length, 0, '读不到就返回空')
+    await noKv.add('p1', 'c1', { runId: 'img-a', prompt: '', images: [{ assetRel: 'a.png', localPath: null, url: '' }] })
+    rmSync(dir, { recursive: true, force: true })
+    return '索引写入/读取/级联/穿越/KV 缺省都正确'
+  })
+
+  await r.check('I17', 'M3c-1 接线：索引通道/生成落库/删除级联/历史回显都在生产代码里', async () => {
+    const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
+    const manifest = JSON.parse(read('plugins/marketing/plugin.json'))
+    assert(Array.isArray(manifest.inject) && manifest.inject.includes('kv'), 'manifest 必须 inject kv（否则索引写入会被注册期校验拦住）')
+    const imageSrc = read('plugins/marketing/main/ipc/image.ts')
+    assert(imageSrc.includes("'marketing:content:images:list'"), 'IPC 要有历史配图 list 通道')
+    assert(/setImageAssetsStore/.test(imageSrc), '索引通过 setter 注入')
+    assert(/imageAssets\.add\(projectId, contentId/.test(imageSrc), '生成成功后要落索引')
+    const contentSrc = read('plugins/marketing/main/ipc/content.ts')
+    assert(/removeForContent\(projectId, id\)/.test(contentSrc), '删内容要级联清配图')
+    const preloadSrc = read('electron/preload/index.ts')
+    assert(preloadSrc.includes('marketing:content:images:list'), 'preload 暴露历史配图通道')
+    const storeSrc = read('plugins/marketing/ui/store.ts')
+    assert(/listContentImages/.test(storeSrc), 'store 有历史配图读取')
+    const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
+    assert(/contentId: c\.id/.test(pageSrc), '生成配图要带上归属内容')
+    assert(/loadImageHistory/.test(pageSrc), '打开内容要回显历史配图')
+    return 'manifest/IPC/级联/preload/store/UI 全部接线'
+  })
+
+  await r.check('I18', '内容中心体验项：归档恢复 / 版本对比 / a11y / 分页 / 重新生成收弹窗', async () => {
+    const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
+    const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
+    // #3 归档可恢复（没有恢复入口时，误归档只能改库）
+    assert(/恢复为草稿/.test(pageSrc) && /setStatus\('draft'\)/.test(pageSrc), '归档内容要有「恢复为草稿」入口')
+    // #4 版本对比：接的是可测纯函数，不是内联拼接
+    assert(/from '\.\.\/versionDiff'/.test(pageSrc), '页面要用 versionDiff 模块做对比')
+    assert(/toggleDiff\(v\)/.test(pageSrc) && /diffRows/.test(pageSrc), '版本行要有对比入口与 diff 渲染')
+    // 版本全文展开原先从没被赋值（死代码）：现在要有按钮驱动，且与对比互斥
+    assert(/toggleVersionBody\(v\)/.test(pageSrc), '版本行要有「查看全文」入口')
+    // #5 a11y：对话框语义 + ESC 关闭 + 打开聚焦
+    assert(/role="dialog"/.test(pageSrc) && /aria-modal="true"/.test(pageSrc), '弹窗要有 dialog 语义')
+    assert(/aria-labelledby="content-editor-title"/.test(pageSrc), '弹窗要绑定标题（可读名称）')
+    assert(/onEditorKeydown/.test(pageSrc) && /'Escape'/.test(pageSrc), 'ESC 要能关闭弹窗')
+    assert(/removeEventListener\('keydown', onEditorKeydown\)/.test(pageSrc), '卸载/关闭要摘掉监听')
+    assert(/titleInput\.value\?\.focus\(\)/.test(pageSrc), '打开弹窗要聚焦首个输入框')
+    // #6 分页：渲染端切片 + 页码条
+    assert(/pagedContents/.test(pageSrc) && /PAGE_SIZE/.test(pageSrc), '列表要按页切片')
+    assert(/第 \{\{ page \}\} \/ \{\{ totalPages \}\} 页/.test(pageSrc), '要有「第 x/y 页」提示')
+    // #2 弹窗内重新生成：先落库再生成，随后收弹窗让三路面板可见
+    assert(/draftPatch\(e\)/.test(sliceFn(pageSrc, 'regenOnEditor')), '重新生成前要把当前编辑落库')
+    assert(/closeEditor\(\)/.test(sliceFn(pageSrc, 'regenOnEditor')), '重新生成后要收起弹窗（否则看不到流式结果）')
+    return '体验项接线齐全'
+  })
+
   await r.check('I13', '接线：Key 通道/设置入口/优先级都在生产代码里（静态锁）', async () => {
     const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
     const ipcSrc = read('plugins/marketing/main/ipc/image.ts')

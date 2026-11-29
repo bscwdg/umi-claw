@@ -11,7 +11,7 @@
     "host.config.v1",
     "host.openclaw.v1"
   ],
-  "inject": ["host", "db", "config", "openclaw", "hostOps", "legacyDb", "abort", "secrets"],
+  "inject": ["host", "db", "config", "openclaw", "hostOps", "legacyDb", "abort", "secrets", "kv"],
   "channels": ["marketing"],
   "activation": ["onStartup"],
   "contributes": {

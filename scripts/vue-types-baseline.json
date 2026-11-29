@@ -1,0 +1,22 @@
+{
+  "note": "`.vue` 类型错误基线（ratchet：只准降不准升）。修复后跑 `node scripts/check-vue-types.mjs --update` 收紧。",
+  "total": 52,
+  "files": {
+    "plugins/marketing/ui/pages/AdvisorPanel.vue": 1,
+    "plugins/work/ui/pages/QaPage.vue": 1,
+    "plugins/work/ui/pages/ReportsPage.vue": 4,
+    "plugins/work/ui/pages/SettingsPage.vue": 1,
+    "plugins/work/ui/pages/TodayPage.vue": 1,
+    "src/App.vue": 5,
+    "src/character/CharacterPage.vue": 9,
+    "src/character/PetWindow.vue": 1,
+    "src/views/components/WizardModal.vue": 15,
+    "src/views/Dashboard.vue": 3,
+    "src/views/Logs.vue": 3,
+    "src/views/Metrics.vue": 1,
+    "src/views/ObsidianPage.vue": 1,
+    "src/views/PluginManager.vue": 2,
+    "src/views/Setup.vue": 1,
+    "src/views/voice/VoicePage.vue": 3
+  }
+}
