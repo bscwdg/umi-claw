@@ -24,6 +24,7 @@
 // （见 ipc/gateway.ts）；业务流通道（qa / tools / reports）归各自 Commit，本模块不预建。
 
 import { AppError, ERROR_CODES, errorCodeOf, type ErrorEnvelope } from './services/errors'
+import { normalizeAgentId, normalizeAgentIds } from './services/agentIds'
 import { recordChatSuccess } from './services/telemetryBridge'
 import { toEnvelope, type GatewayStreamDelta } from './services/gateway/stream'
 import {
@@ -295,6 +296,46 @@ export function selectGatewayModel(
     )
   }
   return normalizeGatewayModel(models.multimodal, 'models.multimodal')
+}
+
+/**
+ * 把「通用模型名」解析成网关能接受的具体模型（多 agent 配置下的必需步骤）。
+ *
+ * 为什么：网关配了多个 agent 时，请求模型 `openclaw` 会被判定为
+ * 「Multiple agents are configured, but this operation has no explicit owner」→ HTTP 400
+ * （2026-11-29 实测：`openclaw` / `openclaw/default` 均 400，`openclaw/main` 200）。
+ *
+ * 归属规则：
+ *   - 显式 `openclaw/<agentId>`：尊重（`/default` 是个「通用名别名」，仍按通用规则解析）
+ *   - 通用名：agent 数 ≤ 1 保持通用名（单 agent 网关会自动归属，实测 200）
+ *   - 多 agent：优先 `main`（工作/营销内容应跑在主 agent 上，而不是角色 agent feiyu），
+ *     其次 `agents.defaults.systemAgent.agentId`，否则第一个
+ *
+ * agent id 走 `normalizeAgentId`（与网关同口径），不要用更严的自定义正则：
+ * `Main` / `feiyu_2` / `2agent` 这些都是网关认可的合法 id。
+ *
+ * 纯函数（配置由调用方读好传进来），便于验收直接打行为。
+ */
+export function resolveGatewayTextModel(input: {
+  configured?: string | null
+  agentIds?: string[] | null
+  systemAgentId?: string | null
+}): string {
+  const configured = normalizeGatewayModel(input.configured ?? GATEWAY_MODEL_DEFAULT, 'models.text')
+  const [root, agentPart] = configured.split('/')
+  if (agentPart && agentPart !== 'default') {
+    return `${root}/${normalizeAgentId(agentPart) ?? root}`
+  }
+  const agentIds = normalizeAgentIds(input.agentIds)
+  if (agentIds.length <= 1) return root
+  const systemAgentId = normalizeAgentId(input.systemAgentId)
+  const preferred =
+    agentIds.includes('main')
+      ? 'main'
+      : systemAgentId && agentIds.includes(systemAgentId)
+        ? systemAgentId
+        : agentIds[0]
+  return `${root}/${preferred}`
 }
 
 // ── 纯函数：消息部件已下沉到 services/gateway/parts（4.1 WP6-a） ─────────────

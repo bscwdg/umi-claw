@@ -1577,7 +1577,15 @@ export const useMarketingStore = defineStore('marketing', () => {
         slot.streaming = false
         slot.done = true
         slot.errorCode = String(payload?.error?.code ?? 'DB_ERROR')
-        slot.errorMessage = String(payload?.error?.message ?? '')
+        // 网关 400/上游拒绝时，真正原因在 details.upstreamMessage（例：「Multiple agents ...」）；
+        // 只显示「Gateway 拒绝了请求」排查不了，所以拼进可读信息里
+        const details = (payload?.error as { details?: unknown } | undefined)?.details
+        const upstream =
+          details && typeof details === 'object' && typeof (details as { upstreamMessage?: unknown }).upstreamMessage === 'string'
+            ? String((details as { upstreamMessage: string }).upstreamMessage).trim()
+            : ''
+        const baseMessage = String(payload?.error?.message ?? '')
+        slot.errorMessage = upstream ? `${baseMessage}（上游：${upstream.slice(0, 300)}）` : baseMessage
       })
     ]
   }

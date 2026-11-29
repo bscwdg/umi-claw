@@ -116,8 +116,9 @@
           </div>
         </div>
 
-        <!-- 三路流式面板（按 streamId 归并；store 里已是全局单次订阅） -->
-        <div v-if="marketing.contentGen" class="gen-slots">
+        <!-- 三路流式面板（按 streamId 归并；store 里已是全局单次订阅）
+             收起 ≠ 丢弃：点「收起面板（结果保留）」只折叠，结果还在，可从下方入口重新打开 -->
+        <div v-if="marketing.contentGen && !genCollapsed" class="gen-slots">
           <div class="pack-hint text-sm text-muted">
             AI 看见了：资料 {{ marketing.contentGen.pack?.knowledgeIncluded ?? 0 }}/{{ marketing.contentGen.pack?.knowledgeTotal ?? 0 }} 条注入（{{ marketing.contentGen.pack?.mode === 'truncated' ? '超预算已裁剪' : '全量' }}）
             <template v-if="marketing.contentGen.pack?.businessCompleteness.missing.length">
@@ -132,9 +133,11 @@
               <span v-else-if="slot.errorCode" class="text-sm" style="color: var(--red)">{{ errorText(slot) }}</span>
               <span v-else-if="slot.done" class="text-sm text-muted">完成</span>
               <span style="flex: 1"></span>
+              <span v-if="genStarting" class="text-sm text-muted">正在发起新生成…（旧结果暂不可用）</span>
               <button
                 v-if="slot.done && !slot.aborted && !slot.errorCode && slot.text.trim() && adopted[slot.streamId] !== true"
                 class="btn btn-sm btn-primary"
+                :disabled="genStarting"
                 @click="adoptSlot(slot)"
               >
                 采用为正文
@@ -147,9 +150,23 @@
             <pre class="slot-body">{{ slot.text || '…' }}</pre>
           </div>
           <div class="gen-actions">
-            <button class="btn btn-sm" :disabled="marketing.contentGenStreaming" @click="closeGen()">
-              完成（收起面板）
-            </button>
+            <button class="btn btn-sm" @click="closeGen()">收起面板（结果保留）</button>
+            <button class="btn btn-sm" @click="discardGen()">丢弃本次结果</button>
+          </div>
+        </div>
+
+        <!-- 面板收起后的「重新打开」入口：之前只有 clearGenerate，一旦收起就再也看不到结果 -->
+        <div
+          v-if="marketing.contentGen && genCollapsed"
+          class="flex items-center justify-between"
+          style="margin-top: 12px; padding: 8px 12px; border: 1px dashed var(--border); border-radius: 8px"
+        >
+          <span class="text-sm text-muted">
+            生成结果已收起（{{ marketing.contentGen.angles.length }} 个版本；采纳/复制仍在，可重新打开）
+          </span>
+          <div class="flex items-center gap-2">
+            <button class="btn btn-sm" @click="genCollapsed = false">重新打开面板</button>
+            <button class="btn btn-sm" @click="discardGen()">丢弃结果</button>
           </div>
         </div>
       </div>
@@ -574,6 +591,14 @@ function deriveBusinessLine(industry: string | null | undefined): string {
 }
 const genError = ref('')
 const adopted = reactive<Record<string, boolean>>({})
+/** 三路面板是否收起（收起后结果仍保留，可重新打开；区别于「丢弃」） */
+const genCollapsed = ref(false)
+/**
+ * 是否正在发起「新一代」生成（IPC 往返窗口）。
+ * 这期间 contentGen 还是上一轮的旧结果：必须禁用「采用为正文」，
+ * 否则用户会把旧结果采纳进旧 contentId（审查 P2#4）。
+ */
+const genStarting = ref(false)
 const prefill = ref<HotTopicPayload | null>(null)
 
 // ── 列表 ──
@@ -631,8 +656,10 @@ function formatTime(ts: number | null | undefined) {
 
 function errorText(slot: ContentAngleSlot): string {
   if (!slot.errorCode) return ''
+  // errorMessage 里可能已带「（上游：…）」：通用文案后面也要附上，否则 5xx 只剩一句话
+  const upstreamSuffix = slot.errorMessage ? `（${slot.errorMessage}）` : ''
   if (slot.errorCode === 'OPENCLAW_NOT_READY' || slot.errorCode === 'SETUP_REQUIRED') {
-    return `${ERROR_TEXT[slot.errorCode]}（可在「环境初始化」检查 OpenClaw 后重试）`
+    return `${ERROR_TEXT[slot.errorCode]}（可在「环境初始化」检查 OpenClaw 后重试）${upstreamSuffix}`
   }
   return slot.errorMessage || ERROR_TEXT[slot.errorCode] || '生成失败'
 }
@@ -653,7 +680,8 @@ async function doGenerate() {
   const pid = marketing.currentProjectId
   if (!pid) return
   genError.value = ''
-  for (const k of Object.keys(adopted)) delete adopted[k]
+  genCollapsed.value = false
+  genStarting.value = true
   try {
     const res = await marketing.generateContent(pid, {
       platform: platform.value,
@@ -666,6 +694,8 @@ async function doGenerate() {
     })
     prefill.value = null
     if (res) {
+      // 新一代已替换 contentGen：这时才清 adopted（旧 slot 已不存在，避免误采纳）
+      for (const k of Object.keys(adopted)) delete adopted[k]
       showToast(
         contentType.value === 'shooting_script' ? '分镜脚本生成中，完成后可采用' : '3 个版本生成中，完成一个可用一个',
         'success'
@@ -680,6 +710,8 @@ async function doGenerate() {
     }
   } catch (e) {
     genError.value = e instanceof MarketingIpcError ? humanize(e) : (e as Error)?.message || '生成失败'
+  } finally {
+    genStarting.value = false
   }
 }
 
@@ -690,8 +722,15 @@ function humanize(e: MarketingIpcError): string {
   return e.message
 }
 
+/** 收起 ≠ 丢弃：只折叠面板，marketing.contentGen 里的三路文本仍保留，可重新打开/继续采纳 */
 function closeGen() {
+  genCollapsed.value = true
+}
+
+/** 真正丢弃本次生成结果（清空面板数据） */
+function discardGen() {
   marketing.clearGenerate()
+  genCollapsed.value = false
 }
 
 async function adoptSlot(slot: ContentAngleSlot) {
@@ -958,6 +997,8 @@ async function regenOnEditor() {
   const e = editor.value
   if (!pid || !e) return
   genError.value = ''
+  genCollapsed.value = false
+  genStarting.value = true
   // 先把当前编辑落库：生成用的是这些值，随后收弹窗也不至于丢掉改动
   if (dirty.value) {
     // 用默认 keepSnapshot=false：draftPatch 是全量正文，保存后 dirty 应归零，
@@ -990,6 +1031,8 @@ async function regenOnEditor() {
     closeEditor()
   } catch (err) {
     genError.value = err instanceof MarketingIpcError ? humanize(err) : (err as Error)?.message || '生成失败'
+  } finally {
+    genStarting.value = false
   }
 }
 
@@ -1096,6 +1139,7 @@ async function loadRuns() {
 async function retryRun(run: ContentRunRowView) {
   const pid = marketing.currentProjectId
   if (!pid) return
+  genCollapsed.value = false
   const cursor = run.cursor ?? {}
   const platformValue = typeof cursor.platform === 'string' ? cursor.platform : platform.value
   const contentTypeValue = typeof cursor.contentType === 'string' ? cursor.contentType : 'post'
@@ -1401,6 +1445,7 @@ watch(
   () => {
     // 四路中止之二：切商家 → 停生成 + 收面板（未采纳的流式文本丢弃，防串到别家）
     marketing.clearGenerate()
+    genCollapsed.value = false
     closeEditor()
     prefill.value = null
     filterStatus.value = ''

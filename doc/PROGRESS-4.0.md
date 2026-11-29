@@ -3135,3 +3135,31 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 **明确接受**：计数式 ratchet（同文件「修 1 个新增 1 个」计数不变会放行，属设计权衡）；无焦点陷阱（只做焦点归还与 ESC，完整 trap 留后续）；`versionDiff` 是逐行对比（行内改字显示为整行 -/+）；分页仍是渲染端切片（服务端 offset 未接）；`plugin.accept` 8 处 fake 补 `kv` 有 5 处非必需（复制粘贴噪声，不构成放宽断言）。
 
 **最终验证（2026-11-29（TEMP=系统临时目录））**：三项类型检查 0（node / web / `.vue` 门禁 52=基线）；`npm run build` 通过；`npm run accept` **90 套全绿**（ACCEPT 85 + e2e×4 + smoke）；`check:boundary` 0/0/0；`check:style-tokens` ≤ 基线；`imagegen` 19/20（1 SKIP 软链）、`content-images` 8/8、`version-diff` 5/5、`vue-types` 4/4、`plugin` 74/74、`plugin-api` 4/4。
+
+**真机问题修复（2026-11-29）：生成 3 版 HTTP 400 + 收起面板后打不开**
+
+- **HTTP 400 根因（实测定位，非猜测）**：本机网关配置了多个 agent（`agents.entries = {main, feiyu}`），宿主 `resolveGatewayModels()` 把模型写死成通用名 `openclaw`。用 curl 直接打网关复现：
+  - `model: "openclaw"` / `"openclaw/default"` → **HTTP 400**，body：`Multiple agents are configured, but this operation has no explicit owner...`
+  - `model: "openclaw/main"` → **HTTP 200**；或 `openclaw/default` + header `x-openclaw-agent-id: main` → 200
+  - 所以不是内容生成的 prompt/上下文问题，是**模型选择在多 agent 下缺归属**。
+  - 修法：新增纯函数 `resolveGatewayTextModel`（显式 `openclaw/<id>` 尊重；agent ≤1 保持通用名；>1 优先 `agents.defaults.systemAgent`，其次 `main`，否则第一个）+ `readAgentDirectory`（读 openclaw.json 的 entries/systemAgent，容错）；`resolveGatewayModels()` 每调用重读配置并解析成 `openclaw/main`，multimodal 同源。真机配置验证输出：`agentIds=main,feiyu / systemAgent=main / resolved=openclaw/main`。
+- **收起面板打不开**：原 `closeGen()` 直接 `marketing.clearGenerate()`，数据清空后没有任何入口。改为 `genCollapsed` 折叠态：面板 `v-if="contentGen && !genCollapsed"`；`closeGen()` 只折叠、`discardGen()` 才清空；收起后显示「生成结果已收起（N 个版本）」+「重新打开面板 / 丢弃结果」；新生成/重试/切商家自动展开。
+- **错误可诊断性**：内容流 onError 现在把 `details.upstreamMessage` 拼进 `slot.errorMessage`（形如「Gateway 拒绝了请求（HTTP 400）（上游：Multiple agents...）」），以后同类问题不用再靠猜。
+- 验收：`gateway` 36/36（新增 G36 解析规则、G37 agent 目录读取）；`content-images` 9/9（新增 A9 收起/重开/丢弃/上游信息）；全量 `npm run accept` **90 套全绿**；typecheck:node / web 0 错；`typecheck:vue` 52=基线（`.vue` 历史错误 ratchet）；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线。
+
+**审查处置（红队，2026-11-29）：4 项必修 + 6 项 P3 全部处置**
+
+1. **P1 agent id 口径比网关严**（属实，真机证据：`{main,feiyu_2}` / `{Main,feiyu}` / `{main,2agent}` / 40 字符 都被 `openclaw config validate` 判 valid，而宿主会把它们过滤掉 → 仍是 `openclaw` → 仍 400）：新增 `services/agentIds.ts`（`normalizeAgentId`：trim→小写→`[^a-z0-9_-]+`→`-`→去首尾 `-`→截 64），`readAgentDirectory` 改用归一化并**跳过非对象 entry**（与网关 isRecord 一致），`resolveGatewayTextModel` 同口径。
+2. **P1 生产接线无用例（假锁）**（属实）：把装配抽成 `electron/main/gatewayModels.ts` 的 `resolveGatewayModelsFrom`（注入 activeProvider / providers / openclaw.json 路径 / 预设），index.ts 只喂真实配置；新增 **G38** 用临时配置断言「多 agent → `openclaw/main`、单 agent → `openclaw`、缺配置不崩、multimodal 与 text 同源」。
+3. **P2 A9 注释级假锁**（属实）：测试加 `stripComments` 再断言 store 的 `upstreamMessage` 表达式；`closeGen` 断言「不含 clearGenerate / 不置空 contentGen / 不 $reset」；banner 断言「`v-if` 与重新打开按钮在同一块」；新增 `genStarting` 结构锁。四条均做了变异验证（改实现会红）。
+4. **P2 二次生成期间旧结果可采纳**（属实）：新增 `genStarting`：发起新生成时置位、`finally` 复位；期间「采用为正文」禁用并显示「正在发起新生成…」；`adopted` 清理移到新 `contentGen` 替换成功之后。
+5. **P3 启动日志**：打印 `resolveGatewayModels().text`（不再写死 `openclaw`）。
+6. **P3 errorText 丢 5xx 上游原因**：通用文案后追加 `slot.errorMessage`（网关 5xx 会被映射成 NOT_READY）。
+7. **P3 `openclaw/default`**：按通用名别名处理（实测 400），G36 加用例。
+8. **P3 每次 chat 同步读盘**：`readAgentDirectory` 加 mtime+size 缓存（31KB/0.35ms/次，仍免重复读）。
+9. **P3 卫生**：`agentConfig.ts` 补尾换行；`test/gateway.accept.mjs` 工作区 CRLF 归一；弹窗注释里的旧按钮文案更新。
+10. **P3 systemAgent vs main 顺序**：改为 **main 优先**（systemAgent 在网关里是 ambient owner，不是 chat 归属；内容/工作不该跑到角色 agent `feiyu` 的 workspace），G36 加用例。
+
+另：审查建议的「main 优先 / `/default` 别名 / 非对象 entry」均在上述条目里覆盖。
+
+**验证**：`gateway` **37/37**（G36 归一化、G37 目录读取、G38 生产装配）；`content-images` 9/9；全量 `npm run accept` **90 套全绿**；`typecheck:node`/`web` 0；`typecheck:vue` 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线。真机配置解析实测：`agentIds=main,feiyu / systemAgent=main / resolved=openclaw/main`。

@@ -15,6 +15,13 @@ import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, writeJs
 
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
 
+/** 剥掉行注释与块注释：断言代码表达式时不能被注释"满足"（审查 P2#3） */
+function stripComments(source) {
+  return String(source)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+
 /** 截取顶层函数体（结构锁用；避免跨函数 lazy 匹配造成假锁） */
 function sliceFn(source, name) {
   const start = source.indexOf(`function ${name}(`)
@@ -218,6 +225,47 @@ try {
     assert(/contentId: c\.id/.test(pageSrc), '生成带归属内容')
     assert(/loadImageHistory/.test(pageSrc), '打开内容回显历史')
     return '接线齐全'
+  })
+
+  await r.check('A9', '生成面板：收起只折叠可重开，丢弃才清；错误信息带上游原因；发起新生成时旧结果不可采纳', async () => {
+    const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
+    assert(/const genCollapsed = ref\(false\)/.test(pageSrc), '要有收起状态')
+    assert(/marketing\.contentGen && !genCollapsed/.test(pageSrc), '面板渲染要受收起状态控制')
+
+    // 收起 = 折叠：不能清数据（清掉就再也打不开）
+    const closeGen = stripComments(sliceFn(pageSrc, 'closeGen'))
+    assert(/genCollapsed\.value = true/.test(closeGen), '收起 = 折叠')
+    assert(!/clearGenerate\(/.test(closeGen), '收起不能清掉结果')
+    assert(!/contentGen\s*=\s*null/.test(closeGen), '收起不能把 contentGen 置空')
+    assert(!/\$reset\(/.test(closeGen), '收起不能 reset store')
+
+    const discardGen = stripComments(sliceFn(pageSrc, 'discardGen'))
+    assert(/clearGenerate\(/.test(discardGen), '丢弃才清结果')
+
+    // 重开入口必须和 banner 在同一块里（不能只有文案）
+    const bannerIdx = pageSrc.indexOf('v-if="marketing.contentGen && genCollapsed"')
+    assert(bannerIdx > 0, '收起后要有 banner 入口')
+    const banner = pageSrc.slice(bannerIdx, bannerIdx + 1200)
+    assert(banner.includes('重新打开面板'), 'banner 里要有重新打开按钮')
+    assert(/genCollapsed = false/.test(banner), '重新打开要能展开（同一块内的绑定）')
+
+    // 发起新生成期间旧结果不可采纳（P2#4）
+    assert(/const genStarting = ref\(false\)/.test(pageSrc), '要有「发起中生」状态')
+    assert(/采用为正文/.test(pageSrc), '采纳按钮在')
+    const adoptBlock = pageSrc.slice(Math.max(0, pageSrc.indexOf('采用为正文') - 500), pageSrc.indexOf('采用为正文'))
+    assert(/:disabled="genStarting"/.test(adoptBlock), '采纳按钮要受 genStarting 禁用')
+    assert(/genStarting\.value = false/.test(stripComments(sliceFn(pageSrc, 'doGenerate'))), 'doGenerate 结束要复位 genStarting')
+    assert(/genStarting\.value = true/.test(stripComments(sliceFn(pageSrc, 'doGenerate'))), 'doGenerate 开始要置位 genStarting')
+
+    // 上游原因：store 的「代码」里要把 details.upstreamMessage 拼进 errorMessage（不是注释）
+    const storeCode = stripComments(read('plugins/marketing/ui/store.ts'))
+    assert(/upstreamMessage/.test(storeCode), '错误信息要真的读取 upstreamMessage')
+    assert(/slot\.errorMessage = upstream/.test(storeCode), '拼进 slot.errorMessage')
+
+    // 5xx 映射成 NOT_READY 时也要带上错误详情
+    const errorTextBody = stripComments(sliceFn(pageSrc, 'errorText'))
+    assert(/slot\.errorMessage/.test(errorTextBody) && /upstreamSuffix/.test(errorTextBody), 'errorText 通用分支也要附上游原因')
+    return '收起/重开/丢弃/genStarting/上游错误信息 均已接线'
   })
 
   await r.check('A8', '体验项结构锁：分页真渲染 / 恢复按钮接线 / regen 成功后关弹窗 / 历史去重限量 / a11y', async () => {

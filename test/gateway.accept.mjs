@@ -1482,6 +1482,100 @@ try {
     assert(ok.text.includes('片'), '内容应完整收到')
     return '默认与关闭语义都正确'
   })
+
+  await r.check('G36', '多 agent 配置：通用模型名必须解析成 openclaw/<agent>（否则网关 400 no explicit owner）', async () => {
+    // 2026-11-29 真机实测：openclaw / openclaw/default → HTTP 400；openclaw/main → 200
+    const resolve = gw.resolveGatewayTextModel
+    assert(typeof resolve === 'function', '要导出 resolveGatewayTextModel（可测纯函数）')
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['main', 'feiyu'], systemAgentId: 'main' }), 'openclaw/main', '多 agent → openclaw/main')
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['feiyu', 'main'], systemAgentId: null }), 'openclaw/main', '没配 systemAgent 时 main 优先')
+    // 审查 P1#1：网关认可 Main / feiyu_2 / 2agent 这些形状（config validate 全部 valid），
+    // 宿主必须按同一归一化口径（小写、非 [a-z0-9_-] → '-'），不能用更严的正则把它们过滤掉
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['Main', 'feiyu_2'], systemAgentId: null }), 'openclaw/main', '大写下划线 id 归一化后参与归属')
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['2agent', 'work'], systemAgentId: null }), 'openclaw/2agent', '数字开头也是合法 agent')
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['A B', 'feiyu'], systemAgentId: null }), 'openclaw/a-b', '空格归一化成 -')
+    const longId = 'x'.repeat(40)
+    assertEq(resolve({ configured: 'openclaw', agentIds: [longId, 'feiyu'], systemAgentId: null }), 'openclaw/' + longId, '40 字符长 id 也合法')
+    // main 优先于 systemAgent：内容/工作应跑在主 agent，而不是角色 agent feiyu
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['feiyu', 'main'], systemAgentId: 'feiyu' }), 'openclaw/main', 'main 优先于 systemAgent（防内容跑到角色 agent）')
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['feiyu'], systemAgentId: 'feiyu' }), 'openclaw', '单 agent 保持通用名（网关 auto-resolve 实测 200）')
+    assertEq(resolve({ configured: 'openclaw', agentIds: [], systemAgentId: null }), 'openclaw', '没有 agent 时保持通用名')
+    assertEq(resolve({ configured: 'openclaw/feiyu', agentIds: ['main', 'feiyu'], systemAgentId: 'main' }), 'openclaw/feiyu', '显式指定 agent 时尊重配置')
+    // 审查 P3#7：openclaw/default 是通用名别名（实测 400），必须按通用规则解析
+    assertEq(resolve({ configured: 'openclaw/default', agentIds: ['main', 'feiyu'], systemAgentId: null }), 'openclaw/main', '/default 视为通用名')
+    assertEq(resolve({ configured: 'openclaw', agentIds: ['///'], systemAgentId: null }), 'openclaw', '不可表示 id 跳过')
+    return '多 agent 解析规则正确（含网关归一化口径）'
+  })
+
+  await r.check('G37', '读 agent 目录：从 openclaw.json 取 entries 与 systemAgent（只读、容错）', async () => {
+    const agentConfigPath = bundleEntry('electron/main/character/agentConfig.ts', 'agent-config.mjs')
+    const agentMod = await import(pathToFileURL(agentConfigPath).href)
+    const dir = join(runDir, 'agent-config')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'openclaw.json')
+    writeFileSync(file, JSON.stringify({
+      agents: { defaults: { systemAgent: { agentId: 'main' } }, entries: { main: {}, feiyu: {} } }
+    }))
+    const parsed = agentMod.readAgentDirectory(file)
+    assertEq(parsed.agentIds.sort().join(','), 'feiyu,main', '列出 entries 里的 agent')
+    assertEq(parsed.systemAgentId, 'main', '读默认 systemAgent')
+
+    // 审查 P1#1：归一化而不是「过滤掉」——A B / Main 都是网关认可的 id
+    writeFileSync(file, JSON.stringify({
+      agents: { defaults: { systemAgent: { agentId: 'A B' } }, entries: { 'A B': {}, Main: {}, '2agent': {}, feiyu_2: {} } }
+    }))
+    const normalized = agentMod.readAgentDirectory(file)
+    assertEq(normalized.agentIds.sort().join(','), '2agent,a-b,feiyu_2,main', 'id 按网关口径归一化')
+    assertEq(normalized.systemAgentId, 'a-b', 'systemAgent 同样归一化')
+
+    // 非对象 entry 跳过（与网关 isRecord 一致）；不可表示的 id 跳过
+    writeFileSync(file, JSON.stringify({
+      agents: { entries: { main: {}, broken: null, text: 'x', bad: 1, '///': {} } }
+    }))
+    const pruned = agentMod.readAgentDirectory(file)
+    assertEq(pruned.agentIds.join(','), 'main', '非对象/不可表示 entry 跳过')
+
+    const missing = agentMod.readAgentDirectory(join(dir, 'nope.json'))
+    assertEq(missing.agentIds.length, 0, '配置不存在按空目录（不抛）')
+    return 'agent 目录读取正确（归一化 + 非对象跳过）'
+  })
+  await r.check('G38', '生产装配：resolveGatewayModelsFrom 读临时 openclaw.json 得到 openclaw/main（锁住 index 接线语义）', async () => {
+    const modelsPath = bundleEntry('electron/main/gatewayModels.ts', 'gateway-models.mjs')
+    const modelsMod = await import(pathToFileURL(modelsPath).href)
+    const resolveModels = modelsMod.resolveGatewayModelsFrom
+    assert(typeof resolveModels === 'function', '要导出 resolveGatewayModelsFrom（可注入路径）')
+
+    const dir = join(runDir, 'gateway-models')
+    mkdirSync(dir, { recursive: true })
+    const configPath = join(dir, 'openclaw.json')
+    writeFileSync(configPath, JSON.stringify({
+      agents: { defaults: { systemAgent: { agentId: 'main' } }, entries: { main: {}, feiyu: {} } }
+    }))
+    const providers = [{ id: 'volc', configName: 'volcengine', model: 'doubao' }]
+    const multi = resolveModels({ activeProvider: 'volc', providers, openClawConfigPath: configPath, presets: {} })
+    assertEq(multi.text, 'openclaw/main', '多 agent 配置 → text 解析成 openclaw/main')
+    assertEq(multi.multimodal, null, '预设未声明图片输入 → multimodal null')
+
+    // 预设声明图片输入 → multimodal 与 text 同源（同一个 agent，不会把含图请求发到别的 agent）
+    const withImage = resolveModels({
+      activeProvider: 'volc',
+      providers,
+      openClawConfigPath: configPath,
+      presets: { volcengine: { models: [{ id: 'doubao', input: ['text', 'image'] }] } }
+    })
+    assertEq(withImage.multimodal, 'openclaw/main', 'multimodal 与 text 同源')
+
+    // 单 agent → 保持通用名（网关 auto-resolve）
+    writeFileSync(configPath, JSON.stringify({ agents: { entries: { main: {} } } }))
+    const single = resolveModels({ activeProvider: 'volc', providers, openClawConfigPath: configPath, presets: {} })
+    assertEq(single.text, 'openclaw', '单 agent 保持通用名')
+
+    // 配置不存在 → 空目录 → 通用名（不崩）
+    const absent = resolveModels({ activeProvider: 'volc', providers, openClawConfigPath: join(dir, 'none.json'), presets: {} })
+    assertEq(absent.text, 'openclaw', '配置不存在按空目录处理')
+    return '生产装配行为正确（多 agent/单 agent/缺配置/多模态同源）'
+  })
+
 } catch (e) {
   console.error('验收脚本自身异常:', e)
 } finally {

@@ -51,12 +51,11 @@ import {
 import type { TerminalRuntime } from '../../src/types/terminal'
 import {
   createGatewayClient,
-  detectMultimodalCapability,
-  GATEWAY_MODEL_DEFAULT,
   type GatewayClient,
   type GatewayModels,
   type GatewayStarterResult
 } from './gatewayClient'
+import { resolveGatewayModelsFrom } from './gatewayModels'
 import { registerWorkGatewayIpc } from './ipc/gateway'
 import { registerMiscIpc } from './ipc/host/misc'
 import { registerSkillsIpc } from './ipc/host/skills'
@@ -264,15 +263,14 @@ function readActualGatewayPort(): number | undefined {
  */
 function resolveGatewayModels(): Partial<GatewayModels> {
   const config = configManager.getConfig()
-  const activeProvider = (config.providers || []).find((p) => p.id === config.activeProvider) ?? null
-  const preset = activeProvider ? OFFICIAL_MODEL_PRESETS[activeProvider.configName] : null
-  const presetModel = Array.isArray(preset?.models)
-    ? preset.models.find((m: any) => m?.id === activeProvider?.model) ?? null
-    : null
-  return {
-    text: GATEWAY_MODEL_DEFAULT,
-    multimodal: detectMultimodalCapability(presetModel) ? GATEWAY_MODEL_DEFAULT : null
-  }
+  // 装配逻辑抽到 gatewayModels.ts（纯函数、可注入路径），这样「多 agent → openclaw/<agent>」
+  // 才有行为用例能锁住；这里只负责把真实配置/路径喂进去。
+  return resolveGatewayModelsFrom({
+    activeProvider: config.activeProvider,
+    providers: config.providers,
+    openClawConfigPath: openClawPaths.openClawConfig(configManager.getDataDir()),
+    presets: OFFICIAL_MODEL_PRESETS
+  })
 }
 
 /**
@@ -357,7 +355,7 @@ function createWorkGatewayClient(): GatewayClient {
     logger: (message: string) => console.log(message)
   })
   console.log(
-    `[gateway] Gateway Client 就绪：${client.baseUrl}（model=${GATEWAY_MODEL_DEFAULT}，多模态=${resolveGatewayModels().multimodal ?? '未配置'}，每请求重读配置）`
+    `[gateway] Gateway Client 就绪：${client.baseUrl}（model=${resolveGatewayModels().text}，多模态=${resolveGatewayModels().multimodal ?? '未配置'}，每请求重读配置）`
   )
   return client
 }

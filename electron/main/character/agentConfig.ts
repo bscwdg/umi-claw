@@ -1,9 +1,10 @@
 // electron/main/character/agentConfig.ts —— OpenClaw agent 条目的读取与补丁构造
 //
 // 只经官方 CLI `config patch` 写 openclaw.json（单写入口，红线 1）；
-// 本文件只负责「构造补丁 / 读回校验」，不直接写配置。
+// 本文件负责「构造补丁 / 读回校验 / 读 agent 目录」，不直接写配置。
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { normalizeAgentId } from '../services/agentIds'
 
 export const CHARACTER_AGENT_ID = 'feiyu'
 /** 聊天必须显式路由到 feiyu agent，否则人格/记忆全部空转（审查 P0-1） */
@@ -71,4 +72,67 @@ export function readAgentEntry(configPath: string, agentId: string): AgentEntryR
 
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+export interface AgentDirectory {
+  /** 配置里声明的 agent id（已按网关口径归一化、去重；跳过非对象 entry） */
+  agentIds: string[]
+  /** 系统默认 agent（归一化后），没配为 null */
+  systemAgentId: string | null
+}
+
+/** mtime+size 缓存：modelsResolver 每次 chat 都会调，31KB 配置读一次 0.35ms，但没必要每次都读 */
+let directoryCache: { path: string; mtimeMs: number; size: number; value: AgentDirectory } | null = null
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 读 openclaw.json 的 agent 目录（不写、不改；读失败按空目录）。
+ *
+ * 为什么需要：网关在「配了多个 agent」时，通用模型名 \`openclaw\` 会被判定为
+ * 「没有明确归属」而直接 400。宿主需要知道有哪些 agent、默认是谁，才能把请求模型
+ * 解析成 \`openclaw/<agentId>\`。
+ *
+ * 口径细节（与网关一致）：只统计**对象** entry（网关 isRecord 会跳过 \`null\`/字符串），
+ * id 走 normalizeAgentId（大小写/空格/下划线都能表示，不能表示的跳过）。
+ */
+export function readAgentDirectory(configPath: string): AgentDirectory {
+  try {
+    const stat = statSync(configPath)
+    if (
+      directoryCache &&
+      directoryCache.path === configPath &&
+      directoryCache.mtimeMs === stat.mtimeMs &&
+      directoryCache.size === stat.size
+    ) {
+      return directoryCache.value
+    }
+    const parsed = JSON.parse(stripBom(readFileSync(configPath, 'utf8'))) as {
+      agents?: {
+        entries?: Record<string, unknown>
+        defaults?: { systemAgent?: { agentId?: unknown } }
+      }
+    }
+    const entries = parsed?.agents?.entries
+    const ids: string[] = []
+    const seen = new Set<string>()
+    if (isRecord(entries)) {
+      for (const [rawId, entry] of Object.entries(entries)) {
+        if (!isRecord(entry)) continue
+        const id = normalizeAgentId(rawId)
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        ids.push(id)
+      }
+    }
+    const value: AgentDirectory = {
+      agentIds: ids,
+      systemAgentId: normalizeAgentId(parsed?.agents?.defaults?.systemAgent?.agentId)
+    }
+    directoryCache = { path: configPath, mtimeMs: stat.mtimeMs, size: stat.size, value }
+    return value
+  } catch {
+    return { agentIds: [], systemAgentId: null }
+  }
 }
