@@ -409,6 +409,10 @@ await r.check('K10', '接线锁：通道常量注册 / setter / preload / store 
   assert(/@click\.stop="analyzeOne\(k\)"/.test(uiCode), 'UI 每行有分析按钮')
   const importSlice = sliceFn(uiCode, 'doImport')
   assert(/void analyzeOne\(\{ id: imported\.id \}\)/.test(importSlice), '导入成功后自动分析（在 doImport 内，不是注释）')
+  // phase 2：分析建议的人工采纳入口（写商家资料，必须点才写）
+  assert(/建议补充到商家资料/.test(uiCode), 'UI 要展示分析建议字段')
+  assert(/@click\.stop="adoptSuggestion\(k\.id, s\)"/.test(uiCode), '建议要有人工采纳按钮')
+  assert(/saveBusiness\(pid, \{ \[suggestion\.field\]: suggestion\.value \}\)/.test(uiCode), '采纳要写 businesses 白名单字段')
   return '接线齐全'
 })
 

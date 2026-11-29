@@ -215,6 +215,29 @@
               <div v-if="k.source_name" class="text-sm text-muted" style="margin-bottom: 6px">
                 来源：{{ k.source_name }}
               </div>
+              <!-- phase 2：分析出的商家资料建议，人工确认后写入 businesses（绝不自动写） -->
+              <div v-if="analysisMap.get(k.id)?.businessSuggestions?.length" style="margin-bottom: 6px">
+                <div class="text-sm text-muted" style="margin-bottom: 4px">
+                  建议补充到商家资料（来自本文档，点采纳才写入）：
+                </div>
+                <div
+                  v-for="(s, si) in analysisMap.get(k.id)?.businessSuggestions"
+                  :key="'s' + si"
+                  class="flex items-center gap-2"
+                  style="padding: 2px 0"
+                >
+                  <span class="badge">{{ s.field }}</span>
+                  <span class="text-sm" style="word-break: break-all">{{ s.value }}</span>
+                  <span class="text-sm text-muted" :title="s.evidence">依据：{{ s.evidence }}</span>
+                  <button
+                    class="btn btn-sm"
+                    :disabled="adoptingSuggestion !== '' || adoptedSuggestions.has(k.id + ':' + s.field)"
+                    @click.stop="adoptSuggestion(k.id, s)"
+                  >
+                    {{ adoptedSuggestions.has(k.id + ':' + s.field) ? '已采纳' : '采纳' }}
+                  </button>
+                </div>
+              </div>
               <pre class="preview">{{ preview(k) }}</pre>
             </div>
           </div>
@@ -549,6 +572,36 @@ async function analyzeBatch(): Promise<void> {
     showToast(e instanceof Error ? e.message : '批量分析失败', 'error')
   } finally {
     analysisBatchBusy.value = false
+  }
+}
+
+const adoptingSuggestion = ref('')
+/** 已采纳的建议（knowledgeId:field）；避免重复写，也避免覆盖后误以为没写 */
+const adoptedSuggestions = reactive(new Set<string>())
+
+/** 采纳一条分析建议：写 businesses 白名单字段（人工点击后才写，失败给提示） */
+async function adoptSuggestion(
+  knowledgeId: string,
+  suggestion: { field: string; value: string; evidence: string }
+): Promise<void> {
+  const pid = marketing.currentProjectId
+  if (!pid || adoptingSuggestion.value) return
+  const key = knowledgeId + ':' + suggestion.field
+  // 已有值不静默覆盖（建议来自旧文档，可能已经过时）
+  const current = (marketing.business as Record<string, unknown> | null)?.[suggestion.field]
+  if (typeof current === 'string' && current.trim()) {
+    showToast('该字段已有值，为避免覆盖请到「商家大脑」手动修改', 'warning')
+    return
+  }
+  adoptingSuggestion.value = key
+  try {
+    await marketing.saveBusiness(pid, { [suggestion.field]: suggestion.value })
+    adoptedSuggestions.add(key)
+    showToast('已写入商家资料：' + suggestion.field, 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '采纳失败，可在商家大脑里手动填写', 'error')
+  } finally {
+    adoptingSuggestion.value = ''
   }
 }
 

@@ -46,6 +46,8 @@ import { getPlatformRule } from './platformRules'
 import { estimateTokens, sliceToTokenBudget } from '../../../plugin-sdk/src/official-context'
 import { assembleLoop } from '../../../plugin-sdk/src/official-context'
 import { computeBudget } from '../../../plugin-sdk/src/official-context'
+import { selectRelevantChunks } from './knowledgeChunks'
+import { analysisContentHash } from './knowledgeAnalysis'
 export { estimateTokens, sliceToTokenBudget }
 import { shortTitle } from '../../../plugin-sdk/src/official-context'
 
@@ -100,7 +102,7 @@ const WATCH_TYPE_LABELS: Record<string, string> = {
 
 export type PackMode = 'full' | 'truncated'
 /** 全量打包 / LIKE 关键词裁剪 / 超预算但无 query 时按时间裁剪 */
-export type RetrievalMode = 'full' | 'like' | 'recency'
+export type RetrievalMode = 'full' | 'like' | 'recency' | 'chunks'
 
 export interface ContextBudget {
   contextWindowTokens: number
@@ -127,6 +129,8 @@ export interface ContextBudget {
 
 export interface PackedKnowledge {
   id: string
+  /** 分块检索时：所属资料 id（id 是「资料#片段」唯一键） */
+  knowledgeId?: string
   title: string
   type: string
   sourceName: string | null
@@ -161,8 +165,10 @@ export interface PackedWatchWord {
 export interface RetrievedInfo {
   mode: RetrievalMode
   query: string | null
-  /** LIKE 命中的 ready 条目数（全量模式下为 0：没做检索） */
+  /** LIKE 命中的 ready 条目数（全量模式下为 0：没做检索）；分块模式下为片段数 */
   hits: number
+  /** 按资料类型主动排除的（分块检索时，角色类不参与内容生成） */
+  excluded?: Array<{ id: string; title: string }>
 }
 
 /** §六 Context Pack（六个键 + 一轮组装的预算/取舍账本） */
@@ -196,6 +202,8 @@ export interface BuildContextPackOptions {
   customer?: string | null
   /** 超预算裁剪时的 LIKE 关键词；不传 = 按时间顺序裁剪 */
   query?: string | null
+  /** phase 3：开启分块检索（内容生成用；顾问/其它任务保持整篇/全量） */
+  chunkRetrieval?: boolean
   /** 所选模型的上下文窗口（token）；不传用 DEFAULT_CONTEXT_WINDOW_TOKENS */
   contextWindowTokens?: number | null
   /**
@@ -203,6 +211,20 @@ export interface BuildContextPackOptions {
    * 内容生成这类任务只需要与选题相关的片段，不能让 5 万字知识库把 prompt 撑爆。
    */
   knowledgeTokenCap?: number | null
+}
+
+export interface KnowledgeAnalysisSummary {
+  knowledgeId: string
+  status: 'analyzing' | 'done' | 'failed'
+  /** 分析时的文档哈希（标题+类型+正文）；与当前内容不一致 = 过期，按未分析处理 */
+  contentHash: string
+  docType: string
+  summary: string
+  keywords: string[]
+}
+
+export interface KnowledgeAnalysisSummarySource {
+  list(projectId: string): Promise<KnowledgeAnalysisSummary[]>
 }
 
 export interface ContextEngineOptions {
@@ -294,11 +316,16 @@ export function renderContextPackText(pack: ContextPack): string {
 
   parts.push('')
   const total = pack.budget.knowledgeTotal
-  const included = pack.knowledge.length
+  const included =
+    pack.retrieval.mode === 'chunks'
+      ? new Set(pack.knowledge.map((item) => item.knowledgeId ?? item.id)).size
+      : pack.knowledge.length
   const suffix =
-    pack.budget.mode === 'full'
-      ? '全部注入'
-      : `超上下文预算，已裁剪 ${included}/${total} 条（优先保留与本次任务关键词命中的资料）`
+    pack.retrieval.mode === 'chunks'
+      ? `分块检索：注入 ${pack.knowledge.length} 个片段（覆盖 ${included}/${total} 篇资料）`
+      : pack.budget.mode === 'full'
+        ? '全部注入'
+        : `超上下文预算，已裁剪 ${included}/${total} 条（优先保留与本次任务关键词命中的资料）`
   parts.push(`【商家资料库】（${included}/${total} 条，${suffix}）`)
   if (!included) {
     parts.push(total > 0 ? '（预算不足，本次未注入任何资料；需要时请补充资料或缩小问题范围）' : '（商家资料库为空，请先导入资料）')
@@ -306,6 +333,12 @@ export function renderContextPackText(pack: ContextPack): string {
     pack.knowledge.forEach((item, i) => {
       parts.push(renderKnowledgeBody(item, i + 1))
     })
+  }
+
+  if (pack.retrieval.excluded?.length) {
+    parts.push('')
+    const names = pack.retrieval.excluded.slice(0, DROPPED_TITLES_SHOWN).map((row) => shortTitle(row.title))
+    parts.push(`【已按资料类型排除】${names.join('、')}（角色设定不参与内容生成）`)
   }
 
   if (pack.dropped.length) {
@@ -327,6 +360,8 @@ export class ContextEngine {
   private readonly watchlistManager: WatchlistManager
   private readonly logger?: (message: string) => void
   private readonly defaultContextWindowTokens: number
+  /** phase 2/3：资料分析结果（doc_type/keywords），由主进程注入；未注入时退化为整篇/全量 */
+  private knowledgeAnalysisSource: KnowledgeAnalysisSummarySource | null = null
 
   constructor(options: ContextEngineOptions) {
     if (!options || typeof options !== 'object') {
@@ -495,54 +530,126 @@ export class ContextEngine {
       builtAt: 0
     })
 
-    // ── 5. 预算与取舍（WP2-d：改走 services/context 的 assembleLoop） ──
-    //
-    // 与旧循环的等价点（切域前逐条核对）：
-    //   - mode：全量渲染 ≤ 预算且 business 未超 → full，否则 truncated
-    //   - 准入：未轮到的候选先按 budget 计入 dropped（未注入清单本身占预算）
-    //   - sliceBudget 依次减：已选渲染 + PACK_OVERHEAD + 标题 + 截断标记
-    //   - 落选：ranked 尾部切片，按 ranked 顺序（未排序）
-    //   - 最终 pack 的 dropped 再按标题排序（旧实现 561 行），渲染必须用排序后的顺序
-    const measureProbe = (
-      items: PackedKnowledge[],
-      droppedItems: DroppedKnowledge[],
-      probeMode: PackMode
-    ): number => estimateTokens(renderContextPackText(probePack(items, droppedItems, probeMode)))
+    // ── 5. 预算与取舍：phase 3 分块检索优先；否则走 assembleLoop（全量/整篇裁剪） ──
+    let mode: PackMode
+    let knowledge: PackedKnowledge[]
+    let droppedList: DroppedKnowledge[]
+    let retrieval: RetrievedInfo
+    let chunkTotal = 0
 
-    const loop = await assembleLoop<KnowledgeRow, PackedKnowledge>({
-      budgetTokens,
-      markerTokens: estimateTokens(ITEM_TRUNCATE_MARKER),
-      overheadTokens: PACK_OVERHEAD_TOKENS,
-      minSliceTokens: KNOWLEDGE_ITEM_MIN_TOKENS,
-      allCandidates: candidates,
-      forceTruncated: businessOverBudget,
-      initialDropped: dropped,
-      ranked: async () => {
-        const ranked = await this.rankForTruncation(pid, candidates, query)
+    if (options?.chunkRetrieval === true) {
+      // 分块检索：只注入相关片段（角色类排除；analysis 必须「done 且内容哈希匹配」才算数）
+      const analysisList = this.knowledgeAnalysisSource
+        ? await this.knowledgeAnalysisSource.list(pid).catch(() => [])
+        : []
+      const analysisById = new Map(
+        (Array.isArray(analysisList) ? analysisList : []).map((item) => [item.knowledgeId, item])
+      )
+      const docs = candidates.map((row) => {
+        const id = String(row.id)
+        const title = String(row.title ?? '')
+        const type = row.type ?? ''
+        const content = String(row.content ?? '')
+        const record = analysisById.get(id)
+        const fresh =
+          record &&
+          record.status === 'done' &&
+          record.contentHash === analysisContentHash({ id, title, type, content })
         return {
-          entries: ranked.entries.map((e) => ({ item: e.row, matched: e.matched })),
-          info: ranked.info
+          id,
+          title,
+          type,
+          content,
+          analysis: fresh
+            ? { docType: record.docType, summary: record.summary, keywords: record.keywords }
+            : null
         }
-      },
-      measureSelection: (chosen, droppedList, probeMode) =>
-        measureProbe(chosen, droppedList as unknown as DroppedKnowledge[], probeMode),
-      renderFinal: (chosen, droppedList, finalMode) => {
-        const sorted = [...(droppedList as unknown as DroppedKnowledge[])].sort((a, b) =>
-          a.title < b.title ? -1 : a.title > b.title ? 1 : 0
+      })
+      const chunkBudget = Math.max(KNOWLEDGE_ITEM_MIN_TOKENS, budgetTokens - fixedTokens)
+      const selected = selectRelevantChunks(docs, query, { maxTokens: chunkBudget, estimateTokens })
+      chunkTotal = selected.totalChunks
+      const rowById = new Map(candidates.map((row) => [String(row.id), row]))
+      knowledge = selected.selected.flatMap((chunk) => {
+        const row = rowById.get(chunk.knowledgeId)
+        if (!row) return []
+        return [
+          {
+            id: `${chunk.knowledgeId}#${chunk.index}`,
+            knowledgeId: chunk.knowledgeId,
+            title: chunk.title,
+            type: row.type,
+            sourceName: row.source_name ?? null,
+            sourcePath: row.source_path ?? null,
+            content: chunk.content,
+            chars: chunk.chars,
+            estimatedTokens: estimateTokens(chunk.content),
+            truncated: false,
+            matchedQuery: chunk.score > 0
+          } satisfies PackedKnowledge
+        ]
+      })
+      // 覆盖度：全量片段都进包 = full；否则 truncated（不是「有资料就 truncated」）
+      const coveredChunks = knowledge.length
+      mode = candidates.length === 0 ? 'full' : coveredChunks >= selected.totalChunks ? 'full' : 'truncated'
+      const coveredDocs = new Set(knowledge.map((item) => item.knowledgeId))
+      const excludedRows = candidates.filter((row) => selected.excludedIds.includes(String(row.id)))
+      droppedList = candidates
+        .filter(
+          (row) =>
+            !coveredDocs.has(String(row.id)) && !selected.excludedIds.includes(String(row.id))
         )
-        const text = renderContextPackText(probePack(chosen, sorted, finalMode))
-        return { text, usedTokens: estimateTokens(text) }
-      },
-      include: (row, opts2) => packItem(row, opts2.truncate, Boolean(opts2.matched), opts2.sliceBudget),
-      toDropped: (row, reason) => ({ id: String(row.id), title: String(row.title ?? ''), reason }),
-      titleTokens: (row) => estimateTokens(String(row.title ?? ''))
-    })
+        .map((row) => ({ id: String(row.id), title: String(row.title ?? ''), reason: 'budget' as DroppedReason }))
+      retrieval = {
+        mode: 'chunks',
+        query: query ?? null,
+        hits: knowledge.length,
+        excluded: excludedRows.map((row) => ({ id: String(row.id), title: String(row.title ?? '') }))
+      }
+      this.log(
+        `[context] project=${pid} 分块检索：注入 ${knowledge.length}/${selected.totalChunks} 个片段（覆盖 ${coveredDocs.size}/${candidates.length} 篇），` +
+          `预算 ${chunkBudget} tokens，query=${query ?? '（无，按资料顺序）'}`
+      )
+    } else {
+      const measureProbe = (
+        items: PackedKnowledge[],
+        droppedItems: DroppedKnowledge[],
+        probeMode: PackMode
+      ): number => estimateTokens(renderContextPackText(probePack(items, droppedItems, probeMode)))
 
-    const mode = loop.mode
-    const knowledge = loop.chosen
-    const droppedList = loop.dropped as unknown as DroppedKnowledge[]
-    const retrieval: RetrievedInfo =
-      (loop.rankedInfo as RetrievedInfo | undefined) ?? { mode: 'full', query: null, hits: 0 }
+      const loop = await assembleLoop<KnowledgeRow, PackedKnowledge>({
+        budgetTokens,
+        markerTokens: estimateTokens(ITEM_TRUNCATE_MARKER),
+        overheadTokens: PACK_OVERHEAD_TOKENS,
+        minSliceTokens: KNOWLEDGE_ITEM_MIN_TOKENS,
+        allCandidates: candidates,
+        forceTruncated: businessOverBudget,
+        initialDropped: dropped,
+        ranked: async () => {
+          const ranked = await this.rankForTruncation(pid, candidates, query)
+          return {
+            entries: ranked.entries.map((e) => ({ item: e.row, matched: e.matched })),
+            info: ranked.info
+          }
+        },
+        measureSelection: (chosen, droppedList2, probeMode) =>
+          measureProbe(chosen, droppedList2 as unknown as DroppedKnowledge[], probeMode),
+        renderFinal: (chosen, droppedList2, finalMode) => {
+          const sorted = [...(droppedList2 as unknown as DroppedKnowledge[])].sort((a, b) =>
+            a.title < b.title ? -1 : a.title > b.title ? 1 : 0
+          )
+          const text = renderContextPackText(probePack(chosen, sorted, finalMode))
+          return { text, usedTokens: estimateTokens(text) }
+        },
+        include: (row, opts2) => packItem(row, opts2.truncate, Boolean(opts2.matched), opts2.sliceBudget),
+        toDropped: (row, reason) => ({ id: String(row.id), title: String(row.title ?? ''), reason }),
+        titleTokens: (row) => estimateTokens(String(row.title ?? ''))
+      })
+      mode = loop.mode
+      knowledge = loop.chosen
+      droppedList = loop.dropped as unknown as DroppedKnowledge[]
+      retrieval =
+        (loop.rankedInfo as RetrievedInfo | undefined) ?? { mode: 'full', query: null, hits: 0 }
+    }
 
     if (droppedList.length || knowledge.some((item) => item.truncated)) {
       this.log(
@@ -575,7 +682,10 @@ export class ContextEngine {
         reservedTokens: window - budgetTokens,
         mode,
         knowledgeTotal: candidates.length,
-        knowledgeIncluded: knowledge.length,
+        knowledgeIncluded:
+          retrieval.mode === 'chunks'
+            ? new Set(knowledge.map((item) => item.knowledgeId ?? item.id)).size
+            : knowledge.length,
         knowledgeDropped: droppedForPack.filter((d) => d.reason === 'budget').length,
         truncatedItems: knowledge.filter((item) => item.truncated).length,
         listLimited,
@@ -587,11 +697,25 @@ export class ContextEngine {
       builtAt: Date.now()
     }
 
-    // 用量以**渲染后的真实文本**为准（账本与实际同源，验收 C10 断言 usedTokens ≤ budgetTokens）
-    const usedTokens = estimateTokens(renderContextPackText(pack))
+    // 用量以**渲染后的真实文本**为准；分块路径此前未 measure，这里做保险丝：
+    // 渲染后超预算就按尾部让位（标题/头部开销估算偏差不能把上下文撑爆）
+    let usedTokens = estimateTokens(renderContextPackText(pack))
+    if (pack.retrieval.mode === 'chunks') {
+      while (usedTokens > budgetTokens && pack.knowledge.length > 0) {
+        pack.knowledge.pop()
+        usedTokens = estimateTokens(renderContextPackText(pack))
+      }
+      pack.budget.knowledgeIncluded = new Set(pack.knowledge.map((item) => item.knowledgeId ?? item.id)).size
+      pack.budget.mode = pack.knowledge.length >= chunkTotal ? 'full' : 'truncated'
+    }
     pack.budget.usedTokens = usedTokens
     pack.budget.remainingTokens = Math.max(0, budgetTokens - usedTokens)
     return pack
+  }
+
+  /** 注入资料分析来源（phase 2：doc_type 过滤 + keywords 加权；分块检索也用它） */
+  setKnowledgeAnalysisSource(source: KnowledgeAnalysisSummarySource | null): void {
+    this.knowledgeAnalysisSource = source
   }
 
   /** 裁剪模式的排序：有 query → LIKE 命中优先（命中集内按最近更新）；无 query → 按时间（list 已是新→旧） */

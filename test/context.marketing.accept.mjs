@@ -656,6 +656,191 @@ try {
     return '非法入参拒绝；极小 cap 有下限'
   })
 
+  await r.check('C26', '知识分块（纯函数）：预算够按篇全量；预算紧保覆盖/事实段；严格不超预算；角色排除', async () => {
+    const chunksMod = await import(
+      pathToFileURL(bundleEntry('plugins/marketing/domain/knowledgeChunks.ts', 'knowledge-chunks.mjs')).href
+    )
+    const estimate = (text) => Math.ceil(String(text).length * 1)
+    const longDoc = Array.from({ length: 6 }, (_, i) =>
+      i === 5
+        ? '价格与合规：婚纱套系 5999 元，含 30 张精修，退改规则以合同为准。'
+        : `第${i + 1}段：` + '门店介绍文字'.repeat(220)
+    ).join('\n\n')
+    const docs = [
+      { id: 'd-price', title: '套系价目表', content: longDoc, analysis: { docType: 'price', summary: '价目', keywords: ['婚纱', '套系', '价格'] } },
+      { id: 'd-faq', title: '常见问答', content: '问：能出片多久？答：选片后 15 个工作日。', analysis: { docType: 'faq', summary: '问答', keywords: ['出片'] } },
+      { id: 'd-char', title: '大肥鱼设定', content: '角色口癖：喵。婚纱这个词不该让角色设定参与生成。', analysis: { docType: 'character', summary: '角色', keywords: ['角色'] } }
+    ]
+
+    const full = chunksMod.selectRelevantChunks(docs, '婚纱套系价格', { maxTokens: 100_000, estimateTokens: estimate })
+    assertEq(full.excludedIds.includes('d-char'), true, '角色类文档要排除')
+    assertEq(full.selected.some((chunk) => chunk.knowledgeId === 'd-char'), false, '角色片段不能入选')
+    const priceChunkCount = chunksMod.splitKnowledgeChunks(longDoc, 900).length
+    assertEq(
+      full.selected.filter((chunk) => chunk.knowledgeId === 'd-price').length,
+      priceChunkCount,
+      '预算够时价目表按篇全量（段数=切块数）'
+    )
+    assert(full.selected.some((chunk) => chunk.content.includes('5999')), '价格事实段必须在')
+    assert(full.selected.some((chunk) => chunk.title.includes('· 片段')), '多段文档标题要带片段号')
+
+    const tightBudget = 1200
+    const tight = chunksMod.selectRelevantChunks(docs, '出片 多久', { maxTokens: tightBudget, estimateTokens: estimate })
+    assertEq(tight.selected.length > 0, true, '预算紧也要有片段')
+    const cost = tight.selected.reduce((sum, chunk) => sum + estimate(chunk.content) + estimate(chunk.title) + 8, 0)
+    assert(cost <= tightBudget, '严格不超预算（含标题/开销）')
+    assertEq(tight.selected.some((chunk) => chunk.knowledgeId === 'd-faq'), true, 'FAQ 命中要进包')
+
+    const storyOnly = chunksMod.selectRelevantChunks(
+      [{ id: 'd-price2', title: '价目表', content: longDoc, analysis: { docType: 'price', summary: '', keywords: [] } }],
+      '第2段 门店介绍',
+      { maxTokens: 2600, estimateTokens: estimate }
+    )
+    assert(storyOnly.selected.some((chunk) => chunk.content.includes('5999')), '价格事实段不能被丢掉')
+    assert(storyOnly.selected.some((chunk) => chunk.index === 0), '首段要保覆盖')
+    const cost2 = storyOnly.selected.reduce((sum, chunk) => sum + estimate(chunk.content) + estimate(chunk.title) + 8, 0)
+    assert(cost2 <= 2600, '事实段补齐也不能超预算')
+
+    // keywords 加权：正文都不含 query 词时，靠分析 keywords 命中决定排序
+    const kwDocs = [
+      { id: 'k1', title: 'A', content: '无关内容甲甲甲', analysis: { docType: 'other', summary: '', keywords: ['独特卖点'] } },
+      { id: 'k2', title: 'B', content: '无关内容乙乙乙', analysis: { docType: 'other', summary: '', keywords: [] } }
+    ]
+    const kwPick = chunksMod.selectRelevantChunks(kwDocs, '独特卖点', { maxTokens: 100, estimateTokens: estimate })
+    assertEq(kwPick.selected[0].knowledgeId, 'k1', 'keywords 命中的文档要优先')
+
+    const tiny = chunksMod.selectRelevantChunks(docs, '婚纱', { maxTokens: 10, estimateTokens: estimate })
+    assertEq(tiny.selected.length, 0, '装不下就不放（允许空结果，不超预算）')
+
+    const noQuery = chunksMod.selectRelevantChunks(docs, '', { maxTokens: 1000, estimateTokens: estimate })
+    assertEq(noQuery.selected.length > 0, true, '无 query 也要有兜底')
+    assertEq(noQuery.selected[0].knowledgeId, 'd-price', '按资料顺序取第一份')
+    assert(noQuery.selected.length <= 2, '无 query 时不做「零分填满」')
+    return `全量 ${full.selected.length} 段；紧预算 ${tight.selected.length} 段；事实段/极小预算/兜底 均正确`
+  })
+
+  await r.check('C27', '引擎分块检索：多段价目表预算够时全量含价格；紧预算保事实段且 used ≤ budget；角色排除', async () => {
+    const p7 = await projects.createProject({ name: 'C06 分块检索商家', industry: '摄影' })
+    const longPrice = await knowledge.createKnowledge(p7.id, {
+      title: '套系价目表（多段）',
+      type: 'text',
+      content: Array.from({ length: 6 }, (_, i) =>
+        i === 5
+          ? '价格与合规：婚纱套系 5999 元，含 30 张精修，退改规则以合同为准。'
+          : `第${i + 1}段：` + '门店介绍文字'.repeat(220)
+      ).join('\n\n')
+    })
+    const faq = await knowledge.createKnowledge(p7.id, {
+      title: '常见问答',
+      type: 'faq',
+      content: '问：能出片多久？答：选片后 15 个工作日。'
+    })
+    const charDoc = await knowledge.createKnowledge(p7.id, {
+      title: '大肥鱼角色设定',
+      type: 'text',
+      content: '角色口癖：喵。婚纱这个词不该让角色设定参与生成。'
+    })
+    const hashMod = await import(
+      pathToFileURL(bundleEntry('plugins/marketing/domain/knowledgeAnalysis.ts', 'knowledge-analysis.mjs')).href
+    )
+    const recordOf = (row, docType, keywords) => ({
+      knowledgeId: row.id,
+      status: 'done',
+      contentHash: hashMod.analysisContentHash({ id: row.id, title: row.title, type: row.type, content: row.content }),
+      docType,
+      summary: '',
+      keywords
+    })
+    engine.setKnowledgeAnalysisSource({
+      list: async (projectId) =>
+        projectId === p7.id
+          ? [recordOf(longPrice, 'price', ['婚纱', '套系', '价格']), recordOf(faq, 'faq', ['出片']), recordOf(charDoc, 'character', ['角色'])]
+          : []
+    })
+    try {
+      const fullPack = await engine.buildContextPack(p7.id, {
+        platform: 'xiaohongshu',
+        task: 'content-draft',
+        query: '婚纱套系价格',
+        knowledgeTokenCap: 8_000,
+        chunkRetrieval: true
+      })
+      assertEq(fullPack.retrieval.mode, 'chunks', '应走分块检索')
+      assertEq(fullPack.budget.mode, 'full', '预算够时按篇全量（不是 truncated）')
+      assertEq(fullPack.knowledge.some((item) => item.knowledgeId === charDoc.id), false, '角色类不参与生成')
+      assert(fullPack.knowledge.some((item) => item.content.includes('5999')), '价格事实段必须在')
+      assert(fullPack.knowledge.some((item) => item.title.includes('· 片段')), '多段文档标题要带片段号')
+      assert(fullPack.budget.usedTokens <= fullPack.budget.budgetTokens, 'used ≤ budget')
+
+      const tightPack = await engine.buildContextPack(p7.id, {
+        platform: 'xiaohongshu',
+        task: 'content-draft',
+        query: '第2段 门店介绍',
+        knowledgeTokenCap: 1_500,
+        chunkRetrieval: true
+      })
+      assert(tightPack.knowledge.length > 0, '紧预算仍应有片段')
+      assert(tightPack.budget.usedTokens <= tightPack.budget.budgetTokens, '紧预算 used ≤ budget')
+      assert(tightPack.knowledge.some((item) => item.content.includes('5999')), '紧预算也要保价格事实段')
+      assertEq(tightPack.retrieval.excluded?.length, 1, '角色类进入 excluded（不是 budget）')
+      assertEq(tightPack.dropped.some((d) => d.id === charDoc.id), false, '角色类不能列进「预算不足」')
+      const rendered = renderContextPackText(tightPack)
+      assert(rendered.includes('已按资料类型排除'), '渲染要区分「按类型排除」')
+
+      engine.setKnowledgeAnalysisSource({
+        list: async () => [
+          {
+            knowledgeId: charDoc.id,
+            status: 'done',
+            contentHash: 'stale-hash',
+            docType: 'character',
+            summary: '旧分类',
+            keywords: ['角色']
+          }
+        ]
+      })
+      const stalePack = await engine.buildContextPack(p7.id, {
+        task: 'content-draft',
+        query: '角色',
+        chunkRetrieval: true
+      })
+      assertEq(stalePack.retrieval.excluded?.length ?? 0, 0, '过期分析不能用来排除文档')
+    } finally {
+      engine.setKnowledgeAnalysisSource(null)
+    }
+    return '全量/紧预算/事实段/排除语义/过期分析 均正确'
+  })
+
+  await r.check('C29', '引擎分块检索保险丝：长标题/极小 cap 下渲染后也不超预算（used ≤ budget）', async () => {
+    const p8 = await projects.createProject({ name: 'C06 分块保险丝商家', industry: '摄影' })
+    const longTitle = '超长标题'.repeat(30)
+    await knowledge.createKnowledge(p8.id, {
+      title: longTitle,
+      type: 'text',
+      content: '第1段：' + '内容'.repeat(400) + '\n\n第2段：' + '价格 5999 元，含精修。'.repeat(100)
+    })
+    for (const cap of [512, 800, 8_000]) {
+      const pack = await engine.buildContextPack(p8.id, {
+        platform: 'xiaohongshu',
+        task: 'content-draft',
+        query: '价格',
+        knowledgeTokenCap: cap,
+        chunkRetrieval: true
+      })
+      assert(pack.budget.usedTokens <= pack.budget.budgetTokens, 'cap=' + cap + ' 时 used ≤ budget')
+    }
+    return '长标题/极小 cap 均不超预算'
+  })
+
+  await r.check('C28', '接线锁：内容生成开启 chunkRetrieval；main 注入分析来源；UI 显示分块检索文案', async () => {
+    const contentSrc = stripComments(readFileSync('plugins/marketing/domain/contentManager.ts', 'utf8'))
+    assert(/chunkRetrieval: true/.test(contentSrc), '内容生成要开启分块检索')
+    const mainSrc = stripComments(readFileSync('plugins/marketing/main.ts', 'utf8'))
+    assert(/setKnowledgeAnalysisSource\(analysisStore\)/.test(mainSrc), 'main 要注入分析来源')
+    const uiSrc = stripComments(readFileSync('plugins/marketing/ui/pages/ContentCenter.vue', 'utf8'))
+    assert(/分块检索：优先注入与选题相关的片段/.test(uiSrc), 'UI 要显示分块检索文案')
+    return '接线齐全'
+  })
 } catch (e) {
   console.error('验收脚本自身异常:', e)
 } finally {

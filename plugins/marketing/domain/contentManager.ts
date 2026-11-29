@@ -597,8 +597,9 @@ export class ContentManager {
       task: contentType === 'shooting_script' ? 'shooting-script' : 'content-draft',
       customer: normalizeOptionalText(spec?.customer, 1_000, 'customer'),
       query: normalizeOptionalText(spec?.query ?? topic, 200, 'query'),
-      // 内容生成只取与选题相关的知识片段（AI 顾问仍全量）
-      knowledgeTokenCap: CONTENT_KNOWLEDGE_TOKEN_CAP
+      // 内容生成：分块检索 + 知识预算（只取与选题相关的片段；AI 顾问仍全量）
+      knowledgeTokenCap: CONTENT_KNOWLEDGE_TOKEN_CAP,
+      chunkRetrieval: true
     })
     const promptSnapshot = buildPromptSnapshot(pack, platform, topic, { contentType, businessLine })
 

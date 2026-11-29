@@ -6646,3 +6646,16 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 8. **低危清单**：suggestions field 白名单（BUSINESS_FIELDS）与 quality_flags 枚举校验已加；`analysisContentHash` 纳入标题/类型（改标题会重分析）；store 格式/注释归位；`promptSections` 去重；UI 并发用 `analysisBusyIds` 集合、`join('\n')`、去掉不存在的 badge-ai。
 **登记（phase 2 前处理）**：KV 仍是单键 map（换表/独立 per-project 文件）；删文档/商家与在途分析仍有「先清后写」竞态（保存前未校验文档仍存在）；`analysisList` 未注入时返回 `ok:[]` 与 analyze 抛「未启用」口径不一致；L3 配置/采纳 UI 在 phase 2。
 **验证**：knowledge-analysis **10/10**；context 26/26；content 13/13；content-images 16/16；imagegen 21/22（1 SKIP）；advisor 10/10；ui 36/36；scan 18/18；三项 typecheck；build；boundary 0/0/0；style ≤ 基线；全量 run-all **91 套全绿**（默认便携 node + UMI_ALLOW_PACKAGE_SKIP=1）。
+
+**资料分析 phase 2/3（2026-11-29 深夜）：分析结果接生成 + 分块检索**
+
+- **phase 2（分析结果接内容生成）**：
+  - `ContextEngine.setKnowledgeAnalysisSource`：主进程注入分析存储；内容生成构包时按 `doc_type` **排除角色类文档**（商家事实 vs 角色设定），并用分析 `keywords` 做加权。
+  - 商家资料库展开区展示 `business_suggestions`（字段 + 值 + 原文依据），**人工点「采纳」才写入** businesses 白名单字段（不会自动写）。
+- **phase 3（分块检索）**：
+  - 新增 `domain/knowledgeChunks.ts`：按段落切块（≤900 字/块，不切坏代理对）、query 分词（含中文 2-gram）、片段评分（正文/标题/keywords/资料类型/整串命中）、角色类排除、预算内取 top 片段；无命中时按资料顺序兜底。
+  - `ContextEngine` 新增 `chunkRetrieval` 模式：内容生成（`contentManager` 传 `chunkRetrieval: true`）。**预算够时按篇全量注入（不丢价格/品牌段）；预算紧时才按相关度取片段，并强制保留每篇第一段 + 价目/套系/FAQ 的事实段**；渲染后复测 used ≤ budget（保险丝）。角色类文档进入 `retrieval.excluded`（不混进「预算不足」）；分析结果必须 `status=done` 且内容哈希匹配才生效（过期按未分析处理）。
+  - UI「AI 看见了」按 `retrievalMode` 显示「分块检索：仅注入与选题相关的片段」。
+- 效果（诚实口径）：知识预算仍以 8k 为上限；分块检索的价值在「相关性 + 可解释 + 事实段保障」，不是无脑降 token。4 篇 56k 字时按 8k 预算取片段（不再整篇）；单篇 4.3k 字在 8k 预算内则按篇全量（价格段保留），避免审查发现的「分块反而丢价格」。
+- **验收**：context **30/30**（C26 切块/全量/事实段/严格预算/角色排除/keywords 加权、C27 引擎多段价目表全量+紧预算保价格段+excluded+过期分析、C28 接线锁（剥注释）、C29 长标题/极小 cap 保险丝）；knowledge-analysis 10/10（K10 增补建议采纳锁）；content 13/13（单片段场景；多段场景由 C27 覆盖）；content-images 16/16；advisor 10/10；imagegen 21/22（1 SKIP）；ui 36/36；三项 typecheck；build；boundary 0/0/0；style ≤ 基线；全量 `npm run accept` **91 套全绿**。
+- **登记（phase 3 尾巴，未做）**：热点雷达用分析 keywords 做选题匹配；发布前「正文价格 vs 价目资料」冲突提示。均属增强项，不影响分块检索主链路。

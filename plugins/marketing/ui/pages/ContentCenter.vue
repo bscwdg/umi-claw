@@ -751,11 +751,12 @@ const adoptedNextStepHint = computed(() => {
   return nextContentAction(status).hint
 })
 /** 裁剪原因：query 命中 → 关键词；没命中 → 最近优先（不再笼统说「按选题」） */
-const truncationReasonText = computed(() =>
-  marketing.contentGen?.pack?.retrievalMode === 'recency'
-    ? '超预算已按最近优先裁剪'
-    : '超预算已按关键词命中裁剪'
-)
+const truncationReasonText = computed(() => {
+  const mode = marketing.contentGen?.pack?.retrievalMode
+  if (mode === 'chunks') return '分块检索：优先注入与选题相关的片段（无命中时按资料顺序）'
+  if (mode === 'recency') return '超预算已按最近优先裁剪'
+  return '超预算已按关键词命中裁剪'
+})
 
 /** 编辑弹窗里的当前状态在流水线的位置 / 下一步动作 */
 const workflowIndex = computed(() => contentWorkflowIndex(editor.value?.status))

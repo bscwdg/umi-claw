@@ -119,6 +119,8 @@ export default definePlugin({
     // 资料分析（phase 1）：结果存插件 KV（不改表结构）；分析用非流式 chat，一次一份串行。
     // 未注入服务时通道返回「未启用」，不影响导入/生成。
     const analysisStore = createKnowledgeAnalysisStore({ kv: ctx.services.kv ?? null })
+    // phase 2/3：内容生成用分析结果做 doc_type 过滤 / keywords 加权 / 分块检索
+    marketing.contextEngine.setKnowledgeAnalysisSource(analysisStore)
     const analysisGateway = buildOpenClawGateway(openclaw)
     const knowledgeAnalyzer = createKnowledgeAnalyzer({
       gateway: analysisGateway,
