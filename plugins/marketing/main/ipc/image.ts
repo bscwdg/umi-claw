@@ -98,7 +98,8 @@ export function registerImageIpc(images: ImageGenService, keyStore?: ImageKeySto
         try {
           await imageAssets.add(projectId, contentId, {
             runId: String(payload?.runId ?? ''),
-            prompt: Array.isArray(payload?.prompts) ? payload.prompts[0] ?? '' : '',
+            // 存**实际发给模型**的完整提示词（含比例/构图句），历史「用此提示词」才有意义
+            prompt: result.composedPrompt || (Array.isArray(payload?.prompts) ? payload.prompts[0] ?? '' : ''),
             images: result.images.map((img) => ({
               assetRel: img.assetRel,
               localPath: img.localPath,

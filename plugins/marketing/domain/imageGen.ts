@@ -53,7 +53,8 @@ export const CHILD_ENV_WHITELIST = [
   'LC_ALL'
 ] as const
 
-export const SINGLE_PROMPT_NOTE = '画面比例 3:4（竖版，适合小红书图文首图），主体清晰、留白干净。'
+export { SINGLE_PROMPT_NOTE } from '../shared/promptText'
+import { SINGLE_PROMPT_NOTE as SINGLE_PROMPT_NOTE_VALUE } from '../shared/promptText'
 
 // ── 类型 ─────────────────────────────────────────────────────────────────────
 
@@ -124,6 +125,11 @@ export interface ImageGenResult {
   reason: string | null
   images: ImageGenImage[]
   cards: ImageGenCard[]
+  /**
+   * 实际发给 skill 的完整提示词（= 用户描述 + 主进程追加的比例/构图句，
+   * 或组图模板）。UI 的「本次提示词」必须显示它，而不是用户草稿。
+   */
+  composedPrompt: string
   /** stderr 里解析出的进度文案（"2/4" 这类） */
   progress: string[]
   durationMs: number
@@ -344,15 +350,16 @@ export class ImageGenService {
 
     const cards = this.buildCards(prompts, count)
     if (!this.enabled) {
-      return this.degraded(IMAGE_GEN_REASONS.disabled, cards, [], startedAt)
+      return this.degraded(IMAGE_GEN_REASONS.disabled, cards, [], startedAt, this.composePrompt(prompts, count))
     }
     const script = this.findSkillScript()
     if (!script) {
-      return this.degraded(IMAGE_GEN_REASONS.skillMissing, cards, [], startedAt)
+      return this.degraded(IMAGE_GEN_REASONS.skillMissing, cards, [], startedAt, this.composePrompt(prompts, count))
     }
 
     const root = assetRoot(this.dataDir, runId)
-    const args = this.buildArgs(script, prompts, count, request.size)
+    const composedPrompt = this.composePrompt(prompts, count)
+    const args = this.buildArgs(script, composedPrompt, count, request.size)
     // 只递「跑起来必需」的环境变量：`...process.env` 会把宿主里其它密钥/令牌一起交给外部脚本
     const env: Record<string, string> = {}
     for (const key of CHILD_ENV_WHITELIST) {
@@ -369,7 +376,7 @@ export class ImageGenService {
     const outcome = await this.runSkill(args, env)
     if (!outcome.ok) {
       this.log(`[images] skill 失败 run=${runId} reason=${outcome.reason}`)
-      return this.degraded(outcome.reason, cards, outcome.progress, startedAt)
+      return this.degraded(outcome.reason, cards, outcome.progress, startedAt, composedPrompt)
     }
     const images: ImageGenImage[] = []
     for (const item of outcome.images) {
@@ -382,13 +389,14 @@ export class ImageGenService {
       })
     }
     if (!images.length) {
-      return this.degraded(IMAGE_GEN_REASONS.emptyResult, cards, outcome.progress, startedAt)
+      return this.degraded(IMAGE_GEN_REASONS.emptyResult, cards, outcome.progress, startedAt, composedPrompt)
     }
     return {
       level: 'L1',
       reason: null,
       images,
       cards,
+      composedPrompt,
       progress: outcome.progress,
       durationMs: Math.max(0, this.now() - startedAt)
     }
@@ -443,11 +451,14 @@ export class ImageGenService {
 
   // ── 内部 ───────────────────────────────────────────────────────────────────
 
-  private buildArgs(script: string, prompts: string[], count: number, size?: '2K' | '3K'): string[] {
-    const composed =
-      count > 1
-        ? SEQUENTIAL_PROMPT_TEMPLATE(count, prompts.slice(0, count).join('；'))
-        : `${prompts[0]}。${SINGLE_PROMPT_NOTE}`
+  /** 组装实际发给 skill 的提示词（单张补比例句；组图用连贯模板） */
+  private composePrompt(prompts: string[], count: number): string {
+    return count > 1
+      ? SEQUENTIAL_PROMPT_TEMPLATE(count, prompts.slice(0, count).join('；'))
+      : `${prompts[0]}。${SINGLE_PROMPT_NOTE_VALUE}`
+  }
+
+  private buildArgs(script: string, composed: string, count: number, size?: '2K' | '3K'): string[] {
     const args = [script, '--prompt', composed, '--size', size ?? '2K', '--response_format', 'jpeg', '--watermark', 'false']
     // 组图必须同时给 sequential + count（张数靠 prompt 语义，count 供 skill 本地校验/进度）
     if (count > 1) args.push('--sequential', 'true', '--count', String(count))
@@ -469,20 +480,22 @@ export class ImageGenService {
         }
       ]
     }
-    return [{ prompt: `${prompts[0]}。${SINGLE_PROMPT_NOTE}`, aspect: '3:4', note: '单张首图' }]
+    return [{ prompt: `${prompts[0]}。${SINGLE_PROMPT_NOTE_VALUE}`, aspect: '3:4', note: '单张首图' }]
   }
 
   private degraded(
     reason: string,
     cards: ImageGenCard[],
     progress: string[],
-    startedAt: number
+    startedAt: number,
+    composedPrompt = ''
   ): ImageGenResult {
     return {
       level: 'L3',
       reason,
       images: [],
       cards,
+      composedPrompt,
       progress,
       durationMs: Math.max(0, this.now() - startedAt)
     }

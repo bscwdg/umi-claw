@@ -417,6 +417,8 @@ export interface ContentImageItem {
 export interface ImageGenResultView {
   level: 'L1' | 'L3'
   reason: string | null
+  /** 实际发给 skill 的完整提示词（主进程回传；旧字段缺失时 UI 回落草稿） */
+  composedPrompt?: string
   images: Array<{ url: string; localPath: string | null; assetRel: string | null; downloadOk: boolean }>
   cards: Array<{ prompt: string; aspect: string; note: string }>
   progress: string[]

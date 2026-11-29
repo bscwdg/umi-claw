@@ -222,6 +222,70 @@ try {
     return '单张参数正确'
   })
 
+  await r.check('I20', 'composedPrompt 回传：UI 的「本次发送提示词」必须等于实际传给 skill 的 --prompt', async () => {
+    const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+    const single = await makeService({ spawnImpl }).generate({ runId, prompts: ['一只猫'], count: 1 })
+    const singlePrompt = calls[0].args[calls[0].args.indexOf('--prompt') + 1]
+    assertEq(single.composedPrompt, singlePrompt, '单张：composedPrompt = 实际 --prompt（含比例/构图句）')
+    assert(single.composedPrompt.includes('3:4'), 'composedPrompt 要含自动追加的比例句')
+
+    const { spawnImpl: spawnSeq, calls: callsSeq } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+    const group = await makeService({ spawnImpl: spawnSeq }).generate({ runId, prompts: ['春', '夏', '秋'], count: 3 })
+    const groupPrompt = callsSeq[0].args[callsSeq[0].args.indexOf('--prompt') + 1]
+    assertEq(group.composedPrompt, groupPrompt, '组图：composedPrompt = 实际 --prompt（组图模板）')
+    return '实际发送提示词可回传给 UI'
+  })
+  await r.check('I21', '索引落库：assets.add 的 prompt 必须是实际发送值（composedPrompt），不是用户草稿', async () => {
+    const entryRel = 'test/.tmp/image-ipc-entry2.ts'
+    const entryAbs = join(repoRoot, entryRel)
+    mkdirSync(dirname(entryAbs), { recursive: true })
+    writeFileSync(
+      entryAbs,
+      [
+        "export { registerImageIpc, MARKETING_IMAGE_CHANNELS, setImageAssetsStore } from '../../plugins/marketing/main/ipc/image'",
+        "export { setChannelRegistrar } from '../../plugins/marketing/main/ipc/channelRegistrar'"
+      ].join('\n')
+    )
+    const ipcMod2 = await import(pathToFileURL(bundleEntry(entryRel, 'marketing-image-ipc2.mjs')).href)
+    const handlers3 = new Map()
+    ipcMod2.setChannelRegistrar({
+      handle: (channel, fn) => handlers3.set(channel, fn),
+      handleEvent: (channel, fn) => handlers3.set(channel, fn)
+    })
+    const adds = []
+    ipcMod2.setImageAssetsStore({
+      add: async (projectId, contentId, record) => { adds.push({ projectId, contentId, record }) },
+      list: async () => []
+    })
+    ipcMod2.registerImageIpc({
+      generate: async () => ({
+        level: 'L1',
+        reason: null,
+        images: [{ url: 'https://x/1.jpg', localPath: null, assetRel: '2026-11-29/1.jpg', downloadOk: true }],
+        cards: [],
+        composedPrompt: '一只猫。画面比例 3:4（竖版，适合小红书图文首图），主体清晰、留白干净。',
+        progress: [],
+        durationMs: 1
+      }),
+      readAsset: () => ({ dataUrl: 'data:image/png;base64,AA==' })
+    })
+    ipcMod2.setChannelRegistrar(null)
+    const channels2 = ipcMod2.MARKETING_IMAGE_CHANNELS
+    const res = await handlers3.get(channels2.generate)('p1', {
+      runId: 'img-test-1',
+      prompts: ['一只猫'],
+      count: 1,
+      contentId: 'c1'
+    })
+    assertEq(res.ok, true, 'generate 成功')
+    assertEq(adds.length, 1, 'L1 + contentId 要落索引')
+    assertEq(adds[0].record.prompt, '一只猫。画面比例 3:4（竖版，适合小红书图文首图），主体清晰、留白干净。', '索引要存实际发送值（composedPrompt）')
+    // 回填还原：索引里的附加句剥掉后等于原草稿
+    const sharedMod = await import(pathToFileURL(bundleEntry('plugins/marketing/shared/promptText.ts', 'prompt-text.mjs')).href)
+    assertEq(sharedMod.stripComposedPrompt(adds[0].record.prompt), '一只猫', '历史回填要能还原用户草稿（P7 不叠加）')
+    return '索引存实际发送值，且可还原草稿'
+  })
+
   await r.check('I8', `张数越界（0 / ${IMAGE_MAX_COUNT + 1}）与非法 runId → VALIDATION_ERROR`, async () => {
     const service = makeService({
       spawnImpl: () => {

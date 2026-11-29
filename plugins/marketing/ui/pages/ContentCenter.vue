@@ -314,12 +314,23 @@
         </div>
 
         <!-- 已通过/已发布：直接给发布要用的复制动作（正文 + 配图） -->
-        <div v-if="editor.status === 'approved' || editor.status === 'published'" class="edit-actions" style="margin-top: 6px">
-          <button class="btn" @click="copyEditorText()">复制正文</button>
-          <button class="btn" :disabled="copyingImage || imageBusy" @click="copyEditorImage()">
+        <!-- 已通过/已发布：直接给发布要用的复制动作（正文 + 配图）；
+             说明放 title（hover 提示），不再占一行文字 -->
+        <div
+          v-if="editor.status === 'approved' || editor.status === 'published'"
+          class="copy-row"
+        >
+          <button class="btn" title="复制正文，可直接粘贴到小红书/抖音发布页" @click="copyEditorText()">
+            复制正文
+          </button>
+          <button
+            class="btn"
+            title="把配图以 PNG 写入剪贴板，可直接粘贴到发布页"
+            :disabled="copyingImage || imageBusy"
+            @click="copyEditorImage()"
+          >
             {{ copyingImage ? '复制中…' : imageBusy ? '配图生成中…' : '复制配图' }}
           </button>
-          <span class="text-sm text-muted">粘贴到小红书/抖音（配图会以 PNG 写入剪贴板）</span>
         </div>
 
         <!-- M3a：配图。L1 真出图；skill 不在/没 Key/调用失败 → 显式降级成提示词卡（不静默换图）。
@@ -341,6 +352,20 @@
           <button class="btn" :disabled="imageBusy" @click="doGenerateImages()">
             {{ imageBusy ? '生成中…' : '生成配图' }}
           </button>
+        </div>
+
+        <!-- 生图提示词：默认自动派生（选题 + 正文首句，≤160 字），可改；留空回落默认 -->
+        <div class="gen-row" style="margin-top: 4px">
+          <span class="gen-label">描述</span>
+          <input
+            class="form-input"
+            :maxlength="IMAGE_PROMPT_MAX"
+            v-model="imagePromptDraft"
+            @input="imagePromptEdited = true"
+            placeholder="画面描述：主体 / 场景 / 风格（留空自动生成）"
+            title="这里只写画面，不写营销文案；比例与画质词由生成器自动追加"
+          />
+          <button class="btn" :disabled="imageBusy" @click="resetImagePrompt()">恢复默认</button>
         </div>
 
         <!-- M3a：Key 设置入口。单独配置优先；没配就复用模型配置页里 ark- 前缀的 Key。 -->
@@ -417,6 +442,17 @@
             <div v-if="!img.downloadOk && img.url" class="text-sm">{{ img.url }}</div>
           </div>
         </div>
+        <!-- 本次实际发给模型的提示词（L1/L3 都显示）：想微调就改上面的「描述」再生成 -->
+        <div
+          v-if="lastUsedImagePrompt"
+          class="text-sm text-muted"
+          style="margin-top: 6px; word-break: break-all"
+          title="这是实际发给生成器的完整提示词（已含自动追加的比例/构图句）"
+        >
+          本次发送提示词：{{ lastUsedImagePrompt }}
+          <button class="btn btn-sm" style="margin-left: 6px" @click="copyImagePrompt(lastUsedImagePrompt)">复制</button>
+        </div>
+
         <div v-if="imageResult && imageResult.level === 'L3'" style="margin-top: 8px">
           <div v-for="(card, i) in imageResult.cards" :key="i" style="margin-bottom: 6px">
             <div class="text-sm text-muted">{{ card.note }} · {{ card.aspect }}</div>
@@ -431,7 +467,12 @@
             历史配图（最近 {{ visibleImageHistory.length }} 张，刷新/重开后仍保留）
           </div>
           <div class="gen-slots">
-            <div v-for="rec in visibleImageHistory" :key="rec.id" class="slot">
+            <div
+              v-for="rec in visibleImageHistory"
+              :key="rec.id"
+              class="slot"
+              :title="rec.prompt || ''"
+            >
               <img
                 v-if="imageHistoryUrls[rec.runId + ':' + rec.assetRel]"
                 :src="imageHistoryUrls[rec.runId + ':' + rec.assetRel]"
@@ -440,6 +481,14 @@
               />
               <div v-else class="text-sm text-muted">图片未能读取（可看本地路径）</div>
               <div v-if="rec.localPath" class="text-sm" style="word-break: break-all">{{ rec.localPath }}</div>
+              <button
+                v-if="rec.prompt"
+                class="btn btn-sm"
+                title="把这句提示词填回「描述」，可改完再生成"
+                @click="useHistoryPrompt(rec)"
+              >
+                用此提示词
+              </button>
             </div>
           </div>
         </div>
@@ -544,7 +593,25 @@
             </pre>
             <pre v-if="expandedVersion === v.id" class="ver-body">{{ v.rendered_content || v.content }}</pre>
           </div>
-          <pre v-if="promptText" class="ver-body prompt-box">{{ promptText }}</pre>
+          <!-- 文本生成提示词快照：按【段名】折叠，避免把 5 万字知识库整段摊开 -->
+          <div v-if="promptText" class="prompt-box">
+            <div class="prompt-head">
+              <span class="text-sm text-muted">
+                文本生成提示词快照 · 共 {{ promptText.length }} 字符 · {{ promptSections.length }} 段
+              </span>
+              <span style="flex: 1"></span>
+              <button class="btn btn-sm" @click="copyPromptText()">复制全文</button>
+            </div>
+            <div v-for="(section, i) in promptSections" :key="i" class="prompt-section">
+              <button class="prompt-sec-head" @click="togglePromptSection(i)">
+                <span>{{ section.title }}</span>
+                <span class="text-sm text-muted">
+                  {{ section.chars }} 字符 · {{ expandedPrompt[i] ? '收起' : '展开' }}
+                </span>
+              </button>
+              <pre v-if="expandedPrompt[i]" class="ver-body prompt-text">{{ section.body }}</pre>
+            </div>
+          </div>
         </div>
     </ModalShell>
 
@@ -597,6 +664,9 @@ import {
   type ContentImageItem
 } from '../store'
 import ModalShell from '../components/ModalShell.vue'
+import { IMAGE_PROMPT_MAX, deriveImagePrompt, normalizeImagePrompt } from '../imagePrompt'
+import { stripComposedPrompt } from '../../shared/promptText'
+import { initialPromptExpanded, splitPromptSections } from '../promptSections'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
 import { consumeContentPrefill, type HotTopicPayload } from '../../../../plugin-sdk/src/client-official'
@@ -712,6 +782,14 @@ let versionsSeq = 0
 const versions = ref<ContentVersion[]>([])
 const expandedVersion = ref<string | null>(null)
 const promptText = ref('')
+/** 文本提示词快照分段（按【段名】折叠，避免 5 万字知识库整段摊开） */
+const promptSections = computed(() => splitPromptSections(promptText.value))
+const expandedPrompt = reactive<Record<number, boolean>>({})
+watch(promptText, () => {
+  const next = initialPromptExpanded(promptSections.value)
+  for (const key of Object.keys(expandedPrompt)) delete expandedPrompt[key]
+  Object.assign(expandedPrompt, next)
+})
 const saving = ref(false)
 const editError = ref('')
 /** #4 版本对比：当前展开对比的版本 id 与 diff 行 */
@@ -982,6 +1060,10 @@ async function openEditor(c: ContentItem) {
   expandedVersion.value = null
   // 配图结果按内容隔离：否则 A 的图会显示在 B 的弹窗里
   resetImageState()
+  // 生图提示词：按「选题 + 正文首句」派生一个短描述（不再拿正文前 300 字硬拼）
+  imagePromptDraft.value = deriveImagePrompt({ topic: c.topic, title: c.title, content: c.content })
+  imagePromptEdited.value = false
+  lastUsedImagePrompt.value = ''
   void loadImageHistory(pid, c.id)
   await loadVersionsFor(c.id)
 }
@@ -1188,6 +1270,45 @@ function toggleVersionBody(v: ContentVersion) {
 }
 function showPrompt(v: ContentVersion) {
   promptText.value = promptText.value === (v.prompt ?? '') ? '' : String(v.prompt ?? '（无快照）')
+}
+
+function togglePromptSection(index: number) {
+  expandedPrompt[index] = !expandedPrompt[index]
+}
+
+async function copyPromptText() {
+  try {
+    await navigator.clipboard.writeText(promptText.value)
+    showToast('提示词已复制', 'success')
+  } catch {
+    showToast('复制失败，可手动选中', 'error')
+  }
+}
+
+/** 恢复默认生图提示词（按当前编辑内容派生） */
+function resetImagePrompt() {
+  const c = editor.value
+  if (!c) return
+  imagePromptDraft.value = deriveImagePrompt({ topic: c.topic, title: c.title, content: c.content })
+  imagePromptEdited.value = false
+}
+
+/** 历史配图的提示词填回描述框，用户可改完再生成 */
+function useHistoryPrompt(rec: ContentImageItem) {
+  const c = editor.value
+  const fallback = c ? deriveImagePrompt({ topic: c.topic, title: c.title, content: c.content }) : rec.prompt
+  // 索引里存的是「实际发送值」（含追加句）；回填必须剥掉，否则再生成会把追加句叠加两次
+  const draft = stripComposedPrompt(rec.prompt)
+  const loaded = normalizeImagePrompt(draft, fallback)
+  imagePromptDraft.value = loaded
+  imagePromptEdited.value = true
+  const truncated = Array.from(draft).length > IMAGE_PROMPT_MAX
+  showToast(
+    truncated
+      ? `历史提示词超过 ${IMAGE_PROMPT_MAX} 字，已按上限载入，可自行精简后再生成`
+      : '已填入历史配图的提示词，可修改后再生成',
+    truncated ? 'warning' : 'success'
+  )
 }
 
 async function regenOnEditor() {
@@ -1473,6 +1594,12 @@ const visibleImageHistory = computed(() =>
 let imageSeq = 0
 
 // M3a：Key 设置入口状态（source: plugin=单独配置 / model=复用模型配置 / none=都没配）
+/** 生图提示词草稿：打开弹窗时按内容自动派生，用户可改；生成时写回实际发送值 */
+const imagePromptDraft = ref('')
+/** 用户是否手改过描述：没改就让生成时按当前正文重算（改了正文也能跟上） */
+const imagePromptEdited = ref(false)
+/** 本次实际发给模型的提示词（L1/L3 都显示，便于核对/复制） */
+const lastUsedImagePrompt = ref('')
 const imageKeyDraft = ref('')
 const imageKeyBusy = ref(false)
 const imageKeyStatus = reactive({
@@ -1544,6 +1671,9 @@ function resetImageState() {
   // （否则重开弹窗后「生成配图/复制配图」会永久禁用，只能刷页）
   imageBusy.value = false
   imageReadError.value = ''
+  // 本次提示词属于「这一次生成」，关窗/切内容后必须清（否则失败也会显示上次的值）
+  lastUsedImagePrompt.value = ''
+  imagePromptEdited.value = false
   // 关窗/切内容后本次 run 已不存在：不清掉它，历史区会把刚生成的图当成「本次」过滤掉，
   // 表现就是「关掉再打开历史配图不反显」
   lastImageRunId.value = null
@@ -1596,15 +1726,21 @@ async function doGenerateImages() {
   try {
     // 资产目录按 runId 隔离；runId 只含安全字符（进文件路径）
     const runId = `img-${c.id.slice(0, 8)}-${Date.now().toString(36)}`
-    const topic = c.topic || c.title || '商家主推卖点'
-    const excerpt = (c.content || '').replace(/\s+/g, ' ').trim().slice(0, 300)
-    const prompt = excerpt ? `${topic}：${excerpt}` : `${topic}（小红书图文封面风格）`
+    // 用户可改「描述」；留空/清空回落到派生默认值。
+    // 没手改过：按「当前」编辑中的标题/选题/正文重算（打开弹窗时预填的值可能已过时）
+    const derived = deriveImagePrompt({ topic: c.topic, title: c.title, content: c.content })
+    const prompt = normalizeImagePrompt(imagePromptEdited.value ? imagePromptDraft.value : '', derived)
     const res = await marketing.generateImages(pid, {
       runId,
       prompts: [prompt],
       count: imageCount.value,
       contentId: c.id
     })
+    // 先判丢弃再落 ref：生成中关窗/切内容时，在途响应不能把 A 的提示词写进 B 的弹窗
+    if (seq !== imageSeq || editor.value?.id !== contentId) return
+    imagePromptDraft.value = prompt
+    // 主进程回传的是实际发送值（含比例/构图句）；老版本没有该字段时回落草稿
+    lastUsedImagePrompt.value = res.composedPrompt || prompt
     // 本次 run 的图已经显示在「本次结果」区，历史区不再重复展示
     // 期间关过弹窗/切过内容？直接丢弃，别把结果写到别人的弹窗里
     if (seq !== imageSeq || editor.value?.id !== contentId) return
@@ -1629,6 +1765,8 @@ async function doGenerateImages() {
   } catch (e) {
     if (seq === imageSeq && editor.value?.id === contentId) {
       imageError.value = e instanceof MarketingIpcError ? humanize(e) : '生成配图失败'
+      // 失败没有「本次发送」可言：清掉，别显示上一次的提示词
+      lastUsedImagePrompt.value = ''
     }
   } finally {
     // 只有最新请求能复位 busy，否则旧请求会把新请求的「生成中」提前结束
@@ -1723,6 +1861,18 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.copy-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0 10px; }
+.prompt-box { padding: 8px 10px; border-top: 1px dashed var(--border-muted); color: var(--text-muted); }
+/* 放在 .ver-body 之后不够：同特异性后者赢，这里用两段选择器提高特异性 */
+.prompt-section .prompt-text { margin: 0 0 6px; }
+.prompt-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.prompt-section { border-top: 1px solid var(--border-muted); }
+.prompt-sec-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 6px 0; cursor: pointer;
+  background: transparent; border: 0; color: var(--text-primary);
+  font-family: inherit; font-size: var(--text-sm); text-align: left;
+}
 .step-bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
 .step {
   display: flex; align-items: center; gap: 6px;
@@ -1831,7 +1981,6 @@ onBeforeUnmount(() => {
   margin: 0; padding: 8px 12px; max-height: 220px; overflow: auto;
   font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
 }
-.prompt-box { border-top: 1px dashed var(--border-muted); color: var(--text-muted); }
 .badge-ai { background: rgba(122, 82, 255, 0.18); }
 .badge-user { background: rgba(63, 185, 80, 0.16); }
 

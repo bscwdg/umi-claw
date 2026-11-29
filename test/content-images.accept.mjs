@@ -485,11 +485,11 @@ try {
 
     // 复制按钮必须真的渲染出来（不是只留 handler）
     assert(
-      /<button class="btn" @click="copyEditorText\(\)">复制正文<\/button>/.test(pageSrc),
+      /<button class="btn" title="[^"]*" @click="copyEditorText\(\)">\s*复制正文/.test(pageSrc),
       '「复制正文」按钮要真的渲染'
     )
     assert(
-      /<button class="btn" :disabled="copyingImage \|\| imageBusy" @click="copyEditorImage\(\)">/.test(pageSrc),
+      /<button\s+class="btn"\s+title="[^"]*"\s+:disabled="copyingImage \|\| imageBusy"\s+@click="copyEditorImage\(\)"/.test(pageSrc),
       '「复制配图」按钮要真的渲染，且生成中禁用'
     )
     assert(/latestImageDataUrl[\s\S]{0,600}level === 'L1'[\s\S]{0,200}return null/.test(code), '本次 L1 在场时不得回落历史图')
@@ -513,7 +513,188 @@ try {
     assert(/class="btn btn-primary"\s*\n\s*:disabled="saving"/.test(pageSrc), 'workflow 主按钮要用 .btn（不得 btn-sm）')
     const keyRow = pageSrc.slice(pageSrc.indexOf('@click="saveImageKey()"') - 300, pageSrc.indexOf('@click="saveImageKey()"'))
     assert(!/btn-sm/.test(keyRow), '配图 Key 行按钮不得用 btn-sm（与输入框同高）')
-    return '复制/驳回收窗/按钮高度/历史回显 均已处理'
+    // 生图提示词：可编辑、派生默认、生成用草稿、本次提示词可见
+    assert(/v-model="imagePromptDraft"/.test(pageSrc), '配图区要有可编辑的描述输入框')
+    assert(/deriveImagePrompt\(/.test(code) && /normalizeImagePrompt\(/.test(code), '默认派生 + 归一化都要接')
+    assert(/imagePromptDraft\.value = prompt/.test(stripComments(sliceFn(pageSrc, 'doGenerateImages'))), '生成后要把实际提示词写回输入框')
+    assert(/lastUsedImagePrompt/.test(pageSrc), '本次实际提示词要可见')
+    assert(/@click="resetImagePrompt\(\)">恢复默认/.test(pageSrc), '恢复默认按钮要真的渲染')
+    assert(
+      /v-if="rec\.prompt"[\s\S]{0,200}@click="useHistoryPrompt\(rec\)"/.test(pageSrc),
+      '历史配图要有真的「用此提示词」按钮'
+    )
+    assert(/res\.composedPrompt/.test(code), '成功后要显示主进程回传的实际发送值')
+    assert(/@input="imagePromptEdited = true"/.test(pageSrc), '手改标记要接线')
+    // 手改分支：没改过时按当前内容重算（不能恒用草稿）
+    assert(
+      /imagePromptEdited\.value \? imagePromptDraft\.value : ''/.test(code),
+      '未手改时要按当前内容重算派生值'
+    )
+    // maxlength 必须与归一化上限一致
+    assert(/:maxlength="IMAGE_PROMPT_MAX"/.test(pageSrc), '输入框 maxlength 要用 IMAGE_PROMPT_MAX')
+    // 清位锁：reset 与失败分支都要清「本次发送提示词」
+    assert(/lastUsedImagePrompt\.value = ''/.test(stripComments(sliceFn(pageSrc, 'resetImageState'))), 'reset 要清本次提示词')
+    assert(
+      /lastUsedImagePrompt\.value = ''/.test(stripComments(sliceFn(pageSrc, 'doGenerateImages'))),
+      '生成失败要清本次提示词'
+    )
+    // 顺序锁：先判丢弃，再落 ref（否则在途响应会写进别的弹窗）
+    const genBody = stripComments(sliceFn(pageSrc, 'doGenerateImages'))
+    const guardIdx = genBody.indexOf('seq !== imageSeq')
+    const draftIdx = genBody.indexOf('imagePromptDraft.value = prompt')
+    assert(guardIdx > 0 && draftIdx > guardIdx, '草稿赋值必须在丢弃判断之后')
+    // 复制按钮：说明改 hover title，不再占一行文字；行有下边距
+    assert(/class="copy-row"/.test(pageSrc), '复制按钮行用 copy-row（带下边距）')
+    assert(/\.copy-row \{[^}]*margin: 6px 0 10px/.test(pageSrc), 'copy-row 下边距 10px 要真的写进样式')
+    assert(!/粘贴到小红书\/抖音（配图会以 PNG 写入剪贴板）/.test(pageSrc), '不能再用一行文字当说明')
+    assert(/title="复制正文，可直接粘贴到小红书\/抖音发布页"/.test(pageSrc), '复制正文要有 hover 提示')
+    assert(/title="把配图以 PNG 写入剪贴板，可直接粘贴到发布页"/.test(pageSrc), '复制配图要有 hover 提示')
+    // 当时提示词：分段折叠 + 复制全文
+    assert(
+      /class="prompt-section"[\s\S]{0,400}@click="togglePromptSection\(i\)"/.test(pageSrc),
+      '当时提示词要真的按段折叠（模板锁，不只函数存在）'
+    )
+    assert(/class="prompt-head"[\s\S]{0,400}复制全文/.test(pageSrc), '要有「复制全文」按钮')
+    assert(/@click="copyPromptText\(\)"/.test(pageSrc), '复制全文要接 copyPromptText')
+    assert(/本次发送提示词：\{\{ lastUsedImagePrompt \}\}/.test(pageSrc), '要显示实际发送的提示词')
+    return '复制/驳回收窗/按钮高度/历史回显/生图提示词 均已处理'
+  })
+
+  await r.check('A15', '生图提示词：从选题+正文首句派生短描述（≤160 字），可归一化/回落默认', async () => {
+    const modPath = bundleEntry('plugins/marketing/ui/imagePrompt.ts', 'image-prompt.mjs')
+    const mod = await import(pathToFileURL(modPath).href)
+    const { deriveImagePrompt, normalizeImagePrompt, IMAGE_PROMPT_MAX } = mod
+
+    const derived = deriveImagePrompt({
+      topic: 'umiclaw的宣传',
+      title: '标题兜底',
+      content: '先说结论：不敲命令行，也能在自己电脑上把 AI 用起来。后面还有很多正文不应当被拼进来。'
+    })
+    assert(derived.includes('umiclaw的宣传'), '包含选题（主体）')
+    assert(derived.includes('先说结论'), '包含正文首句作为画面线索')
+    assert(!derived.includes('后面还有很多正文'), '不能把整段正文拼进来（只取首句）')
+    assert(derived.length <= IMAGE_PROMPT_MAX, '总长 ≤ 160 字')
+    assert(/封面|小红书/.test(derived), '带封面取向')
+    assert(!/[#*`>_]/.test(derived), '不带 markdown 记号')
+
+    const noContent = deriveImagePrompt({ topic: '夏日饮品' })
+    assert(noContent.startsWith('夏日饮品'), '空正文回落选题')
+    assert(noContent.length <= IMAGE_PROMPT_MAX, '空正文也不超长')
+    const noSubject = deriveImagePrompt({})
+    assert(noSubject.includes('商家主推卖点'), '没有选题/标题时有默认主体')
+
+    // 用户输入：空 → 默认；空白压平；超长截断；markdown 链接取文字
+    assertEq(normalizeImagePrompt('', 'fallback'), 'fallback', '空输入回落默认')
+    assertEq(normalizeImagePrompt('     ', 'fallback'), 'fallback', '纯空白回落默认')
+    assertEq(normalizeImagePrompt('  主体   清晰  ', 'x'), '主体 清晰', '空白压平')
+    const long = normalizeImagePrompt('画面'.repeat(200), 'x')
+    assertEq(long.length, IMAGE_PROMPT_MAX, '超长按上限截断')
+    assertEq(normalizeImagePrompt('[主体](https://a.com) **场景**', 'x'), '主体 场景', '去 markdown 记号/链接')
+
+    // 追加句回填必须还原成草稿（否则再生成会叠加两次，审查 P7 反例）
+    const sharedPath = bundleEntry('plugins/marketing/shared/promptText.ts', 'prompt-text.mjs')
+    const shared = await import(pathToFileURL(sharedPath).href)
+    const note = shared.SINGLE_PROMPT_NOTE
+    const composed = '一只猫。' + note
+    assertEq(shared.stripComposedPrompt(composed), '一只猫', '回填要剥掉追加句')
+    assert(!shared.stripComposedPrompt(composed).includes('画面比例'), '剥掉后不含比例句')
+    assertEq(shared.stripComposedPrompt('一只猫。' + note + '。' + note), '一只猫', '重复追加也能还原')
+
+    // 长标题不能把风格后缀整体切掉（审查 P6）
+    const longTitle = '很长的标题'.repeat(30)
+    const longDerived = deriveImagePrompt({ title: longTitle })
+    assert(longDerived.length <= IMAGE_PROMPT_MAX, '长标题仍 ≤ 160')
+    assert(longDerived.endsWith('（场景真实，画面干净，小红书封面风格）'), '长标题也要保留风格后缀')
+    // emoji 不能切出孤立代理字符（真实代理区间 + 足够长的用例，确保触发截断）
+    const emojiDerived = deriveImagePrompt({ topic: "📷".repeat(80), content: "🎉".repeat(300) })
+    const hasLoneSurrogate = (text) => {
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i)
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = text.charCodeAt(i + 1)
+          if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+          i += 1
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true
+        }
+      }
+      return false
+    }
+    assert(hasLoneSurrogate(emojiDerived) === false, '不能切出孤立代理字符')
+    assert(Array.from(emojiDerived).length <= IMAGE_PROMPT_MAX + 1, 'emoji 用例确实触发截断且不超限')
+    assert(emojiDerived.endsWith('（场景真实，画面干净，小红书封面风格）'), 'emoji 用例也保后缀')
+    // topic 只有空白时要回落到 title
+    const blankTopic = deriveImagePrompt({ topic: '   ', title: '夏日饮品' })
+    assert(blankTopic.startsWith('夏日饮品'), '空白选题回落标题')
+    // 正文首句截断 60 字
+    const longSentence = deriveImagePrompt({ topic: 't', content: '一'.repeat(200) + '。后面' })
+    assert(!longSentence.includes('二'), '只取首句')
+    assert(longSentence.length <= IMAGE_PROMPT_MAX, '首句超长仍受总上限约束')
+    return '生图提示词派生/归一化/边界正确'
+  })
+
+  await r.check('A16', '当时提示词分段：按【段名】切段计字数，知识库/角色状态默认折叠', async () => {
+    const modPath = bundleEntry('plugins/marketing/ui/promptSections.ts', 'prompt-sections.mjs')
+    const mod = await import(pathToFileURL(modPath).href)
+    const { splitPromptSections, initialPromptExpanded } = mod
+
+    const snapshot = [
+      '【任务】content-draft（平台=xiaohongshu）',
+      '【选题】umiclaw的宣传',
+      '',
+      '【商家资料】',
+      '名称：UMISI AI工作室',
+      '',
+      '【商家知识库】（4/4 条，全部注入）',
+      '[1] 《README》',
+      '很长很长的知识库正文……',
+      '',
+      '【本版角度】干货：讲清楚步骤',
+      '前言部分'
+    ].join('\n')
+    const sections = splitPromptSections(snapshot)
+    const titles = sections.map((s) => s.title)
+    assert(titles.includes('【任务】'), '切出【任务】')
+    assert(titles.includes('【商家资料】'), '切出【商家资料】')
+    assert(titles.includes('【商家知识库】'), '切出【商家知识库】')
+    assert(titles.includes('【本版角度】'), '切出【本版角度】')
+    const kb = sections.find((s) => s.title === '【商家知识库】')
+    assert(!kb.defaultExpanded, '知识库默认折叠')
+    assertEq(kb.body.includes('【本版角度】'), false, '段正文不串下一段')
+    assertEq(sections.find((s) => s.title === '【任务】').defaultExpanded, true, '任务默认展开')
+    assertEq(sections.find((s) => s.title === '【商家资料】').defaultExpanded, true, '资料默认展开')
+    const totalChars = sections.reduce((sum, s) => sum + s.chars, 0)
+    assert(totalChars > snapshot.length * 0.5 && totalChars <= snapshot.length, '各段字数合计不超过原文（空白被裁）')
+
+    // 行内引用【...】不能当段标题（知识库正文里经常出现）
+    const inline = splitPromptSections('【任务】x\n正文里提到【商家资料】这个词，不应切段')
+    assertEq(inline.length, 1, '行内【】不切段')
+    assert(inline[0].body.includes('【商家资料】'), '行内【】保留在正文')
+
+    // 真实平台规则段名 23 字（小红书）必须切出来（审查 P1）
+    const platformRule = splitPromptSections(
+      '【商家知识库】（1/1 条）\n内容\n【发布平台规则：小红书（xiaohongshu）】\n标题≤20字'
+    )
+    assert(
+      platformRule.some((s) => s.title.startsWith('【发布平台规则')),
+      '23 字平台规则段要切出来'
+    )
+    assert(platformRule.find((s) => s.title === '【商家知识库】').body.includes('内容'), '知识库正文保留')
+    // 行首但非白名单的伪标题（知识库里的【本鱼状态】）不能切段（审查 P2）
+    const pseudo = splitPromptSections('【商家知识库】（1/1 条）\n正文\n【本鱼状态】\n状态正文\n【本版角度】x')
+    assertEq(pseudo.length, 2, '伪标题不切段：知识库 + 本版角度')
+    assert(pseudo[0].body.includes('【本鱼状态】'), '伪标题保留在知识库正文')
+    assert(pseudo[0].body.includes('状态正文'), '伪标题后的正文仍属于知识库')
+
+    const noHeading = splitPromptSections('纯文本没有段标题')
+    assertEq(noHeading.length, 1, '无段标题时只有一段')
+    assertEq(noHeading[0].title, '（前言）', '无标题记为前言')
+    assertEq(splitPromptSections('').length, 0, '空快照返回空数组')
+
+    const expanded = initialPromptExpanded(sections)
+    assertEq(expanded[sections.indexOf(kb)], false, '默认展开状态：知识库收起')
+    assertEq(expanded[0], true, '默认展开状态：第一段展开')
+    return '提示词分段/折叠规则正确'
   })
 
   await r.check('A14', 'ModalShell 键盘/焦点接线：挂载注册、ESC 关闭、输入法跳过、卸载摘监听并归还焦点', async () => {

@@ -3244,3 +3244,42 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 - **防回归锁**：`content-images` A13 新增顺序断言——先剥注释、定位 `const confirmDialog = reactive` 与 `<script setup` 起点，断言声明前**没有任何 watch 引用 confirmDialog**（正则允许跨行/换写法，函数体懒引用不算），并断言 `() => confirmDialog.open` 在声明之后。变异验证：①原样移回声明前 ②换排版移回（`() => confirmDialog\n .open`）③删掉 watch 三种都会红（实测）。
 - **验证**：`content-images` **14/14**；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）；typecheck:node/web 0；typecheck:vue 52=基线；build 通过；boundary 0/0/0；style ≤ 基线。
 - 排障提示：若 `content.accept` 在本机默认便携 node 下出现 DB Worker `ping` 崩（0/0 假红），设 `UMI_ACCEPT_NODE=<系统 node>` 重跑（环境问题，与本热修无关）。
+
+**生图提示词重构 + 当时提示词分段折叠 + 复制按钮样式（2026-11-29 晚）**
+
+用户问「生图提示词是怎么弄的，为什么那么长」。核查结果：两个「提示词」被混在一起——
+- **生图提示词** 401 字符：`选题：正文前 300 字` + `。画面比例 3:4…`（主进程固定句）+ skill 默认 `--optimize true` 追加画质/构图词（BASE_ENHANCEMENTS + 通用光影构图）；
+- **「当时提示词」** 56,676 字符：文本生成 prompt 快照，其中知识库 4 篇全文 55,684 字（README 26,924 / 使用文档 13,688 / 大肥鱼指南 9,947 / OpenClaw 文档 5,125；README 与大肥鱼指南内含【本鱼状态】章节，所以长文里会看到它）。
+
+本轮处置（知识库注入策略未改，单独一轮做）：
+1. **生图提示词短化 + 可编辑**（新增 `ui/imagePrompt.ts`）：`deriveImagePrompt` = 选题/标题 + 正文**首句**（≤60 字）+「主体清晰，场景真实，留白干净，小红书封面风格」，总长 ≤160；`normalizeImagePrompt` 负责空值回落默认、压平空白、去 markdown 记号/链接、超长截断。配图区新增「描述」输入框（可改、留空自动生成、恢复默认）；生成时把实际发送值写回输入框并显示「本次提示词」+复制；历史配图 hover 显示提示词并支持「用此提示词」。
+2. **「当时提示词」分段折叠**（新增 `ui/promptSections.ts`）：按 `【段名】` 切段，标每段字符数与总长；商家资料/本次语境/本版角度默认展开，商家知识库/本鱼状态/未注入资料默认折叠；支持逐段展开与「复制全文」。
+3. **样式**：复制按钮行改为 `.copy-row`（下边距 10px），行内「粘贴到小红书/抖音…」文字删除，改 `title` hover 提示（复制正文/复制配图各自说明）。
+
+**验收**：`content-images` **16/16**（新增 A15 生图提示词行为、A16 提示词分段行为；A13 增补接线锁）；`imagegen` 19/20（1 SKIP 软链）；`content` 12/12；`ui` 36/36；typecheck:node/web 0；typecheck:vue 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）。
+
+**审查处置（生图提示词/快照折叠，同日）**：红队结论「需改 6 项（P1–P5 + P10）」+ 建议项，全部处置：
+
+1. **P1 平台规则段漏切**（属实）：段名上限 20 字，小红书真实段名「【发布平台规则：小红书（xiaohongshu）】」23 字不切，被并进折叠的知识库段。已改为**白名单前缀 + 上限 40**（任务/选题/商家资料/老板关注的方向/本次语境/商家知识库/本次未注入的资料/本版角度/发布平台规则）。
+2. **P2 行首伪标题切段**（属实，知识库里可能行首出现【本鱼状态】）：改为**只切白名单段名**，白名单外的【…】保留在正文；A16 补「23 字段要切 / 行首【本鱼状态】不切」用例。
+3. **P3「本次提示词」不是实际发送值**（属实）：主进程 `ImageGenResult` 新增 `composedPrompt`（= 用户描述 + 自动追加的比例/构图句，或组图模板），L1/L3 都回传；UI 显示「本次发送提示词」用 `res.composedPrompt`；索引里的 prompt 也改存实际值；A13/I20 加行为锁（I20 断言 composedPrompt 恒等于实际 `--prompt`）。
+4. **P4 预填派生值导致改正文后仍用旧首句**（属实）：加 `imagePromptEdited` 手改标记（输入框 `@input` 置位、「恢复默认」清位）；生成时未手改则按**当前**标题/选题/正文重算。
+5. **P5 maxlength=200 但截 160**（属实）：输入框改 `:maxlength="IMAGE_PROMPT_MAX"`；历史提示词回填时 normalize + 超长时 warning toast「已按上限载入」。
+6. **P6 derive 边界**（属实）：改按 code point 截断（避免 emoji 孤立代理）、预留风格后缀长度（长标题不再把后缀切掉）、topic 空白回落 title；A15 补长标题/emoji/空白选题/首句截断用例。
+7. **P7 风格句重复**（属实）：派生后缀改为「场景真实，画面干净，小红书封面风格」，不再与主进程 SINGLE_PROMPT_NOTE 重复「主体清晰/留白干净」。
+8. **P8 CSS 覆盖**（属实）：`.prompt-box` 补 padding；`.prompt-sec-head` 加 `font-family: inherit`；段正文 margin 改 `.prompt-section .prompt-text` 提高特异性。
+9. **P9 失败/重置残留**（属实）：生成 catch 清 `lastUsedImagePrompt`；`resetImageState` 一并清本次提示词与手改标记。
+10. **P10 假锁**（属实）：A13 改**模板片段锁**（用此提示词按钮/分段折叠模板/复制全文按钮/恢复默认按钮/本次发送提示词行/copy-row 10px 下边距）；A15/A16 补缺口用例；imagegen 新增 I20（composedPrompt 行为）。
+
+**验证**：`content-images` **16/16**；`imagegen` **20/21**（1 SKIP 软链）；`content` 12/12；`ui` 36/36；typecheck:node/web 0；typecheck:vue 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）。
+
+**复核处置（提示词，同日第二轮）**：复核确认 P1/P2/P4/P5/P8/P10 成立，但抓到 **P7 在「用此提示词」路径复发** + **P9 在途写回竞态**，另有 5 处断言缺口。已全部处置：
+
+1. **F1（P7 复发，属实）**：索引里存的是「实际发送值」（含追加句），历史「用此提示词」把它当草稿回填，再生成时 imageGen 又追加一次 → 「画面比例/主体清晰/留白干净」各出现 2 次、出现「。。」。修法：新增 `shared/promptText.ts`（`SINGLE_PROMPT_NOTE` + `stripComposedPrompt`），主进程与 UI 共用同一常量；回填前剥掉追加句（重复出现也能还原）。A15 补「剥离/重复剥离」行为断言；I21 断言索引 `prompt === composedPrompt` 且 `stripComposedPrompt` 能还原草稿。
+2. **F2（P9 竞态，属实）**：`imagePromptDraft`/`lastUsedImagePrompt` 的赋值写在「切内容/关窗丢弃」判断之前，在途响应会把 A 的提示词写进 B 的弹窗。修法：先 `seq/editor` 校验，通过后再落 ref；A13 加顺序锁（守卫下标 < 草稿赋值下标）+ 清位锁（reset/catch 都要清）。
+3. **F3（P6 假锁，属实）**：A15 的 emoji 断言字符类被写成 U+FFFD 且有 `|| true`，用例也没触发截断。已改为真实代理区间检测（按 charCode 判定高/低代理配对）+ 300 个 emoji 用例确保截断；变异验证：`clip` 从 `Array.from` 改 `text.slice()` → 会红（实测 loneSurrogate=true）。
+4. **F4–F7（缺锁，属实）**：A13 补 `:maxlength="IMAGE_PROMPT_MAX"`、`imagePromptEdited ? draft : ''` 重算分支、P9 清位与顺序；imagegen 新增 **I21** 行为用例（真实 IPC + 假 assets store：L1+contentId 落索引的 prompt 必须是 composedPrompt）。
+5. **F8（前缀误切，登记）**：白名单是前缀匹配，知识库正文行首若出现「【商家资料清单】」会被误当段标题；当前知识库未出现，登记为已知取舍（后续可改为「前缀 + 已知后缀形态」）。
+6. **文档口径更正**：A13 的提示词接线是**静态模板锁**（不是行为锁，行为锁在 A15/I20/I21）；「本鱼状态默认折叠」应表述为「它随【商家知识库】整段一起折叠」（白名单外不切段）。
+
+**验证**：`content-images` **16/16**；`imagegen` **21/22**（1 SKIP 软链）；`content` 12/12；`ui` 36/36；typecheck:node/web 0；typecheck:vue 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）。
