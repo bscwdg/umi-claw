@@ -25,7 +25,7 @@ export const MAX_CONTEXT_WINDOW_TOKENS = 2_000_000
 /** 裁剪模式下单条知识至少值得占用的 token（塞半句不如显式说「还有更多」） */
 export const KNOWLEDGE_ITEM_MIN_TOKENS = 120
 
-export const ITEM_TRUNCATE_MARKER = '\n……（本条资料已按上下文预算截断，完整内容见知识库原文）'
+export const ITEM_TRUNCATE_MARKER = '\n……（本条资料已按上下文预算截断，完整内容见资料原文）'
 
 /** 「未注入资料」最多展示的标题数（这串文字本身也占预算，必须有界） */
 export const DROPPED_TITLES_SHOWN = 3

@@ -648,6 +648,8 @@ export interface AdvisorPackSummary {
   usedTokens: number
   budgetTokens: number
   contextWindowTokens: number
+  /** 知识预算上限（内容生成传 8k 时非 null；顾问为 null） */
+  knowledgeCap?: number | null
   businessCompleteness: { percent: number; missing: string[] }
   watchlistCount: number
 }
@@ -696,6 +698,33 @@ function toKnowledgeItem(row: any): KnowledgeItem {
 /** 新导入的排前面（同级按 id 收敛，避免渲染顺序抖动；与后端 listKnowledge 同序） */
 function sortKnowledge(list: KnowledgeItem[]): KnowledgeItem[] {
   return [...list].sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))
+}
+
+/** 资料分析结果（phase 1，主进程 KV 持久化） */
+export interface KnowledgeAnalysisView {
+  knowledgeId: string
+  projectId: string
+  contentHash: string
+  status: 'analyzing' | 'done' | 'failed'
+  docType: 'price' | 'package' | 'faq' | 'brand' | 'case' | 'character' | 'other'
+  summary: string
+  keywords: string[]
+  businessSuggestions: Array<{ field: string; value: string; evidence: string }>
+  conflicts: string[]
+  qualityFlags: string[]
+  truncated: boolean
+  model: string | null
+  analyzedAt: number | null
+  errorCode: string | null
+}
+
+export interface KnowledgeAnalysisBatchView {
+  analyzed: number
+  reused: number
+  failed: number
+  /** 本次上限 50，剩余待分析篇数 */
+  remaining: number
+  records: KnowledgeAnalysisView[]
 }
 
 export const useMarketingStore = defineStore('marketing', () => {
@@ -1000,8 +1029,7 @@ export const useMarketingStore = defineStore('marketing', () => {
     }
   }
 
-  // ── Knowledge（知识库；Commit 05a） ────────────────────────────────
-
+  // ── Knowledge（商家资料库；Commit 05a） ─────────────────────────────
   const knowledge = ref<KnowledgeItem[]>([]) as Ref<KnowledgeItem[]>
   const knowledgeLoading = ref<boolean>(false)
 
@@ -1091,6 +1119,52 @@ export const useMarketingStore = defineStore('marketing', () => {
     } finally {
       knowledgeLoading.value = false
     }
+  }
+
+  // ── 资料分析（phase 1）：结果读 KV；analyze 单篇；analyzeBatch 补跑未分析/失败 ──
+  const knowledgeAnalysis = ref<KnowledgeAnalysisView[]>([]) as Ref<KnowledgeAnalysisView[]>
+  const knowledgeAnalysisLoading = ref(false)
+  /** 待分析篇数（主进程按 contentHash/stale analyzing 算，UI 不重复实现） */
+  const knowledgeAnalysisPending = ref(0)
+
+  async function loadKnowledgeAnalysis(projectId: string): Promise<void> {
+    knowledgeAnalysisLoading.value = true
+    try {
+      const res = (await marketingApi().knowledge.analysisList(projectId)) as IpcEnvelope<KnowledgeAnalysisView[]>
+      knowledgeAnalysis.value = res?.ok ? res.data ?? [] : []
+      const pendingRes = (await marketingApi().knowledge.analysisPending(projectId)) as IpcEnvelope<{
+        count: number
+        ids: string[]
+      }>
+      knowledgeAnalysisPending.value = pendingRes?.ok ? pendingRes.data?.count ?? 0 : 0
+    } catch {
+      knowledgeAnalysis.value = []
+    } finally {
+      knowledgeAnalysisLoading.value = false
+    }
+  }
+
+  async function analyzeKnowledge(
+    projectId: string,
+    id: string,
+    options?: { force?: boolean }
+  ): Promise<KnowledgeAnalysisView> {
+    const res = (await marketingApi().knowledge.analysisAnalyze(projectId, id, options)) as IpcEnvelope<{
+      record: KnowledgeAnalysisView
+    }>
+    if (!res?.ok) throw envelopeToError(res, '资料分析失败')
+    const index = knowledgeAnalysis.value.findIndex((item) => item.knowledgeId === id)
+    if (index >= 0) knowledgeAnalysis.value[index] = res.data.record
+    else knowledgeAnalysis.value.push(res.data.record)
+    return res.data.record
+  }
+
+  async function analyzeKnowledgeBatch(projectId: string): Promise<KnowledgeAnalysisBatchView> {
+    const res = (await marketingApi().knowledge.analysisAnalyzeBatch(projectId)) as IpcEnvelope<KnowledgeAnalysisBatchView>
+    if (!res?.ok) throw envelopeToError(res, '批量分析失败')
+    await loadKnowledgeAnalysis(projectId)
+    knowledgeAnalysisPending.value = res.data.remaining ?? 0
+    return res.data
   }
 
   /**
@@ -2102,6 +2176,12 @@ export const useMarketingStore = defineStore('marketing', () => {
     knowledgeCompleteness,
     overallCompleteness,
     loadKnowledge,
+    knowledgeAnalysis,
+    knowledgeAnalysisLoading,
+    knowledgeAnalysisPending,
+    loadKnowledgeAnalysis,
+    analyzeKnowledge,
+    analyzeKnowledgeBatch,
     importKnowledge,
     removeKnowledge,
     searchKnowledge,

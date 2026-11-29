@@ -228,7 +228,7 @@ try {
     assertEq(pack.retrieval.mode, 'full', '预算内不做检索')
     const text = renderContextPackText(pack)
     assert(text.includes('商家资料尚未填写'), '渲染文本应显式写「商家资料尚未填写」（§一：把锅甩回可行动的事）')
-    assert(text.includes('知识库为空'), '渲染文本应提示知识库为空')
+    assert(text.includes('商家资料库为空'), '渲染文本应提示知识库为空')
     assertEq(pack.platform, null, '未指定平台应为 null')
     return `percent=0 missing=6 knowledge=0；渲染含空态提示`
   })
@@ -238,6 +238,10 @@ try {
     const pack = await engine.buildContextPack(p1.id, { platform: 'xiaohongshu', task: '写一条小红书文案' })
     assertEq(pack.budget.mode, 'full', '预算内应为 full 模式')
     assertEq(pack.retrieval.mode, 'full', '全量模式不应触发 LIKE 检索')
+    // 改名后渲染给模型的段名必须是【商家资料库】（否则用户看到的「当时提示词」与 UI 不一致）
+    const c3text = renderContextPackText(pack)
+    assert(c3text.includes('【商家资料库】'), '渲染段名应为【商家资料库】（新名）')
+    assert(!c3text.includes('【商家知识库】'), '不得再出现旧段名【商家知识库】')
     assertEq(pack.retrieval.hits, 0, '全量模式 hits 应为 0（压根没检索）')
     assertEq(pack.knowledge.length, 3, 'P1 的 3 条 ready 资料应全量进包')
     assertEq(pack.budget.knowledgeTotal, 3, 'knowledgeTotal 应为 3')
@@ -612,6 +616,46 @@ try {
     assertEq(KNOWLEDGE_ITEM_MIN_TOKENS, 120, '裁剪模式下单条最小留存 token 应为 120')
     return `超长/类型错误全拒；trim 与 null 语义正确`
   })
+  await r.check('C23', 'knowledgeTokenCap：内容生成只取与选题相关的知识片段（预算被压到固定开销+上限）', async () => {
+    // p2 在 C8 里已有 5 条中等 + 1 条超大资料：给一个很小的 cap，必须走 truncated
+    const pack = await engine.buildContextPack(p2.id, {
+      contextWindowTokens: 200_000,
+      query: '价目表',
+      knowledgeTokenCap: 800
+    })
+    assertEq(pack.budget.mode, 'truncated', '给了 cap 且资料超限 → 必须裁剪')
+    assert(pack.budget.knowledgeIncluded < pack.budget.knowledgeTotal, '不能把全部资料塞进来')
+    assert(pack.budget.budgetTokens < 120_000, '总预算应被 cap 压低（窗口 20 万默认 12 万）')
+    assert(pack.budget.usedTokens <= pack.budget.budgetTokens, '渲染后不超预算')
+    const full = await engine.buildContextPack(p2.id, { contextWindowTokens: 200_000, query: '价目表' })
+    assertEq(full.budget.budgetTokens, 120_000, '不给 cap 时预算 = 窗口 20 万 × 0.6（顾问链路不受影响）')
+    assert(full.budget.knowledgeIncluded >= pack.budget.knowledgeIncluded, '全量注入条数 ≥ 裁剪后')
+    return `cap 后 ${pack.budget.knowledgeIncluded}/${pack.budget.knowledgeTotal}，used=${pack.budget.usedTokens}/${pack.budget.budgetTokens}`
+  })
+
+  await r.check('C24', 'knowledgeTokenCap 对照独立锁：同项目「不传 cap」预算 = 窗口×0.6，且注入条数 ≥ cap 后', async () => {
+    const capped = await engine.buildContextPack(p2.id, { contextWindowTokens: 200_000, query: '价目表', knowledgeTokenCap: 800 })
+    const free = await engine.buildContextPack(p2.id, { contextWindowTokens: 200_000, query: '价目表' })
+    assertEq(free.budget.budgetTokens, 120_000, '不传 cap：预算 = 200000×0.6')
+    assert(capped.budget.budgetTokens < free.budget.budgetTokens, 'cap 后总预算应更小')
+    assertEq(free.budget.knowledgeCap ?? null, null, '不传 cap：knowledgeCap 为 null')
+    assertEq(capped.budget.knowledgeCap, 800, 'cap 后 budget 回传 knowledgeCap')
+    assert(free.budget.knowledgeIncluded >= capped.budget.knowledgeIncluded, '全量注入条数 ≥ 裁剪后')
+    return `cap=${capped.budget.budgetTokens} vs free=${free.budget.budgetTokens}`
+  })
+
+  await r.check('C25', 'knowledgeTokenCap 入参校验：0/负数/NaN/字符串 → VALIDATION_ERROR；极小 cap 有下限', async () => {
+    for (const bad of [0, -1, Number.NaN, '8000']) {
+      const result = await outcome(engine.buildContextPack(p1.id, { knowledgeTokenCap: bad }))
+      assertEq(result.code, 'VALIDATION_ERROR', `非法 cap ${String(bad)} 要显式拒绝（不静默回落全量）`)
+      assertEq(result.details?.field, 'knowledgeTokenCap', 'details.field 可定位')
+    }
+    const tiny = await engine.buildContextPack(p2.id, { contextWindowTokens: 200_000, knowledgeTokenCap: 10 })
+    assert(tiny.budget.knowledgeCap >= 512, '极小 cap 被抬到下限（防 used > budget）')
+    assert(tiny.budget.usedTokens <= tiny.budget.budgetTokens, '渲染后仍不超预算')
+    return '非法入参拒绝；极小 cap 有下限'
+  })
+
 } catch (e) {
   console.error('验收脚本自身异常:', e)
 } finally {

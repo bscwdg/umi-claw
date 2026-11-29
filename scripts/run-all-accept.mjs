@@ -76,6 +76,8 @@ const ACCEPT = [
   ['content-images', 'test/content-images.accept.mjs'],
   // M3c-1：版本逐行对比（纯函数）
   ['version-diff', 'test/version-diff.accept.mjs'],
+  // 资料分析（phase 1）：哈希/提示词/解析/KV/编排 + 接线锁
+  ['knowledge-analysis', 'test/knowledge-analysis.accept.mjs'],
   // 类型门禁：.vue 用 vue-tsc 真检查 + ratchet 基线
   ['vue-types', 'test/vue-types.accept.mjs'],
   // M2a（增量 3）：流式增量去重（同 streamId 的 index 严格递增；重放不重复拼内容）

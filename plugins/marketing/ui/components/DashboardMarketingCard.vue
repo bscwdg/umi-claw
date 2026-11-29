@@ -30,7 +30,7 @@
         </div>
       </div>
       <div v-else class="marketing-body text-sm text-muted">
-        还没有选择商家。每个商家 = 一个独立工作空间（资料 / 知识库 / 内容互相隔离）。
+        还没有选择商家。每个商家 = 一个独立工作空间（商家资料 / 内容 / 热点互相隔离）。
       </div>
 
       <div class="marketing-actions">

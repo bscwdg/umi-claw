@@ -93,7 +93,7 @@
         将删除商家「<strong>{{ store.currentProject?.name }}</strong>」：
       </p>
       <ul class="ps-del-list">
-        <li>商家资料 / 知识库 / 内容等结构化数据（级联清空）</li>
+        <li>商家资料 / 内容 / 热点等结构化数据（级联清空）</li>
         <li>本地文件目录 <code>data/projects/&lt;id&gt;/</code></li>
       </ul>
       <p class="ps-del-note">物理删除，不可恢复；若目录被占用会中止并提示重试。</p>

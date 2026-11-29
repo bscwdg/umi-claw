@@ -17,7 +17,15 @@
 
 import { showOpenDialog } from '../../../../plugin-sdk/src/official-host'
 import { channelHandle } from './channelRegistrar'
-import { toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
+import {
+  analysisContentHash,
+  ANALYSIS_BATCH_MAX,
+  needsAnalysis,
+  type KnowledgeAnalysisRecord,
+  type KnowledgeAnalysisStore
+} from '../../domain/knowledgeAnalysis'
+import type { AnalyzeDocResult, AnalyzeManyResult, KnowledgeAnalyzer } from '../../domain/knowledgeAnalyzer'
 import type { ContentImagesStore } from '../../domain/contentImages'
 import type { BackupResult, DatabaseLike, DatabaseStatus } from '../../../../plugin-sdk/src/official-db'
 import type {
@@ -102,7 +110,12 @@ export const MARKETING_KNOWLEDGE_CHANNELS = {
   delete: 'marketing:knowledge:delete',
   search: 'marketing:knowledge:search',
   import: 'marketing:knowledge:import',
-  pickFile: 'marketing:knowledge:pickFile'
+  pickFile: 'marketing:knowledge:pickFile',
+  // 资料分析（phase 1）：列表 + 单篇分析 + 批量分析未分析/失败
+  analysisList: 'marketing:knowledge:analysis:list',
+  analyze: 'marketing:knowledge:analysis:analyze',
+  analyzeBatch: 'marketing:knowledge:analysis:batch',
+  analysisPending: 'marketing:knowledge:analysis:pending'
 } as const
 
 async function wrap<T>(fn: () => Promise<T>): Promise<IpcResult<T>> {
@@ -116,6 +129,25 @@ async function wrap<T>(fn: () => Promise<T>): Promise<IpcResult<T>> {
 function handle(channel: string, fn: (...args: any[]) => Promise<IpcResult<unknown>>): void {
   // 防御性：重复注册会抛 "Attempted to register a second handler"，先移除
   channelHandle(channel, fn)
+}
+
+// 资料分析：store/analyzer 由 main.ts 注入（与 contentRun/contentImages 同口径的 setter），
+// 未注入时通道返回「未启用」而不是假装成功
+let registeredAnalysisStore: KnowledgeAnalysisStore | null = null
+let registeredAnalyzer: KnowledgeAnalyzer | null = null
+
+export function setKnowledgeAnalysis(store: KnowledgeAnalysisStore | null, analyzer: KnowledgeAnalyzer | null): void {
+  registeredAnalysisStore = store
+  registeredAnalyzer = analyzer
+}
+
+function requireAnalysis(): { store: KnowledgeAnalysisStore; analyzer: KnowledgeAnalyzer } {
+  if (!registeredAnalysisStore || !registeredAnalyzer) {
+    throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '资料分析未启用', {
+      reason: 'analysis-unavailable'
+    })
+  }
+  return { store: registeredAnalysisStore, analyzer: registeredAnalyzer }
 }
 
 export function registerMarketingIpc(
@@ -158,6 +190,12 @@ export function registerMarketingIpc(
           await projectImages?.removeForProject(projectId)
         } catch (e) {
           console.warn('[marketing] 删商家时配图级联清理失败：', (e as Error)?.message ?? e)
+        }
+        // 资料分析也是商家派生数据：删商家时按前缀清（best-effort）
+        try {
+          await registeredAnalysisStore?.removeForProject(projectId)
+        } catch (e) {
+          console.warn('[marketing] 删商家时资料分析级联清理失败：', (e as Error)?.message ?? e)
         }
       }
       return result
@@ -215,9 +253,61 @@ export function registerMarketingIpc(
     wrap<KnowledgeRow>(() => knowledgeManager.updateKnowledge(projectId, id, patch))
   )
   handle(MARKETING_KNOWLEDGE_CHANNELS.delete, (projectId: string, id: string) =>
-    wrap<{ projectId: string; id: string; deleted: boolean }>(() =>
-      knowledgeManager.deleteKnowledge(projectId, id)
-    )
+    wrap<{ projectId: string; id: string; deleted: boolean }>(async () => {
+      const result = await knowledgeManager.deleteKnowledge(projectId, id)
+      // 分析结果是文档派生数据：删文档时一并清（失败不影响删除本身）
+      if (result.deleted && registeredAnalysisStore) {
+        await registeredAnalysisStore.remove(projectId, id).catch(() => undefined)
+      }
+      return result
+    })
+  )
+  // ── 资料分析（phase 1）：分析结果存插件 KV，不改表结构 ──────────────────────
+  handle(MARKETING_KNOWLEDGE_CHANNELS.analysisList, (projectId: string) => {
+    if (!registeredAnalysisStore) return Promise.resolve({ ok: true, data: [] })
+    return wrap<KnowledgeAnalysisRecord[]>(() => registeredAnalysisStore!.list(projectId))
+  })
+  handle(
+    MARKETING_KNOWLEDGE_CHANNELS.analyze,
+    (projectId: string, id: string, options?: { force?: boolean }) =>
+      wrap<AnalyzeDocResult>(async () => {
+        const { analyzer } = requireAnalysis()
+        const row = await knowledgeManager.getKnowledge(projectId, id)
+        return analyzer.analyze(
+          projectId,
+          { id: row.id, title: String(row.title ?? ''), type: String(row.type ?? ''), content: String(row.content ?? '') },
+          { force: options?.force === true }
+        )
+      })
+  )
+  // 待分析清单（UI 用它显示「N 篇未分析」并按 contentHash 判断更新，而不是只看 status）
+  handle(MARKETING_KNOWLEDGE_CHANNELS.analysisPending, (projectId: string) =>
+    wrap<{ count: number; ids: string[] }>(async () => {
+      if (!registeredAnalysisStore) return { count: 0, ids: [] }
+      const rows = await knowledgeManager.listKnowledge(projectId, { limit: 500 })
+      const existing = await registeredAnalysisStore.list(projectId)
+      const byId = new Map(existing.map((item) => [item.knowledgeId, item]))
+      const ids = rows
+        .map((row) => ({ id: row.id, title: String(row.title ?? ''), type: String(row.type ?? ''), content: String(row.content ?? '') }))
+        .filter((doc) => needsAnalysis(byId.get(doc.id) ?? null, analysisContentHash(doc)))
+        .map((doc) => doc.id)
+      return { count: ids.length, ids }
+    })
+  )
+  handle(MARKETING_KNOWLEDGE_CHANNELS.analyzeBatch, (projectId: string) =>
+    wrap<AnalyzeManyResult & { remaining: number }>(async () => {
+      const { store, analyzer } = requireAnalysis()
+      const rows = await knowledgeManager.listKnowledge(projectId, { limit: 500 })
+      const existing = await store.list(projectId)
+      const byId = new Map(existing.map((item) => [item.knowledgeId, item]))
+      const pending = rows
+        .map((row) => ({ id: row.id, title: String(row.title ?? ''), type: String(row.type ?? ''), content: String(row.content ?? '') }))
+        .filter((doc) => needsAnalysis(byId.get(doc.id) ?? null, analysisContentHash(doc)))
+      // 单次最多 50 篇：避免一个 IPC 跑 500×120s，UI 还能提示「剩余 N 篇再点一次」
+      const docs = pending.slice(0, ANALYSIS_BATCH_MAX)
+      const result = await analyzer.analyzeMany(projectId, docs)
+      return { ...result, remaining: Math.max(0, pending.length - docs.length) }
+    })
   )
   handle(MARKETING_KNOWLEDGE_CHANNELS.search, (projectId: string, query: string, limit?: number) =>
     wrap<KnowledgeSearchHit[]>(() => knowledgeManager.searchKnowledge(projectId, query, limit))

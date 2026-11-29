@@ -79,6 +79,16 @@ export const CONTENT_BODY_MAX_LENGTH = 100_000
 export const CONTENT_TRUNCATE_MARKER = '\n\n（内容过长已截断）'
 /** prompt 快照上限（Context Pack 文本可达数万 token，快照只为复盘，不为复刻请求） */
 export const CONTENT_PROMPT_MAX_LENGTH = 200_000
+
+/**
+ * 内容生成的知识预算上限（token）。
+ *
+ * 为什么单独卡：知识库是全量注入的（真机 4 篇 55,684 字 ≈ 5 万 tokens），内容生成只需要与
+ * 选题相关的片段；不卡的话一次三路生成要发 15 万 input tokens，既贵又稀释主题。
+ * 超上限时 contextEngine 会走既有的「按 query 相关度裁剪」分支（query 已传选题）。
+ * AI 顾问/扫描识别不传这个上限，仍按窗口预算全量注入。
+ */
+export const CONTENT_KNOWLEDGE_TOKEN_CAP = 8_000
 /** 效果备注上限 */
 export const CONTENT_EFFECT_NOTE_MAX_LENGTH = 500
 /** 列表默认条数（worker 上限 5000） */
@@ -586,7 +596,9 @@ export class ContentManager {
       platform,
       task: contentType === 'shooting_script' ? 'shooting-script' : 'content-draft',
       customer: normalizeOptionalText(spec?.customer, 1_000, 'customer'),
-      query: normalizeOptionalText(spec?.query ?? topic, 200, 'query')
+      query: normalizeOptionalText(spec?.query ?? topic, 200, 'query'),
+      // 内容生成只取与选题相关的知识片段（AI 顾问仍全量）
+      knowledgeTokenCap: CONTENT_KNOWLEDGE_TOKEN_CAP
     })
     const promptSnapshot = buildPromptSnapshot(pack, platform, topic, { contentType, businessLine })
 

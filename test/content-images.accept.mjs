@@ -686,6 +686,12 @@ try {
     assert(pseudo[0].body.includes('【本鱼状态】'), '伪标题保留在知识库正文')
     assert(pseudo[0].body.includes('状态正文'), '伪标题后的正文仍属于知识库')
 
+    // 新段名【商家资料库】（改名后生成的新快照）也要识别 + 默认折叠
+    const renamed = splitPromptSections('【商家资料库】（4/4 条，全部注入）\n正文\n【本版角度】x')
+    assertEq(renamed[0].title, '【商家资料库】', '新段名要切出来')
+    assertEq(renamed[0].defaultExpanded, false, '商家资料库默认折叠')
+    // 旧快照的【商家知识库】仍兼容（历史版本不能打不开）
+    assert(splitPromptSections('【商家知识库】\n正文')[0].title === '【商家知识库】', '旧段名兼容')
     const noHeading = splitPromptSections('纯文本没有段标题')
     assertEq(noHeading.length, 1, '无段标题时只有一段')
     assertEq(noHeading[0].title, '（前言）', '无标题记为前言')

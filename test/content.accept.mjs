@@ -305,6 +305,13 @@ try {
   })
 
   // ── C2 生成组装 ──
+  await r.check('C23-wiring', '内容生成必须传 knowledgeTokenCap（否则 5 万字资料库整段进 prompt）', async () => {
+    const managerSrc = readFileSync(join(repoRoot, 'plugins/marketing/domain/contentManager.ts'), 'utf8')
+    assert(/CONTENT_KNOWLEDGE_TOKEN_CAP = 8_000/.test(managerSrc), '上限常量存在（8k）')
+    assert(/knowledgeTokenCap: CONTENT_KNOWLEDGE_TOKEN_CAP/.test(managerSrc), 'buildContextPack 必须传 cap')
+    return '内容生成知识预算已接线'
+  })
+
   await r.check('C2', 'generate 三路并行：text 模型（无图）、user=conv:<pid>:content-<taskId>-a<i>（不进商家 sticky）、每路含 Context Pack 价格 + 独立角度指令、temperature 0.8', async () => {
     const before = fake.state.bodies.length
     const run = await manager.generate(project.id, { platform: 'xiaohongshu', topic: '秋季外景预约' })

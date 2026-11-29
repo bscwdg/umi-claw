@@ -22,7 +22,8 @@ export interface PromptSection {
 }
 
 /** 这些段默认折叠：通常是大段资料正文，展开会淹没关键信息 */
-const COLLAPSED_TITLES = ['商家知识库', '本次未注入的资料']
+// 新段名「商家资料库」+ 旧快照里的「商家知识库」都要折叠（历史版本仍会被打开）
+const COLLAPSED_TITLES = ['商家资料库', '商家知识库', '本次未注入的资料']
 
 /** 真正的段标题白名单（段名前缀）。不在这里的行首【…】视为正文 */
 const SECTION_PREFIXES = [

@@ -37,6 +37,8 @@ export interface AdvisorPackSummary {
   usedTokens: number
   budgetTokens: number
   contextWindowTokens: number
+  /** 知识预算上限（内容生成传 8k 时非 null；顾问为 null） */
+  knowledgeCap?: number | null
   /** 商家资料完整度 + 缺口（面板据此提示「补上价目表可到 80%」/「建议补充：…」） */
   businessCompleteness: { percent: number; missing: string[] }
   watchlistCount: number
@@ -82,6 +84,7 @@ export function summarizePack(pack: ContextPack): AdvisorPackSummary {
     usedTokens: pack.budget.usedTokens,
     budgetTokens: pack.budget.budgetTokens,
     contextWindowTokens: pack.budget.contextWindowTokens,
+    knowledgeCap: pack.budget.knowledgeCap ?? null,
     businessCompleteness: {
       percent: pack.businessCompleteness.percent,
       missing: [...pack.businessCompleteness.missing]

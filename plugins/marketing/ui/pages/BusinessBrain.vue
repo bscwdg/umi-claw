@@ -39,7 +39,7 @@
             <div class="comp-title">资料完整度 · Business</div>
             <div class="text-sm text-muted">
               填得越全，AI 越不需要你重复解释自己的店
-              <span class="text-muted">（Knowledge 维度随知识库接入）</span>
+              <span class="text-muted">（Knowledge 维度随商家资料库接入）</span>
             </div>
           </div>
           <div class="comp-score">{{ comp.percent }}<span>%</span></div>

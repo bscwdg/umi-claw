@@ -23,7 +23,7 @@
       <div style="font-size: 32px">✍️</div>
       <h3>还没有选择商家</h3>
       <p class="text-muted text-sm" style="max-width: 460px; line-height: 1.7">
-        内容与商家资料绑定：AI 只会用这位老板知识库里的价格与卖点写稿，资料里没有的不编。
+        内容与商家资料绑定：AI 只会用这位老板「商家资料库」里的价格与卖点写稿，资料里没有的不编。
       </p>
       <button class="btn btn-primary" @click="switcher.show()">打开商家切换器</button>
     </div>
@@ -120,7 +120,12 @@
              收起 ≠ 丢弃：点「收起面板（结果保留）」只折叠，结果还在，可从下方入口重新打开 -->
         <div v-if="marketing.contentGen && !genCollapsed" class="gen-slots">
           <div class="pack-hint text-sm text-muted">
-            AI 看见了：资料 {{ marketing.contentGen.pack?.knowledgeIncluded ?? 0 }}/{{ marketing.contentGen.pack?.knowledgeTotal ?? 0 }} 条注入（{{ marketing.contentGen.pack?.mode === 'truncated' ? '超预算已裁剪' : '全量' }}）
+            AI 看见了：商家资料 {{ marketing.contentGen.pack?.knowledgeIncluded ?? 0 }}/{{ marketing.contentGen.pack?.knowledgeTotal ?? 0 }} 条注入（{{ marketing.contentGen.pack?.mode === 'truncated' ? truncationReasonText : '全量' }}）
+            <template v-if="marketing.contentGen.pack?.mode === 'truncated'">
+              · 上下文预算 {{ marketing.contentGen.pack?.budgetTokens }} tokens<template
+                v-if="marketing.contentGen.pack?.knowledgeCap"
+              >（知识预算上限 {{ marketing.contentGen.pack.knowledgeCap }}）</template>
+            </template>
             <template v-if="marketing.contentGen.pack?.businessCompleteness.missing.length">
               · 缺口：{{ marketing.contentGen.pack.businessCompleteness.missing.map((f: string) => BUSINESS_FIELD_LABELS[f] || f).join('、') }}
             </template>
@@ -745,6 +750,13 @@ const adoptedNextStepHint = computed(() => {
   const status = marketing.contents.find((c) => c.id === cid)?.status ?? 'draft'
   return nextContentAction(status).hint
 })
+/** 裁剪原因：query 命中 → 关键词；没命中 → 最近优先（不再笼统说「按选题」） */
+const truncationReasonText = computed(() =>
+  marketing.contentGen?.pack?.retrievalMode === 'recency'
+    ? '超预算已按最近优先裁剪'
+    : '超预算已按关键词命中裁剪'
+)
+
 /** 编辑弹窗里的当前状态在流水线的位置 / 下一步动作 */
 const workflowIndex = computed(() => contentWorkflowIndex(editor.value?.status))
 const editorNext = computed(() => (editor.value ? nextContentAction(editor.value.status) : null))

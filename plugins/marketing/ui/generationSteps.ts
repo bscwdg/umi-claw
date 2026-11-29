@@ -51,7 +51,7 @@ export function deriveGenerationSteps(input: GenerationStepInput): GenerationSte
     input.knowledgeTotal > 0
       ? `资料 ${input.knowledgeIncluded}/${input.knowledgeTotal} 条注入`
       : input.packReady
-        ? '无知识库资料（按商家画像生成）'
+        ? '商家资料库暂无资料（按商家画像生成）'
         : '等待资料包'
 
   let generateStatus: GenerationStepStatus = 'pending'

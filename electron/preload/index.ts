@@ -439,6 +439,14 @@ const api = {
       // 本地文件选择器（dialog 在主进程）；用户取消 → data.filePath = null，不是错误
       pickFile: (): Promise<{ ok: true; data: { filePath: string | null } } | { ok: false; error: { code: string; message: string; details?: unknown } }> =>
         ipcRenderer.invoke('marketing:knowledge:pickFile'),
+      // 资料分析（phase 1）：分析结果存插件 KV；analyze 单篇、analyzeBatch 批量补跑
+      analysisList: (projectId: string) => ipcRenderer.invoke('marketing:knowledge:analysis:list', projectId),
+      analysisAnalyze: (projectId: string, id: string, options?: { force?: boolean }) =>
+        ipcRenderer.invoke('marketing:knowledge:analysis:analyze', projectId, id, options),
+      analysisAnalyzeBatch: (projectId: string) =>
+        ipcRenderer.invoke('marketing:knowledge:analysis:batch', projectId),
+      analysisPending: (projectId: string) =>
+        ipcRenderer.invoke('marketing:knowledge:analysis:pending', projectId),
       // Commit 05b：扫描件/资料图 AI 识别兑底（**用户显式触发**；结果人工确认后才入库）。
       // 流式增量沿用 07 的事件名（marketing:gateway:chunk / done / error，streamId=taskId），
       // 复用 advisor 下面的 onChunk/onDone/onError 订阅（全局事件、按 streamId 归并，不另订一套）

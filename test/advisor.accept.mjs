@@ -302,7 +302,7 @@ try {
     turn.handle.cancel()
     await turn.handle.result
     assert(turn.systemPrompt.includes('商家资料尚未填写'), 'system 应明示商家资料未填')
-    assert(turn.systemPrompt.includes('知识库为空'), 'system 应明示知识库为空')
+    assert(turn.systemPrompt.includes('商家资料库为空'), 'system 应明示知识库为空')
     assertEq(turn.pack.knowledge.length, 0, '空知识库不该有内容')
     return '空资料可提问，且明示缺口'
   })
@@ -324,7 +324,7 @@ try {
     assertEq(turn.pack.budget.mode, 'truncated', '超预算应走裁剪')
     assert(turn.systemPrompt.includes('超上下文预算'), 'prompt 应说明已裁剪')
     assert(turn.systemPrompt.includes('未注入'), 'prompt 应提示有资料未注入')
-    assert(turn.systemPrompt.includes('知识库原文'), '被截断条目应带截断标记/提示')
+    assert(turn.systemPrompt.includes('完整内容见资料原文'), '被截断条目应带截断标记/提示')
     return `mode=truncated，prompt 明示裁剪与未注入`
   })
 

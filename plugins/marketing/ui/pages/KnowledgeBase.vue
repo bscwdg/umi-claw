@@ -2,12 +2,12 @@
   <div class="kb">
     <div class="page-header">
       <div>
-        <h1>知识库</h1>
+        <h1>商家资料库</h1>
         <p class="text-muted text-sm" style="margin-top: 4px">
           {{
             marketing.currentProject
-              ? `${marketing.currentProject.name} · 商家事实知识（套系 / 价目 / FAQ 等）`
-              : '知识库按 Project 隔离，先选一个商家'
+              ? `${marketing.currentProject.name} · 商家事实资料（套系 / 价目 / FAQ 等，供 AI 生成/顾问引用）`
+              : '商家资料库按商家隔离，先选一个商家'
           }}
         </p>
       </div>
@@ -34,7 +34,7 @@
         <span class="comp-label">资料完整度</span>
         <div class="comp-bar"><div class="comp-bar-fill" :style="{ width: overall.percent + '%' }"></div></div>
         <span class="text-sm text-muted">
-          合计 {{ overall.filled }}/{{ overall.total }} 项 · 知识库
+          合计 {{ overall.filled }}/{{ overall.total }} 项 · 商家资料库
           {{ knowledgeComp.ready }}/{{ knowledgeComp.total }}
         </span>
       </div>
@@ -149,7 +149,7 @@
         <div class="search-row">
           <input
             class="form-input"
-            placeholder="在知识库里搜（LIKE 关键词，支持中文）"
+            placeholder="在商家资料库里搜（LIKE 关键词，支持中文）"
             :value="query"
             @input="query = ($event.target as HTMLInputElement).value"
             @keyup.enter="doSearch()"
@@ -170,7 +170,13 @@
       <div class="card">
         <div class="flex items-center justify-between" style="margin-bottom: 12px">
           <h3>已入库资料</h3>
-          <span class="badge">{{ marketing.knowledge.length }} 条</span>
+          <div class="flex items-center gap-2">
+            <span v-if="analysisPending > 0" class="text-sm text-muted">{{ analysisPending }} 篇未分析</span>
+            <button class="btn btn-sm" :disabled="analysisBatchBusy || analysisPending === 0" @click="analyzeBatch()">
+              {{ analysisBatchBusy ? '分析中…' : '分析未分析资料' }}
+            </button>
+            <span class="badge">{{ marketing.knowledge.length }} 条</span>
+          </div>
         </div>
 
         <div v-if="knowledgeLoading && !marketing.knowledge.length" class="text-sm text-muted">加载中…</div>
@@ -184,11 +190,25 @@
             class="item"
             :class="{ failed: k.status === 'error' }"
           >
+            <div v-if="analysisMap.get(k.id)?.summary" class="text-sm text-muted" style="padding: 4px 0; word-break: break-all">
+              摘要：{{ analysisMap.get(k.id)?.summary }}
+            </div>
             <div class="item-head" @click="toggleExpand(k.id)">
               <span class="badge">{{ TYPE_LABELS[k.type] || k.type }}</span>
               <span class="item-title">{{ k.title }}</span>
               <span v-if="k.status !== 'ready'" class="badge badge-red">{{ k.status }}</span>
               <span class="item-time text-sm text-muted">{{ formatTime(k.updated_at) }}</span>
+              <span class="badge" :class="analysisBadgeClass(k.id)" :title="analysisTitle(k.id)">
+                {{ analysisBadgeText(k.id) }}
+              </span>
+              <button
+                class="btn btn-sm"
+                :disabled="analysisBusyIds.has(k.id)"
+                :title="analysisMap.get(k.id)?.summary || '让 AI 读懂这份资料：分类 / 摘要 / 关键词 / 建议字段'"
+                @click.stop="analyzeOne(k)"
+              >
+                {{ analysisBusyIds.has(k.id) ? '分析中…' : analysisMap.get(k.id)?.status === 'done' ? '重新分析' : '分析' }}
+              </button>
               <button class="btn btn-sm" @click.stop="removeItem(k)">删除</button>
             </div>
             <div v-if="expanded === k.id" class="item-body">
@@ -231,9 +251,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { marketingApi } from '../../../shared/hostBridge'
-import { useMarketingStore, MarketingIpcError, PRICE_SUSPECT_REGEX } from '../store'
+import { useMarketingStore, MarketingIpcError, PRICE_SUSPECT_REGEX, type KnowledgeAnalysisView } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
 
@@ -449,8 +469,94 @@ function preview(k: { content: string | null }) {
   return c.length > 2000 ? c.slice(0, 2000) + '\n…（已截断，仅预览）' : c
 }
 
+/** 资料分析视图（按 knowledgeId 索引）；未分析/失败都算待分析 */
+const analysisMap = computed(() => {
+  const map = new Map<string, KnowledgeAnalysisView>()
+  for (const item of marketing.knowledgeAnalysis) map.set(item.knowledgeId, item)
+  return map
+})
+
+// 待分析篇数由主进程按 contentHash / stale analyzing 计算（UI 不重复实现）
+const analysisPending = computed(() => marketing.knowledgeAnalysisPending)
+
+const analysisBatchBusy = ref(false)
+// 并发导入可能同时触发多次分析：用集合而不是单个 id
+const analysisBusyIds = reactive(new Set<string>())
+
+const DOC_TYPE_LABELS: Record<string, string> = {
+  price: '价格',
+  package: '套系',
+  faq: 'FAQ',
+  brand: '品牌',
+  case: '案例',
+  character: '角色',
+  other: '其它'
+}
+
+function analysisBadgeText(knowledgeId: string): string {
+  const record = analysisMap.value.get(knowledgeId)
+  if (!record) return '未分析'
+  if (record.status === 'analyzing') return '分析中'
+  if (record.status === 'failed') return '分析失败'
+  return `${DOC_TYPE_LABELS[record.docType] ?? record.docType}`
+}
+
+function analysisBadgeClass(knowledgeId: string): string {
+  const record = analysisMap.value.get(knowledgeId)
+  if (!record) return ''
+  if (record.status === 'analyzing') return 'badge-yellow'
+  if (record.status === 'failed') return 'badge-red'
+  return ''
+}
+
+function analysisTitle(knowledgeId: string): string {
+  const record = analysisMap.value.get(knowledgeId)
+  if (!record) return '让 AI 读懂这份资料：分类/摘要/关键词/建议字段'
+  const parts = [record.summary]
+  if (record.keywords.length) parts.push('关键词：' + record.keywords.join('、'))
+  if (record.truncated) parts.push('（正文超长，只分析了前 12k 字）')
+  if (record.status === 'failed') parts.push('失败码：' + (record.errorCode ?? '未知'))
+  return parts.filter(Boolean).join('\n')
+}
+
+async function analyzeOne(row: { id: string }): Promise<void> {
+  const pid = marketing.currentProjectId
+  if (!pid) return
+  if (analysisBusyIds.has(row.id)) return
+  analysisBusyIds.add(row.id)
+  try {
+    await marketing.analyzeKnowledge(pid, row.id, { force: analysisMap.value.get(row.id)?.status === "done" })
+    showToast('资料分析完成', 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '资料分析失败', 'error')
+    await marketing.loadKnowledgeAnalysis(pid)
+  } finally {
+    analysisBusyIds.delete(row.id)
+  }
+}
+
+async function analyzeBatch(): Promise<void> {
+  const pid = marketing.currentProjectId
+  if (!pid) return
+  analysisBatchBusy.value = true
+  try {
+    const result = await marketing.analyzeKnowledgeBatch(pid)
+    showToast(
+      `分析完成：新分析 ${result.analyzed} 篇，复用 ${result.reused} 篇${result.failed ? `，失败 ${result.failed} 篇` : ""}${result.remaining ? `（还有 ${result.remaining} 篇，再点一次继续）` : ""}`,
+      result.failed ? 'warning' : 'success'
+    )
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '批量分析失败', 'error')
+  } finally {
+    analysisBatchBusy.value = false
+  }
+}
+
 async function reload() {
-  if (marketing.currentProjectId) await marketing.loadKnowledge(marketing.currentProjectId)
+  if (marketing.currentProjectId) {
+    await marketing.loadKnowledge(marketing.currentProjectId)
+    await marketing.loadKnowledgeAnalysis(marketing.currentProjectId)
+  }
 }
 
 async function pickFile() {
@@ -495,17 +601,34 @@ async function doImport() {
         }
         return
       }
-      await marketing.importKnowledge(projectId, {
+      const imported = await marketing.importKnowledge(projectId, {
         type: importType,
         title: t || undefined,
         filePath: filePath.value
       })
+      // 导入后自动分析这篇（异步；失败只提示，不影响导入结果）
+      if (imported?.id) void analyzeOne({ id: imported.id })
     } else if (mode.value === 'url') {
-      await marketing.importKnowledge(projectId, { type: 'url', title: t || undefined, url: url.value.trim() })
+      const imported = await marketing.importKnowledge(projectId, {
+        type: 'url',
+        title: t || undefined,
+        url: url.value.trim()
+      })
+      if (imported?.id) void analyzeOne({ id: imported.id })
     } else if (mode.value === 'faq') {
-      await marketing.importKnowledge(projectId, { type: 'faq', title: t || undefined, text: text.value })
+      const imported = await marketing.importKnowledge(projectId, {
+        type: 'faq',
+        title: t || undefined,
+        text: text.value
+      })
+      if (imported?.id) void analyzeOne({ id: imported.id })
     } else {
-      await marketing.importKnowledge(projectId, { type: 'text', title: t || undefined, text: text.value })
+      const imported = await marketing.importKnowledge(projectId, {
+        type: 'text',
+        title: t || undefined,
+        text: text.value
+      })
+      if (imported?.id) void analyzeOne({ id: imported.id })
     }
     filePath.value = ''
     text.value = ''

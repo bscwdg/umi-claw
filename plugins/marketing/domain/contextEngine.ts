@@ -121,6 +121,8 @@ export interface ContextBudget {
   listLimited: boolean
   /** business 自身超预算时为 true（此时 knowledge 空载，见文件头「不裁剪 business」） */
   businessOverBudget: boolean
+  /** 知识预算上限（token，cap 生效时非 null）；UI 展示/诊断用 */
+  knowledgeCap?: number | null
 }
 
 export interface PackedKnowledge {
@@ -196,6 +198,11 @@ export interface BuildContextPackOptions {
   query?: string | null
   /** 所选模型的上下文窗口（token）；不传用 DEFAULT_CONTEXT_WINDOW_TOKENS */
   contextWindowTokens?: number | null
+  /**
+   * 知识部分单独的上限（token）。不传 = 沿用「窗口 × 0.6」的总预算。
+   * 内容生成这类任务只需要与选题相关的片段，不能让 5 万字知识库把 prompt 撑爆。
+   */
+  knowledgeTokenCap?: number | null
 }
 
 export interface ContextEngineOptions {
@@ -291,10 +298,10 @@ export function renderContextPackText(pack: ContextPack): string {
   const suffix =
     pack.budget.mode === 'full'
       ? '全部注入'
-      : `超上下文预算，已按相关度裁剪 ${included}/${total} 条`
-  parts.push(`【商家知识库】（${included}/${total} 条，${suffix}）`)
+      : `超上下文预算，已裁剪 ${included}/${total} 条（优先保留与本次任务关键词命中的资料）`
+  parts.push(`【商家资料库】（${included}/${total} 条，${suffix}）`)
   if (!included) {
-    parts.push(total > 0 ? '（预算不足，本次未注入任何资料；需要时请补充资料或缩小问题范围）' : '（知识库为空，请先导入资料）')
+    parts.push(total > 0 ? '（预算不足，本次未注入任何资料；需要时请补充资料或缩小问题范围）' : '（商家资料库为空，请先导入资料）')
   } else {
     pack.knowledge.forEach((item, i) => {
       parts.push(renderKnowledgeBody(item, i + 1))
@@ -406,7 +413,6 @@ export class ContextEngine {
     }
 
     // ── 5. 预算与取舍 ──
-    const budgetTokens = computeBudget(window, CONTEXT_BUDGET_RATIO).budgetTokens
     const businessSummary = summarizeBusiness(business)
     const completeness = computeBusinessCompleteness(business)
 
@@ -416,6 +422,28 @@ export class ContextEngine {
       estimateTokens(businessSummary ?? '（商家资料尚未填写）') +
       (watchlist.length ? estimateTokens(watchlist.map((w) => watchWordLabel(w)).join(' / ')) + estimateTokens('【老板关注的方向】') : 0) +
       (platform || customer || task ? estimateTokens([platform, customer, task].filter(Boolean).join('\n')) + estimateTokens('【本次语境】') : 0)
+
+    // 默认预算 = 窗口 × 0.6；给了 knowledgeTokenCap 就把它压到「固定开销 + 知识上限」
+    const windowBudget = computeBudget(window, CONTEXT_BUDGET_RATIO).budgetTokens
+    const rawCap = options?.knowledgeTokenCap
+    // 显式校验：0/负数/NaN/Infinity/字符串一律 VALIDATION_ERROR（与 contextWindowTokens 同风格）。
+    // 静默回落全量 = 让「5 万字全量注入」悄悄回来，比报错更难查。
+    if (rawCap !== undefined && rawCap !== null) {
+      if (typeof rawCap !== 'number' || !Number.isFinite(rawCap) || rawCap <= 0) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'knowledgeTokenCap 必须是正数', {
+          field: 'knowledgeTokenCap',
+          value: rawCap
+        })
+      }
+    }
+    // 太小会把「未注入清单」等必占内容挤出预算（used > budget），给一个下限
+    const KNOWLEDGE_TOKEN_CAP_MIN = 512
+    const knowledgeTokenCap =
+      typeof rawCap === 'number' && Number.isFinite(rawCap)
+        ? Math.max(KNOWLEDGE_TOKEN_CAP_MIN, Math.floor(rawCap))
+        : null
+    const budgetTokens =
+      knowledgeTokenCap === null ? windowBudget : Math.min(windowBudget, fixedTokens + knowledgeTokenCap)
 
     const businessOverBudget = fixedTokens > budgetTokens
     if (businessOverBudget) {
@@ -441,7 +469,8 @@ export class ContextEngine {
       knowledgeDropped: 0,
       truncatedItems: 0,
       listLimited,
-      businessOverBudget
+      businessOverBudget,
+      knowledgeCap: knowledgeTokenCap
     }
     const probePack = (
       items: PackedKnowledge[],
@@ -550,7 +579,8 @@ export class ContextEngine {
         knowledgeDropped: droppedForPack.filter((d) => d.reason === 'budget').length,
         truncatedItems: knowledge.filter((item) => item.truncated).length,
         listLimited,
-        businessOverBudget
+        businessOverBudget,
+        knowledgeCap: knowledgeTokenCap
       },
       dropped: [...droppedForPack].sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0)),
       retrieval,

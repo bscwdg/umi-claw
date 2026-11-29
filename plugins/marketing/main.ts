@@ -16,6 +16,9 @@ import { registerImageIpc, setImageAssetsStore } from './main/ipc/image'
 import { createContentImagesStore } from './domain/contentImages'
 import { pickImageApiKey } from './domain/imageGen'
 import { setContentImagesStore, setContentRunManager } from './main/ipc/content'
+import { setKnowledgeAnalysis } from './main/ipc/marketing'
+import { createKnowledgeAnalysisStore } from './domain/knowledgeAnalysis'
+import { createKnowledgeAnalyzer } from './domain/knowledgeAnalyzer'
 import { setProjectImagesStore } from './main/ipc/marketing'
 import { registerHotIpc } from './main/ipc/hot'
 import { registerMarketingGatewayIpc } from './main/ipc/gateway'
@@ -112,6 +115,18 @@ export default definePlugin({
       imageryEnabled: ctx.services.config?.get('imageryEnabled') !== false,
       logger: (m) => ctx.logger.info(m)
     })
+
+    // 资料分析（phase 1）：结果存插件 KV（不改表结构）；分析用非流式 chat，一次一份串行。
+    // 未注入服务时通道返回「未启用」，不影响导入/生成。
+    const analysisStore = createKnowledgeAnalysisStore({ kv: ctx.services.kv ?? null })
+    const analysisGateway = buildOpenClawGateway(openclaw)
+    const knowledgeAnalyzer = createKnowledgeAnalyzer({
+      gateway: analysisGateway,
+      store: analysisStore,
+      logger: (m) => ctx.logger.info(m)
+    })
+    // 插件停用/退出：中止在途分析（不让它继续烧 token，也不把结果写回已清 KV）
+    ctx.onDispose(() => knowledgeAnalyzer.abortAll())
 
     // M3c-1：配图资产索引（内容 → 图片记录）。用插件 KV 持久化，避免加表带来的
     // db-worker 白名单 / MARKETING_TABLES 断言连锁改动；KV 未注入时索引自动关闭。
@@ -230,6 +245,8 @@ export default definePlugin({
       // M3c-1：生成成功后把资产索引到内容下（刷新/重开后还能看到历史配图）
       setImageAssetsStore(contentImages)
       registerHotIpc(marketing.hot, marketing.hotScore)
+      // 资料分析：列表/单篇/批量（分析与导入解耦，导入成功由 UI 触发）
+      setKnowledgeAnalysis(analysisStore, knowledgeAnalyzer)
       // marketing:gateway:* 也归本插件（宿主不再代劳，停用即摘）
       registerMarketingGatewayIpc(buildOpenClawGateway(openclaw))
     } catch (e) {
