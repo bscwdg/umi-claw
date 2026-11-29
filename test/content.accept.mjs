@@ -759,25 +759,76 @@ const runtimeSrc = readFileSync(join(repoRoot, mkSrc('runtime.ts')), 'utf-8')
     const discount = priceMod.checkPriceConflicts('满 5999 减 500 元', [{ title: '价目', content: '5999 元' }])
     assertEq(discount.conflicts.length, 0, '优惠金额（减 500）不应报冲突')
 
+    // P1 反例：折扣只看紧邻前缀，不能把「原价 6999」整句当优惠
+    const orig = priceMod.checkPriceConflicts('原价 6999 元，现在下单立减 1000 元', [
+      { title: '价目表', content: '5999 元' }
+    ])
+    assertEq(orig.conflicts.length, 1, '原价 6999 要报冲突')
+    assertEq(orig.conflicts[0].amount, '6999', '报的是 6999 不是 1000')
+    assertEq(priceMod.extractMoneyMentions('优惠价 4999 元').some((m) => m.amount === '4999'), true, '优惠价不能被跳过')
+    const fullReduce = priceMod.extractMoneyMentions('满 5999 减 500 元').map((m) => m.amount)
+    assert(fullReduce.includes('5999'), '满减门槛价是价格')
+    assert(!fullReduce.includes('500'), '满减的减免额不是价格')
+
+    // ¥1.5万 不能同时抽 1.5；区间两端都要抽；裸小数不能被截断
+    assertDeepEq(priceMod.extractMoneyMentions('¥1.5万').map((m) => m.amount), ['15000'], '¥1.5万只归一为 15000')
+    const range = priceMod.extractMoneyMentions('999-1999元').map((m) => m.amount)
+    assert(range.includes('999') && range.includes('1999'), '区间两端都要抽')
+    const range2 = priceMod.extractMoneyMentions('999到1999元').map((m) => m.amount)
+    assert(range2.includes('999') && range2.includes('1999'), '「到」区间两端都要抽')
+    // 门槛数量/优惠金额不能当价格
+    assert(!priceMod.extractMoneyMentions('满 3 件减 20 元').some((m) => m.amount === '3'), '「满 3 件」不是价格')
+    assert(!priceMod.extractMoneyMentions('优惠 1000 元').some((m) => m.amount === '1000'), '「优惠 1000」是优惠额')
+    assert(priceMod.extractMoneyMentions('优惠价 4999 元').some((m) => m.amount === '4999'), '「优惠价 4999」是价格')
+    const bareDecimal = priceMod.checkPriceConflicts('5999.5 元', [{ title: '价目表', content: '5999.5' }])
+    assertEq(bareDecimal.conflicts.length, 0, '裸小数 5999.5 不能误报')
+
+    // 提示策略（UI 复用纯函数）：首次 warn；同签名第二次放行；只改标题要重新 warn
+    const conflict = priceMod.checkPriceConflicts('6999 元', [{ title: '价目表', content: '5999 元' }])
+    const first = priceMod.priceConflictPrompt({
+      contentId: 'c1', title: '标题', content: '6999 元', result: conflict, lastSignature: ''
+    })
+    assertEq(first.warn, true, '首次要提示')
+    const second = priceMod.priceConflictPrompt({
+      contentId: 'c1', title: '标题', content: '6999 元', result: conflict, lastSignature: first.signature
+    })
+    assertEq(second.warn, false, '同内容第二次放行')
+    const titleChanged = priceMod.priceConflictPrompt({
+      contentId: 'c1', title: '新标题', content: '6999 元', result: conflict, lastSignature: first.signature
+    })
+    assertEq(titleChanged.warn, true, '只改标题也要重新提示（签名含标题）')
+
     const noDocs = priceMod.checkPriceConflicts('5999 元', [])
     assertEq(noDocs.checked, false, '没有价目资料不误报')
     assertEq(noDocs.conflicts.length, 0, '没有资料就不列冲突')
-    return '金额抽取/对照/裸数字/小数/万/优惠/无资料 均正确'
+    return '折扣/万/区间/裸小数/提示签名/无资料 均正确'
   })
 
   await r.check('C31', '发布前价格检查接线：IPC 通道/preload/store/发布按钮提示（不自动发布，剥注释）', async () => {
     const ipcSrc = stripComments(readFileSync('plugins/marketing/main/ipc/marketing.ts', 'utf8'))
-    assert(ipcSrc.includes("priceConflict: 'marketing:knowledge:price-conflict'"), 'IPC 通道存在')
+    assert(ipcSrc.includes("priceCheck: 'marketing:knowledge:priceCheck'"), 'IPC 通道存在（camelCase）')
     assert(/checkPriceConflicts/.test(ipcSrc), 'IPC handler 真调用纯函数')
     const preloadSrc = stripComments(readFileSync('electron/preload/index.ts', 'utf8'))
-    assert(preloadSrc.includes('marketing:knowledge:price-conflict'), 'preload 透传通道')
+    assert(preloadSrc.includes('marketing:knowledge:priceCheck'), 'preload 透传通道')
     const storeSrc = stripComments(readFileSync('plugins/marketing/ui/store.ts', 'utf8'))
     assert(/function checkPriceConflicts|checkPriceConflicts,/.test(storeSrc), 'store 暴露检查方法')
     const uiSrc = stripComments(readFileSync('plugins/marketing/ui/pages/ContentCenter.vue', 'utf8'))
     assert(/marketing\.checkPriceConflicts\(pid,/.test(uiSrc), '发布前调用检查（剥注释后仍存在）')
-    assert(/价格与价目资料不一致/.test(uiSrc), '不一致时要提示老板')
+    assert(/priceConflictPrompt\(/.test(uiSrc), '提示策略走可单测的纯函数')
+    assert(/priceConflictSignature\.value = prompt\.signature/.test(uiSrc), '签名要含标题（由 prompt 生成）')
     assert(/status: 'published'/.test(uiSrc), '仍是人工确认发布（不自动发）')
-    return 'IPC/preload/store/UI 全链路接线正确（注释不能冒充）'
+    // markPublished 函数体里检查不能被 if (false) 包住（M5 假绿）
+    const start = uiSrc.indexOf('async function markPublished(')
+    const nextFn = uiSrc.indexOf('\nasync function ', start + 10)
+    const body = start >= 0 ? uiSrc.slice(start, nextFn < 0 ? start + 4000 : nextFn) : ''
+    assert(body.includes('marketing.checkPriceConflicts(pid,'), 'markPublished 内真调用检查')
+    assert(!/if\s*\(\s*false\s*\)/.test(body), 'markPublished 不能被 if(false) 包住')
+    assert(
+      /if \(prompt\.warn\) \{[\s\S]*?priceConflictSignature\.value = prompt\.signature[\s\S]*?return/.test(body),
+      '签名必须在 warn 块内（无价目/无冲突不能记成已提示）'
+    )
+    assert(!ipcSrc.includes('|元|'), '价目 fallback 不能裸匹配「元」（评价/元素会误命中）')
+    return 'IPC/preload/store/UI 全链路接线正确（注释/死分支不能冒充）'
   })
 
 } catch (e) {

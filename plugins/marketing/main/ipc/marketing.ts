@@ -117,7 +117,7 @@ export const MARKETING_KNOWLEDGE_CHANNELS = {
   analyze: 'marketing:knowledge:analysis:analyze',
   analyzeBatch: 'marketing:knowledge:analysis:batch',
   analysisPending: 'marketing:knowledge:analysis:pending',
-  priceConflict: 'marketing:knowledge:price-conflict'
+  priceCheck: 'marketing:knowledge:priceCheck'
 } as const
 
 async function wrap<T>(fn: () => Promise<T>): Promise<IpcResult<T>> {
@@ -297,7 +297,7 @@ export function registerMarketingIpc(
     })
   )
   // 发布前价格检查（phase 3 尾巴）：正文金额 vs 价目资料金额；只提示，不拦截发布
-  handle(MARKETING_KNOWLEDGE_CHANNELS.priceConflict, (projectId: string, contentText: string) =>
+  handle(MARKETING_KNOWLEDGE_CHANNELS.priceCheck, (projectId: string, contentText: string) =>
     wrap<PriceConflictResult>(async () => {
       // 价目资料要取「最新」：listKnowledge 的 DB 查询是 created_at ASC 取 limit 再排序，
       // 用 500 会让 >500 篇的商家漏掉最新价目 → 假绿；5000 是 Manager 的 clamp 上限。
@@ -316,7 +316,12 @@ export function registerMarketingIpc(
         )
         if (priceIds.size > 0) priceDocs = all.filter((doc) => priceIds.has(doc.id))
       }
-      if (priceDocs === all) priceDocs = all.filter((doc) => /价|报|收费|费用|套餐|套系|元|¥|￥/.test(doc.title + doc.content))
+      if (priceDocs === all) {
+        priceDocs = all.filter((doc) => {
+          const text = doc.title + doc.content
+          return /价目|报价|收费|费用|套餐|套系|价格|¥|￥/.test(text) || /\d\s*元/.test(text)
+        })
+      }
       // 正文按字符长度夹紧，避免渲染端传入超大文本占用 IPC
       // contents.content 上限 100k（contentManager），这里放宽到 120k，避免截掉后半段价格
       return checkPriceConflicts(String(contentText ?? '').slice(0, 120_000), priceDocs)

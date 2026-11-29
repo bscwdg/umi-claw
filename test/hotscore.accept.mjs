@@ -347,6 +347,7 @@ try {
       .replace(/(^|[^:])\/\/.*$/gm, '$1')
     assert(/marketing\.hotScore\.setAnalysisKeywords\(async/.test(src), 'main 要真的注入关键词读取器')
     assert(/analysisStore\.list\(projectId\)/.test(src), '关键词来自分析存储（不是写死示例）')
+    assert(/record\.docType === 'character'/.test(src), '角色类关键词要排除（与内容生成同口径）')
     return 'main 接线存在 ✓'
   })
 

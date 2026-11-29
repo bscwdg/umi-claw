@@ -673,6 +673,7 @@ import ModalShell from '../components/ModalShell.vue'
 import { IMAGE_PROMPT_MAX, deriveImagePrompt, normalizeImagePrompt } from '../imagePrompt'
 import { stripComposedPrompt } from '../../shared/promptText'
 import { initialPromptExpanded, splitPromptSections } from '../promptSections'
+import { priceConflictPrompt } from '../../domain/priceConflict'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
 import { consumeContentPrefill, type HotTopicPayload } from '../../../../plugin-sdk/src/client-official'
@@ -1219,12 +1220,18 @@ async function markPublished(): Promise<void> {
     try {
       // phase 3 尾巴：发布前价格一致性提示（只提示，不拦截；同一正文提示过一次后仍可发布）
       const res = await marketing.checkPriceConflicts(pid, (e.title || '') + '\n' + e.content)
-      const signature = e.id + ':' + e.content
-      if (res.checked && res.conflicts.length > 0 && priceConflictSignature.value !== signature) {
-        priceConflictSignature.value = signature
-        const list = res.conflicts.map((item) => item.amount + ' 元').slice(0, 5).join('、')
-        editError.value = '价格核对：正文里的 ' + list + ' 未在价目资料中找到（再点一次「标记发布」可继续）'
-        showToast('价格与价目资料不一致：' + list + '（再点一次仍可发布）', 'warning')
+      const prompt = priceConflictPrompt({
+        contentId: e.id,
+        title: e.title,
+        content: e.content,
+        result: res,
+        lastSignature: priceConflictSignature.value
+      })
+      if (prompt.warn) {
+        // 只在真正提示时记录签名；无价目/无冲突时不能记成已提示（否则后续导入价目会被静默放行）
+        priceConflictSignature.value = prompt.signature
+        editError.value = prompt.message
+        showToast(prompt.message, 'warning')
         return
       }
     } catch {
@@ -1854,6 +1861,14 @@ onMounted(async () => {
   }
   await reload()
 })
+
+// 改行业（同一商家）后也要重新预选业务线，否则「AI 摄影」改「AI 工具教学」仍停在摄影
+watch(
+  () => marketing.currentProject?.industry,
+  () => {
+    businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
+  }
+)
 
 watch(
   () => marketing.currentProjectId,

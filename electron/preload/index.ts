@@ -447,8 +447,8 @@ const api = {
         ipcRenderer.invoke('marketing:knowledge:analysis:batch', projectId),
       analysisPending: (projectId: string) =>
         ipcRenderer.invoke('marketing:knowledge:analysis:pending', projectId),
-      priceConflict: (projectId: string, contentText: string) =>
-        ipcRenderer.invoke('marketing:knowledge:price-conflict', projectId, contentText),
+      priceCheck: (projectId: string, contentText: string) =>
+        ipcRenderer.invoke('marketing:knowledge:priceCheck', projectId, contentText),
       // Commit 05b：扫描件/资料图 AI 识别兑底（**用户显式触发**；结果人工确认后才入库）。
       // 流式增量沿用 07 的事件名（marketing:gateway:chunk / done / error，streamId=taskId），
       // 复用 advisor 下面的 onChunk/onDone/onError 订阅（全局事件、按 streamId 归并，不另订一套）

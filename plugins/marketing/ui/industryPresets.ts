@@ -98,8 +98,8 @@ const GENERIC_GROUP: IndustryPresetGroup = {
 const GROUPS: Array<{ keywords: string[]; group: IndustryPresetGroup }> = [
   { keywords: ['摄影', '婚纱', '写真', '照相'], group: PHOTO_GROUP },
   { keywords: ['服装', '服饰', '女装', '男装', '童装', '穿搭', '鞋包', '箱包', '配饰', '面料'], group: FASHION_GROUP },
-  { keywords: ['餐', '饮', '咖啡', '茶', '烘焙', '甜品', '小吃', '火锅'], group: FOOD_GROUP },
   { keywords: ['教育', '培训', '课程', '学校', '辅导', '考试', '考研', '考公'], group: EDUCATION_GROUP },
+  { keywords: ['餐', '饮', '咖啡', '茶', '烘焙', '甜品', '小吃', '火锅'], group: FOOD_GROUP },
   { keywords: ['美容', '美业', '美甲', '美睫', '美发', '皮肤', '健身', '养生', '医美'], group: BEAUTY_GROUP },
   { keywords: ['ai', '人工智能', '大模型', '智能体', '科技', '软件', '互联网', '知识', '自媒体', '数字化', '自动化'], group: AI_GROUP }
 ]
@@ -109,7 +109,11 @@ export function resolveIndustryPresets(industry: string | null | undefined): Ind
   const text = String(industry ?? '').trim().toLowerCase()
   if (!text) return GENERIC_GROUP
   for (const item of GROUPS) {
-    if (item.keywords.some((keyword) => text.includes(keyword))) return item.group
+    const matched = item.keywords.some((keyword) => {
+      if (keyword === 'ai') return /(^|[^a-z])ai([^a-z]|$)/i.test(text)
+      return text.includes(keyword)
+    })
+    if (matched) return item.group
   }
   return GENERIC_GROUP
 }

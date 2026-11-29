@@ -210,8 +210,17 @@ const { toast, showToast } = useToast()
 // 之前这里直接用宿主摄影预设，AI 工作室会看到婚纱/写真/证件照（用户实测反馈）。
 const industryPresets = computed(() => resolveIndustryPresets(marketing.currentProject?.industry))
 
-/** 表单字段（与 businesses 表白名单一致） */
-const FIELDS = computed(() => [
+interface FieldDef {
+  key: string
+  label: string
+  hint?: string
+  placeholder?: string
+  presets: string[]
+  multiline?: boolean
+}
+
+/** 表单字段（与 businesses 表白名单一致）；presets 跟随行业 computed 刷新 */
+const FIELDS = computed<FieldDef[]>(() => [
   {
     key: 'name',
     label: '商家名称',
@@ -227,7 +236,7 @@ const FIELDS = computed(() => [
     key: 'positioning',
     label: '业务定位',
     hint: '你主要靠什么挣钱',
-    placeholder: '如 AI 工具教学 + 企业落地咨询',
+    placeholder: '如 你的主营服务 / 特色产品',
     presets: industryPresets.value.positioning,
     multiline: true
   },
@@ -235,7 +244,7 @@ const FIELDS = computed(() => [
     key: 'target_customer',
     label: '目标客群',
     hint: '你想服务谁',
-    placeholder: '如 25-35 岁职场人 / 中小企业主',
+    placeholder: '如 你的目标客户',
     presets: industryPresets.value.targetCustomer,
     multiline: true
   },
@@ -247,7 +256,7 @@ const FIELDS = computed(() => [
     presets: industryPresets.value.tone,
     multiline: true
   }
-]) as unknown as Array<{ key: string; label: string; hint?: string; placeholder?: string; presets: string[]; multiline?: boolean }>
+])
 
 type FormState = Record<string, string>
 const emptyForm = (): FormState => ({

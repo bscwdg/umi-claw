@@ -126,7 +126,8 @@ export default definePlugin({
       const records = await analysisStore.list(projectId)
       const seen = new Set<string>()
       for (const record of records) {
-        if (record.status !== 'done') continue
+        // 与内容生成同一口径：角色类资料的关键词不进商家选题匹配
+        if (record.status !== 'done' || record.docType === 'character') continue
         for (const keyword of record.keywords) seen.add(keyword)
       }
       return [...seen].slice(0, limit)

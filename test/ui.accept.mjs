@@ -2613,6 +2613,8 @@ await r.check('U37', '商家大脑/分镜按行业自适应：AI 工作室不再
   // 具体行业优先 AI：AI 摄影按摄影、K12 辅导不硬套 AI
   assertEq(presetsMod.resolveIndustryPresets('AI 摄影').label, '摄影', 'AI 摄影 → 摄影（具体行业优先）')
   assertEq(presetsMod.resolveIndustryPresets('AI 工具教学').label, 'AI / 科技 / 知识', '纯 AI 服务 → AI 组')
+  assertEq(presetsMod.resolveIndustryPresets('茶艺培训').label, '教育 / 培训', '茶艺培训 → 教育（不是餐饮）')
+  assertEq(presetsMod.resolveIndustryPresets('retail design').label, '通用', '拉丁词里的 ai 不能命中 AI 组')
 
   const brain = readFileSync(join(repoRoot, 'plugins/marketing/ui/pages/BusinessBrain.vue'), 'utf8')
   assert(!brain.includes('WATCHLIST_INDUSTRY_PRESETS'), 'BusinessBrain 不能再直接用摄影预设')

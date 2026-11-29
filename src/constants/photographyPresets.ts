@@ -7,9 +7,11 @@
  * 新代码不要直接用它当全行业预设。
  */
 
+/** @deprecated 营销插件已改用 plugins/marketing/ui/industryPresets.ts；保留仅为 SDK 兼容 */
 export const PHOTOGRAPHY_INDUSTRY = '摄影'
 
 /** 商家定位候选（业务定位，不是营销口号） */
+/** @deprecated 营销插件已改用 plugins/marketing/ui/industryPresets.ts；保留仅为 SDK 兼容 */
 export const BUSINESS_POSITIONING_PRESETS = [
   '婚纱摄影',
   '个人写真',
@@ -20,6 +22,7 @@ export const BUSINESS_POSITIONING_PRESETS = [
 ]
 
 /** 目标客群候选 */
+/** @deprecated 营销插件已改用 plugins/marketing/ui/industryPresets.ts；保留仅为 SDK 兼容 */
 export const BUSINESS_TARGET_CUSTOMER_PRESETS = [
   '备婚新人',
   '年轻女性',
@@ -30,6 +33,7 @@ export const BUSINESS_TARGET_CUSTOMER_PRESETS = [
 ]
 
 /** 沟通语气候选（影响 AI 写文案的口吻） */
+/** @deprecated 营销插件已改用 plugins/marketing/ui/industryPresets.ts；保留仅为 SDK 兼容 */
 export const BUSINESS_TONE_PRESETS = [
   '温暖亲切',
   '专业高端',
@@ -39,6 +43,7 @@ export const BUSINESS_TONE_PRESETS = [
 ]
 
 /** 关注词「行业预设词」——摄影店常用关注点，一键补齐 */
+/** @deprecated 营销插件已改用 plugins/marketing/ui/industryPresets.ts；保留仅为 SDK 兼容 */
 export const WATCHLIST_INDUSTRY_PRESETS = [
   '婚纱摄影',
   '写真',

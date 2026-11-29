@@ -1166,7 +1166,7 @@ export const useMarketingStore = defineStore('marketing', () => {
     projectId: string,
     contentText: string
   ): Promise<{ checked: boolean; priceDocs: number; conflicts: Array<{ amount: string; context: string }> }> {
-    const res = (await marketingApi().knowledge.priceConflict(projectId, contentText)) as IpcEnvelope<{
+    const res = (await marketingApi().knowledge.priceCheck(projectId, contentText)) as IpcEnvelope<{
       checked: boolean
       priceDocs: number
       conflicts: Array<{ amount: string; context: string }>
