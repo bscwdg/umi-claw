@@ -3195,3 +3195,42 @@ PLAN-3.0 §13 点名禁止过 `ai_runs` 形状的状态表。本批新增 `conte
 13. **文档口径**（属实）：`UMI_ALLOW_PACKAGE_SKIP=1` 前置已写入；「切商家清理定时器」现已真实实现；另记录本轮 `content.accept` 的 C10 曾因卸载顺序被撑破（`clearTimeout` 插在 clearGenerate→disposeContent 之间超过断言窗口）——已把定时器清理移到其后，C10 复绿。
 
 **验证**：`content-images` **12/12**（A10 含中止、A11 真锁、A12 run 结果判定）；`content` 12/12（C10 复绿）；`content-run` 8/8；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）；typecheck:node/web 0；typecheck:vue 52=基线；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线。
+**真机体验修复（2026-11-29 下午）：弹窗组件化 + 复制正文/配图 + 按钮高度 + 历史图回显**
+
+用户提了 6 条，逐条处置：
+
+1. **驳回重写后应收起弹窗**：`rejectAndRewrite` 成功分支补 `closeEditor()`（与「再生成」同一口径——重写也是活的流，弹窗会挡住三路结果）；失败保持弹窗与错误提示。
+2. **已通过/已发布加两个复制按钮**：`复制正文`（`navigator.clipboard.writeText`）、`复制配图`（取本次结果或已加载的历史图 → canvas 转 PNG → `ClipboardItem` 写入剪贴板，`copyingImage` 防重复点击；无图时提示先去配图/打开有历史图的草稿）。正文为空时给 warning，不静默。
+3. **按钮高度不一致**：核对全局 `.btn` / `.btn-sm`（`--control-h-md` vs `--control-h-sm`）——编辑弹窗动作行里「归档/恢复为草稿/再生成」用了 `btn-sm`，与「保存/提交审核/审核通过/标记已发布」不在同一高度。已把动作行统一为 `.btn`；只保留头部关闭等确实需要小尺寸的地方用 `btn-sm`。
+4. **弹窗组件化 + 右上角关闭固定**：新增 `plugins/marketing/ui/components/ModalShell.vue`（插件内通用外壳：遮罩居中、**固定头部** + 右上角 ✕、`role="dialog"`/`aria-modal`/`aria-labelledby`、ESC（跳过输入法组合态）、关闭归还焦点、body 独立滚动）。内容中心改为使用它；删除页面自写的 `.modal-mask/.modal` 头部与自挂 window keydown/焦点逻辑。关闭仍 emit 给 `requestCloseEditor()`，保留「未保存修改」二次确认。
+   - 规范核对：AGENTS 只强制「二次确认统一 ConfirmDialog」，**没有**通用 Modal 组件条款；宿主组件不能直接 import（`pluginUiHostImport` ratchet 基线 4），所以壳放在插件内。
+5. **图片关闭后再打开不反显（真 bug）**：磁盘与索引其实都写了（本机实测 `assets/img-.../2026-11-29/*.jpg` + `plugin-kv.json` 有 `content-images` 键），是 UI 过滤错了——`lastImageRunId`（本次 run）在关闭/重开时没清，历史区把刚生成的 run 当成「本次」过滤掉。修法：`resetImageState` 清 `lastImageRunId`；`visibleImageHistory` 只在本次结果存在时才排除同 run。
+6. 顺带：动作行里的「归档/恢复」与主按钮统一尺寸；`nextTick` 等因组件化产生的死代码清理。
+
+**验收**：`content-images` **13/13**（新增 A13：复制 handler/ClipboardItem PNG/驳回关窗/动作行不得混 btn-sm/历史回显修复；A8 a11y 断言改指 ModalShell）；`imagegen` 19/20（1 SKIP 软链）；`content` 12/12；`ui` 36/36；三项 typecheck（node/web 0、vue 52=基线）；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）。
+
+**审查处置（弹窗/复制，2026-11-29 下午）**：红队结论「需改 2 项后提交」（1 阻断 + 1 应修），已全部处置：
+
+1. **P1 阻断：ModalShell 的 ESC/聚焦/焦点归还整体不生效**（属实，实测复现）：页面用 `v-if` 打开弹窗，组件挂载时 `visible` 初始即 true，而 `watch(visible)` 无 `immediate` → 回调从不执行 → ESC/聚焦/焦点归还是死代码（旧实现反而有）。修法：改「**挂载即打开**」契约——去掉 `visible` prop 与 watch，`onMounted → a11y.open()`、`onBeforeUnmount → a11y.close()`；接线逻辑抽成可测纯函数 `ui/modalA11y.ts`（`createModalA11y`：注册 keydown、ESC + isComposing 跳过、preventDefault、焦点捕获/归还、open/close 幂等）。新增 **A14** 行为用例（真 bundle 后 fake env：注册一次、ESC 触发、组合态不触发、非 ESC 不触发、重复 open/close 幂等、关闭归还焦点、重开重新注册）。
+2. **P2：复制配图会静默复制上一轮旧图**（属实）：生成中 `imageResult` 已置/图未读完的窗口里，`latestImageDataUrl` 回落到历史图并提示成功。修法：本次 L1 结果在场时**只取自己的图**（没读完返回 null 提示，不回落历史）；`doGenerateImages` 改为**先读完所有 dataURL 再置 imageResult**；复制按钮在 `imageBusy` 时禁用；生成开始时清 `lastImageRunId`。
+3. **按钮高度只收口一半**（属实）：workflow 主按钮与配图 Key 的保存/清除仍 `btn-sm`（28px）紧挨 34px 输入框。已统一为 `.btn`；A13 断言扩到 workflow 主按钮与 Key 行。
+4. **断言锁不住关键行为**（属实）：删 `addEventListener`、焦点归还改空操作、复制按钮整段不渲染都能绿。已补：ModalShell 必须 `onMounted→a11y.open()`/`onBeforeUnmount→a11y.close()` 且不得再 `watch(() =>`；A14 真行为用例；A13 断言两个复制按钮**真的渲染**且生成中禁用、workflow/Key 行不得混 `btn-sm`、`latestImageDataUrl` 的 L1-only 分支。
+5. **确认框与 ESC 打架**（属实，修好 ESC 后暴露）：ModalShell `@close` 改走 `onModalClose()`：确认框开着时 ESC 只取消确认框，不再重新 `openConfirm`。
+6. **历史过滤残留（L3 / 陈旧 runId）**（属实）：条件改为 `!(imageResult?.level === 'L1' && item.runId === lastImageRunId)`，L3 降级卡不再藏掉历史图。
+7. **`v-if` + `:visible` 双门控 / 关闭动画**（属实）：去掉 `visible` prop 与 `<transition>`，契约明确为「挂载即打开」。
+8. **z-index 魔数**（属实）：ModalShell 统一到 1000（与页面 `.modal-mask` 同档；确认框在 DOM 后同档显示其上）。
+9. **死注释/空行**（属实）：删除「打开弹窗时聚焦标题输入框」等已失效注释。
+10. **焦点陷阱未做**（登记为已知限制）：Tab 仍可跑到遮罩后内容；补 trap/inert 属后续项，不阻塞本批。
+11. **诊断步骤说明**：用户的「重开不反显」只在「同一次会话 生成→关→重开」可复现（`lastImageRunId` 是内存 ref，重启后本为 null）；本次修复针对该路径，另补了状态级断言（生成开始清 runId + L1-only 过滤条件）。
+
+**验证**：`content-images` **14/14**（A13 加强、A14 新增）；`imagegen` 19/20（1 SKIP 软链）；`content` 12/12；`ui` 36/36；三项 typecheck（node/web 0、vue 52=基线）；`build` 通过；boundary 0/0/0；style-tokens ≤ 基线；全量 `npm run accept` **90 套全绿**（前置 `UMI_ALLOW_PACKAGE_SKIP=1`）。
+
+**复核补记（弹窗/复制，同日）**：第二轮只读复核确认 P1/P2 已真修好，并提出「测试锁」应修 1 项 + 登记项，已处置：
+
+1. **ModalShell 的 env 接线没有断言**（属实：把 `addKeydown` 或 `restoreFocus` 改空操作，全套仍绿）：A8/I18 增补接线锁——必须真的 `addEventListener('keydown'` / `removeEventListener('keydown'`、`captureFocus` + `panelRef.value?.focus()`、`restoreFocus` + `instanceof HTMLElement) target.focus()`。变异验证：前两种改空操作会红（`focusPanel` 单独改空操作不红属正常：`onMounted` 的 nextTick 还焦一次，功能不失效）。
+2. **`imageBusy` 关窗泄漏**（pre-existing）：关窗时在途生成，旧请求 finally 因 seq 变不复位 → 重开弹窗「生成配图/复制配图」永久禁用。已修：`resetImageState` 复位 `imageBusy`/`imageReadError`；新一轮开始也清 `imageReadError`。
+3. **`latestImageDataUrl` 缺 busy 守卫**：已加 `if (imageBusy.value) return null`（按钮 disabled 之外再做一层函数级防守）。
+4. **删除确认 ESC 无效 / 长按 ESC 来回切**：确认框自己挂 keydown（`onConfirmKeydown`，`event.repeat` 守卫 + `cancelConfirm()`），打开/关闭时挂/摘，卸载时清理。
+5. **数字口径**：上文「content-images 13/13」是 A14 加入前的历史批次；当前为 **14/14**（A14 为 `modalA11y` 行为用例）。「全量 90 套」本轮由 `npm run accept` 实测通过（前置 `UMI_ALLOW_PACKAGE_SKIP=1`；若先跑 `content.accept` 遇到便携 node 低完整性导致 DB worker 异常，可 `UMI_ACCEPT_NODE=<系统 node>`，属环境问题非本次 diff）。
+6. **登记为已知限制（不阻塞）**：L3 降级卡当场点「复制配图」会取历史图（文案未区分）；焦点陷阱未做（Tab 可到遮罩后）；确认框自身无 `role=dialog`（沿用既有内联实现）。
+7. **断言表述更正**：上文第 4 条「删 addEventListener、焦点归还改空操作…已补」在补锁前不成立；现已由 A8/I18 的接线锁 + 变异验证兜住。

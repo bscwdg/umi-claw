@@ -630,12 +630,25 @@ try {
     assert(/toggleDiff\(v\)/.test(pageSrc) && /diffRows/.test(pageSrc), '版本行要有对比入口与 diff 渲染')
     // 版本全文展开原先从没被赋值（死代码）：现在要有按钮驱动，且与对比互斥
     assert(/toggleVersionBody\(v\)/.test(pageSrc), '版本行要有「查看全文」入口')
-    // #5 a11y：对话框语义 + ESC 关闭 + 打开聚焦
-    assert(/role="dialog"/.test(pageSrc) && /aria-modal="true"/.test(pageSrc), '弹窗要有 dialog 语义')
-    assert(/aria-labelledby="content-editor-title"/.test(pageSrc), '弹窗要绑定标题（可读名称）')
-    assert(/onEditorKeydown/.test(pageSrc) && /'Escape'/.test(pageSrc), 'ESC 要能关闭弹窗')
-    assert(/removeEventListener\('keydown', onEditorKeydown\)/.test(pageSrc), '卸载/关闭要摘掉监听')
-    assert(/titleInput\.value\?\.focus\(\)/.test(pageSrc), '打开弹窗要聚焦首个输入框')
+    // #5 a11y：已收进插件内 ModalShell（页面不再自己挂 window 监听）
+    const modalSrc = read('plugins/marketing/ui/components/ModalShell.vue')
+    const a11ySrc = read('plugins/marketing/ui/modalA11y.ts')
+    for (const needle of ['role="dialog"', 'aria-modal="true"', 'aria-labelledby']) {
+      assert(modalSrc.includes(needle), `ModalShell 要有 ${needle}`)
+    }
+    assert(/role="presentation"/.test(modalSrc), '遮罩要标记 presentation')
+    // 挂载即打开：不能再用 watch(visible)（v-if 挂载时 visible 已 true，watch 无 immediate 从不执行）
+    assert(/onMounted\(\(\) => \{[\s\S]{0,120}a11y\.open\(\)/.test(modalSrc), 'ModalShell 挂载时要真的接上 a11y')
+    assert(/addEventListener\('keydown'/.test(modalSrc) && /removeEventListener\('keydown'/.test(modalSrc), 'ModalShell 必须真的注册/摘掉 keydown')
+    assert(/panelRef\.value\?\.focus\(\)/.test(modalSrc), '打开要聚焦面板')
+    assert(/instanceof HTMLElement\) target\.focus\(\)/.test(modalSrc), '关闭要真的归还焦点')
+    assert(/onBeforeUnmount\(\(\) => \{[\s\S]{0,80}a11y\.close\(\)/.test(modalSrc), 'ModalShell 卸载时要摘监听并归还焦点')
+    assert(!/watch\(\s*\(\) =>/.test(modalSrc), 'ModalShell 不得再用 watch(visible) 接线')
+    assert(/event\.isComposing/.test(a11ySrc), 'ESC 要跳过输入法组合键（modalA11y）')
+    assert(/focusBefore/.test(a11ySrc), '关闭弹窗要归还焦点（modalA11y）')
+    assert(/removeKeydown/.test(a11ySrc) && /restoreFocus/.test(a11ySrc), '关闭要摘监听 + 归还焦点')
+    assert(/@click\.self="emit\('close'\)"/.test(modalSrc), '遮罩点击要 emit close（不直接动手）')
+    assert(/<ModalShell v-if="editor"/.test(pageSrc) && /@close="onModalClose\(\)"/.test(pageSrc), '内容中心用 v-if 挂载 ModalShell，关闭先过确认框')
     // #6 分页：渲染端切片 + 页码条
     assert(/pagedContents/.test(pageSrc) && /PAGE_SIZE/.test(pageSrc), '列表要按页切片')
     assert(/第 \{\{ page \}\} \/ \{\{ totalPages \}\} 页/.test(pageSrc), '要有「第 x/y 页」提示')
@@ -722,8 +735,11 @@ try {
     assert(sliceFn(pageSrc, 'formatTime').includes('Number.isNaN(date.getTime())'), 'formatTime 必须防非法时间')
     assert(sliceFn(pageSrc, 'doGenerateImages').includes('seq !== imageSeq'), '在途配图响应必须按序号丢弃（防串台）')
     assert(sliceFn(pageSrc, 'doGenerate').includes("filterStatus.value = ''"), '非「全部」筛选下生成后要复位筛选')
-    assert(/@click\.self="requestCloseEditor\(\)"/.test(pageSrc), '遮罩关闭必须走 requestCloseEditor（接线锁，不只函数存在）')
-    assert(/@click\.self="closeEditor\(\)"/.test(pageSrc) === false, '遮罩不得直接 closeEditor（会绕过未保存确认）')
+    assert(/@close="onModalClose\(\)"/.test(pageSrc), 'ModalShell 关闭要经 onModalClose')
+    assert(/@click\.self="closeEditor\(\)"/.test(pageSrc) === false, '不得有绕过确认的遮罩直关')
+    // 头部固定：关闭按钮必须在独立 header 里（body 滚动不会带走它）
+    const modalShellSrc = read('plugins/marketing/ui/components/ModalShell.vue')
+    assert(/ms-head/.test(modalShellSrc) && /ms-close/.test(modalShellSrc), 'ModalShell 要有固定头部与右上角关闭')
 
     // M1 修订次数链路：store 映射 → EditorState → 预判（任一环断掉，UI 预判就永远第 1 次）
     const storeSrc = read('plugins/marketing/ui/store.ts')

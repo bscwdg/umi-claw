@@ -276,16 +276,11 @@
       </div>
     </template>
 
-    <!-- 编辑弹窗：成稿编辑 + 状态推进 + 版本历史 -->
-    <div v-if="editor" class="modal-mask" role="presentation" @click.self="requestCloseEditor()">
-      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="content-editor-title">
-        <div class="flex items-center justify-between">
-          <h3 id="content-editor-title">编辑内容</h3>
-          <div class="flex items-center gap-2">
-            <span class="badge">{{ CONTENT_STATUS_LABELS[editor.status] || editor.status }}</span>
-            <button class="btn btn-sm" @click="requestCloseEditor()">关闭</button>
-          </div>
-        </div>
+    <!-- 编辑弹窗：用插件内 ModalShell（固定头部 / 右上角关闭 / ESC / 焦点归还） -->
+    <ModalShell v-if="editor" title="编辑内容" width="780px" @close="onModalClose()">
+      <template #header-extra>
+        <span class="badge">{{ CONTENT_STATUS_LABELS[editor.status] || editor.status }}</span>
+      </template>
         <!-- 内容工作流：草稿 → 审核中 → 已通过 → 已发布；主按钮 = 当前状态的下一步 -->
         <div class="workflow-bar">
           <template v-if="editor.status !== 'archived'">
@@ -302,7 +297,7 @@
           <span style="flex: 1"></span>
           <button
             v-if="editorNext && editorNext.key !== 'done' && editorNext.key !== 'unknown'"
-            class="btn btn-sm btn-primary"
+            class="btn btn-primary"
             :disabled="saving"
             @click="runEditorNext()"
           >
@@ -316,6 +311,15 @@
           style="margin-top: 2px"
         >
           {{ editorNext.hint }}
+        </div>
+
+        <!-- 已通过/已发布：直接给发布要用的复制动作（正文 + 配图） -->
+        <div v-if="editor.status === 'approved' || editor.status === 'published'" class="edit-actions" style="margin-top: 6px">
+          <button class="btn" @click="copyEditorText()">复制正文</button>
+          <button class="btn" :disabled="copyingImage || imageBusy" @click="copyEditorImage()">
+            {{ copyingImage ? '复制中…' : imageBusy ? '配图生成中…' : '复制配图' }}
+          </button>
+          <span class="text-sm text-muted">粘贴到小红书/抖音（配图会以 PNG 写入剪贴板）</span>
         </div>
 
         <!-- M3a：配图。L1 真出图；skill 不在/没 Key/调用失败 → 显式降级成提示词卡（不静默换图）。
@@ -359,7 +363,7 @@
             placeholder="ark-...（只存本机 safeStorage，不写配置/日志）"
           />
           <button
-            class="btn btn-sm"
+            class="btn"
             :disabled="imageKeyBusy || !imageKeyStatus.available || !imageKeyDraft.trim()"
             @click="saveImageKey()"
           >
@@ -367,7 +371,7 @@
           </button>
           <button
             v-if="imageKeyStatus.source === 'plugin'"
-            class="btn btn-sm"
+            class="btn"
             :disabled="imageKeyBusy"
             @click="clearImageKeyHandler()"
           >
@@ -441,7 +445,7 @@
         </div>
 
         <div class="edit-grid">
-          <input ref="titleInput" class="form-input" placeholder="标题" v-model="editor.title" />
+          <input class="form-input" placeholder="标题" v-model="editor.title" />
           <input class="form-input" placeholder="选题/主题" v-model="editor.topic" />
           <div class="gen-row">
             <span class="gen-label">平台</span>
@@ -489,9 +493,9 @@
           <button v-if="editor.status === 'draft'" class="btn" :disabled="saving" @click="setStatus('review')">提交审核</button>
           <button v-if="editor.status === 'review'" class="btn" :disabled="saving" @click="setStatus('approved')">审核通过</button>
           <button v-if="editor.status === 'approved' || editor.status === 'draft'" class="btn" :disabled="saving" @click="markPublished()">标记已发布</button>
-          <button v-if="editor.status !== 'archived'" class="btn btn-sm" :disabled="saving" @click="setStatus('archived')">归档</button>
-          <button v-else class="btn btn-sm" :disabled="saving" @click="setStatus('draft')">恢复为草稿</button>
-          <button class="btn btn-sm" @click="regenOnEditor()" :disabled="marketing.contentGenStreaming">
+          <button v-if="editor.status !== 'archived'" class="btn" :disabled="saving" @click="setStatus('archived')">归档</button>
+          <button v-else class="btn" :disabled="saving" @click="setStatus('draft')">恢复为草稿</button>
+          <button class="btn" @click="regenOnEditor()" :disabled="marketing.contentGenStreaming">
             {{ editor.content_type === 'shooting_script' ? '在此草稿上重新生成脚本' : '在此草稿上再生成 3 版' }}
           </button>
           <span v-if="marketing.contentGenStreaming" class="text-sm text-muted">
@@ -542,8 +546,7 @@
           </div>
           <pre v-if="promptText" class="ver-body prompt-box">{{ promptText }}</pre>
         </div>
-      </div>
-    </div>
+    </ModalShell>
 
     <!-- 通用二次确认（插件内联实现：不 import 宿主组件，避免 pluginUiHostImport ratchet +1） -->
     <div v-if="confirmDialog.open" class="modal-mask" @click.self="cancelConfirm()">
@@ -570,7 +573,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { diffLines, diffStats, type DiffRow } from '../versionDiff'
 import {
   CONTENT_WORKFLOW_STAGES,
@@ -593,6 +596,7 @@ import {
   type ImageGenResultView,
   type ContentImageItem
 } from '../store'
+import ModalShell from '../components/ModalShell.vue'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
 import { consumeContentPrefill, type HotTopicPayload } from '../../../../plugin-sdk/src/client-official'
@@ -720,8 +724,7 @@ const totalPages = computed(() => Math.max(1, Math.ceil(marketing.contents.lengt
 const pagedContents = computed(() =>
   marketing.contents.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
 )
-/** #5 a11y：打开弹窗时把焦点放到标题输入框 */
-const titleInput = ref<HTMLInputElement | null>(null)
+
 
 const dirty = computed(() => {
   const e = editor.value
@@ -798,6 +801,81 @@ async function doGenerate() {
   }
 }
 
+/** 已通过/已发布时的复制动作（复制配图会把图片转 PNG 写进剪贴板，便于直接粘贴发布） */
+const copyingImage = ref(false)
+
+async function copyEditorText(): Promise<void> {
+  const text = editor.value?.content ?? ''
+  if (!text.trim()) {
+    showToast('正文为空，没有可复制的内容', 'warning')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(text)
+    showToast('正文已复制', 'success')
+  } catch {
+    showToast('复制失败，请手动选中正文', 'error')
+  }
+}
+
+/**
+ * 当前可复制的配图。
+ * 本次 L1 结果在场时**只**取它自己的图：生成中/图还没读出来时返回 null，
+ * 绝不回落到历史——否则「生成中点复制」会静默复制上一轮的图（审查 P2）。
+ */
+function latestImageDataUrl(): string | null {
+  // 生成中（按钮已禁用，这里再防一层）：不能回落到历史图
+  if (imageBusy.value) return null
+  const current = imageResult.value
+  if (current?.level === 'L1') {
+    for (const img of current.images) {
+      if (img.assetRel && imageDataUrls.value[img.assetRel]) return imageDataUrls.value[img.assetRel]
+    }
+    return null
+  }
+  const history = visibleImageHistory.value
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const rec = history[i]
+    const url = imageHistoryUrls.value[rec.runId + ':' + rec.assetRel]
+    if (url) return url
+  }
+  return null
+}
+
+/** dataURL → PNG Blob（剪贴板图片在 Chromium 只接受 image/png，jpeg 要转一次） */
+async function dataUrlToPngBlob(dataUrl: string): Promise<Blob> {
+  const img = new Image()
+  img.src = dataUrl
+  await img.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = img.naturalWidth
+  canvas.height = img.naturalHeight
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('canvas 不可用')
+  ctx.drawImage(img, 0, 0)
+  return await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('图片转换失败'))), 'image/png')
+  })
+}
+
+async function copyEditorImage(): Promise<void> {
+  const dataUrl = latestImageDataUrl()
+  if (!dataUrl) {
+    showToast('还没有可复制的配图：先在顶部「配图」生成，或打开有历史配图的草稿', 'warning')
+    return
+  }
+  copyingImage.value = true
+  try {
+    const blob = await dataUrlToPngBlob(dataUrl)
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+    showToast('配图已复制（PNG）', 'success')
+  } catch {
+    showToast('复制配图失败：可改用「历史配图」里的本地路径手动插入', 'error')
+  } finally {
+    copyingImage.value = false
+  }
+}
+
 /** 采用后「打开编辑」：内容可能刚 reload 过，找不到就再拉一次列表 */
 async function openAdoptedEditor() {
   const cid = marketing.contentGen?.contentId
@@ -824,6 +902,30 @@ function runEditorNext() {
   if (key === 'approve') return setStatus('approved')
   if (key === 'publish') return markPublished()
   if (key === 'restore') return setStatus('draft')
+}
+
+/** 确认框自己的 ESC（删除确认等场景没有 ModalShell 外层监听）；repeat 守卫防长按来回切 */
+function onConfirmKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.isComposing || event.repeat) return
+  event.preventDefault()
+  cancelConfirm()
+}
+
+watch(
+  () => confirmDialog.open,
+  (open) => {
+    if (open) window.addEventListener('keydown', onConfirmKeydown)
+    else window.removeEventListener('keydown', onConfirmKeydown)
+  }
+)
+
+/** 弹窗关闭：未保存确认框开着时，ESC/遮罩只取消确认框（否则会重新 openConfirm 卡死） */
+function onModalClose() {
+  if (confirmDialog.open) {
+    cancelConfirm()
+    return
+  }
+  requestCloseEditor()
 }
 
 function humanize(e: MarketingIpcError): string {
@@ -1338,6 +1440,8 @@ async function rejectAndRewrite() {
     rejectNote.value = ''
     showToast(`已按驳回意见重写（第 ${nextRevision} 次修订）`, 'success')
     void loadRuns()
+    // 重写也是「活的流」：收起弹窗，用户才能看到三路结果（与「再生成」同一口径）
+    closeEditor()
   } catch (e) {
     editError.value = e instanceof MarketingIpcError ? humanize(e) : '按意见重写失败'
   }
@@ -1357,8 +1461,12 @@ const imageHistoryUrls = ref<Record<string, string>>({})
 const lastImageRunId = ref<string | null>(null)
 /** 历史区最多展示多少张（避免一次把 60 张全读成 dataURL 撑内存） */
 const IMAGE_HISTORY_SHOW = 8
+// 只有「本次 L1 结果正显示着」时才排除同一个 run（避免同屏重复）；
+// 重开内容/新一轮开始时 lastImageRunId 已清空；L3 降级卡不隐藏历史图
 const visibleImageHistory = computed(() =>
-  imageHistory.value.filter((item) => item.runId !== lastImageRunId.value).slice(-IMAGE_HISTORY_SHOW)
+  imageHistory.value
+    .filter((item) => !(imageResult.value?.level === 'L1' && item.runId === lastImageRunId.value))
+    .slice(-IMAGE_HISTORY_SHOW)
 )
 // 在途配图请求序号：关窗/切内容后在途响应必须丢弃，否则 A 的图会落到 B 的弹窗
 let imageSeq = 0
@@ -1431,6 +1539,13 @@ const imageReasonText = computed(() => {
 
 function resetImageState() {
   imageSeq += 1
+  // 关窗/切内容时可能有在途生成：旧请求的 finally 因 seq 已变不会复位，这里必须清
+  // （否则重开弹窗后「生成配图/复制配图」会永久禁用，只能刷页）
+  imageBusy.value = false
+  imageReadError.value = ''
+  // 关窗/切内容后本次 run 已不存在：不清掉它，历史区会把刚生成的图当成「本次」过滤掉，
+  // 表现就是「关掉再打开历史配图不反显」
+  lastImageRunId.value = null
   imageError.value = ''
   imageResult.value = null
   imageDataUrls.value = {}
@@ -1472,6 +1587,9 @@ async function doGenerateImages() {
   imageError.value = ''
   imageResult.value = null
   imageDataUrls.value = {}
+  imageReadError.value = ''
+  // 新一轮开始：上一轮的 runId 不再代表「本次」，清掉（否则历史区继续隐藏它）
+  lastImageRunId.value = null
   // 生成前刷新 Key 来源：用户可能刚在模型配置页改了 Ark Key，状态行不该陈旧
   await loadImageKeyStatus()
   try {
@@ -1489,18 +1607,24 @@ async function doGenerateImages() {
     // 本次 run 的图已经显示在「本次结果」区，历史区不再重复展示
     // 期间关过弹窗/切过内容？直接丢弃，别把结果写到别人的弹窗里
     if (seq !== imageSeq || editor.value?.id !== contentId) return
-    imageResult.value = res
-    if (res.level === 'L1') lastImageRunId.value = runId
-    // L1：把落盘图读成 dataURL（渲染端不直接碰文件系统）
-    for (const img of res.images) {
-      if (!img.assetRel) continue
-      try {
-        imageDataUrls.value[img.assetRel] = await marketing.readImageAsset(runId, img.assetRel)
-      } catch {
-        // 单张读失败不阻塞其它，但要让用户看到（否则「已落盘」是死胡同）
-        imageReadError.value = '有图片没能读取出来，可用上面的本地路径直接打开'
+    // L1：先把落盘图全部读成 dataURL，再一次性置 imageResult —— 否则「结果已置、图还没读」的
+    // 窗口里点「复制配图」会回落到历史，复制到上一轮的图（审查 P2）
+    const urls: Record<string, string> = {}
+    if (res.level === 'L1') {
+      for (const img of res.images) {
+        if (!img.assetRel) continue
+        try {
+          urls[img.assetRel] = await marketing.readImageAsset(runId, img.assetRel)
+        } catch {
+          // 单张读失败不阻塞其它，但要让用户看到（否则「已落盘」是死胡同）
+          imageReadError.value = '有图片没能读取出来，可用上面的本地路径直接打开'
+        }
       }
     }
+    if (seq !== imageSeq || editor.value?.id !== contentId) return
+    imageDataUrls.value = urls
+    imageResult.value = res
+    if (res.level === 'L1') lastImageRunId.value = runId
   } catch (e) {
     if (seq === imageSeq && editor.value?.id === contentId) {
       imageError.value = e instanceof MarketingIpcError ? humanize(e) : '生成配图失败'
@@ -1532,28 +1656,7 @@ watch(
   }
 )
 
-// #5 a11y：ESC 关闭弹窗；打开时聚焦标题输入框
-function onEditorKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  // 中文输入法用 ESC 取消候选词：这时不能顺手把弹窗关掉（会误丢编辑上下文）
-  if (event.isComposing) return
-  event.preventDefault()
-  requestCloseEditor()
-}
-
-/** 打开弹窗前的焦点位置：关闭后归还，键盘用户不至于「焦点消失」 */
-let focusBeforeEditor: HTMLElement | null = null
-watch(editor, (current) => {
-  if (current) {
-    focusBeforeEditor = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    window.addEventListener('keydown', onEditorKeydown)
-    void nextTick(() => titleInput.value?.focus())
-  } else {
-    window.removeEventListener('keydown', onEditorKeydown)
-    focusBeforeEditor?.focus?.()
-    focusBeforeEditor = null
-  }
-})
+// 弹窗的 ESC / 焦点归还由 ModalShell 统一处理（内容中心不再自己挂 window 监听）
 onMounted(async () => {
   if (!marketing.projects.length) await marketing.load()
   void loadRuns()
@@ -1606,7 +1709,7 @@ watch(
 
 onBeforeUnmount(() => {
   runsDisposed = true
-  window.removeEventListener('keydown', onEditorKeydown)
+  window.removeEventListener('keydown', onConfirmKeydown)
   // 四路中止之三：组件卸载 → 停生成 + 注销订阅（退出那路在主进程 before-quit）
   marketing.clearGenerate()
   marketing.disposeContent()

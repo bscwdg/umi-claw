@@ -454,6 +454,100 @@ try {
     return '中止/失败/混合/部分中止 判定正确'
   })
 
+  await r.check('A13', '已通过/已发布：复制正文+复制配图；驳回后收弹窗；动作行按钮高度统一；历史图重开回显', async () => {
+    const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
+    const code = stripComments(pageSrc)
+
+    // 复制正文 / 复制配图（已通过或已发布时出现）
+    assert(/editor\.status === 'approved' \|\| editor\.status === 'published'/.test(code), '复制按钮只在已通过/已发布出现')
+    assert(/copyEditorText\(\)/.test(code) && /copyEditorImage\(\)/.test(code), '两个复制按钮要接 handler')
+    assert(/navigator\.clipboard\.writeText\(/.test(code), '复制正文走 clipboard.writeText')
+    assert(/new ClipboardItem\(/.test(code) && /'image\/png'/.test(code), '复制配图走 ClipboardItem PNG')
+    assert(/dataUrlToPngBlob/.test(code), 'jpeg 要先转 PNG（剪贴板只收 PNG）')
+
+    // 驳回后收弹窗：否则流式结果被弹窗挡住
+    const reject = stripComments(sliceFn(pageSrc, 'rejectAndRewrite'))
+    assert(/closeEditor\(\)/.test(reject), '驳回成功后要收起弹窗（看得到流式结果）')
+
+    // 动作行按钮高度统一：主行不得再混用 btn-sm
+    const actionRowMatch = code.match(/class="edit-actions">([\s\S]*?)<\/div>/)
+    assert(Boolean(actionRowMatch), '找到动作行')
+    assert(!/btn-sm/.test(actionRowMatch[1]), '动作行内按钮不得混用 btn-sm（高度不一致）')
+
+    // 历史配图重开回显：reset 要清 lastImageRunId；过滤只在本次结果存在时才排除
+    const reset = stripComments(sliceFn(pageSrc, 'resetImageState'))
+    assert(/lastImageRunId\.value = null/.test(reset), '打开/关闭时必须清「本次 run」，否则历史图被误过滤')
+    assert(
+      /!\(imageResult\.value\?\.level === 'L1' && item\.runId === lastImageRunId\.value\)/.test(code),
+      '只有本次 L1 结果在场时才排除同 run（L3 不能藏掉历史）'
+    )
+    assert(/lastImageRunId\.value = null/.test(stripComments(sliceFn(pageSrc, 'doGenerateImages'))), '新一轮开始要清上一次 runId')
+
+    // 复制按钮必须真的渲染出来（不是只留 handler）
+    assert(
+      /<button class="btn" @click="copyEditorText\(\)">复制正文<\/button>/.test(pageSrc),
+      '「复制正文」按钮要真的渲染'
+    )
+    assert(
+      /<button class="btn" :disabled="copyingImage \|\| imageBusy" @click="copyEditorImage\(\)">/.test(pageSrc),
+      '「复制配图」按钮要真的渲染，且生成中禁用'
+    )
+    assert(/latestImageDataUrl[\s\S]{0,600}level === 'L1'[\s\S]{0,200}return null/.test(code), '本次 L1 在场时不得回落历史图')
+
+    // 按钮高度：workflow 主按钮与 Key 行不得再用 btn-sm（只保留紧凑区的 btn-sm）
+    assert(/class="btn btn-primary"\s*\n\s*:disabled="saving"/.test(pageSrc), 'workflow 主按钮要用 .btn（不得 btn-sm）')
+    const keyRow = pageSrc.slice(pageSrc.indexOf('@click="saveImageKey()"') - 300, pageSrc.indexOf('@click="saveImageKey()"'))
+    assert(!/btn-sm/.test(keyRow), '配图 Key 行按钮不得用 btn-sm（与输入框同高）')
+    return '复制/驳回收窗/按钮高度/历史回显 均已处理'
+  })
+
+  await r.check('A14', 'ModalShell 键盘/焦点接线：挂载注册、ESC 关闭、输入法跳过、卸载摘监听并归还焦点', async () => {
+    const modPath = bundleEntry('plugins/marketing/ui/modalA11y.ts', 'modal-a11y.mjs')
+    const mod = await import(pathToFileURL(modPath).href)
+
+    const events = []
+    let handler = null
+    let focusCalls = 0
+    let restoreTarget = 'unset'
+    const env = {
+      addKeydown: (h) => { handler = h; events.push('add') },
+      removeKeydown: (h) => { if (h === handler) events.push('remove') },
+      captureFocus: () => 'trigger-button',
+      focusPanel: () => { focusCalls += 1 },
+      restoreFocus: (target) => { restoreTarget = target }
+    }
+    let escapes = 0
+    const a11y = mod.createModalA11y(env, () => { escapes += 1 })
+
+    a11y.open()
+    assertEq(focusCalls, 1, '打开要聚焦面板')
+    assert(events.filter((e) => e === 'add').length === 1, '打开要注册 keydown（只一次）')
+    let prevented = 0
+    handler({ key: 'Escape', isComposing: false, preventDefault: () => { prevented += 1 } })
+    assertEq(escapes, 1, 'ESC 要触发关闭')
+    assertEq(prevented, 1, 'ESC 要 preventDefault')
+    handler({ key: 'Escape', isComposing: true, preventDefault: () => { prevented += 1 } })
+    assertEq(escapes, 1, '输入法组合态的 ESC 不能关弹窗')
+    handler({ key: 'Enter', preventDefault: () => {} })
+    assertEq(escapes, 1, '非 ESC 键不关')
+
+    a11y.open()
+    assertEq(events.filter((e) => e === 'add').length, 1, '重复 open 幂等（不重复注册）')
+
+    a11y.close()
+    assertEq(restoreTarget, 'trigger-button', '关闭要归还焦点给打开前元素')
+    assert(events.includes('remove'), '关闭要摘掉 keydown')
+    assertEq(escapes, 1, '已关闭后再按 ESC 不再触发')
+    a11y.close()
+    assertEq(events.filter((e) => e === 'remove').length, 1, '重复 close 幂等')
+
+    // 再开一次：监听要能重新挂上（对应重开弹窗）
+    a11y.open()
+    assertEq(events.filter((e) => e === 'add').length, 2, '重开要重新注册监听')
+    a11y.close()
+    return '挂载/ESC/组合态/幂等/焦点归还 均正确'
+  })
+
   await r.check('A8', '体验项结构锁：分页真渲染 / 恢复按钮接线 / regen 成功后关弹窗 / 历史去重限量 / a11y', async () => {
     const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
     // 分页：必须真的用切片渲染，而不只是定义 computed
@@ -476,12 +570,19 @@ try {
     assert(/visibleImageHistory/.test(pageSrc) && /lastImageRunId/.test(pageSrc), '历史配图要排除本次 run')
     assert(/IMAGE_HISTORY_SHOW/.test(pageSrc), '历史配图要有展示上限')
     assert(/if \(imageHistoryUrls\.value\[key\]\) continue/.test(pageSrc), '已缓存的图不重复读 IPC')
-    // a11y
-    for (const needle of ['role="dialog"', 'aria-modal="true"', 'aria-labelledby="content-editor-title"']) {
-      assert(pageSrc.includes(needle), `弹窗要有 ${needle}`)
+    // a11y：已收进 ModalShell（挂载即打开）
+    const modalSrc = read('plugins/marketing/ui/components/ModalShell.vue')
+    for (const needle of ['role="dialog"', 'aria-modal="true"', 'aria-labelledby']) {
+      assert(modalSrc.includes(needle), `ModalShell 要有 ${needle}`)
     }
-    assert(/event\.isComposing/.test(pageSrc), 'ESC 要跳过输入法组合键')
-    assert(/focusBeforeEditor/.test(pageSrc), '关闭弹窗要归还焦点')
+    assert(/a11y\.open\(\)/.test(modalSrc) && /a11y\.close\(\)/.test(modalSrc), '挂载/卸载要接 a11y')
+    assert(!/watch\(\s*\(\) =>/.test(modalSrc), '不得再用 watch(visible) 接线')
+    // env 接线锁：ESC 再次「装上但没接」的回归必须红（addKeydown 空操作/restoreFocus 空操作）
+    assert(/addEventListener\('keydown'/.test(modalSrc), 'ModalShell 必须真的注册 keydown')
+    assert(/removeEventListener\('keydown'/.test(modalSrc), 'ModalShell 必须真的摘掉 keydown')
+    assert(/captureFocus/.test(modalSrc) && /panelRef\.value\?\.focus\(\)/.test(modalSrc), '打开要捕获焦点并聚焦面板')
+    assert(/restoreFocus/.test(modalSrc) && /instanceof HTMLElement\) target\.focus\(\)/.test(modalSrc), '关闭要真的归还焦点')
+    assert(/<ModalShell v-if="editor"/.test(pageSrc), '内容中心要用统一弹窗外壳')
     // diff 与全文互斥
     assert(/toggleVersionBody/.test(pageSrc), '有「查看全文」入口')
     const toggleDiff = sliceFn(pageSrc, 'toggleDiff')
