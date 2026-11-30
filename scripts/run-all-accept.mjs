@@ -166,6 +166,24 @@ const SMOKE = ['packaged smoke', 'test/packaged.smoke.mjs']
 // platform 在 setup 抛异常时曾输出 0/0 且 exit 0）。
 const SUITE_CRASH_MARK = '验收脚本自身异常'
 
+// 单套验收超时（毫秒）。默认宽松 15 分钟：正常套件最慢是 ui（~20s）与含子进程的几套（分钟级），
+// 15 分钟只在真挂死时触发。`UMI_ACCEPT_SUITE_TIMEOUT=0` 可关闭，其他值可覆盖。
+// 为什么需要：以前 spawn 没有超时，一个卡住的套件会让 `npm run accept` 永远挂在那里且看不出卡在哪套。
+// 解析口径：trim 后必须是有限数且 >=0；非法值（'abc'/'  '/负数/Infinity）一律回落默认，小数向下取整。
+const SUITE_TIMEOUT_MS = (() => {
+  const raw = process.env.UMI_ACCEPT_SUITE_TIMEOUT
+  if (raw === undefined || raw === '') return 15 * 60 * 1000
+  const trimmed = String(raw).trim()
+  // 纯空白视同未设置（回落默认），不能静默关闭超时
+  if (trimmed === '') return 15 * 60 * 1000
+  const n = Number(trimmed)
+  if (!Number.isFinite(n) || n < 0) return 15 * 60 * 1000
+  const ms = Math.floor(n)
+  // Node setTimeout 上限 2^31-1：超过会被静默压成 1ms（等于 1ms 杀掉每一套），视同非法回落默认
+  if (ms > 2147483647) return 15 * 60 * 1000
+  return ms
+})()
+
 function runNode(script) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [join(repoRoot, script)], {
@@ -173,6 +191,19 @@ function runNode(script) {
       stdio: ['inherit', 'pipe', 'pipe']
     })
     let crashed = false
+    let timedOut = false
+    const timer =
+      SUITE_TIMEOUT_MS > 0
+        ? setTimeout(() => {
+            timedOut = true
+            try {
+              child.kill('SIGKILL')
+            } catch {
+              /* 已退出 */
+            }
+          }, SUITE_TIMEOUT_MS)
+        : null
+    if (timer && typeof timer.unref === 'function') timer.unref()
     const forward = (stream, target) => {
       let tail = ''
       stream.setEncoding('utf8')
@@ -185,7 +216,10 @@ function runNode(script) {
     }
     forward(child.stdout, process.stdout)
     forward(child.stderr, process.stderr)
-    child.on('close', (code) => resolve({ code: code ?? 1, crashed }))
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer)
+      resolve({ code: timedOut ? 1 : (code ?? 1), crashed, timedOut })
+    })
   })
 }
 
@@ -193,8 +227,12 @@ async function main() {
   const results = []
   for (const [name, script] of ACCEPT) {
     process.stdout.write(`\n── accept: ${name} ────────────────────────────\n`)
-    const { code, crashed } = await runNode(script)
-    results.push({ name, code, crashed })
+    const { code, crashed, timedOut } = await runNode(script)
+    results.push({ name, code, crashed, timedOut })
+    if (timedOut) {
+      process.stdout.write(`\n❌ accept: ${name} 超时（>${SUITE_TIMEOUT_MS}ms）已强杀，中止\n`)
+      process.exit(1)
+    }
     if (crashed) {
       process.stdout.write(`\n❌ accept: ${name} 脚本自身异常（已判失败，防止 0/0 假绿），中止\n`)
       process.exit(1)
@@ -207,8 +245,12 @@ async function main() {
 
   for (const [name, script] of [...E2E, SMOKE]) {
     process.stdout.write(`\n── ${name} ────────────────────────────\n`)
-    const { code, crashed } = await runNode(script)
-    results.push({ name, code, crashed })
+    const { code, crashed, timedOut } = await runNode(script)
+    results.push({ name, code, crashed, timedOut })
+    if (timedOut) {
+      process.stdout.write(`\n❌ ${name} 超时（>${SUITE_TIMEOUT_MS}ms）已强杀，中止\n`)
+      process.exit(1)
+    }
     if (crashed) {
       process.stdout.write(`\n❌ ${name} 脚本自身异常（已判失败，防止 0/0 假绿），中止\n`)
       process.exit(1)

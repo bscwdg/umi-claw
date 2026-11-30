@@ -57,6 +57,12 @@ export interface PromptSpec {
   /**
    * 保存时必须在最终正文里出现的片段（事实护栏 / JSON 字段）。
    * 这是「用户改不掉红线」的机械保障：full 覆盖删掉它们会被拒。
+   *
+   * 方向契约（★ 别写反）：语义是「最终正文必须**包含**这些片段」，不是「必须不含」。
+   * 实现口径固定为 `missing = requiredFragments.filter(f => !finalText.includes(f))`——
+   * 缺任意一条即拒，且只把缺的列进提示；包含判定与片段顺序无关。若有人把 filter 写成
+   * `finalText.includes(f)`（含=拒），红线就形同虚设；prompt-registry.accept.mjs 的 P3 用
+   * 「缺一条即拒 / 缺项点名 / 齐全但乱序仍通过」三条断言锁死该方向。
    */
   requiredFragments: string[]
   /** 最终正文长度上限（含默认段）；append 的补充正文按同一上限校验 */

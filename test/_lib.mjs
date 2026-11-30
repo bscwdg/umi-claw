@@ -345,6 +345,53 @@ export async function waitFor(fn, { timeout = 5000, interval = 25, label = '条�
   }
 }
 
+/**
+ * 单点 check 超时（毫秒）。默认 0 = 不超时。
+ * 需要时用 `UMI_ACCEPT_CHECK_TIMEOUT=120000` 打开——挂死的 check 会判失败而不是把整轮验收拖到天荒地老。
+ *
+ * 零回归口径（★ 别改成 Promise.resolve().then(fn)）：默认分支必须**同步调用** fn 并把它的返回
+ * promise 交给 withTimeout，这样 fn 同步 throw 时仍在同一次同步执行里落失败记录——本仓有 6 处
+ * catch 里「不 await 直接 r.check(...)」的 SETUP 兜底（advisor-ui / content-run / prompt-* 等；
+ * 其中 content-run 的回调本身是 async，落记录本就在微任务，行为与改前一致），推迟一个微任务会让
+ * 同步 throw 那条失败记录被静默丢弃，极端情况下套件假绿（审查实测 exit 1→0）。
+ *
+ * 取值口径：trim 后必须是有限数且 >0，否则 0；向下取整并夹到 Node setTimeout 上限 2^31-1
+ * （超过会被 Node 静默压成 1ms，等于所有 check 立刻误杀）。
+ *
+ * 限制：check 级定时器 unref 过，纯挂死且无任何活动句柄时不会触发（进程以 unsettled TLA 退出）；
+ * 也抓不住同步 CPU 死循环——那两种只能靠套件级超时（scripts/run-all-accept.mjs）。
+ */
+const CHECK_TIMEOUT_MS = (() => {
+  const raw = process.env.UMI_ACCEPT_CHECK_TIMEOUT
+  if (raw === undefined || raw === '') return 0
+  const trimmed = String(raw).trim()
+  if (trimmed === '') return 0
+  const n = Number(trimmed)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return Math.min(Math.floor(n), 2147483647)
+})()
+
+/** 给 promise 加超时竞争：超时抛可识别错误，正常完成/失败时清定时器 */
+function withTimeout(promise, ms, label) {
+  if (!ms || ms <= 0) return promise
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} 超时（${ms}ms）：单点 check 不允许无限挂起`))
+    }, ms)
+    if (typeof timer.unref === 'function') timer.unref()
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
+
 /** 结果记录器：每个 check 独立捕获异常，绝不因单点失败中断整轮 */
 export class Recorder {
   constructor(suite) {
@@ -356,7 +403,8 @@ export class Recorder {
   async check(id, name, fn) {
     const started = Date.now()
     try {
-      const detail = await fn()
+      // 注意是 fn() 而不是 Promise.resolve().then(fn)：见 CHECK_TIMEOUT_MS 的零回归口径。
+      const detail = await withTimeout(fn(), CHECK_TIMEOUT_MS, `check ${id}「${name}」`)
       this.checks.push({
         id,
         name,

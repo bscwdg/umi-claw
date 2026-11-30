@@ -260,7 +260,35 @@ try {
     })
     assertEq(resolved.source, 'full', '应走 full 分支')
     assertEq(resolved.text, good, '全文覆盖应整段替换')
-    return '缺红线被拒、合法全文替换生效 ✓'
+
+    // 方向锁定（防「语义反转」回归）：requiredFragments 的契约是「最终正文必须**包含**」，
+    // 实现口径为 missing = fragments.filter(f => !finalText.includes(f))，缺任意一条即拒并列出缺项。
+    // 若有人把方向写反（含=拒 / 不含=通过），下面的断言会红：
+    //   a) 只缺一条：必须拒，且 missing 只列缺的那条（不能把所有红线都列出来）；
+    //   b) 全部包含但顺序打乱、片段分散在不同句子：必须通过（顺序无关，只判包含）。
+    const sec = reg.PROMPT_SPECS['content.security']
+    assert(sec.requiredFragments.length >= 2, '前置：content.security 至少两条红线')
+    const skipFirst = sec.requiredFragments[0]
+    const partial = sec.requiredFragments.slice(1).join('；') // 除第一条外全含
+    const partialRes = reg.validateOverride('content.security', 'full', partial)
+    assertEq(partialRes.ok, false, '缺任意一条红线都要拒（不是缺全部才拒）')
+    assertEq(partialRes.code, 'PROMPT_REQUIRED_FRAGMENT_MISSING', '部分缺失同样返回缺项码')
+    assert(partialRes.message.includes(skipFirst), '缺失提示必须点名缺的那条')
+    for (const other of sec.requiredFragments.slice(1)) {
+      assert(!partialRes.message.includes(other), `不得把已包含的片段列为缺失：${other}`)
+    }
+    // 顺序无关：把片段倒序分散拼进一句
+    const reversedAll = [...sec.requiredFragments].reverse().join('。另外，')
+    assertEq(reg.validateOverride('content.security', 'full', reversedAll).ok, true, '红线齐全但顺序打乱仍应通过（只判包含）')
+    // 同时缺两条：两条都要点名，不能只报第一条就停
+    const keepLast = sec.requiredFragments[sec.requiredFragments.length - 1]
+    const missTwo = reg.validateOverride('content.security', 'full', keepLast)
+    assertEq(missTwo.ok, false, '同时缺两条也必须拒')
+    for (const fragment of sec.requiredFragments.slice(0, -1)) {
+      assert(missTwo.message.includes(fragment), `同时缺两条时两条都必须点名：${fragment}`)
+    }
+    assert(!missTwo.message.includes(keepLast), '已包含的最后一条不得列为缺失')
+    return '缺红线被拒、合法全文替换生效；方向锁定（缺一条即拒/缺项点名/同时缺两条都点名/顺序无关）✓'
   })
 
   // ── P4 保存校验 ──
