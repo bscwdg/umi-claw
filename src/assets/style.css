@@ -252,11 +252,21 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 }
 .btn-wecom:hover { background: color-mix(in srgb, var(--brand-wecom) 22%, transparent); }
 
-/* 尺寸 */
+/* 尺寸（唯一三档：28 / 34 / 40；高度只准来自 token，禁止内联或页面内重定义） */
 .btn-sm { height: var(--control-h-sm); padding: 0 10px; font-size: var(--text-xs); }
 .btn-lg { height: var(--control-h-lg); padding: 0 22px; font-size: var(--text-base); }
 .btn-icon { width: var(--control-h-md); padding: 0; }
 .btn-icon.btn-sm { width: var(--control-h-sm); }
+
+/* 标准按钮行（规范 §3.1「按钮行间距」）：同一按钮区的并排按钮都放进来，
+   gap/换行策略由类统一（wrap，窄容器自动折行）；与上文的垂直间距用
+   .mt-3/.mt-4 或页面布局类补，不要给单个按钮写 margin（在 flex 行里会变成按钮间的额外缝）。 */
+.btn-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
 
 /* ── 6. Forms ─────────────────────────────────────────────── */
 .form-group { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -335,6 +345,17 @@ h3 { font-size: var(--text-base); font-weight: 600; }
   padding: var(--space-5);
 }
 .card-compact { padding: var(--space-4); }
+
+/* 空态卡（2026-11 收编，插件页原先各自重写）：图标/标题/说明/按钮居中纵排，
+   gap 走 --space-3，保证按钮与正文至少隔 12px（规范 §3.1 按钮行与间距）。 */
+.empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-8) var(--space-6);
+  text-align: center;
+}
 
 /* ── 9. Badge ─────────────────────────────────────────────── */
 .badge {

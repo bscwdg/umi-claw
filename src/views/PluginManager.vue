@@ -67,31 +67,36 @@
       </div>
       <p v-if="installNotice" class="meta">{{ installNotice }}</p>
       <p v-if="installError" class="error-line">{{ installError }}</p>
-      <div v-for="item in installedList" :key="String(item.id)" class="meta">
-        <strong>{{ String(item.name) }}</strong> {{ String(item.version) }} ·
-        {{ String(item.trustLevel) }}
-        <span class="pc-perm">{{ installedPermissionText(item) }}</span>
-        <button v-if="isInstalledRunning(item)" class="btn btn-sm" :disabled="runBusy === String(item.id)" @click="runOnce(item)">
-          {{ runBusy === String(item.id) ? '运行中…' : '运行一次' }}
-        </button>
-        <button v-else class="btn btn-sm" :disabled="startBusy === String(item.id)" @click="startInstalled(item)">
-          {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
-        </button>
-        <button class="btn btn-sm" @click="rollback(item.id)">回滚</button>
-        <button
-          class="btn btn-sm"
-          :title="permissionMap[String(item.id)]?.granted ? '撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除' : '授权后插件才能调用宿主服务'"
-          @click="toggleInstalledPermission(item.id)"
-        >
-          {{ permissionMap[String(item.id)]?.granted ? '撤销权限' : '授权' }}
-        </button>
-        <button class="btn btn-sm btn-danger" @click="uninstall(item.id)">卸载</button>
+      <div v-for="item in installedList" :key="String(item.id)" class="installed-item">
+        <div class="meta installed-meta">
+          <strong>{{ String(item.name) }}</strong> {{ String(item.version) }} ·
+          {{ String(item.trustLevel) }}
+          <span class="pc-perm">{{ installedPermissionText(item) }}</span>
+        </div>
+        <div class="btn-row">
+          <button v-if="isInstalledRunning(item)" class="btn btn-sm" :disabled="runBusy === String(item.id)" @click="runOnce(item)">
+            {{ runBusy === String(item.id) ? '运行中…' : '运行一次' }}
+          </button>
+          <button v-else class="btn btn-sm" :disabled="startBusy === String(item.id)" @click="startInstalled(item)">
+            {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
+          </button>
+          <button class="btn btn-sm btn-ghost" @click="rollback(item.id)">回滚</button>
+          <button
+            class="btn btn-sm"
+            :class="permissionMap[String(item.id)]?.granted ? 'btn-danger' : 'btn-primary'"
+            :title="permissionMap[String(item.id)]?.granted ? '撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除' : '授权后插件才能调用宿主服务'"
+            @click="toggleInstalledPermission(item.id)"
+          >
+            {{ permissionMap[String(item.id)]?.granted ? '撤销权限' : '授权' }}
+          </button>
+          <button class="btn btn-sm btn-danger" @click="uninstall(item.id)">卸载</button>
+        </div>
         <div v-if="schemaFields(item).length" class="config-form">
           <label v-for="field in schemaFields(item)" :key="field.key" class="meta">
             {{ field.label }}（{{ field.type }}）
-            <select v-if="field.enumValues.length" v-model="configValues[String(item.id)][field.key]" class="input"><option v-for="v in field.enumValues" :key="String(v)" :value="v">{{ v }}</option></select><input v-else-if="field.type === 'boolean'" v-model="configValues[String(item.id)][field.key]" type="checkbox" /><input v-else v-model="configValues[String(item.id)][field.key]" class="input" :type="field.type === 'number' ? 'number' : 'text'" />
+            <select v-if="field.enumValues.length" v-model="configValues[String(item.id)][field.key]" class="form-select"><option v-for="v in field.enumValues" :key="String(v)" :value="v">{{ v }}</option></select><input v-else-if="field.type === 'boolean'" v-model="configValues[String(item.id)][field.key]" type="checkbox" /><input v-else v-model="configValues[String(item.id)][field.key]" class="form-input" :type="field.type === 'number' ? 'number' : 'text'" />
           </label>
-          <button class="btn btn-sm" @click="saveConfig(item.id)">保存配置</button>
+          <button class="btn btn-sm btn-ghost" @click="saveConfig(item.id)">保存配置</button>
         </div>
       </div>
     </section>
@@ -178,7 +183,12 @@
         <span class="text-muted">
           权限：{{ permissionMap[p.id].granted ? '已授权' : '未授权' }}
         </span>
-        <button class="btn btn-ghost" :disabled="busy === p.id" @click="togglePermission(p)">
+        <button
+          class="btn"
+          :class="permissionMap[p.id].granted ? 'btn-danger' : 'btn-primary'"
+          :disabled="busy === p.id"
+          @click="togglePermission(p)"
+        >
           {{ permissionMap[p.id].granted ? '撤销权限' : '授权' }}
         </button>
       </div>
@@ -845,6 +855,19 @@ onUnmounted(() => {
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
+/* 已安装插件行：元信息 + 按钮行（.btn-row，gap 8）+ 配置表单，不再把按钮塞进文本流 */
+.installed-item {
+  margin: var(--space-2) 0 var(--space-3);
+}
+.installed-meta {
+  margin: 0 0 var(--space-2);
+}
+.config-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
 /* 重试加载提示用正文色：失败仍在时用户要能注意到（不像普通 meta 那样淡化） */
 .retry-notice {
   color: var(--text-primary);
@@ -884,7 +907,11 @@ onUnmounted(() => {
 }
 .actions {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
+  flex-wrap: wrap;
+  /* 按钮行与上方正文至少隔 12px（§3.1 按钮行与间距） */
+  margin-top: var(--space-3);
 }
 .section-title {
   margin: var(--space-4) 0 var(--space-3);

@@ -46,7 +46,7 @@
       <div class="card modal">
         <div class="modal-head">
           <h2>{{ editorTitle }}</h2>
-          <button class="btn btn-sm" @click="closeEditor">关闭</button>
+          <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" @click="closeEditor">✕</button>
         </div>
 
         <div class="modal-body">
@@ -322,7 +322,7 @@ onMounted(load)
 }
 .k-title { font-size: 13px; font-weight: 500; }
 .row-preview { font-size: 12px; color: var(--text-muted); }
-.row-actions { display: flex; gap: 6px; }
+.row-actions { display: flex; gap: var(--space-2); }
 .empty { color: var(--text-muted); font-size: 13px; padding: 12px 0; text-align: center; }
 
 .modal-mask {

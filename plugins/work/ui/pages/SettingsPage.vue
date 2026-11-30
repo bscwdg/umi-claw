@@ -782,13 +782,13 @@ async function confirmRevokeConsent(): Promise<void> {
 .push-grid { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; margin-top: 12px; }
 .push-warn { color: var(--yellow); margin-top: 8px; }
 .push-hint { margin: 8px 0 0; line-height: 1.7; }
-.push-goto { margin-left: 6px; }
+.push-goto { margin-left: var(--space-2); }
 .push-fail { color: var(--red); margin-top: 8px; }
 .push-ok { color: var(--green); margin-top: 8px; }
 .push-note { margin: 4px 0 0; }
 .push-startline { display: flex; align-items: center; gap: 8px; }
 .agree-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.agreement-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.agreement-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
 .agreement-hint { margin: 8px 0 0; line-height: 1.7; }
 .link-btn {
   background: none; border: none; padding: 0;
@@ -797,7 +797,7 @@ async function confirmRevokeConsent(): Promise<void> {
 }
 .push-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 
-.olddb-actions { display: flex; gap: 8px; margin-top: 10px; }
+.olddb-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
 
 .toast {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);

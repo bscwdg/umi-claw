@@ -6,7 +6,7 @@
           <span>🧩</span>
           <h4>{{ provider?.name }} 模型管理</h4>
         </div>
-        <button type="button" class="btn btn-icon" @click="requestClose">✕</button>
+        <button type="button" class="btn btn-icon btn-sm" title="关闭" @click="requestClose">✕</button>
       </div>
 
       <div class="modal-body picker-body">
@@ -105,19 +105,19 @@
                 ➕ 添加
               </button>
               <button
-                class="icon-btn edit"
+                class="btn btn-sm btn-outline"
                 :title="editTitle(m)"
                 @click.stop="startEdit(m)"
               >
-                ✏️
+                ✏️ 编辑
               </button>
               <button
                 v-if="m.source === 'custom'"
-                class="icon-btn danger"
+                class="btn btn-sm btn-danger"
                 title="删除该自定义模型"
                 @click.stop="removeModel(m)"
               >
-                🗑
+                🗑 删除
               </button>
             </div>
           </div>
@@ -604,43 +604,7 @@ function requestClose() {
   gap: var(--space-2);
   flex-shrink: 0;
 }
-/* 带文字标签的小药丸操作钮（::after 注入「编辑/删除」），保留本地类，颜色收编 info/danger 语义色 */
-.icon-btn {
-  border: 1px solid var(--danger-border);
-  background: var(--danger-muted);
-  color: var(--danger);
-  cursor: pointer;
-  font-family: inherit;
-  font-size: var(--text-xs);
-  line-height: 1;
-  padding: 4px var(--space-2);
-  border-radius: var(--radius-xs);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-.icon-btn.danger::after {
-  content: "删除";
-}
-.icon-btn:hover {
-  background: color-mix(in srgb, var(--danger) 22%, transparent);
-  border-color: var(--danger);
-  color: var(--danger-hover);
-}
-/* 编辑按钮：info 蓝与删除（danger 红）区分 */
-.icon-btn.edit {
-  border-color: var(--info-border);
-  background: var(--info-muted);
-  color: var(--info);
-}
-.icon-btn.edit::after {
-  content: "编辑";
-}
-.icon-btn.edit:hover {
-  background: color-mix(in srgb, var(--info) 22%, transparent);
-  border-color: var(--info);
-  color: var(--info-hover);
-}
+/* 列表行操作统一走全局 .btn btn-sm：编辑 btn-outline、删除 btn-danger（§3.1 列表行内动作） */
 .tag {
   font-size: var(--text-xs);
   color: var(--text-secondary);

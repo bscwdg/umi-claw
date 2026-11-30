@@ -178,7 +178,7 @@
             </label>
             <span class="wl-word">{{ w.keyword }}</span>
             <span v-if="w.type" class="badge">{{ WATCHLIST_TYPE_LABELS[w.type] || w.type }}</span>
-            <button class="btn btn-sm" @click="removeWord(w.keyword)">删除</button>
+            <button class="btn btn-sm btn-danger" @click="removeWord(w.keyword)">删除</button>
           </div>
         </div>
       </div>
@@ -425,7 +425,7 @@ watch(
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-3);
   padding: 48px 24px;
   text-align: center;
 }

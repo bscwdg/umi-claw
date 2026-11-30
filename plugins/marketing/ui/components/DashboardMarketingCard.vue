@@ -97,7 +97,7 @@ onMounted(() => {
 .marketing-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
   padding: 18px;
 }
 .marketing-head {

@@ -62,7 +62,7 @@
           </span>
         </label>
       </div>
-      <div class="flex gap-2" style="justify-content: flex-end; margin-top: 10px">
+      <div class="update-actions">
         <button class="btn btn-sm" @click="dismissUpdates" title="仅本次忽略，下次拉取同步时会重新提示">
           忽略
         </button>
@@ -107,7 +107,7 @@
               {{ loadingMap[skill.id] ? "请稍候..." : "禁用" }}
             </button>
             <button
-              class="btn btn-sm"
+              class="btn btn-sm btn-ghost"
               @click="rereadDescription(skill)"
               :disabled="loadingMap[skill.id]"
               title="重新从 SKILL.md 读取描述（只读不改文件），修复描述未显示的问题"
@@ -115,7 +115,7 @@
               {{ loadingMap[skill.id] ? "请稍候..." : "🔄 重读描述" }}
             </button>
             <button
-              class="btn btn-sm"
+              class="btn btn-sm btn-danger"
               @click="askRemove(skill)"
               :disabled="loadingMap[skill.id]"
               title="从本地磁盘删除该技能（禁用只是不加载）"
@@ -157,6 +157,7 @@
           <div class="modal-header">
             <span class="modal-icon">☁️</span>
             <h4>选择要导入的云端技能</h4>
+            <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" @click="cancelInstall">✕</button>
           </div>
           <div class="modal-body">
             <div class="skill-header">
@@ -675,6 +676,20 @@ onMounted(async () => {
 .update-id {
   font-weight: 600;
   font-size: var(--text-sm);
+}
+/* 更新面板按钮行：右对齐、与勾选列表隔 12px（§3.1 按钮行与间距） */
+.update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+/* 弹窗头右侧 ✕ 对齐（全局 .modal-header 只做左对齐骨架） */
+.modal-header {
+  justify-content: space-between;
+}
+.modal-header h4 {
+  flex: 1;
 }
 
 /* 用途「?」按钮收编全局 .btn-icon，仅补展开态的 accent 描边 */

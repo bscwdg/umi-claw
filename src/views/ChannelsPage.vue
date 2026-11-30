@@ -1037,6 +1037,8 @@ async function save() {
 .docs-row {
   display: flex;
   justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 .save-row {
   display: flex;
@@ -1129,7 +1131,7 @@ async function save() {
 .step-desc {
   font-size: var(--text-xs);
   color: var(--text-secondary);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
 }
 .weixin-msg {
   margin-top: var(--space-3);

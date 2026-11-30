@@ -51,6 +51,7 @@
           <button
             v-if="routeConnected || gateEnabled"
             class="btn btn-sm"
+            :class="gateEnabled ? 'btn-danger' : 'btn-primary'"
             :disabled="gateBusy"
             @click="gateEnabled ? disableGate() : (gateConfirmVisible = true)"
           >
@@ -390,7 +391,7 @@ onUnmounted(() => {
 
 /* 待审批卡片：只显示 pending，空态/错误都要可读 */
 .approval-card { flex-shrink: 0; }
-.approval-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.approval-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
 .approval-error { color: var(--danger); }
 .approval-warn { color: var(--warning); }
 .approval-notice { color: var(--success); }
@@ -399,7 +400,7 @@ onUnmounted(() => {
 .approval-list li { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-1); }
 .approval-focus { outline: 2px solid var(--danger); box-shadow: 0 0 0 3px var(--danger); }
 .approval-summary { font-weight: 600; word-break: break-word; }
-.approval-actions { display: flex; gap: var(--space-2); }
+.approval-actions { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
 
 .log-viewer {
   flex: 1;

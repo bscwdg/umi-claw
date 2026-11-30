@@ -678,7 +678,7 @@ onBeforeUnmount(() => {
 .suggest-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-3);
   padding: 14px 16px;
   border-color: rgba(63, 185, 80, 0.45);
 }
@@ -702,6 +702,7 @@ onBeforeUnmount(() => {
 }
 .suggest-actions {
   display: flex;
+  gap: var(--space-2);
 }
 
 /* Commit 12：分组榜单 */
@@ -752,12 +753,5 @@ onBeforeUnmount(() => {
 .cal-title {
   font-size: 13px;
   line-height: 1.5;
-}
-
-@media (max-width: 640px) {
-  .take-btn {
-    padding: 4px 8px;
-    font-size: 12px;
-  }
 }
 </style>

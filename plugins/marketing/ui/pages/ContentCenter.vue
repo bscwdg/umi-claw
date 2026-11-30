@@ -184,8 +184,7 @@
         <!-- 面板收起后的「重新打开」入口：之前只有 clearGenerate，一旦收起就再也看不到结果 -->
         <div
           v-if="marketing.contentGen && genCollapsed"
-          class="flex items-center justify-between"
-          style="margin-top: 12px; padding: 8px 12px; border: 1px dashed var(--border); border-radius: 8px"
+          class="flex items-center justify-between gen-collapsed-bar"
         >
           <span class="text-sm text-muted">
             生成结果已收起（{{ marketing.contentGen.angles.length }} 个版本；采纳/复制仍在，可重新打开）
@@ -269,10 +268,10 @@
             <span class="item-title">{{ c.title || c.topic || '（无标题草稿）' }}</span>
             <span v-if="c.published_at" class="text-sm text-muted">发布于 {{ formatTime(c.published_at) }}</span>
             <span class="item-time text-sm text-muted">{{ formatTime(c.updated_at) }}</span>
-            <button class="btn btn-sm" @click.stop="askRemoveItem(c)">删除</button>
+            <button class="btn btn-sm btn-danger" @click.stop="askRemoveItem(c)">删除</button>
           </div>
         </div>
-        <div v-if="marketing.contents.length > PAGE_SIZE" class="flex items-center gap-2" style="margin-top: 10px">
+        <div v-if="marketing.contents.length > PAGE_SIZE" class="flex items-center gap-2 mt-3">
           <button class="btn btn-sm" :disabled="page <= 1" @click="page -= 1">上一页</button>
           <span class="text-sm text-muted">
             第 {{ page }} / {{ totalPages }} 页（共 {{ marketing.contents.length }} 条）
@@ -402,7 +401,7 @@
           </button>
           <button
             v-if="imageKeyStatus.source === 'plugin'"
-            class="btn"
+            class="btn btn-danger"
             :disabled="imageKeyBusy"
             @click="clearImageKeyHandler()"
           >
@@ -456,7 +455,7 @@
           title="这是实际发给生成器的完整提示词（已含自动追加的比例/构图句）"
         >
           本次发送提示词：{{ lastUsedImagePrompt }}
-          <button class="btn btn-sm" style="margin-left: 6px" @click="copyImagePrompt(lastUsedImagePrompt)">复制</button>
+          <button class="btn btn-sm copy-inline" @click="copyImagePrompt(lastUsedImagePrompt)">复制</button>
         </div>
 
         <div v-if="imageResult && imageResult.level === 'L3'" style="margin-top: 8px">
@@ -1918,11 +1917,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.copy-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0 10px; }
+.copy-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: var(--space-3) 0 var(--space-4); }
 .prompt-box { padding: 8px 10px; border-top: 1px dashed var(--border-muted); color: var(--text-muted); }
 /* 放在 .ver-body 之后不够：同特异性后者赢，这里用两段选择器提高特异性 */
 .prompt-section .prompt-text { margin: 0 0 6px; }
-.prompt-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.prompt-head { display: flex; align-items: center; gap: 8px; margin-bottom: var(--space-3); }
 .prompt-section { border-top: 1px solid var(--border-muted); }
 .prompt-sec-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1951,10 +1950,10 @@ onBeforeUnmount(() => {
 .step-failed .step-index { background: var(--red); color: var(--bg-base); }
 .next-step-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin: 10px 0 4px; padding: 10px 12px;
+  margin: var(--space-3) 0 var(--space-3); padding: 10px 12px;
   border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent-muted);
 }
-.workflow-bar { display: flex; align-items: center; gap: 6px; margin: 10px 0 6px; flex-wrap: wrap; }
+.workflow-bar { display: flex; align-items: center; gap: 6px; margin: var(--space-3) 0 var(--space-3); flex-wrap: wrap; }
 .wf-stage {
   padding: 3px 10px; border-radius: var(--radius-pill); font-size: var(--text-xs);
   border: 1px solid var(--border); color: var(--text-muted);
@@ -1966,11 +1965,13 @@ onBeforeUnmount(() => {
 .diff-add { color: var(--green); }
 .diff-del { color: var(--red); text-decoration: line-through; }
 .diff-same { opacity: 0.72; }
+/* 提示词行内复制按钮：与正文留 8px，不再用内联 margin（规范 §3.1 按钮行与间距） */
+.copy-inline { margin-left: var(--space-2); }
 .cc { display: flex; flex-direction: column; gap: 20px; width: 100%; }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; }
 
 .empty-card {
-  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-3);
   padding: 48px 24px; text-align: center;
 }
 
@@ -1979,7 +1980,7 @@ onBeforeUnmount(() => {
 /* 生成表单 */
 .gen-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .gen-label { font-size: 13px; color: var(--text-muted); width: 56px; flex-shrink: 0; }
-.gen-footer { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.gen-footer { display: flex; align-items: center; gap: 8px; margin-top: var(--space-3); flex-wrap: wrap; }
 .tabs { display: flex; gap: 6px; }
 .tab {
   padding: 5px 12px; font-size: 13px; border-radius: var(--radius-sm);
@@ -1990,7 +1991,7 @@ onBeforeUnmount(() => {
 .tab.on { background: var(--accent-muted); border-color: var(--accent); color: var(--accent); }
 
 /* 三路槽位 */
-.gen-slots { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.gen-slots { margin-top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); }
 .pack-hint { margin-bottom: 2px; }
 .slot { border: 1px solid var(--border-muted); border-radius: var(--radius-sm); background: var(--bg-elevated); }
 .slot-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
@@ -1999,7 +2000,7 @@ onBeforeUnmount(() => {
   font-family: var(--font-mono); font-size: 12px; line-height: 1.6;
   white-space: pre-wrap; word-break: break-word;
 }
-.gen-actions { display: flex; justify-content: flex-end; }
+.gen-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
 /* 列表 */
 .items { display: flex; flex-direction: column; gap: 6px; }
@@ -2023,7 +2024,14 @@ onBeforeUnmount(() => {
 }
 .edit-grid { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
 .edit-grid .form-textarea { width: 100%; resize: vertical; }
-.edit-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.edit-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: var(--space-3); }
+/* 生成结果收起后的入口条（原内联样式收编） */
+.gen-collapsed-bar {
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
 .price-warn {
   margin: 6px 0 0; padding: 8px 10px; border-radius: var(--radius-sm);
   background: rgba(227, 179, 65, 0.15); border: 1px solid rgba(227, 179, 65, 0.55);

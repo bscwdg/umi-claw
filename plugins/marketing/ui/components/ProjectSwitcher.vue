@@ -351,22 +351,22 @@ async function doDelete() {
 }
 .ps-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--space-2);
   flex-wrap: wrap;
-  padding-top: 6px;
+  padding-top: var(--space-2);
   border-top: 1px solid var(--border-muted);
 }
 .ps-form {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
   border-top: 1px solid var(--border-muted);
 }
 .ps-form-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 6px;
+  gap: var(--space-2);
 }
 .ps-error {
   font-size: 12px;

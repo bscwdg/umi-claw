@@ -139,7 +139,7 @@
           <div class="rec-actions">
             <button v-if="marketing.scanStreaming" class="btn" @click="marketing.stopRecognize()">停止识别</button>
             <button v-else-if="hasUsefulScanText" class="btn btn-primary" @click="openConfirmDialog()">确认识别结果…</button>
-            <button v-if="!marketing.scanStreaming" class="btn btn-sm" @click="marketing.clearScan()">忽略</button>
+            <button v-if="!marketing.scanStreaming" class="btn" @click="marketing.clearScan()">忽略</button>
           </div>
         </div>
       </div>
@@ -155,7 +155,7 @@
             @keyup.enter="doSearch()"
           />
           <button class="btn" :disabled="!query.trim()" @click="doSearch()">搜索</button>
-          <button v-if="hits" class="btn btn-sm" @click="clearSearch()">清除</button>
+          <button v-if="hits" class="btn" @click="clearSearch()">清除</button>
         </div>
         <div v-if="hits" class="hits">
           <div v-if="!hits.length" class="text-sm text-muted">没有命中</div>
@@ -209,7 +209,7 @@
               >
                 {{ analysisBusyIds.has(k.id) ? '分析中…' : analysisMap.get(k.id)?.status === 'done' ? '重新分析' : '分析' }}
               </button>
-              <button class="btn btn-sm" @click.stop="removeItem(k)">删除</button>
+              <button class="btn btn-sm btn-danger" @click.stop="removeItem(k)">删除</button>
             </div>
             <div v-if="expanded === k.id" class="item-body">
               <div v-if="k.source_name" class="text-sm text-muted" style="margin-bottom: 6px">
@@ -261,7 +261,7 @@
         </p>
         <input class="form-input" style="margin-bottom: 8px" placeholder="标题（默认用文件名）" v-model="confirmTitle" />
         <textarea class="form-textarea" rows="12" v-model="confirmContent"></textarea>
-        <div class="rec-actions" style="justify-content: flex-end; margin-top: 12px">
+        <div class="rec-actions confirm-actions">
           <button class="btn" :disabled="confirmSaving" @click="closeConfirmDialog()">取消</button>
           <button class="btn btn-primary" :disabled="confirmSaving || !confirmContent.trim()" @click="doCommitRecognized()">
             {{ confirmSaving ? '入库中…' : '确认入库' }}
@@ -762,7 +762,7 @@ onBeforeUnmount(() => {
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; }
 
 .empty-card {
-  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-3);
   padding: 48px 24px; text-align: center;
 }
 
@@ -827,7 +827,9 @@ onBeforeUnmount(() => {
 .err { margin-top: 10px; font-size: 13px; color: var(--red); }
 
 /* 05b 扫描件识别 */
-.rec-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.rec-actions { display: flex; align-items: center; gap: 8px; margin-top: var(--space-3); flex-wrap: wrap; }
+/* 识别确认弹窗底部动作行（原内联 margin 收编） */
+.confirm-actions { justify-content: flex-end; }
 .rec-box {
   margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm);
   border: 1px solid var(--border-muted); background: var(--bg-base);

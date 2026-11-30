@@ -154,7 +154,7 @@
           </div>
         </div>
       </div>
-      <div class="flex gap-2" style="margin-top: 16px">
+      <div class="btn-row mt-4">
         <button class="btn" @click="checkEnv">🔄 重新检测</button>
         <button class="btn" @click="openDataDir">📁 打开数据目录</button>
       </div>
@@ -195,7 +195,7 @@
           placeholder="如 v24.22.1"
         />
         <button
-          class="btn btn-primary btn-sm"
+          class="btn btn-primary"
           :disabled="nodeUpdating"
           @click="startNodeUpdate"
         >
@@ -268,8 +268,7 @@
         </div>
       </div>
       <button
-        class="btn btn-primary btn-lg"
-        style="margin-top: 16px"
+        class="btn btn-primary btn-lg mt-4"
         @click="startInit"
       >
         🚀 开始一键全自动初始化
@@ -316,8 +315,7 @@
       <div v-if="progress?.error" class="error-msg">
         ❌ {{ progress.error }}
         <button
-          class="btn btn-sm"
-          style="margin-top: 8px"
+          class="btn btn-sm mt-3"
           @click="envSetup.dismissCard()"
         >
           重新尝试
@@ -326,8 +324,7 @@
 
       <div
         v-if="progress?.done && !progress?.error"
-        class="flex gap-2"
-        style="margin-top: 16px"
+        class="btn-row mt-4"
       >
         <button class="btn btn-success" @click="goToDashboard">
           🎉 全套就绪，进入控制台

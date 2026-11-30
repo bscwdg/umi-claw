@@ -56,7 +56,7 @@ const commit = computed(() => (route.meta.commit as string) || '')
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-3);
   padding: 48px 24px;
   text-align: center;
 }

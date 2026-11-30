@@ -100,7 +100,7 @@
       <!-- custom 模式：直填凭据，接任意 OpenAI 兼容或 Cohere 服务 -->
       <div v-else-if="cfg.embeddingSource === 'custom'" class="form-group">
         <span class="form-label">自定义 Embedding 服务</span>
-        <div class="flex gap-2" style="margin-bottom: 8px">
+        <div class="flex gap-2 custom-embedding-row">
           <select class="form-select" v-model="cfg.customEmbedding!.adapter" style="max-width: 200px">
             <option value="openai">OpenAI 兼容</option>
             <option value="cohere">Cohere 格式</option>
@@ -166,13 +166,13 @@
               >
                 {{ testing ? '测试中...' : '🔌 测试连通' }}
               </button>
-              <button v-if="localStatus?.installed" class="btn" @click="removeLocalModel">
+              <button v-if="localStatus?.installed" class="btn btn-danger" @click="removeLocalModel">
                 卸载
               </button>
             </div>
           </div>
 
-          <div class="flex gap-2" style="margin-top: 10px">
+          <div class="flex gap-2 offline-install-row">
             <button class="btn" @click="importLocalModel" :disabled="localBusy">从离线包安装…</button>
             <span class="text-muted text-sm" style="align-self:center">
               内网/无网环境可先用本机 zip 离线包（与应用内置清单匹配后才允许安装）。
@@ -979,6 +979,14 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: var(--space-4);
+}
+/* 自定义 Embedding 行：与下方输入框隔 12px（§3.1 按钮行与间距） */
+.custom-embedding-row {
+  margin-bottom: var(--space-3);
+}
+/* 离线包安装行：与上方说明/按钮隔 12px */
+.offline-install-row {
+  margin-top: var(--space-3);
 }
 .label {
   font-size: var(--text-base);

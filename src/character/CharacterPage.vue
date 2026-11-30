@@ -264,7 +264,7 @@
           {{ chatChannelsBusy ? '保存中…' : '保存聊天渠道' }}
         </button>
         <button
-          class="btn btn-outline"
+          class="btn btn-danger"
           :disabled="
             chatChannelsBusy ||
             !chatChannels.some((c) => c.boundTo === 'feiyu')
@@ -312,7 +312,12 @@
       <pre v-if="lifeDoc" class="life-doc">{{ lifeDoc }}</pre>
       <p v-else class="hint">还没生成。启用后她会每天写自己的一天。</p>
       <div class="row mt-3">
-        <button class="btn" :disabled="busy || !status.enabled" @click="toggleProactive">
+        <button
+          class="btn"
+          :class="proactiveEnabled ? 'btn-danger' : 'btn-primary'"
+          :disabled="busy || !status.enabled"
+          @click="toggleProactive"
+        >
           {{ proactiveEnabled ? '关闭主动消息' : '开启主动消息' }}
         </button>
         <button class="btn" :disabled="busy || !status.enabled" @click="quietDays">安静三天</button>

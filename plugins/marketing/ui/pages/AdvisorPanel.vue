@@ -12,7 +12,7 @@
         </p>
       </div>
       <div class="flex gap-2" v-if="marketing.currentProjectId">
-        <select v-model="marketing.advisorPlatform" class="input" style="width: auto">
+        <select v-model="marketing.advisorPlatform" class="form-select advisor-platform">
           <option :value="null">不指定发布平台</option>
           <option v-for="p in ADVISOR_PLATFORMS" :key="p.key" :value="p.key">{{ p.label }}</option>
         </select>
@@ -90,14 +90,13 @@
       <div class="card">
         <textarea
           v-model="draft"
-          class="input"
+          class="form-textarea"
           rows="3"
-          style="width: 100%; resize: vertical"
           placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
           :disabled="marketing.advisorStreaming"
           @keydown.enter.exact.prevent="onSend"
         ></textarea>
-        <div class="flex items-center justify-between" style="margin-top: 8px">
+        <div class="flex items-center justify-between composer-actions">
           <span class="text-sm text-muted">回答只依据你的商家资料；资料里没有的，AI 会明说并建议补充。</span>
           <div class="flex gap-2">
             <button v-if="marketing.advisorStreaming" class="btn" @click="onStop">停止生成</button>
@@ -308,6 +307,13 @@ async function onAddSelected(): Promise<void> {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 16px;
+}
+/* 平台下拉按内容收窄；按钮行与输入区隔 12px（§3.1 按钮行与间距） */
+.advisor-platform {
+  width: auto;
+}
+.composer-actions {
+  margin-top: var(--space-3);
 }
 .pack-strip,
 .gap-hint {

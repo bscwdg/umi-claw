@@ -40,7 +40,7 @@
             </button>
           </div>
         </div>
-        <p class="text-sm text-muted" style="margin: -6px 0 12px">
+        <p class="text-sm text-muted section-sub">
           💡 保存后可在 OpenClaw 聊天里输入 /model 随时切换当前服务商的模型，无需重启；如需更换服务商，点选上方卡片后保存即可
         </p>
         <div class="grid-auto-narrow">
@@ -85,7 +85,7 @@
                 v-model="currentProvider.apiKey"
                 placeholder="sk-xxxxxxxxxxxxxxxx"
               />
-              <button class="btn btn-sm" @click="showApiKey = !showApiKey">
+              <button class="btn btn-icon" @click="showApiKey = !showApiKey">
                 {{ showApiKey ? "🙈" : "👁" }}
               </button>
             </div>
@@ -109,7 +109,6 @@
                   testing ||
                   (!currentProvider.baseUrl && !currentProvider.modelsListUrl?.trim().startsWith('http'))
                 "
-                style="height: 36px; white-space: nowrap"
                 title="测试连接该接口，获取模型列表"
               >
                 {{ testing ? "测试中..." : testResult || "🔌 测试" }}
@@ -125,7 +124,7 @@
                 placeholder="model-name"
               />
               <button
-                class="btn btn-sm"
+                class="btn"
                 @click="openModelPicker(currentProvider)"
                 :disabled="!currentProvider.baseUrl"
                 title="查看所有模型 / 增加模型"
@@ -173,7 +172,7 @@
               style="width: 200px"
             />
             <button
-              class="btn btn-sm"
+              class="btn btn-icon"
               @click="openModelPicker(p)"
               :disabled="!p.baseUrl"
               title="查看所有模型 / 增加模型"
@@ -588,6 +587,9 @@ async function testConnection() {
   margin-top: var(--space-2);
 }
 
+.section-sub {
+  margin: 0 0 var(--space-4);
+}
 /* Form */
 .form-grid {
   display: grid;
@@ -599,6 +601,7 @@ async function testConnection() {
 }
 .input-with-action {
   display: flex;
+  align-items: center;
   gap: var(--space-2);
 }
 /* 表单 label 里的提示图标：鼠标悬停显示 title 说明 */

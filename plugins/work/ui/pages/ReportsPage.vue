@@ -101,7 +101,7 @@
             <!-- 操作 -->
             <div class="detail-actions">
               <template v-if="detail.status === 'draft'">
-                <button class="btn btn-primary" @click="saveDraft">保存草稿</button>
+                <button class="btn" @click="saveDraft">保存草稿</button>
                 <button class="btn btn-primary" @click="confirm">确认报告</button>
                 <button class="btn" @click="regenerate">重生成</button>
               </template>
@@ -335,7 +335,7 @@ onMounted(async () => {
 .detail-head { display: flex; align-items: center; justify-content: space-between; }
 .version-tabs { display: flex; gap: 4px; }
 .version-btn {
-  padding: 3px 10px; font-size: 12px; border: 1px solid var(--border);
+  padding: 5px 10px; font-size: 12px; border: 1px solid var(--border);
   background: var(--bg-base); color: var(--text-secondary); border-radius: var(--radius-sm); cursor: pointer;
 }
 .version-btn.active { border-color: var(--accent); color: var(--accent); }

@@ -8,7 +8,7 @@
       <span class="state-pill" :class="{ ready: settings?.hasTtsKey }">
         {{ settings?.hasTtsKey ? '预设 TTS 已配置' : '预设 TTS 未配置' }}
       </span>
-      <button v-if="currentJobId" class="btn btn-sm" @click="cancelSpeak">
+      <button v-if="currentJobId" class="btn" @click="cancelSpeak">
         取消合成 {{ progressDone }}/{{ progressTotal }}
       </button>
     </header>
@@ -27,11 +27,11 @@
 
     <div v-if="error" class="notice notice-error">
       <span>{{ error }}</span>
-      <button class="notice-close" type="button" @click="showError('')">×</button>
+      <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="showError('')">✕</button>
     </div>
     <div v-else-if="notice" class="notice">
       <span>{{ notice }}</span>
-      <button class="notice-close" type="button" @click="dismissNotice">×</button>
+      <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="dismissNotice">✕</button>
     </div>
 
     <section v-if="activeTab === 'overview'" class="tab-panel">
@@ -417,7 +417,7 @@
             </p>
           </div>
           <div class="head-actions">
-            <button class="btn btn-sm" :disabled="busy" @click="openExternalForm()">
+            <button class="btn" :disabled="busy" @click="openExternalForm()">
               添加本地服务
             </button>
           </div>
@@ -466,7 +466,7 @@
                 placeholder="留空默认 {服务根地址}/profiles；可填 /profiles 或完整 http(s) 地址"
               />
               <button
-                class="btn btn-sm"
+                class="btn"
                 type="button"
                 :disabled="busy || externalProfilesQuerying || !externalForm.baseUrl.trim()"
                 @click="queryExternalProfiles"
@@ -752,7 +752,7 @@
             <h2>音频缓存</h2>
             <p>清理后，相同文本下次需要重新调用供应商合成。</p>
           </div>
-          <button class="btn btn-danger" :disabled="busy" @click="clearCache">清理缓存</button>
+          <button class="btn" :disabled="busy" @click="clearCache">清理缓存</button>
         </div>
       </article>
     </section>
@@ -765,7 +765,7 @@
               <h2>新建克隆音色</h2>
               <p>训练成功后先试听；首次正式合成会收取槽位费。</p>
             </div>
-            <button class="btn btn-sm" :disabled="cloneBusy" @click="closeCloneWizard">关闭</button>
+            <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" :disabled="cloneBusy" @click="closeCloneWizard">✕</button>
           </div>
 
           <!--
@@ -775,11 +775,11 @@
           -->
           <div v-if="error" class="notice notice-error clone-inline-notice">
             <span>{{ error }}</span>
-            <button class="notice-close" type="button" @click="showError('')">×</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="showError('')">✕</button>
           </div>
           <div v-else-if="notice" class="notice clone-inline-notice">
             <span>{{ notice }}</span>
-            <button class="notice-close" type="button" @click="dismissNotice">×</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="dismissNotice">✕</button>
           </div>
 
           <div class="clone-form">
@@ -2186,25 +2186,6 @@ onBeforeUnmount(() => {
   color: var(--info);
 }
 
-.notice-close {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: inherit;
-  opacity: 0.65;
-  font-size: var(--text-md);
-  line-height: 1;
-  cursor: pointer;
-}
-
-.notice-close:hover {
-  opacity: 1;
-}
-
 .notice-error {
   background: var(--danger-muted);
   border-color: var(--danger-border);
@@ -2570,7 +2551,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 

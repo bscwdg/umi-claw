@@ -26,7 +26,7 @@
               @click="newMatterColor = c"
             ></button>
           </div>
-          <button class="btn btn-sm" :disabled="!newMatterName.trim()" @click="addMatter">添加</button>
+          <button class="btn" :disabled="!newMatterName.trim()" @click="addMatter">添加</button>
         </div>
       </div>
 
@@ -41,7 +41,11 @@
           <span class="badge" :class="m.status === 'active' ? 'badge-green' : ''">
             {{ m.status === 'active' ? '在跟' : '已归档' }}
           </span>
-          <button class="btn btn-sm" @click="toggleMatterStatus(m)">
+          <button
+            class="btn btn-sm"
+            :class="{ 'btn-success': m.status !== 'active' }"
+            @click="toggleMatterStatus(m)"
+          >
             {{ m.status === 'active' ? '归档' : '恢复' }}
           </button>
           <button class="btn btn-sm btn-danger" @click="askRemoveMatter(m)">删除</button>
@@ -403,7 +407,7 @@ onMounted(async () => {
 .swatch.active { border-color: var(--text-primary); }
 
 .matter-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
-.matter-row { display: flex; align-items: center; gap: 10px; }
+.matter-row { display: flex; align-items: center; gap: var(--space-2); }
 .matter-name-input {
   flex: 1; background: var(--bg-base); border: 1px solid var(--border-muted);
   border-radius: var(--radius-sm); color: var(--text-primary); font-size: 13px; padding: 5px 8px;
@@ -439,7 +443,7 @@ onMounted(async () => {
 .src-badge { background: var(--bg-overlay); color: var(--text-secondary); }
 .matter-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); }
 .rec-content { font-size: 13px; line-height: 1.6; word-break: break-word; }
-.rec-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.rec-actions { display: flex; gap: var(--space-2); flex-shrink: 0; }
 .empty { color: var(--text-muted); font-size: 13px; padding: 12px 0; text-align: center; }
 
 .toast {

@@ -60,7 +60,7 @@
         />
         <template v-if="pushChecked && !channelReady">
           <span class="qi-warn">{{ pushBlockLabel }}</span>
-          <button class="btn btn-sm" @click="router.push('/work/settings#push')">
+          <button class="btn" @click="router.push('/work/settings#push')">
             {{ pushBlocked === 'disabled' ? '去开启' : '去配置' }}
           </button>
         </template>
@@ -552,7 +552,7 @@ onMounted(() => {
 .col-head { display: flex; align-items: center; justify-content: space-between; }
 .head-actions { display: flex; align-items: center; gap: 8px; }
 .summary-hint { margin: 4px 0; }
-.batch-btns { display: flex; gap: 6px; }
+.batch-btns { display: flex; gap: var(--space-2); }
 
 .item-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .item {
