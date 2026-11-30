@@ -405,22 +405,50 @@ function normalizeRecord(value: unknown, id: string): PromptOverrideRecord | nul
   return { active, revisions }
 }
 
-/** 从 KV 原始字符串读出覆盖表；损坏/结构不符按空表（fail-open） */
-export function readOverrides(raw: string | null | undefined): PromptOverrideMap {
-  if (!raw) return {}
+/** 覆盖表损坏诊断：fail-open 的同时把「丢了什么、为什么」暴露出来，供 store 发 warn，不静默 */
+export type OverrideIssue =
+  | { kind: 'unparsable'; message: string }
+  | { kind: 'record-dropped'; id: string; reason: string }
+
+export interface OverrideDiagnostics {
+  map: PromptOverrideMap
+  issues: OverrideIssue[]
+}
+
+/**
+ * 带诊断的覆盖表读取（readOverrides 的增强版，同一解析真源）：
+ * 损坏仍 fail-open，但额外返回 issues——坏 JSON 报 unparsable，单条记录被 normalizeRecord 丢弃
+ * 报 record-dropped（带 id 与原因）。纯函数无副作用，日志由调用方（store）经注入 logger 发。
+ */
+export function readOverridesWithDiagnostics(raw: string | null | undefined): OverrideDiagnostics {
+  const issues: OverrideIssue[] = []
+  if (!raw) return { map: {}, issues }
   let parsed: unknown
   try {
     parsed = JSON.parse(String(raw))
-  } catch {
-    return {}
+  } catch (e) {
+    issues.push({ kind: 'unparsable', message: `提示词覆盖表 JSON 无法解析：${(e as Error)?.message ?? e}` })
+    return { map: {}, issues }
   }
-  if (!parsed || typeof parsed !== 'object') return {}
+  if (!parsed || typeof parsed !== 'object') {
+    issues.push({ kind: 'unparsable', message: '提示词覆盖表根节点不是对象' })
+    return { map: {}, issues }
+  }
   const map: PromptOverrideMap = {}
   for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
     const record = normalizeRecord(value, id)
-    if (record) map[id as PromptId] = record
+    if (record) {
+      map[id as PromptId] = record
+    } else {
+      issues.push({ kind: 'record-dropped', id, reason: '记录结构不符或 id 未知，已按 fail-open 丢弃' })
+    }
   }
-  return map
+  return { map, issues }
+}
+
+/** 从 KV 原始字符串读出覆盖表；损坏/结构不符按空表（fail-open）。诊断见 readOverridesWithDiagnostics */
+export function readOverrides(raw: string | null | undefined): PromptOverrideMap {
+  return readOverridesWithDiagnostics(raw).map
 }
 
 export function serializeOverrides(map: PromptOverrideMap): string {

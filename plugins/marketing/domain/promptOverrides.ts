@@ -14,7 +14,7 @@ import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
 import {
   PROMPT_MAX_REVISIONS,
   PROMPT_OVERRIDES_KEY,
-  readOverrides,
+  readOverridesWithDiagnostics,
   serializeOverrides,
   validateOverride,
   type PromptId,
@@ -27,6 +27,11 @@ export interface PromptKvLike {
   get(key: string): Promise<string | null>
   set(key: string, value: string | null): Promise<void>
   keys(): Promise<string[]>
+}
+
+/** 最小日志面（与宿主 ctx.logger 同形；测试可注入收集器）。只用到 warn */
+export interface PromptOverrideLogger {
+  warn(message: string): void
 }
 
 export interface PromptOverrideStore {
@@ -42,15 +47,21 @@ export interface PromptOverrideStore {
 export function createPromptOverrideStore(options: {
   kv: PromptKvLike | null
   now?: () => number
+  /** 可选日志：KV 损坏被 fail-open 丢弃时发 warn（不注入则静默，保持向后兼容） */
+  logger?: PromptOverrideLogger | null
 }): PromptOverrideStore {
   const { kv } = options
   const now = options.now ?? (() => Date.now())
+  const logger = options.logger ?? null
 
   // 单链写队列：覆盖表是「单 KV 键 + 整张 map」，save/rollback/reset 都是 read-modify-write。
   // pluginKv 只保证单个 set 原子，管不住「两次 await 之间」的交错——两个并发写会各自读到旧表、
   // 后写者整表覆盖先写者（lost-update）。这里把每个写操作的「读→改→persist」整体串行化，
   // 按发起顺序排队；前一个 settle（成功或抛错）才放行下一个，抛错不毒化队列。
   let writeChain: Promise<unknown> = Promise.resolve()
+  // 已告警过的损坏指纹：list/get 每次实时 load，同一损坏不该随刷新反复刷 warn。健康加载后清空，
+  // 使「损坏→修复→再次损坏」能重新告警（指纹见 load 内 issueFingerprint）。
+  const warnedFingerprints = new Set<string>()
   function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
     const run = writeChain.then(task, task)
     // 链上保留一个永不 reject 的引用，避免某次失败让后续任务被跳过；本次结果仍原样传回调用方
@@ -70,7 +81,27 @@ export function createPromptOverrideStore(options: {
 
   async function load(): Promise<PromptOverrideMap> {
     if (!kv) return {}
-    return readOverrides(await kv.get(PROMPT_OVERRIDES_KEY))
+    const { map, issues } = readOverridesWithDiagnostics(await kv.get(PROMPT_OVERRIDES_KEY))
+    if (issues.length === 0) {
+      // 健康加载：清空去重指纹，下次再坏仍能重新告警
+      warnedFingerprints.clear()
+    } else if (logger) {
+      // fail-open 不静默：损坏时发 warn（每条 issue 一行，带类型与 id/原因），无 logger 则安静回落。
+      // 同一损坏指纹只在首次出现时告警，避免 list/get 每次实时 load 反复刷同一条 warn。
+      for (const issue of issues) {
+        const detail = issue.kind === 'record-dropped' ? `id=${issue.id}：${issue.reason}` : issue.message
+        const fingerprint = `${issue.kind}|${detail}`
+        if (warnedFingerprints.has(fingerprint)) continue
+        warnedFingerprints.add(fingerprint)
+        // 日志只是副作用，绝不能反过来拖垮 fail-open 的 load/写：logger 自身抛错也吞掉
+        try {
+          logger.warn(`[marketing] 提示词覆盖表（${PROMPT_OVERRIDES_KEY}）损坏，已 fail-open 丢弃（${issue.kind}）：${detail}`)
+        } catch {
+          /* 日志失败不得影响覆盖表读取 */
+        }
+      }
+    }
+    return map
   }
 
   async function persist(map: PromptOverrideMap): Promise<PromptOverrideMap> {

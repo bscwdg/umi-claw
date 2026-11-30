@@ -220,6 +220,111 @@ try {
     return '损坏 KV 与失效指针都安全回落（fail-open）✓'
   })
 
+  // ── P14 损坏可观测：诊断函数产出 issue，store 经注入 logger 发 warn（fail-open 但不静默）──
+  await r.check('P14', '损坏诊断：readOverridesWithDiagnostics 报 issue；store.load 损坏时 logger.warn 且仍 fail-open', async () => {
+    // 1) 纯诊断函数：坏 JSON → unparsable；结构不符的条目 → record-dropped 带 id；健康表无 issue
+    const badJson = reg.readOverridesWithDiagnostics('not-json-at-all')
+    assertEq(Object.keys(badJson.map).length, 0, '坏 JSON 仍回落空表')
+    assertEq(badJson.issues.length, 1, '坏 JSON 产出 1 条 issue')
+    assertEq(badJson.issues[0].kind, 'unparsable', 'issue 类型为 unparsable')
+
+    const mixed = {
+      // 合法记录：保留
+      'content.angle.direct': { active: 1, revisions: [{ v: 1, mode: 'full', body: '合法正文', at: 1, origin: 'user' }] },
+      // 非法记录：active 不是正整数 → 丢弃
+      'advisor.security': { active: 0, revisions: [] },
+      // 未知 id：normalizeRecord 拒绝 → 丢弃
+      'not.a.real.id': { active: 1, revisions: [{ v: 1, mode: 'full', body: 'x', at: 1, origin: 'user' }] }
+    }
+    const diag = reg.readOverridesWithDiagnostics(JSON.stringify(mixed))
+    assertEq(Object.keys(diag.map).length, 1, '只保留合法记录')
+    assertEq(diag.map['content.angle.direct'].active, 1, '合法记录原样保留')
+    const dropped = diag.issues.filter((i) => i.kind === 'record-dropped')
+    assertEq(dropped.length, 2, '两条坏记录各产出一条 record-dropped')
+    const droppedIds = dropped.map((i) => i.id).sort()
+    assertEq(droppedIds.join(','), 'advisor.security,not.a.real.id', 'record-dropped 带具体 id，便于定位')
+
+    // 同源一致性：诊断版的 map 必须与既有 readOverrides 逐字一致（同一解析真源，不许两套口径）
+    const rawMixed = JSON.stringify(mixed)
+    assertEq(JSON.stringify(diag.map), JSON.stringify(reg.readOverrides(rawMixed)), '诊断版与 readOverrides 同源同结果')
+
+    // 健康表零 issue
+    const healthyRaw = JSON.stringify({
+      'content.angle.direct': { active: 1, revisions: [{ v: 1, mode: 'full', body: 'ok', at: 1, origin: 'user' }] }
+    })
+    const healthy = reg.readOverridesWithDiagnostics(healthyRaw)
+    assertEq(healthy.issues.length, 0, '健康覆盖表不产生 issue（不刷告警）')
+
+    // 2) store 注入 logger：load 损坏时发 warn（带 issue 线索），但仍 fail-open 返回空表/合法部分
+    const warnings = []
+    const corruptKv = makeFakeKv({ 'prompt-overrides:v1': 'not-json-at-all' })
+    const noisyStore = storeMod.createPromptOverrideStore({
+      kv: corruptKv,
+      logger: { warn: (msg) => warnings.push(msg) }
+    })
+    const loaded = await noisyStore.load()
+    assertEq(Object.keys(loaded).length, 0, '损坏仍 fail-open 回空表，不抛错')
+    assertEq(warnings.length, 1, '损坏触发一次 logger.warn')
+    assert(/prompt-overrides|提示词/.test(warnings[0]), 'warn 文案带提示词覆盖上下文')
+    assert(/unparsable|损坏|无法解析/.test(warnings[0]), 'warn 文案带损坏原因')
+
+    // 健康加载不发 warn（不刷告警）
+    const quietWarnings = []
+    const goodKv = makeFakeKv({ 'prompt-overrides:v1': healthyRaw })
+    const quietStore = storeMod.createPromptOverrideStore({ kv: goodKv, logger: { warn: (m) => quietWarnings.push(m) } })
+    await quietStore.load()
+    assertEq(quietWarnings.length, 0, '健康表不发 warn')
+
+    // 不注入 logger 时行为与原来完全一致（纯 fail-open，无副作用、不抛）
+    const noLoggerStore = storeMod.createPromptOverrideStore({ kv: makeFakeKv({ 'prompt-overrides:v1': '{bad' }) })
+    assertEq(Object.keys(await noLoggerStore.load()).length, 0, '无 logger 时静默 fail-open（向后兼容）')
+
+    // 3) logger 自身抛错绝不能拖垮 fail-open：load 仍正常回落，不抛
+    const throwingStore = storeMod.createPromptOverrideStore({
+      kv: makeFakeKv({ 'prompt-overrides:v1': 'not-json-at-all' }),
+      logger: { warn: () => { throw new Error('logger 炸了') } }
+    })
+    let loadThrew = false
+    try {
+      assertEq(Object.keys(await throwingStore.load()).length, 0, 'warn 抛错时 load 仍 fail-open 回空表')
+    } catch (e) {
+      loadThrew = true
+    }
+    assertEq(loadThrew, false, '日志副作用异常不得让 load 抛错')
+
+    // 4) 去重：同一损坏连续 load 只告警一次；修复后再次损坏能重新告警
+    const dedupKv = makeFakeKv({ 'prompt-overrides:v1': 'not-json-at-all' })
+    const dedupWarns = []
+    const dedupStore = storeMod.createPromptOverrideStore({ kv: dedupKv, logger: { warn: (m) => dedupWarns.push(m) } })
+    await dedupStore.load()
+    await dedupStore.load()
+    await dedupStore.load()
+    assertEq(dedupWarns.length, 1, '同一损坏指纹连续 3 次 load 只 warn 一次（不随刷新刷屏）')
+    // 修复为健康表：指纹清空，不产生告警
+    dedupKv.data.set('prompt-overrides:v1', healthyRaw)
+    await dedupStore.load()
+    assertEq(dedupWarns.length, 1, '健康加载不新增 warn')
+    // 再次损坏：应重新告警（去重指纹已被健康加载清空）
+    dedupKv.data.set('prompt-overrides:v1', 'again-not-json')
+    await dedupStore.load()
+    assertEq(dedupWarns.length, 2, '修复后再次损坏应重新 warn（指纹已清）')
+
+    // 5) 源码级委托守护：readOverrides 必须只委托诊断版（禁止复制出第二套解析口径）。
+    //    行为等值锁不住「复制等价实现」，正则又有前缀自匹配/跨函数 lazy 盲区，故改为精确切出
+    //    readOverrides 函数体（'readOverrides(' 带左括号，天然排除 readOverridesWithDiagnostics），
+    //    正向要求委托、反向禁止体内出现任何独立解析符号。
+    const registrySrc = readRel('plugins/marketing/domain/promptRegistry.ts')
+    const fnStart = registrySrc.indexOf('export function readOverrides(')
+    assert(fnStart >= 0, '应能定位 readOverrides 函数声明')
+    const fnBody = registrySrc.slice(fnStart, registrySrc.indexOf('}', fnStart) + 1)
+    assert(/return\s+readOverridesWithDiagnostics\([^)]*\)\.map\s*$/.test(fnBody.trimEnd().replace(/\}\s*$/, '').trim()),
+      'readOverrides 函数体必须只有一行 readOverridesWithDiagnostics(...).map 委托')
+    for (const forbidden of ['JSON.parse', 'normalizeRecord', 'Object.entries', 'return {}']) {
+      assert(!fnBody.includes(forbidden), `readOverrides 委托体内不得出现独立解析符号：${forbidden}`)
+    }
+    return '损坏可观测：诊断 issue + 注入式 warn（去重/不崩），fail-open 不静默也不崩溃 ✓'
+  })
+
   // ── P6 不可变版本 + 活动指针 ──
   await r.check('P6', '不可变版本：自增 / 回滚只移指针 / 保留 10 版且活动仍指最新', async () => {
     const fake = makeFakeKv()

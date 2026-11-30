@@ -108,7 +108,7 @@ export default definePlugin({
     // 提示词管理一期：激活时从插件 KV 读覆盖表（不可变版本 + 活动指针）。
     // 读失败 fail-open 成空表——一条提示词配置坏掉不能挡住老板发内容（与注册表同一红线）。
     // 写路径（编辑/回滚/还原）在二期 IPC 落地，一期只读、只做解析归因与快照打标。
-    const promptStore = createPromptOverrideStore({ kv: ctx.services.kv ?? null })
+    const promptStore = createPromptOverrideStore({ kv: ctx.services.kv ?? null, logger: ctx.logger })
     let promptOverrideMap: PromptOverrideMap = {}
     try {
       promptOverrideMap = await promptStore.load()
