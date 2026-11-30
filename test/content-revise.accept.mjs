@@ -129,13 +129,15 @@ try {
     const managerSrc = read('plugins/marketing/domain/contentManager.ts')
     assert(/revision_count/.test(managerSrc), '主进程必须读写 revision_count')
     assert(/resolveRevision\(storedRevision, feedback\)/.test(managerSrc), '序号由 resolveRevision 计算')
+    // 第 7 参数 promptOverrides 由 3fee439（提示词管理一期）引入：生成时把覆盖表带下去，append/full 才生效。
+    // 断言同步到完整签名，避免「参数演进后契约测试假红」。
     assert(
-      /buildGenerationMessages\(pack, platform, topic, angle, promptSnapshot, revisionCtx\)/.test(managerSrc),
-      'post 路径要传 revisionCtx'
+      /buildGenerationMessages\(pack, platform, topic, angle, promptSnapshot, revisionCtx, overrides\)/.test(managerSrc),
+      'post 路径要传 revisionCtx（+ 覆盖表 overrides）'
     )
     assert(
-      /buildShootingScriptMessages\(pack, platform, topic, businessLine, revisionCtx\)/.test(managerSrc),
-      '脚本路径要传 revisionCtx'
+      /buildShootingScriptMessages\(pack, platform, topic, businessLine, revisionCtx, overrides\)/.test(managerSrc),
+      '脚本路径要传 revisionCtx（+ 覆盖表 overrides）'
     )
 
     const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
@@ -150,7 +152,25 @@ try {
     assert(/ALTER TABLE contents ADD COLUMN revision_count/.test(migration), '迁移 004 加列')
     const copy = read('resources/plugins/marketing/migrations/004_revision.sql')
     assertEq(copy.trim(), migration.trim(), 'plugin:gen 副本与源一致')
-    return '服务端记账 + 渲染端只读'
+
+    // 行为断言（不只查「参数传了」）：overrides 真的改变 system 正文。
+    // 否则把第 7 参改成 `const overrides = null` 这类「文本还在、行为已丢」的退化仍会绿。
+    const sysText = (msgs) => textOf(msgs.find((m) => m.role === 'system'))
+    const basePack = makePack()
+    const noOverrideSystem = sysText(buildGenerationMessages(basePack, 'xiaohongshu', 'AI 写真', ANGLE, 'snapshot'))
+    const marker = '覆盖表标记：只能引用下面商家资料里出现过的信息，不许编一个数字，只输出文案成品本身。'
+    const overrideMap = {
+      'content.security': {
+        active: 1,
+        revisions: [{ v: 1, mode: 'full', body: marker, at: 1, origin: 'user' }]
+      }
+    }
+    const withOverrideSystem = sysText(
+      buildGenerationMessages(basePack, 'xiaohongshu', 'AI 写真', ANGLE, 'snapshot', null, overrideMap)
+    )
+    assert(!noOverrideSystem.includes('覆盖表标记'), '不传 overrides 时 system 用内置默认（不得出现覆盖正文）')
+    assert(withOverrideSystem.includes('覆盖表标记'), '传 overrides 后 system 必须换成覆盖正文（否则提示词覆盖不生效）')
+    return '服务端记账 + 渲染端只读；overrides 行为生效'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

@@ -543,9 +543,22 @@ try {
     const guardIdx = genBody.indexOf('seq !== imageSeq')
     const draftIdx = genBody.indexOf('imagePromptDraft.value = prompt')
     assert(guardIdx > 0 && draftIdx > guardIdx, '草稿赋值必须在丢弃判断之后')
-    // 复制按钮：说明改 hover title，不再占一行文字；行有下边距
-    assert(/class="copy-row"/.test(pageSrc), '复制按钮行用 copy-row（带下边距）')
-    assert(/\.copy-row \{[^}]*margin: 6px 0 10px/.test(pageSrc), 'copy-row 下边距 10px 要真的写进样式')
+    // 复制按钮：说明改 hover title，不再占一行文字；行有外边距。
+    // e877f2b（按钮规范收口）起间距迁移到 token（旧 6px/10px 违反 guide「按钮行上下 ≥12」），
+    // 断言同步为 var(--space-3)/var(--space-4)，并做三件事防松：去注释后匹配、只允许一条规则
+    // （后写的重复 .copy-row 会覆盖前面的 margin）、交叉校验 token 真源（var 未定义时浏览器按
+    // invalid 处理、实际 margin 变 0，只看 var 写法会假绿）。
+    const pageCode = stripComments(pageSrc)
+    assert(/class="copy-row"/.test(pageCode), '复制按钮行用 copy-row（带外边距）')
+    const copyRowRuleCount = (pageCode.match(/\.copy-row\s*\{/g) || []).length
+    assertEq(copyRowRuleCount, 1, 'copy-row 只能有一条样式规则（重复规则会覆盖外边距）')
+    assert(
+      /\.copy-row \{[^}]*margin: var\(--space-3\) 0 var\(--space-4\)/.test(pageCode),
+      'copy-row 外边距要用 token（--space-3 / --space-4）'
+    )
+    const styleTokens = read('src/assets/style.css')
+    assert(/--space-3:\s*12px/.test(styleTokens), '--space-3 必须在 style.css 定义为 12px（否则 var 未定义 → margin 实际为 0）')
+    assert(/--space-4:\s*16px/.test(styleTokens), '--space-4 必须在 style.css 定义为 16px（否则 var 未定义 → margin 实际为 0）')
     assert(!/粘贴到小红书\/抖音（配图会以 PNG 写入剪贴板）/.test(pageSrc), '不能再用一行文字当说明')
     assert(/title="复制正文，可直接粘贴到小红书\/抖音发布页"/.test(pageSrc), '复制正文要有 hover 提示')
     assert(/title="把配图以 PNG 写入剪贴板，可直接粘贴到发布页"/.test(pageSrc), '复制配图要有 hover 提示')
