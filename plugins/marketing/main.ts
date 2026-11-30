@@ -30,6 +30,8 @@ import { resolvePdfjsAssets, resolveResourcesRoot } from '../../plugin-sdk/src/o
 import { buildOpenClawGateway } from './gatewayAdapter'
 import { createPromptOverrideStore } from './domain/promptOverrides'
 import type { PromptOverrideMap } from './domain/promptRegistry'
+import { registerPromptIpc } from './main/ipc/prompt'
+import { createPromptLock } from './main/ipc/promptLock'
 import {
   clearLegacyImportRetry,
   registerLegacyImportRetry,
@@ -113,7 +115,8 @@ export default definePlugin({
     } catch (e) {
       ctx.logger.warn(`[marketing] 提示词覆盖加载失败，回落内置默认: ${String(e)}`)
     }
-    // 二期写入后只需刷新这个闭包变量，Manager 侧每次解析都取最新值，不用重建装配
+    // 运行时 Manager 读这一个闭包变量；二期 IPC（registerPromptIpc）复用同一个 promptStore，
+    // 每次写盘成功经 onPersist 回调刷新这里——保证改词后本进程 AI 立即用新版，不用重启。
     const getPromptOverrides = (): PromptOverrideMap => promptOverrideMap
 
     const marketing = createMarketingRuntime({
@@ -284,6 +287,20 @@ export default definePlugin({
       setKnowledgeAnalysis(analysisStore, knowledgeAnalyzer)
       // marketing:gateway:* 也归本插件（宿主不再代劳，停用即摘）
       registerMarketingGatewayIpc(buildOpenClawGateway(openclaw))
+      // 提示词管理二期 2a-1：覆盖写入 IPC + 编辑锁（PIN 走 safeStorage，命名空间见 §6 密钥约定）。
+      // store 复用上面 activate 建的同一个实例，onPersist 把最新覆盖表刷回 Manager 闭包。
+      const promptLock = createPromptLock({
+        secrets: ctx.services.secrets ?? null,
+        secretKey: 'plugin:marketing:promptEditPin'
+      })
+      registerPromptIpc({
+        kv: ctx.services.kv ?? null,
+        lock: promptLock,
+        store: promptStore,
+        onPersist: (overrides) => {
+          promptOverrideMap = overrides
+        }
+      })
     } catch (e) {
       setChannelRegistrar(null)
       throw e

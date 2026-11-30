@@ -1,0 +1,420 @@
+// test/prompt-ipc.accept.mjs —— 提示词管理二期 2a-1：prompt:* IPC + 编辑锁 验收
+//
+// 2a-1 只覆盖主进程半边（通道信封 / 锁裁决 / 与一期 store 的接线），渲染端页面在 2a-2。
+// 锁住的承诺：
+//   I1 通道全集：list/get/save/rollback/reset + lock:status/set/clear，命名 marketing:prompt:*
+//   I2 list/get 永远不回 PIN、不回锁本体，只读不要求解锁（锁只挡写不挡看）
+//   I3 未设锁：save/rollback/reset 直接放行；设锁后：写操作缺 PIN/错 PIN → PLUGIN_PERMISSION_DENIED
+//   I4 锁的 set 首次免旧 PIN、已设锁改 PIN 要验旧 PIN；clear 要验 PIN；PIN 有长度/字符校验
+//   I5 save 走一期 validateOverride（缺红线/超长/locked 仍被拒），成功后 list 能读到新 active
+//   I6 rollback/reset 接线一期 store（回滚移指针、reset 清覆盖），且都受同一把锁
+//   I7 失败统一信封 { ok:false, error:{ code } }，渲染端按 code 分支；不泄露 PIN/堆栈
+//   I9 运行时闭包断链回归：IPC 写后 onPersist 刷新 Manager 持有的覆盖表（改词即生效）
+//   I10 入参形态校验：null/非对象/空 id/非法 mode 回 VALIDATION_ERROR，不被 wrap 兜成 DB_ERROR
+//
+// 用法：node test/prompt-ipc.accept.mjs（npm run accept:prompt-ipc）
+
+import { pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import {
+  Recorder,
+  __dirname,
+  assert,
+  assertEq,
+  bundleEntry,
+  printResult,
+  writeJson
+} from './_lib.mjs'
+
+const r = new Recorder('prompt-ipc（提示词 IPC：信封 / 编辑锁 / 与一期 store 接线）')
+
+// IPC 文件 import 了 electron 之外的插件内模块；用临时 entry 把注册器与 IPC 一起打出
+const entryRel = 'test/.tmp/prompt-ipc-entry.ts'
+const entryAbs = join(__dirname, '.tmp', 'prompt-ipc-entry.ts')
+mkdirSync(dirname(entryAbs), { recursive: true })
+writeFileSync(
+  entryAbs,
+  [
+    "export { registerPromptIpc, MARKETING_PROMPT_CHANNELS } from '../../plugins/marketing/main/ipc/prompt'",
+    "export { setChannelRegistrar } from '../../plugins/marketing/main/ipc/channelRegistrar'",
+    "export { createPromptLock } from '../../plugins/marketing/main/ipc/promptLock'",
+    "export { createPromptOverrideStore } from '../../plugins/marketing/domain/promptOverrides'",
+    "export * as registryMod from '../../plugins/marketing/domain/promptRegistry'"
+  ].join('\n')
+)
+const ipcPath = bundleEntry(entryRel, 'prompt-ipc-bundle.mjs')
+const ipcMod = await import(pathToFileURL(ipcPath).href)
+// registry 经同一 bundle 的命名空间导出（I9 用真 resolvePrompt 模拟 Manager 视角）
+const registryMod = ipcMod.registryMod
+
+/** 假 secrets（与 PluginSecretsApi 同形；内存 Map，记录所有访问的 key） */
+function makeFakeSecrets() {
+  const data = new Map()
+  const touched = []
+  return {
+    touched,
+    available: () => true,
+    async get(key) {
+      touched.push({ op: 'get', key })
+      return data.has(key) ? data.get(key) : null
+    },
+    async set(key, value) {
+      touched.push({ op: 'set', key })
+      data.set(key, String(value))
+    },
+    async clear(key) {
+      touched.push({ op: 'clear', key })
+      data.delete(key)
+    },
+    _dump: () => [...data.entries()]
+  }
+}
+
+/** 假 KV（一期 store 用） */
+function makeFakeKv() {
+  const data = new Map()
+  return {
+    async get(key) {
+      return data.has(key) ? data.get(key) : null
+    },
+    async set(key, value) {
+      if (value === null) data.delete(key)
+      else data.set(key, String(value))
+    },
+    async keys() {
+      return [...data.keys()]
+    }
+  }
+}
+
+/** 注册一组 handler 到 Map，返回按通道名调用的 helper */
+function mount(deps) {
+  const handlers = new Map()
+  ipcMod.setChannelRegistrar({
+    handle: (channel, fn) => handlers.set(channel, fn),
+    handleEvent: (channel, fn) => handlers.set(channel, fn)
+  })
+  ipcMod.registerPromptIpc(deps)
+  ipcMod.setChannelRegistrar(null)
+  return {
+    channels: ipcMod.MARKETING_PROMPT_CHANNELS,
+    call: (channel, ...args) => handlers.get(channel)(...args)
+  }
+}
+
+try {
+  // ── I1 通道全集 + 命名 ──
+  await r.check('I1', '通道全集：8 条 marketing:prompt:* 命名且全部注册', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    const { channels, call } = mount({ kv: makeFakeKv(), lock, now: () => 1 })
+    const names = Object.values(channels)
+    assertEq(names.length, 8, '应有 8 条通道')
+    for (const name of names) {
+      assert(name.startsWith('marketing:prompt:'), `通道名必须在 marketing:prompt 命名空间（实际 ${name}）`)
+      assert(typeof call === 'function', 'handler 应可调用')
+    }
+    const expected = [
+      'marketing:prompt:list',
+      'marketing:prompt:get',
+      'marketing:prompt:save',
+      'marketing:prompt:rollback',
+      'marketing:prompt:reset',
+      'marketing:prompt:lock:status',
+      'marketing:prompt:lock:set',
+      'marketing:prompt:lock:clear'
+    ]
+    for (const name of expected) assert(names.includes(name), `缺通道 ${name}`)
+    return '8 条通道命名与注册齐全 ✓'
+  })
+
+  // ── I2 只读不回 PIN、不要求解锁 ──
+  await r.check('I2', 'list/get 只读：不回 PIN/锁本体，设锁后仍可读', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    await lock.setPin({ pin: '123456' })
+    const { channels, call } = mount({ kv: makeFakeKv(), lock })
+    const listRes = await call(channels.list)
+    assertEq(listRes.ok, true, 'list 应成功')
+    const listJson = JSON.stringify(listRes.data)
+    assert(!/123456/.test(listJson), 'list 不得回显 PIN')
+    assert(!/pin/i.test(listJson), 'list 载荷不应出现 pin 字段')
+    const spec = listRes.data.specs.find((s) => s.id === 'advisor.security')
+    assertEq(spec.edit, 'append', 'list 应带 spec 元信息（edit 级别）')
+    assertEq(spec.requiredFragments.includes('不得编造'), true, 'list 应带红线片段供 UI 提示')
+    const getRes = await call(channels.get, 'advisor.security')
+    assertEq(getRes.ok, true, '设锁后 get 仍应成功（锁只挡写）')
+    assert(!JSON.stringify(getRes.data).includes('123456'), 'get 不回 PIN')
+    return '只读面不泄露锁、不被锁挡 ✓'
+  })
+
+  // ── I3 锁挡写：缺/错 PIN → PERMISSION_DENIED；无锁放行 ──
+  await r.check('I3', '编辑锁：无锁放行；设锁后写操作缺/错 PIN 一律 PLUGIN_PERMISSION_DENIED', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    const kv = makeFakeKv()
+    const { channels, call } = mount({ kv, lock })
+
+    // 未设锁：save 直接成功
+    const okBody = '风格：直给。开头即卖点，信息密度高，读者三秒知道卖点。'
+    const first = await call(channels.save, 'content.angle.direct', { mode: 'full', body: okBody })
+    assertEq(first.ok, true, '未设锁时 save 应放行')
+
+    await lock.setPin({ pin: 'abc123' })
+    // 设锁后：无 PIN
+    const noPin = await call(channels.save, 'content.angle.direct', { mode: 'full', body: okBody + '再改' })
+    assertEq(noPin.ok, false, '缺 PIN 应拒绝')
+    assertEq(noPin.error.code, 'PLUGIN_PERMISSION_DENIED', '缺 PIN 错误码')
+    // 错 PIN
+    const wrongPin = await call(channels.rollback, 'content.angle.direct', { version: 1, pin: '000000' })
+    assertEq(wrongPin.ok, false, '错 PIN 应拒绝')
+    assertEq(wrongPin.error.code, 'PLUGIN_PERMISSION_DENIED', '错 PIN 错误码')
+    const resetDenied = await call(channels.reset, 'content.angle.direct', {})
+    assertEq(resetDenied.error.code, 'PLUGIN_PERMISSION_DENIED', 'reset 同样受锁')
+    // 对 PIN：放行
+    const good = await call(channels.reset, 'content.angle.direct', { pin: 'abc123' })
+    assertEq(good.ok, true, '正确 PIN 应放行 reset')
+    return '锁只挡写、错误码统一、对 PIN 放行 ✓'
+  })
+
+  // ── I4 锁生命周期：首次免旧、改 PIN 验旧、clear 验 PIN、PIN 校验 ──
+  await r.check('I4', '锁生命周期：首设免旧 PIN、改设验旧、clear 验 PIN、PIN 格式校验', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    assertEq(await lock.isLocked(), false, '初始未锁')
+    // 非法 PIN
+    for (const bad of ['', '123', '12345', '1234567890123', '你好呀', '12 45']) {
+      let threw = null
+      try {
+        await lock.setPin({ pin: bad })
+      } catch (e) {
+        threw = e?.code
+      }
+      assertEq(threw, 'VALIDATION_ERROR', `PIN ${JSON.stringify(bad)} 应被拒（6-12 位字母数字）`)
+    }
+    // 首次设置免旧 PIN
+    await lock.setPin({ pin: 'first1' })
+    assertEq(await lock.isLocked(), true, '首设后应锁定')
+    // 改设要验旧
+    let wrongOld = null
+    try {
+      await lock.setPin({ pin: 'second2', oldPin: 'wrong0' })
+    } catch (e) {
+      wrongOld = e?.code
+    }
+    assertEq(wrongOld, 'PLUGIN_PERMISSION_DENIED', '改 PIN 旧 PIN 错应拒绝')
+    await lock.setPin({ pin: 'second2', oldPin: 'first1' })
+    assert(await lock.verifyPin('second2'), '新 PIN 应可验过')
+    assert(!(await lock.verifyPin('first1')), '旧 PIN 应失效')
+    // clear 要验 PIN
+    let clearDenied = null
+    try {
+      await lock.clearPin({ pin: 'first1' })
+    } catch (e) {
+      clearDenied = e?.code
+    }
+    assertEq(clearDenied, 'PLUGIN_PERMISSION_DENIED', 'clear 用旧 PIN 应拒绝')
+    await lock.clearPin({ pin: 'second2' })
+    assertEq(await lock.isLocked(), false, 'clear 后应解锁')
+    // 哈希存 secrets，固定 key 命名空间
+    const keyTouched = secrets.touched.some((t) => t.key === 'promptEditPin')
+    assert(keyTouched, '锁哈希应经注入的 secrets 持久化')
+    return '首设/改设/clear/格式校验全路径正确 ✓'
+  })
+
+  // ── I5 save 走一期校验 + 成功可读 ──
+  await r.check('I5', 'save 复用一期 validateOverride：缺红线/超长/locked 被拒，成功后 active 更新', async () => {
+    const secrets = makeFakeSecrets()
+    const kv = makeFakeKv()
+    const { channels, call } = mount({ kv, lock: ipcMod.createPromptLock({ secrets, secretKey: 'k' }) })
+
+    // locked 提示词不可写
+    const locked = await call(channels.save, 'shooting.contract', { mode: 'full', body: '{"x":1}' })
+    assertEq(locked.ok, false, 'locked 提示词应拒绝')
+    assertEq(locked.error.code, 'VALIDATION_ERROR', 'locked 走校验错误码')
+    // 缺红线的全文覆盖
+    const noFragment = await call(channels.save, 'content.security', { mode: 'full', body: '随便写，编数字也行。' })
+    assertEq(noFragment.ok, false, '缺红线片段应被一期校验拒绝')
+    assertEq(noFragment.error.details?.reason, 'PROMPT_REQUIRED_FRAGMENT_MISSING', '应带一期校验码')
+    // 合法保存
+    const good =
+      '你是文案撰稿人。**只能引用下面商家资料里出现过的信息**，不许编一个数字。只输出文案成品本身。'
+    const saved = await call(channels.save, 'content.security', { mode: 'full', body: good })
+    assertEq(saved.ok, true, '合法覆盖应保存')
+    const got = await call(channels.get, 'content.security')
+    assertEq(got.data.record.active, 1, 'active 应指向新版本')
+    assertEq(got.data.resolution.text, good, 'get 回的解析正文应等于覆盖版')
+    assertEq(got.data.resolution.source, 'full', 'source 应标 full')
+    return '一期校验在 IPC 层继续生效，保存-读取闭环 ✓'
+  })
+
+  // ── I6 rollback/reset 接线一期 store ──
+  await r.check('I6', 'rollback 移指针、reset 清覆盖（均受锁），信封正确', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'k' })
+    const kv = makeFakeKv()
+    const { channels, call } = mount({ kv, lock })
+    const body = '风格：场景叙事。从客户真实场景切入，卖点藏故事里。'
+    await call(channels.save, 'content.angle.story', { mode: 'full', body: body + ' v1' })
+    await call(channels.save, 'content.angle.story', { mode: 'full', body: body + ' v2' })
+    let got = await call(channels.get, 'content.angle.story')
+    assertEq(got.data.record.active, 2, '两版后 active=2')
+    const rb = await call(channels.rollback, 'content.angle.story', { version: 1 })
+    assertEq(rb.ok, true, '回滚应成功')
+    got = await call(channels.get, 'content.angle.story')
+    assertEq(got.data.record.active, 1, '回滚后 active=1（只移指针）')
+    assertEq(got.data.record.revisions.length, 2, '历史版本不被删')
+    const reset = await call(channels.reset, 'content.angle.story', {})
+    assertEq(reset.ok, true, '无锁 reset 成功')
+    got = await call(channels.get, 'content.angle.story')
+    assertEq(got.data.record, null, 'reset 后无覆盖记录')
+    assertEq(got.data.resolution.source, 'default', 'reset 后回落默认')
+    return '回滚/复位与一期 store 语义一致 ✓'
+  })
+
+  // ── I7 失败信封统一、不泄密 ──
+  await r.check('I7', '失败统一信封 {ok:false,error:{code}}，不泄露 PIN/堆栈', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'k' })
+    await lock.setPin({ pin: 'secret9' })
+    const { channels, call } = mount({ kv: makeFakeKv(), lock })
+    const denied = await call(channels.save, 'content.angle.objection', { mode: 'full', body: 'x' })
+    assertEq(denied.ok, false, '应是失败信封')
+    assert(typeof denied.error.code === 'string' && denied.error.code, '必须带 code')
+    const json = JSON.stringify(denied)
+    assert(!json.includes('secret9'), '错误信封不得回显 PIN')
+    assert(!/at .*\.ts:/.test(json), '错误信封不得带调用堆栈')
+    // 未知 id
+    const unknown = await call(channels.get, 'no.such.id')
+    assertEq(unknown.ok, false, '未知 id 失败信封')
+    assertEq(unknown.error.code, 'VALIDATION_ERROR', '未知 id 走 VALIDATION_ERROR')
+    return '信封形状与脱敏正确 ✓'
+  })
+
+  // ── I8 锁状态只回布尔、哈希入 secrets 不入 KV ──
+  await r.check('I8', 'lock:status 只回 locked 布尔；锁哈希在 secrets 不在业务 KV', async () => {
+    const secrets = makeFakeSecrets()
+    const kv = makeFakeKv()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    const { channels, call } = mount({ kv, lock })
+    const before = await call(channels.lockStatus)
+    assertDeepEqShape(before.data, { locked: false }, '未锁状态')
+    await call(channels.lockSet, { pin: 'lock123' })
+    const after = await call(channels.lockStatus)
+    assertDeepEqShape(after.data, { locked: true }, '已锁状态只回布尔')
+    assertEq(Object.keys(after.data).length, 1, 'status 载荷只能有 locked 一个键')
+    // KV 里只有提示词覆盖，绝无 PIN
+    const kvKeys = await kv.keys()
+    for (const key of kvKeys) assert(!/pin|lock/i.test(key), '业务 KV 不得出现锁/PIN 键')
+    const secretDump = secrets._dump()
+    const row = secretDump.find(([k]) => k === 'promptEditPin')
+    assert(row, 'PIN 哈希应落在 secrets')
+    // 强断言：存值必须 === 独立用 node:crypto 重算的加盐 SHA-256 hex（而非只查「不含明文」）
+    const { createHash } = await import('node:crypto')
+    const expectedHex = createHash('sha256').update('marketing-prompt-lock:lock123', 'utf8').digest('hex')
+    assertEq(row[1], expectedHex, 'secrets 存值必须等于独立重算的加盐哈希')
+    assert(!row[1].includes('lock123'), '哈希不得含明文 PIN 子串')
+    return '锁状态最小化、PIN 仅加盐哈希入 secrets ✓'
+  })
+
+  // ── I9 运行时闭包断链回归（审查高优先项）：IPC 写后 onPersist 必须把新表刷给 Manager ──
+  await r.check('I9', 'IPC 复用同一 store；save/rollback/reset 经 onPersist 刷新运行时闭包，改词即生效', async () => {
+    const secrets = makeFakeSecrets()
+    const kv = makeFakeKv()
+    // main.ts 的装配形状：activate 建一个 store，Manager 读闭包变量；IPC 复用同一 store + onPersist 刷新
+    const sharedStore = ipcMod.createPromptOverrideStore({ kv, now: () => 100 })
+    let runtimeSnapshot = await sharedStore.load() // 模拟 Manager 持有的覆盖表
+    const seen = []
+    const { channels, call } = mount({
+      kv,
+      lock: ipcMod.createPromptLock({ secrets, secretKey: 'k' }),
+      store: sharedStore,
+      onPersist: (overrides) => {
+        runtimeSnapshot = overrides
+        seen.push(Object.keys(overrides))
+      }
+    })
+    const body = '风格：直给。开头即卖点，三秒讲清好处。'
+    const saved = await call(channels.save, 'content.angle.direct', { mode: 'full', body })
+    assertEq(saved.ok, true, 'save 成功')
+    assertEq(seen.length, 1, 'save 应触发一次 onPersist')
+    // Manager 闭包必须立刻看到新覆盖（这正是审查抓的断链点）
+    const runtimeSees = runtimeSnapshot['content.angle.direct']
+    assertEq(runtimeSees?.active, 1, '运行时闭包应在 save 后同步到新版本')
+    // 用「Manager 实际消费的解析函数」验证生效，而不是只看存储
+    const reg = registryMod
+    const resolved = reg.resolvePrompt('content.angle.direct', runtimeSnapshot)
+    assertEq(resolved.text, body, 'Manager 经闭包解析出的正文必须是新覆盖版')
+    assertEq(resolved.source, 'full', '来源应标 full')
+
+    await call(channels.save, 'content.angle.direct', { mode: 'full', body: body + ' 第二版' })
+    await call(channels.rollback, 'content.angle.direct', { version: 1 })
+    assertEq(runtimeSnapshot['content.angle.direct'].active, 1, 'rollback 后闭包也应回到 v1')
+    await call(channels.reset, 'content.angle.direct', {})
+    assertEq(runtimeSnapshot['content.angle.direct'], undefined, 'reset 后闭包里该 id 应消失')
+    const backToDefault = reg.resolvePrompt('content.angle.direct', runtimeSnapshot)
+    assertEq(backToDefault.source, 'default', 'reset 后 Manager 回落内置默认')
+    assert(seen.length >= 4, `三次写都应回调（实际 ${seen.length} 次）`)
+
+    // 反例：不传 onPersist 也不能报错（测试/最小装配场景），且写仍落 KV
+    const kv2 = makeFakeKv()
+    const m2 = mount({ kv: kv2, lock: ipcMod.createPromptLock({ secrets: makeFakeSecrets(), secretKey: 'k2' }) })
+    const r2 = await m2.call(m2.channels.save, 'content.angle.direct', { mode: 'full', body })
+    assertEq(r2.ok, true, '无 onPersist 时写操作仍成功')
+    assertEq((await kv2.keys()).length, 1, '无回调也应落 KV')
+    return '同一 store + onPersist 闭环，运行时改词即生效 ✓'
+  })
+
+  // ── I10 入参形态校验（审查建议3）：畸形直调回 VALIDATION_ERROR 而非 DB_ERROR；mode 走白名单 ──
+  await r.check('I10', '入参 null/非对象/空 id/非法 mode → VALIDATION_ERROR（不被 wrap 兜成 DB_ERROR）', async () => {
+    const secrets = makeFakeSecrets()
+    const { channels, call } = mount({ kv: makeFakeKv(), lock: ipcMod.createPromptLock({ secrets, secretKey: 'k' }) })
+    const badInputs = [
+      [channels.lockSet, null],
+      [channels.lockSet, undefined],
+      [channels.lockClear, 'not-an-object'],
+      [channels.save, ['content.angle.direct', null]],
+      [channels.rollback, ['content.angle.direct', null]]
+    ]
+    for (const [channel, arg] of badInputs) {
+      const res = Array.isArray(arg) ? await call(channel, ...arg) : await call(channel, arg)
+      assertEq(res.ok, false, `${channel} 畸形入参应失败`)
+      assertEq(res.error.code, 'VALIDATION_ERROR', `${channel} 畸形入参必须回 VALIDATION_ERROR（实际 ${res.error.code}）`)
+    }
+    for (const badId of ['', null, undefined, 42]) {
+      const res = await call(channels.get, badId)
+      assertEq(res.error.code, 'VALIDATION_ERROR', `get 非法 id ${JSON.stringify(badId)} 应回 VALIDATION_ERROR`)
+    }
+    // mode 枚举白名单：非法 mode 不得落盘成永不生效的幽灵版本
+    const angleBody = '风格：直给。开头即卖点，三秒讲清好处。'
+    for (const badMode of ['weird', '', null, 42]) {
+      const res = await call(channels.save, 'content.angle.direct', { mode: badMode, body: angleBody })
+      assertEq(res.ok, false, `mode=${JSON.stringify(badMode)} 应被拒绝`)
+      assertEq(res.error.code, 'VALIDATION_ERROR', `非法 mode 回 VALIDATION_ERROR（实际 ${res.error.code}）`)
+    }
+    // 合法 mode 不受误伤
+    const ok = await call(channels.save, 'content.angle.direct', { mode: 'full', body: angleBody })
+    assertEq(ok.ok, true, '合法 full mode 仍可保存')
+    return '畸形入参与非法 mode 统一 VALIDATION_ERROR ✓'
+  })
+} catch (e) {
+  console.error('验收脚本自身异常:', e)
+  r.check('SETUP', '脚本前置（IPC 打包与挂载）', () => {
+    throw e
+  })
+}
+
+/** 浅形状断言（只比对给定键值，不要求完全同键） */
+function assertDeepEqShape(actual, expected, message) {
+  for (const [k, v] of Object.entries(expected)) {
+    assertEq(actual?.[k], v, `${message}：键 ${k}`)
+  }
+}
+
+const result = r.toJSON({ bundle: ipcPath })
+const ok = printResult(result)
+writeJson(join(__dirname, 'accept-result-prompt-ipc.json'), result)
+console.log('结果已写入 test/accept-result-prompt-ipc.json')
+process.exit(ok ? 0 : 1)

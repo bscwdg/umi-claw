@@ -619,6 +619,22 @@ const api = {
       refresh: () => ipcRenderer.invoke('marketing:hot:refresh'),
       score: (projectId: string, platform: string, options?: { force?: boolean }) =>
         ipcRenderer.invoke('marketing:hot:score', projectId, platform, options)
+    },
+    // 提示词管理（二期 2a）：覆盖版本 + 编辑锁。PIN 只作为写操作入参，桥里不缓存、不回显。
+    prompt: {
+      list: () => ipcRenderer.invoke('marketing:prompt:list'),
+      get: (id: string) => ipcRenderer.invoke('marketing:prompt:get', id),
+      save: (id: string, input: { mode: 'append' | 'full'; body: string; pin?: string | null }) =>
+        ipcRenderer.invoke('marketing:prompt:save', id, input),
+      rollback: (id: string, input: { version: number; pin?: string | null }) =>
+        ipcRenderer.invoke('marketing:prompt:rollback', id, input),
+      reset: (id: string, input?: { pin?: string | null }) =>
+        ipcRenderer.invoke('marketing:prompt:reset', id, input ?? {}),
+      lockStatus: () => ipcRenderer.invoke('marketing:prompt:lock:status'),
+      lockSet: (input: { pin: string; oldPin?: string | null }) =>
+        ipcRenderer.invoke('marketing:prompt:lock:set', input),
+      lockClear: (input: { pin: string }) =>
+        ipcRenderer.invoke('marketing:prompt:lock:clear', input)
     }
   },
 

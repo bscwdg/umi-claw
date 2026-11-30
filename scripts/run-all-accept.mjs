@@ -67,6 +67,8 @@ const ACCEPT = [
   ['advisor-ui', 'test/advisor-ui.accept.mjs'],
   // 2026-11-30 提示词管理一期：注册表/覆盖/校验/不可变版本/fail-open
   ['prompt-registry', 'test/prompt-registry.accept.mjs'],
+  // 2026-11-30 提示词管理二期 2a-1：prompt:* IPC + 编辑锁（PIN/safeStorage）
+  ['prompt-ipc', 'test/prompt-ipc.accept.mjs'],
   ['scan', 'test/scan.accept.mjs'],
   ['content', 'test/content.accept.mjs'],
   ['shooting', 'test/shooting.accept.mjs'],
