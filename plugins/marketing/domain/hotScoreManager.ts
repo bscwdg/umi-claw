@@ -4,7 +4,8 @@
 //   - **懒评分、按 Project × 发布平台缓存**：只对当前 project + platform 近 7 天在榜的
 //     board 热点评分，结果落 project_hot_topics（02 已建表，12 不加列）；同一热点两平台
 //     各一行（平台适配度必须分别判，防抖音源热点在小红书虚高适配）。
-//   - **每批 ≤30 条**，待评超 30 按 heat/rank 取前 30，由渲染端打开雷达时续批评完；
+//   - **每批 ≤30 个事件**（AI 聚类后同事件跨平台只算一个；DB 行数可多于 30），
+//     待评超 30 按事件代表行的 heat/rank 取前 30，由渲染端打开雷达时续批评完；
 //     **24h TTL** 内不重评，只有手动重新分析（force）才无视 TTL。force 在内存里记一道
 //     「水位」：首批只评 30，续批虽改回非 force，水位之前的旧分仍 stale，保证整榜真重评；
 //     remaining 一律在落库后按真实 stale 数重算（模型漏回/非法条目计入，续批不会提前终止）。
@@ -15,7 +16,7 @@
 //   - **事实护栏**：评分只能依据 Context Pack 里的商家资料，资料没有的关联宁给低分并在
 //     reason 写「资料不足」；热点情报永不自动入知识库（v1.9），本模块也不写评分外的表。
 //   - **不 import electron、不发裸 HTTP**：出站一律走注入的 07 GatewayClient
-//     （**走 SSE 但逐帧拼完整 JSON**——30 条/批的输出量大，非流式有 120s 整体超时，
+//     （**走 SSE 但逐帧拼完整 JSON**——30 个事件/批的输出量大，非流式有 120s 整体超时，
 //     真网实测会整批超时导致续批永不启动；流式只有 chunk 间空闲超时，模型边写边保活），
 //     DB 一律走 Worker（硬规则 8）。评分用独立会话键，不进 Advisor 的 sticky 对话历史。
 //   - 与 11 的边界：hotManager 管采集/读榜（不碰 AI），本模块只评分/写缓存；listRadar
@@ -31,11 +32,12 @@ import { PLATFORM_LABELS, renderPackRuleSection } from './platformRules'
 import type { GatewayStreamDelta } from '../../../plugin-sdk/src/official-gateway'
 import type { GatewayClient, GatewayChatMessage } from '../../../plugin-sdk/src/official-gateway'
 import type { HotTopicRow } from './hotManager'
+import type { HotEventClusterer } from './hotEventClusterer'
 import { listAllRows, compareHeatRank } from './hotShared'
 
 // ── 常量（v1.8/v1.9/v1.11 钉死） ──────────────────────────────────────────────
 
-/** 单次模型调用最多评分条数（v1.8：≤30 条/次） */
+/** 单次模型调用最多评分事件数（v1.8：≤30 条/次；AI 聚类后同事件多平台只算一个事件） */
 export const SCORE_BATCH_SIZE = 30
 /** 评分缓存 TTL：24 小时（v1.9：期内不重评，仅手动重算或落榜重现才重评） */
 export const SCORE_TTL_MS = 24 * 60 * 60 * 1000
@@ -98,7 +100,10 @@ export interface HotTodaySuggestion {
 export interface HotScoreManagerOptions {
   database: MarketingDatabase
   contextEngine: Pick<ContextEngine, 'buildContextPack'>
-  gateway: Pick<GatewayClient, 'createChatStream'>
+  /** 评分必须走 SSE；ensureReady 可选（注入后调用前先等网关就绪） */
+  gateway: Pick<GatewayClient, 'createChatStream'> & Partial<Pick<GatewayClient, 'ensureReady'>>
+  /** AI 跨源同事件聚类（可选；注入后按事件只评一次） */
+  clusterer?: Pick<HotEventClusterer, 'cluster'>
   logger?: (message: string) => void
   now?: () => number
   batchSize?: number
@@ -291,12 +296,37 @@ function formatHeat(heat: number): string {
   return String(heat)
 }
 
+/** 评分事件组：同一事件跨平台多行只送一个代表去评，分数回写全部成员 */
+interface ScoreEventGroup {
+  key: string
+  members: ScoredTopic[]
+  rep: ScoredTopic
+}
+
+function groupScoredTopics(topics: ScoredTopic[], eventKeys: Map<string, string> | null): ScoreEventGroup[] {
+  const map = new Map<string, ScoredTopic[]>()
+  for (const topic of topics) {
+    const key = eventKeys?.get(topic.id) || 'row:' + topic.id
+    const list = map.get(key)
+    if (list) list.push(topic)
+    else map.set(key, [topic])
+  }
+  const groups: ScoreEventGroup[] = []
+  for (const [key, members] of map) {
+    members.sort(compareHeatRank)
+    groups.push({ key, members, rep: members[0] })
+  }
+  groups.sort((a, b) => compareHeatRank(a.rep, b.rep))
+  return groups
+}
+
 // ── Manager ──────────────────────────────────────────────────────────────────
 
 export class HotScoreManager {
   private readonly database: MarketingDatabase
   private readonly contextEngine: Pick<ContextEngine, 'buildContextPack'>
-  private readonly gateway: Pick<GatewayClient, 'createChatStream'>
+  private readonly gateway: HotScoreManagerOptions['gateway']
+  private readonly clusterer?: Pick<HotEventClusterer, 'cluster'>
   private readonly logger?: (message: string) => void
   private readonly now: () => number
   private readonly batchSize: number
@@ -325,6 +355,7 @@ export class HotScoreManager {
     this.database = options.database
     this.contextEngine = options.contextEngine
     this.gateway = options.gateway
+    this.clusterer = options.clusterer
     this.logger = options.logger
     const batch = Number(options.batchSize ?? SCORE_BATCH_SIZE)
     this.batchSize = Number.isFinite(batch) && batch > 0 && batch <= 100 ? Math.trunc(batch) : SCORE_BATCH_SIZE
@@ -342,7 +373,23 @@ export class HotScoreManager {
   }
 
   /**
-   * 评一批（≤batchSize）。无待评条目时不调模型（零成本），只回当前今日建议。
+   * 调用分析前先等网关就绪：冷启动/重启期直接 createChatStream 会整批失败。
+   * 未注入 ensureReady 的测试/旧装配保持原行为；注入后等待最多 readyTimeoutMs，
+   * 超时/未就绪把错误原样抛给渲染端（黄条 + 下次续批判定），不在网关没好时硬调。
+   */
+  private async ensureGatewayReady(): Promise<void> {
+    const ensureReady = this.gateway.ensureReady
+    if (typeof ensureReady !== 'function') return
+    const status = await ensureReady()
+    if (!status || status.ready !== true) {
+      throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, 'OpenClaw 网关未就绪，热点分析已等待超时', {
+        reason: 'gateway-not-ready'
+      })
+    }
+  }
+
+  /**
+   * 评一批（≤batchSize 个事件）。无待评条目时不调模型（零成本），只回当前今日建议。
    * 整次失败（网关/JSON 不可解析/全条目非法）直接抛错信封；个别坏条目只计 failed。
    */
   async scoreBatch(
@@ -392,15 +439,32 @@ export class HotScoreManager {
       !t.score ||
       Number(t.score.scored_at) < now - this.ttlMs ||
       (watermark > 0 && Number(t.score.scored_at) < watermark)
-    const pending = scoredTopics.filter(isStale)
     const total = scoredTopics.length
-    if (!pending.length) {
+    if (!scoredTopics.some(isStale)) {
       return { scored: 0, failed: 0, total, remaining: 0, forced: force, suggestion: pickTodaySuggestion(scoredTopics, now) }
     }
 
-    // v1.8：待评超批量按 heat（再 rank）取前 N，其余由渲染端续批；排序口径与采集雷达共用
-    pending.sort(compareHeatRank)
-    const batch = pending.slice(0, this.batchSize)
+    // 先等网关就绪再调用任何分析（聚类/评分都算）；未就绪时抛给渲染端重试，不硬调
+    await this.ensureGatewayReady()
+
+    // AI 语义聚类（同事件跨平台聚成一组）；失败/未注入时退回「每个 topic 一组」的标题兜底
+    let eventKeys: Map<string, string> | null = null
+    if (this.clusterer) {
+      try {
+        eventKeys = await this.clusterer.cluster(candidates)
+      } catch (e) {
+        // 网关未就绪/超时是「还没到调用分析的时候」，必须重抛让渲染端等待/重试，
+        // 不能在网关刚挂掉时硬发 createChatStream；其余模型/解析错误才降级为单条评分。
+        const code = (e as { code?: string })?.code
+        if (code === ERROR_CODES.OPENCLAW_NOT_READY || code === ERROR_CODES.OPENCLAW_TIMEOUT) throw e
+        this.log('AI 事件聚类失败，退回逐条评分：' + ((e as Error)?.message || e))
+      }
+    }
+    const eventGroups = groupScoredTopics(scoredTopics, eventKeys)
+    const pendingGroups = eventGroups.filter((group) => group.members.some(isStale))
+    const batchGroups = pendingGroups.slice(0, this.batchSize)
+    // 模型输入是「事件代表行」；同一事件跨平台只送一次，分数回写全部成员（评分按事件只评一次）
+    const batch = batchGroups.map((group) => group.rep)
 
     let pack = cacheEntry.pack
     if (!pack) {
@@ -412,7 +476,7 @@ export class HotScoreManager {
       : []
     const messages = this.buildMessages(pack, platform, batch, analysisKeywords)
 
-    // 走 SSE 拼完整 JSON（30 条输出量大，非流式 120s 整体超时在真网上会整批挂掉、续批永不启动；
+    // 走 SSE 拼完整 JSON（30 个事件输出量大，非流式 120s 整体超时在真网上会整批挂掉、续批永不启动；
     // 流式只有 chunk 空闲超时，模型边生成边保活）。独立会话键，不污染 Advisor 的 sticky 历史。
     // 整次失败（OPENCLAW_NOT_READY / 空闲超时 / 鉴权 / abort）由 iterator/result 原样抛出。
     const handle = this.gateway.createChatStream({
@@ -442,23 +506,30 @@ export class HotScoreManager {
       })
     }
 
-    // 复审 9：30 次串行 IPC 往返压成一排并发（client 多路复用；upsert 幂等且主键互不相同）
+    // 复审 9：30 次串行 IPC 往返压成一排并发（client 多路复用；upsert 幂等且主键互不相同）。
+    // 事件组内每个平台成员都写同一份分：UI 的 listRadar 聚合时能取到分数，remaining 也不会
+    // 因「非代表行没落库」永远评不完。
+    let scoredRows = 0
     await Promise.all(
       parsed.items.map(async (item) => {
-        const topic = batch[item.idx]
-        const row: HotScoreRow = {
-          project_id: pid,
-          topic_id: topic.id,
-          platform,
-          match_score: item.match,
-          platform_fit: item.fit,
-          reason: item.reason,
-          content_angle: item.angle,
-          lifecycle_advice: item.advice,
-          scored_at: now
+        const group = batchGroups[item.idx]
+        if (!group) return
+        for (const topic of group.members) {
+          const row: HotScoreRow = {
+            project_id: pid,
+            topic_id: topic.id,
+            platform,
+            match_score: item.match,
+            platform_fit: item.fit,
+            reason: item.reason,
+            content_angle: item.angle,
+            lifecycle_advice: item.advice,
+            scored_at: now
+          }
+          await this.database.request('project_hot_topics.upsert', { data: row })
+          scoreByTopic.set(topic.id, row)
+          scoredRows += 1
         }
-        await this.database.request('project_hot_topics.upsert', { data: row })
-        scoreByTopic.set(topic.id, row)
       })
     )
 
@@ -468,11 +539,11 @@ export class HotScoreManager {
     const remaining = refreshed.filter(isStale).length
     this.log(
       'score project=' + pid + ' platform=' + platform +
-      ' batch=' + parsed.items.length + ' failed=' + parsed.failed +
+      ' groups=' + parsed.items.length + ' rows=' + scoredRows + ' failed=' + parsed.failed +
       ' total=' + total + ' remaining=' + remaining + (force ? ' force' : '')
     )
     return {
-      scored: parsed.items.length,
+      scored: scoredRows,
       failed: parsed.failed,
       total,
       remaining,
@@ -526,6 +597,7 @@ export class HotScoreManager {
     })
     const user = [
       '请为下面 ' + batch.length + ' 条全网热点逐条评分。只输出 JSON 数组（不要 markdown 围栏、不要解释），',
+      '同一事件跨平台已合并为一条（一条代表一个事件），按事件给出分数；',
       '每个输入热点恰好一项，idx 原样带回，格式：',
       '{"idx":0,"match_score":82,"platform_fit":75,"reason":"30字内依据","content_angle":"25字内角度含形式","lifecycle_advice":"15字内时机"}',
       '资料里没有依据的关联不要脑补，相关度宁给低分，reason 写明「资料不足」。',

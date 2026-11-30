@@ -538,6 +538,17 @@ export interface HotTopicScore {
   scored_at: number | null
 }
 
+/** 跨源聚合成员（主进程 listRadar 附带；单源也保留 1 条） */
+export interface HotTopicSource {
+  id: string
+  platform: string
+  source: string
+  title: string
+  heat: number | null
+  rank: number | null
+  url: string | null
+}
+
 /** `hot_topics` 一行（snake_case 与主进程/DB 一致；跨 tsconfig 不共享，静态契约由 hot.accept.mjs 核对） */
 export interface HotTopic {
   id: string
@@ -554,6 +565,8 @@ export interface HotTopic {
   last_seen_at: number
   /** 12 的商家相关度评分；11 LEFT 关联不到时为 null */
   score: HotTopicScore | null
+  /** 跨源同事件聚合的成员（后端 listRadar 附带；老缓存/手工构造可能没有） */
+  sources?: HotTopicSource[]
 }
 
 /** 单个数据源一轮采集的结果 */
@@ -2046,7 +2059,8 @@ export const useMarketingStore = defineStore('marketing', () => {
 
   /**
    * Commit 12：AI 懒评分续批循环。
-   * 后端每批 ≤30（超量按 heat 取前 30），remaining>0 且本批真评了就续下一批；
+   * 后端每批 ≤30 个事件（AI 聚类后同事件跨平台只算一个；行数可更多），
+   * 超量按代表行 heat 取前 30，remaining>0 且本批真评了就续下一批；
    * 无待评时后端零模型调用直接返回（含今日建议），所以每次打开雷达调一次也不花钱。
    * 单批失败（真网实测多为网关空闲超时/排队）退让 3s 补试一次，再败才 hotScoreError
    * 黄条、榜单照常浏览；已落库批次 TTL 内不重评，重试与下次打开都只补未评条目（断点续评）。

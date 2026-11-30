@@ -26,7 +26,7 @@ import { abortAllAdvisorStreams } from './main/ipc/advisor'
 import { abortAllContentGenerations } from './main/ipc/content'
 import { abortAllScanStreams } from './main/ipc/scan'
 import { join } from 'node:path'
-import { resolvePdfjsAssets } from '../../plugin-sdk/src/official-knowledge'
+import { resolvePdfjsAssets, resolveResourcesRoot } from '../../plugin-sdk/src/official-knowledge'
 import { buildOpenClawGateway } from './gatewayAdapter'
 import {
   clearLegacyImportRetry,
@@ -90,18 +90,23 @@ export default definePlugin({
 
     await db.migrate()
 
-    const runtimeDir = ctx.host.paths.resourcesPath
+    // R24 回归：ctx.host.paths.resourcesPath 是 Electron 的 process.resourcesPath
+    // （dev = node_modules/electron/dist/resources），不是本仓 resources/ 资产根。
+    // collector / pdfjs 都在 resources/ 下，必须按 dev(appPath/resources) / 安装包
+    // (resourcesPath/resources) 双路径解析，否则 dev 下会算出不存在的 collector 路径。
+    const assetRoots = {
+      isPackaged: ctx.host.paths.isPackaged,
+      appPath: ctx.host.paths.appPath,
+      resourcesPath: ctx.host.paths.resourcesPath
+    }
+    const resourcesRoot = resolveResourcesRoot(assetRoots)
     const marketing = createMarketingRuntime({
       database: db,
       gateway: buildOpenClawGateway(openclaw),
       dataDir: ctx.host.dataDir,
-      pdfjsAssets: resolvePdfjsAssets({
-        isPackaged: ctx.host.paths.isPackaged,
-        appPath: ctx.host.paths.appPath,
-        resourcesPath: ctx.host.paths.resourcesPath
-      }),
+      pdfjsAssets: resolvePdfjsAssets(assetRoots),
       nodePath: ctx.host.paths.nodePath,
-      collectorScriptPath: `${runtimeDir}/collector/index.mjs`,
+      collectorScriptPath: join(resourcesRoot, 'collector', 'index.mjs'),
       // 栅格化前预检：没配多模态模型就直接返回，别先花几秒解码 PDF（Phase 4 审查 #7）
       multimodalConfigured: ctx.services.hostOps
         ? () => ctx.services.hostOps!.isMultimodalConfigured()

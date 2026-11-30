@@ -87,7 +87,7 @@ CREATE TABLE content_versions (   -- Learning 地基：source=ai 必须带 promp
     FOREIGN KEY(content_id) REFERENCES contents(id) ON DELETE CASCADE
 );
 CREATE TABLE app_meta (           -- 仅存应用级全局状态（白名单），禁止塞业务数据
-    key TEXT PRIMARY KEY, value TEXT          -- 允许：current_project_id / last_open_page / db_* / hot_last_fetch_at / hot_source_status / hot_source_error
+    key TEXT PRIMARY KEY, value TEXT          -- 允许：current_project_id / last_open_page / db_* / hot_last_fetch_at / hot_source_status / hot_source_error / hot.event_clusters
 );
 CREATE INDEX idx_businesses_project   ON businesses(project_id);
 CREATE INDEX idx_knowledge_project    ON knowledge_items(project_id);

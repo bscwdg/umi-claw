@@ -9,11 +9,11 @@
 import { fetchJson, makeItem, finalizeItems, pickFirst } from './util.mjs'
 
 /**
- * 默认聚合路由（v1.32 SPIKE 后）：头条/B站已有更稳的免鉴权直连 adapter，
- * 这里只补直连覆盖不到的长尾（抖音/微博/知乎/百度/快手），避免同平台双线重复抓。
+ * 默认聚合路由（v1.32 SPIKE 后）：头条/B站/百度已有更稳的免鉴权直连 adapter，
+ * 这里只补直连覆盖不到的长尾（抖音/微博/知乎/快手），避免同平台双线重复抓。
  * 用户显式传 --routes 时不做过滤（自部署实例想抓什么由用户决定）。
  */
-export const DEFAULT_ROUTES = ['douyin', 'weibo', 'zhihu', 'baidu', 'kuaishou']
+export const DEFAULT_ROUTES = ['douyin', 'weibo', 'zhihu', 'kuaishou']
 
 export async function collectDailyHotRoute(route, opts) {
   const base = String(opts.base || '').replace(/\/$/, '')

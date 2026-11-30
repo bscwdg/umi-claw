@@ -10,7 +10,8 @@
 //     project_hot_topics 是 Commit 12 的事，本提交不写该表，只在雷达视图里 LEFT 关联已缓存的评分。
 //   - **同源内去重**（v1.9 钉死）：fingerprint = source_platform + 标题归一化
 //     （去特殊符号/小写/剥前缀词）；同源同指纹 upsert 一行并追加 sample；
-//     **跨平台同一事件不物理合并**（各源各一行，才能回答「哪个平台最火」）。
+//     **跨平台同一事件不物理合并**（各源各一行，才能回答「哪个平台最火」）；
+//     读取层按 hotEventClusterer 落盘的 AI 事件映射聚合展示（无映射时退回标题相似度）。
 //   - **生命周期由采样序列计算**：首次入库 'new'；≥2 次采样按热度/名次变化判
 //     rising/breaking/peak/long_tail；节点日历（heat=null）不判生命周期。
 //   - **采样保留 24 条/热点**；last_seen_at 超 7 天（落榜）整行删除并级联清 samples/评分；
@@ -23,7 +24,14 @@ import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
 import type { MarketingDatabase } from './database'
-import { listAllRows, compareHeatRank } from './hotShared'
+import {
+  listAllRows,
+  compareHeatRank,
+  HOT_EVENT_CLUSTERS_META,
+  normalizeTitle,
+  normalizedTitlesLikelySameEvent
+} from './hotShared'
+export { normalizeTitle, titlesLikelySameEvent } from './hotShared'
 
 // ── 常量（§六 / §七 Commit 11） ───────────────────────────────────────────────
 
@@ -118,6 +126,17 @@ export interface HotCollectStatus {
   topicsTotal: number
 }
 
+/** 跨源同事件聚合的一个成员（代表行排第一；单源热点也保留一条） */
+export interface RadarTopicSource {
+  id: string
+  platform: string
+  source: string
+  title: string
+  heat: number | null
+  rank: number | null
+  url: string | null
+}
+
 export interface RadarTopic extends HotTopicRow {
   score: {
     match_score: number | null
@@ -127,6 +146,8 @@ export interface RadarTopic extends HotTopicRow {
     lifecycle_advice: string | null
     scored_at: number | null
   } | null
+  /** 跨源同事件聚合的来源列表；UI 在标题后用括号展示 */
+  sources: RadarTopicSource[]
 }
 
 export interface RadarView {
@@ -159,18 +180,182 @@ export interface HotManagerOptions {
   now?: () => number
 }
 
-// ── 标题归一化（同源内去重，v1.9） ────────────────────────────────────────────
+// 标题归一化 / 保守同事件判断在 hotShared（hotEventClusterer 也要用，单份真相）,
+// 这里 import 并 re-export：既有测试与调用方仍从 hotManager 取 normalizeTitle。
+
+// ── 跨源同事件聚合（读取层，不物理合并） ─────────────────────────────────────
+//
+// 同源内去重由采集阶段的 fingerprint 完成；跨平台同事件此前各存一行（v1.9 钉死），
+// 读取层再聚成一条展示，并保留每个平台的原始行用于来源括号/筛选。
+// 聚合键优先用 hotEventClusterer 落盘的 AI 事件映射；没有映射（尚未评分/聚类失败）时
+// 退回**标题相似度**兜底——打开雷达本身零模型调用，AI 只在评分会话开始前跑一次。
+
+// 兜底只做「归一化全等 / 包含」；真正的语义同事件交给 AI 聚类。
+// 不用 LCS/Dice：实测「第一集/第二集」「判三年/判十年」「火灾/坠楼」会被高相似度误并。
 
 /**
- * 同源内标题归一化：统一小写 → 剥榜单/平台前缀词 → 压空白 → 只保留字母数字与
- * 中日韩表意字符（去掉标点/emoji/括号等噪声）。**只用于同源指纹**，不跨平台比较。
+ * 跨源同事件聚类（纯函数，读取层用）。
+ * - 有 AI eventKeys 时先按 eventKey 聚（同平台重复再拆）；
+ * - 无映射的行再按 fingerprint + 标题相似度并入/新建 cluster；
+ * - **同平台不合并**：同源去重已在采集阶段完成，这里只解决跨源重复；
+ * - 每个 cluster 按 compareHeatRank 排序，第 0 条是代表行（热度最高）。
  */
-export function normalizeTitle(raw: unknown): string {
-  return String(raw ?? '')
-    .toLowerCase()
-    .replace(/^[\s#:：|丨·•\-—]*(?:热榜|热搜|热点|榜单|话题榜|实时热点)[\s#:：]*/, '')
-    .replace(/[\s\u00a0\u200b\u200c\u200d\ufeff]+/g, '')
-    .replace(/[^0-9a-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g, '')
+export function clusterBoardTopics(rows: HotTopicRow[], eventKeys?: Map<string, string>): HotTopicRow[][] {
+  const clusters: HotTopicRow[][] = []
+  const unmapped: HotTopicRow[] = []
+  // 兜底是主进程同步比较；无 AI 映射的大榜（7 天窗）只做同指纹精确聚合，避免 O(N²) 卡 UI。
+  // 有 AI 映射时未映射行通常只是每小时新采的少量行，仍做保守包含判断。
+  const FUZZY_MAX_ROWS = 1000
+
+  // AI 聚类映射优先：同事件跨平台一行；同平台出现多条时再按平台拆（不破坏同源去重口径）
+  if (eventKeys && eventKeys.size) {
+    const byKey = new Map<string, HotTopicRow[]>()
+    for (const row of rows) {
+      const key = eventKeys.get(row.id)
+      if (!key) {
+        unmapped.push(row)
+        continue
+      }
+      const list = byKey.get(key)
+      if (list) list.push(row)
+      else byKey.set(key, [row])
+    }
+    for (const list of byKey.values()) {
+      // 同一 AI 事件组里每个平台取一条为主事件；同平台多余的条目各自单条
+      // （不把同平台重复硬并成一条，保持「同源去重已在采集阶段完成」的口径）。
+      const seenPlatforms = new Set<string>()
+      const primary: HotTopicRow[] = []
+      for (const row of list) {
+        if (seenPlatforms.has(row.source_platform)) {
+          clusters.push([row])
+          continue
+        }
+        seenPlatforms.add(row.source_platform)
+        primary.push(row)
+      }
+      if (primary.length) clusters.push(primary)
+    }
+  } else {
+    unmapped.push(...rows)
+  }
+
+  // 未映射（或没有 AI 映射）的行：沿用同源指纹 + 保守包含兜底（不做 LCS/Dice）
+  const groups = new Map<string, HotTopicRow[]>()
+  for (const row of unmapped) {
+    const key = row.fingerprint || normalizeTitle(row.title)
+    const list = groups.get(key)
+    if (list) list.push(row)
+    else groups.set(key, [row])
+  }
+  const allowFuzzy = unmapped.length <= FUZZY_MAX_ROWS
+  const normById = new Map<string, string>()
+  for (const row of rows) normById.set(row.id, normalizeTitle(row.title))
+  for (const group of groups.values()) {
+    group.sort(compareHeatRank)
+    // 超大未映射集只保留精确指纹聚合（跨平台同题仍合并），避免主进程同步长任务
+    if (!allowFuzzy) {
+      clusters.push([...group])
+      continue
+    }
+    let target: HotTopicRow[] | null = null
+    for (const cluster of clusters) {
+      const platformConflict = group.some((row) =>
+        cluster.some((member) => member.source_platform === row.source_platform)
+      )
+      if (platformConflict) continue
+      const similar = group.some((row) => {
+        const na = normById.get(row.id) ?? normalizeTitle(row.title)
+        return cluster.some((member) => {
+          if (member.source_platform === row.source_platform) return false
+          const nb = normById.get(member.id) ?? normalizeTitle(member.title)
+          return normalizedTitlesLikelySameEvent(na, nb)
+        })
+      })
+      if (similar) {
+        target = cluster
+        break
+      }
+    }
+    if (target) target.push(...group)
+    else clusters.push([...group])
+  }
+
+  for (const cluster of clusters) cluster.sort(compareHeatRank)
+  clusters.sort((a, b) => compareHeatRank(a[0], b[0]))
+  return clusters
+}
+
+/** 读取 hotEventClusterer 落盘的 AI 聚类映射（读失败/无缓存 → 空 Map，自动退回保守标题兜底） */
+async function readEventClusters(database: MarketingDatabase): Promise<Map<string, string>> {
+  try {
+    // 走 generic CRUD：hotManager 的注入面一直只有 request（测试也直接传 DatabaseClient）
+    const row = await database.request<{ value?: string | null } | null>('app_meta.get', {
+      keys: { key: HOT_EVENT_CLUSTERS_META }
+    })
+    const raw = row && typeof row.value === 'string' ? row.value : null
+    if (!raw) return new Map()
+    const parsed = JSON.parse(raw) as { byTopic?: Record<string, unknown> }
+    const byTopic = parsed?.byTopic
+    if (!byTopic || typeof byTopic !== 'object') return new Map()
+    const out = new Map<string, string>()
+    for (const [id, key] of Object.entries(byTopic)) {
+      if (typeof id === 'string' && typeof key === 'string' && id && key) out.set(id, key)
+    }
+    return out
+  } catch {
+    return new Map()
+  }
+}
+
+function toRadarTopicSource(row: HotTopicRow): RadarTopicSource {
+  return {
+    id: row.id,
+    platform: row.source_platform,
+    source: row.source,
+    title: row.title,
+    heat: row.heat,
+    rank: row.rank,
+    url: row.url
+  }
+}
+
+/** 聚合条目的评分：同事件各成员里取 (match+fit) 最高的一份，避免「一个平台评过、另一个没评」时整条丢分 */
+function bestScoreForCluster(
+  cluster: HotTopicRow[],
+  scoreByTopic: Map<string, RadarTopic['score']>
+): RadarTopic['score'] {
+  let best: RadarTopic['score'] = null
+  let bestTotal = -1
+  for (const row of cluster) {
+    const score = scoreByTopic.get(row.id)
+    if (!score || typeof score.match_score !== 'number' || typeof score.platform_fit !== 'number') continue
+    const total = score.match_score + score.platform_fit
+    if (total > bestTotal) {
+      best = score
+      bestTotal = total
+    }
+  }
+  return best
+}
+
+function buildAggregatedTopic(cluster: HotTopicRow[], scoreByTopic: Map<string, RadarTopic['score']>): RadarTopic {
+  const ordered = [...cluster].sort(compareHeatRank)
+  const rep = ordered[0]
+  const heatValues = ordered.map((row) => row.heat).filter((v): v is number => typeof v === 'number')
+  let firstSeen = rep.first_seen_at
+  let lastSeen = rep.last_seen_at
+  for (const row of ordered) {
+    if (row.first_seen_at < firstSeen) firstSeen = row.first_seen_at
+    if (row.last_seen_at > lastSeen) lastSeen = row.last_seen_at
+  }
+  return {
+    ...rep,
+    heat: heatValues.length ? Math.max(...heatValues) : null,
+    first_seen_at: firstSeen,
+    last_seen_at: lastSeen,
+    score: bestScoreForCluster(ordered, scoreByTopic),
+    sources: ordered.map(toRadarTopicSource)
+  }
 }
 
 /** 同源批次内的「阈值合并」：归一化后短串(≥6)被长串完整包含时视为同一条，保留信息更全的一条 */
@@ -807,9 +992,19 @@ export class HotManager {
       })
     }
 
-    const toRadar = (r: HotTopicRow): RadarTopic => ({ ...r, score: scoreByTopic.get(r.id) ?? null })
+    const toRadar = (r: HotTopicRow): RadarTopic => ({
+      ...r,
+      score: scoreByTopic.get(r.id) ?? null,
+      sources: [toRadarTopicSource(r)]
+    })
 
-    const board = fresh.filter((r) => r.origin !== 'calendar').sort(compareHeatRank).map(toRadar)
+    // 跨源同事件聚合只发生在读取层：DB 仍是各平台各一行（source_topic_id / 采样 / 清理不受影响）。
+    // 优先用评分阶段 AI 聚类落盘的 eventKeys（语义同事件）；没有映射时退回标题相似度。
+    const eventKeys = await readEventClusters(this.database)
+    const board = clusterBoardTopics(
+      fresh.filter((r) => r.origin !== 'calendar'),
+      eventKeys
+    ).map((cluster) => buildAggregatedTopic(cluster, scoreByTopic))
     const calendar = fresh
       .filter((r) => r.origin === 'calendar')
       .sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'))

@@ -6,6 +6,41 @@
 import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
 import type { MarketingDatabase } from './database'
 
+/** 跨源 AI 事件聚类映射的持久化 key（app_meta；hotEventClusterer 写、hotManager 读） */
+export const HOT_EVENT_CLUSTERS_META = 'hot.event_clusters'
+
+// ── 标题归一化 / 跨源同事件兜底（hotManager 展示 & hotEventClusterer 共用） ─────
+//
+// 只用**保守规则**（归一化全等 / 包含）做兜底；真正的语义同事件由 AI 聚类负责。
+// 不用 LCS/Dice：实测「第一集/第二集」「判三年/判十年」「火灾/坠楼」会被高相似度误并，
+// 展示层宁可少合并，也不能把两个事实并成一条（会把评分/reason 挂到错主题上）。
+
+/** 兜底规则的最小标题长度：过短标题只信归一化全等 */
+export const EVENT_MIN_TITLE_CHARS = 8
+
+/** 同源内标题归一化（也用于跨源兜底比较） */
+export function normalizeTitle(raw: unknown): string {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replace(/^[\s#:：|丨·•\-—]*(?:热榜|热搜|热点|榜单|话题榜|实时热点)[\s#:：]*/, '')
+    .replace(/[\s\u00a0\u200b\u200c\u200d\ufeff]+/g, '')
+    .replace(/[^0-9a-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g, '')
+}
+
+/** 已归一化标题的保守同事件判断（cluster 内循环用，避免每对重复跑正则） */
+export function normalizedTitlesLikelySameEvent(a: string, b: string): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const minLen = Math.min(a.length, b.length)
+  if (minLen < EVENT_MIN_TITLE_CHARS) return false
+  return a.includes(b) || b.includes(a)
+}
+
+/** 原始标题的保守同事件判断（纯函数导出，验收可直接打真源码） */
+export function titlesLikelySameEvent(a: string, b: string): boolean {
+  return normalizedTitlesLikelySameEvent(normalizeTitle(a), normalizeTitle(b))
+}
+
 /** worker 单页硬上限（db-worker.mjs opList limit 上限） */
 export const DB_PAGE_SIZE = 5000
 /** 分页保险丝：50 万行还没读完一定是哪里坏了 */

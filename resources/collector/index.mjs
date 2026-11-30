@@ -10,19 +10,21 @@
 //
 // 配置（命令行优先，其次环境变量）：
 //   --base <url>          DailyHotApi 实例（自部署 6688 / 公共实例）；不给则跳过聚合协议
-//   --routes a,b,c        聚合路由（默认 douyin,weibo,bilibili,zhihu,toutiao,baidu,kuaishou）
+//   --routes a,b,c        聚合路由（默认 douyin,weibo,zhihu,kuaishou）
 //   --toutiao-url <url>  头条直连端点覆盖（测试指向本地假服务）
 //   --bili-url <url>      B站直连端点覆盖
+//   --baidu-url <url>     百度热搜直连端点覆盖
 //   --calendar-path <p>   节点日历 JSON 覆盖
 //   --now <ISO>           覆盖当前时间（节点日历窗口测试）
 //   --timeout-ms <n>      单请求超时（默认 8000）
-//   --sources a,b,c       只跑指定来源（calendar/toutiao/bilibili/dailyhot）
+//   --sources a,b,c       只跑指定来源（calendar/toutiao/bilibili/baidu/dailyhot）
 
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectToutiao } from './sources/toutiao.mjs'
 import { collectBilibili } from './sources/bilibili.mjs'
+import { collectBaidu } from './sources/baidu.mjs'
 import { collectCalendar } from './sources/calendar.mjs'
 import { collectDailyHotRoute, DEFAULT_ROUTES } from './sources/dailyhot.mjs'
 
@@ -44,6 +46,7 @@ function failureDescriptor(name) {
   if (name === 'builtin-calendar') return { source: 'builtin-calendar', sourcePlatform: 'calendar', origin: 'calendar' }
   if (name === 'toutiao-web') return { source: 'toutiao-web', sourcePlatform: 'toutiao', origin: 'board' }
   if (name === 'bilibili-web') return { source: 'bilibili-web', sourcePlatform: 'bilibili', origin: 'board' }
+  if (name === 'baidu-web') return { source: 'baidu-web', sourcePlatform: 'baidu', origin: 'board' }
   if (name.startsWith('dailyhot:')) return { source: name, sourcePlatform: name.slice('dailyhot:'.length), origin: 'board' }
   return { source: name, sourcePlatform: name, origin: 'board' }
 }
@@ -65,7 +68,7 @@ async function runOne(name, fn, fallback) {
 
 async function main() {
   const timeoutMs = Number(argValue('timeout-ms', 'HOT_TIMEOUT_MS')) || 8000
-  const sources = (argValue('sources', 'HOT_SOURCES') || 'calendar,toutiao,bilibili,dailyhot')
+  const sources = (argValue('sources', 'HOT_SOURCES') || 'calendar,toutiao,bilibili,baidu,dailyhot')
     .split(',').map(function (s) { return s.trim() }).filter(Boolean)
   const enabled = new Set(sources)
   const jobs = []
@@ -90,6 +93,12 @@ async function main() {
   if (enabled.has('bilibili')) {
     jobs.push(runOne('bilibili-web', function () {
       return collectBilibili({ url: argValue('bili-url', 'HOT_BILIBILI_URL'), timeoutMs })
+    }))
+  }
+
+  if (enabled.has('baidu')) {
+    jobs.push(runOne('baidu-web', function () {
+      return collectBaidu({ url: argValue('baidu-url', 'HOT_BAIDU_URL'), timeoutMs })
     }))
   }
 

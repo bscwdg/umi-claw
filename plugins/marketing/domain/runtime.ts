@@ -17,6 +17,7 @@ import { createContentManager, type ContentManager } from './contentManager'
 import { createScanRecognizer, type ScanRecognizer } from './scanRecognizer'
 import { createHotManager, type HotManager } from './hotManager'
 import { createHotScoreManager, type HotScoreManager } from './hotScoreManager'
+import { createHotEventClusterer } from './hotEventClusterer'
 import { createContentRunManager, type ContentRunManager } from './contentRun'
 import { createImageGenService, ImageGenService } from './imageGen'
 import type { MarketingDatabase } from './database'
@@ -119,10 +120,18 @@ export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRun
     getDailyhotBase: deps.getDailyhotBase,
     logger: log
   })
+  // 跨源同事件 AI 聚类：评分前跑一次（结果写 app_meta，hotManager 读取做展示聚合）；
+  // 同时让 HotScoreManager 按事件只评一次。
+  const hotEventClusterer = createHotEventClusterer({
+    database: deps.database,
+    gateway: deps.gateway,
+    logger: log
+  })
   const hotScore = createHotScoreManager({
     database: deps.database,
     contextEngine,
     gateway: deps.gateway,
+    clusterer: hotEventClusterer,
     logger: log
   })
 

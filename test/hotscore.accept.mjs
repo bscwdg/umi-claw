@@ -18,6 +18,10 @@
 //   S12 force 水位：TTL 内旧分跨续批全部重评（复审 1）
 //   S13 非法/漏回条目计入 remaining，续批补评且不重复花钱（复审 3）
 //   S14 热点表/Pack 短 TTL 缓存：续批只构建一次 Pack，过期重建（复审 7）
+//   S16 AI 聚类：先等网关再调模型、分组解析/同平台拆分、缓存命中
+//   S17 评分按事件只评一次：同事件一个代表入模、分数回写全部成员
+//   S18 网关未就绪：等待失败、不调用评分模型
+//   S19 聚类阶段网关掉线：错误重抛、不创建评分流
 //
 // 用法：node test/hotscore.accept.mjs    （npm run accept:hotscore）
 
@@ -51,6 +55,7 @@ const repoRoot = join(__dirname, '..')
 const EXTERNALS = ['mammoth', 'exceljs']
 
 const scorePath = bundleEntry(mkSrc('hotScoreManager.ts'), 'score-manager.mjs', { externals: EXTERNALS })
+const clusterPath = bundleEntry(mkSrc('hotEventClusterer.ts'), 'score-event-clusterer.mjs')
 const hotManagerPath = bundleEntry(mkSrc('hotManager.ts'), 'score-hot-manager.mjs')
 const contextPath = bundleEntry(mkSrc('contextEngine.ts'), 'score-context-engine.mjs', { externals: EXTERNALS })
 const businessPath = bundleEntry(mkSrc('businessManager.ts'), 'score-business-manager.mjs', { externals: EXTERNALS })
@@ -59,6 +64,7 @@ const projectPath = bundleEntry(mkSrc('projectManager.ts'), 'score-project-manag
 const databasePath = bundleEntry('electron/main/database/database.ts', 'score-database.mjs')
 
 const scoreMod = await import(pathToFileURL(scorePath).href)
+const clusterMod = await import(pathToFileURL(clusterPath).href)
 const hotMod = await import(pathToFileURL(hotManagerPath).href)
 const ctxMod = await import(pathToFileURL(contextPath).href)
 const bizMod = await import(pathToFileURL(businessPath).href)
@@ -77,6 +83,7 @@ const {
   TIER_HOT_MIN,
   TIER_WATCH_MIN
 } = scoreMod
+const { createHotEventClusterer, parseEventGroups, normalizeEventGroups } = clusterMod
 const { createContextEngine } = ctxMod
 const { createHotManager } = hotMod
 const { DatabaseClient } = dbMod
@@ -642,6 +649,204 @@ try {
     const scoredDy = vDy.board.filter((t) => t.score !== null).length
     assertEq(scoredDy, 30, '抖音视角只关联 30 条抖音评分')
     assert(vDy.board.find((t) => t.id === 't00').score === null, '未续批的低热条目待分析')
+  })
+
+  // ── S16 AI 聚类：先等网关、分组合法性、同平台拆分、缓存不重复调模型 ─────────
+  await r.check('S16', 'AI 聚类：先等网关再调模型、同事件分组、同平台拆分、缓存命中', async () => {
+    const now = T0
+    const row = (id, platform, title) => ({
+      id, source_platform: platform, source: platform + '-web', origin: 'board', title, url: null,
+      fingerprint: id, heat: 100, rank: 1, lifecycle: 'new', first_seen_at: now, last_seen_at: now
+    })
+    const rows = [
+      row('ca', 'toutiao', '金正恩将访华'),
+      row('cb', 'baidu', '金正恩将访华'),
+      row('cc', 'bilibili', 'B站独有视频')
+    ]
+    const meta = new Map()
+    const fakeDb = {
+      metaGet: async (key) => meta.get(key) ?? null,
+      metaSet: async (key, value) => {
+        meta.set(key, value)
+        return { changes: 1 }
+      },
+      request: async () => {
+        throw new Error('S16 不应访问业务表')
+      }
+    }
+    const order = []
+    const gw = {
+      async ensureReady() {
+        order.push('ready')
+        return { ready: true, port: 1, baseUrl: 'http://127.0.0.1:1', endpointsEnabled: true, lastError: null }
+      },
+      async chat() {
+        order.push('chat')
+        return { text: '```json\n[[0,1],[2]]\n```', chunks: 1, usage: null, model: null, aborted: false, ms: 1 }
+      }
+    }
+    const clusterer = createHotEventClusterer({ database: fakeDb, gateway: gw, now: () => now })
+    const map = await clusterer.cluster(rows)
+    assertEq(map.get('ca'), map.get('cb'), '同事件跨平台同 key')
+    assert(map.get('cc') !== map.get('ca'), '不同事件不同 key')
+    assertEq(order.join(','), 'ready,chat', '先等网关就绪，再调用分析')
+    assert(meta.size === 1, '聚类结果落 app_meta')
+    await clusterer.cluster(rows)
+    assertEq(order.join(','), 'ready,chat', '缓存命中不重复调模型')
+
+    // 纯函数：越界/重复/非数字编号丢弃；同平台多条被拆开（不破坏同源去重口径）
+    assertEq(JSON.stringify(parseEventGroups('xx [[0,1],[2,99],[1]] yy', 3)), '[[0,1],[2]]', '模型分组解析容错')
+    assertEq(JSON.stringify(parseEventGroups('[[null,5],[true,2],["",1]]', 3)), '[[2],[1]]', 'null/true/字符串编号丢弃，只保留合法数字')
+    const split = normalizeEventGroups(
+      [row('da', 'toutiao', '某事件A'), row('db', 'toutiao', '某事件B'), row('dc', 'baidu', '某事件A')],
+      [[0, 1, 2]]
+    )
+    assert(split.get('dc') === split.get('da'), '跨平台同事件同 key（组内每个平台取一条）')
+    assert(split.get('db') !== split.get('da'), '同平台多余条目不被 AI 合成同一事件')
+  })
+
+  // ── S17 评分按事件只评一次：一个代表入模、分数回写全部平台成员 ─────────────
+  await r.check('S17', '评分按事件只评一次：同事件一个代表入模，分数回写全部成员', async () => {
+    const p16 = await projects.createProject({ name: 'C12 事件评分店', industry: '摄影' })
+    // 真跨平台同事件：toutiao + baidu 各一行（不是同一 source_platform）
+    await seedTopic({ id: 'ev-a', source_platform: 'toutiao', source: 'toutiao-web', title: '摄影棚开业活动', heat: 5000, rank: 1, lastSeen: T0 - HOUR })
+    await seedTopic({ id: 'ev-b', source_platform: 'baidu', source: 'baidu-web', title: '摄影棚开业活动百度热搜', heat: 4900, rank: 1, lastSeen: T0 - HOUR })
+    const all = await database.request('hot_topics.list', { limit: 5000 })
+    const board = (Array.isArray(all) ? all : []).filter(
+      (t) => t.origin !== 'calendar' && Number(t.last_seen_at) >= T0 - 7 * DAY
+    )
+    const map = new Map(board.map((t) => [t.id, 'row:' + t.id]))
+    map.set('ev-a', 'ev:dup')
+    map.set('ev-b', 'ev:dup')
+    const order = []
+    const calls = []
+    let streamCalls = 0
+    const gw = {
+      async ensureReady() {
+        order.push('ready')
+        return { ready: true, port: 1, baseUrl: 'http://127.0.0.1:1', endpointsEnabled: true, lastError: null }
+      },
+      createChatStream(input) {
+        calls.push(input)
+        streamCalls += 1
+        order.push('stream')
+        const items = [{ idx: 0 }, { idx: 1 }, { idx: 2 }].map(({ idx }) => ({
+          idx, match_score: 80, platform_fit: 80, reason: '事件评分', content_angle: '图文', lifecycle_advice: '明天发'
+        }))
+        const text = JSON.stringify(items)
+        async function* iterate() {
+          yield { index: 1, delta: text }
+        }
+        return {
+          iterator: iterate(),
+          result: Promise.resolve({ text, chunks: 1, usage: null, model: 'openclaw', aborted: false, ms: 1 }),
+          cancel() {}
+        }
+      }
+    }
+    const m16 = createHotScoreManager({
+      database,
+      contextEngine,
+      gateway: gw,
+      clusterer: { cluster: async () => map },
+      logger: () => {},
+      now: () => T0,
+      batchSize: 3,
+      cacheTtlMs: 0
+    })
+    const res = await m16.scoreBatch(p16.id, 'xiaohongshu')
+    assertEq(streamCalls, 1, '同事件只调一次模型')
+    assertEq(order[0], 'ready', '先等网关就绪')
+    assert(order.join(',').startsWith('ready,stream'), '就绪完成后才发起评分')
+    assertEq(res.scored, 4, '代表 3 组 → 回写 4 行（ev-a+ev-b 一组）')
+    assertEq(res.total, board.length, '候选行数 = 当前 7 天 board 行数')
+    assertEq(res.remaining, board.length - 4, '剩余行数按真实候选数扣减')
+    const user = calls[0]?.messages?.[1]?.content ?? ''
+    assert(user.includes('摄影棚开业活动') && user.includes('热点编号34') && user.includes('热点编号33'), '三个代表事件入模')
+    assert(!user.includes('百度热搜'), '同事件非代表行（百度标题）不再单独入模')
+    const scores = await listScores(p16.id, 'xiaohongshu')
+    const evA = scores.find((s) => s.topic_id === 'ev-a')
+    const evB = scores.find((s) => s.topic_id === 'ev-b')
+    assert(evA && evB && evA.match_score === 80 && evB.match_score === 80, '跨平台同事件两行都回写分数')
+    const rows = await database.request('hot_topics.list', { where: { id: 'ev-a' }, limit: 1 })
+    const rowsB = await database.request('hot_topics.list', { where: { id: 'ev-b' }, limit: 1 })
+    assertEq(rows?.[0]?.source_platform, 'toutiao', 'ev-a 是头条行')
+    assertEq(rowsB?.[0]?.source_platform, 'baidu', 'ev-b 是百度行（真跨平台）')
+    await database.request('hot_topics.delete', { keys: { id: 'ev-a' } })
+    await database.request('hot_topics.delete', { keys: { id: 'ev-b' } })
+  })
+
+  // ── S18 网关未就绪：先等待/失败，绝不硬调评分模型 ──────────────────────────
+  await r.check('S18', '网关未就绪：等待后失败，不调用评分模型', async () => {
+    const p17 = await projects.createProject({ name: 'C12 未就绪店', industry: '餐饮' })
+    let streamCalls = 0
+    const notReady = new Error('gateway not ready')
+    notReady.code = 'OPENCLAW_NOT_READY'
+    const gw = {
+      async ensureReady() {
+        throw notReady
+      },
+      createChatStream() {
+        streamCalls += 1
+        throw new Error('不应调用')
+      }
+    }
+    const m17 = createHotScoreManager({
+      database,
+      contextEngine,
+      gateway: gw,
+      logger: () => {},
+      now: () => T0,
+      batchSize: 3,
+      cacheTtlMs: 0
+    })
+    let caught = null
+    try {
+      await m17.scoreBatch(p17.id, 'xiaohongshu')
+    } catch (e) {
+      caught = e
+    }
+    assertEq(caught?.code, 'OPENCLAW_NOT_READY', '未就绪错误透传')
+    assertEq(streamCalls, 0, '未就绪时零模型调用')
+  })
+
+  // ── S19 聚类阶段网关未就绪：错误必须重抛，不能吞掉后硬发评分流 ─────────────
+  await r.check('S19', '聚类阶段网关未就绪：重抛且不创建评分流', async () => {
+    const p18 = await projects.createProject({ name: 'C12 聚类掉线店', industry: '餐饮' })
+    let streamCalls = 0
+    const notReady = new Error('gateway down during clustering')
+    notReady.code = 'OPENCLAW_NOT_READY'
+    const gw = {
+      async ensureReady() {
+        return { ready: true, port: 1, baseUrl: 'http://127.0.0.1:1', endpointsEnabled: true, lastError: null }
+      },
+      createChatStream() {
+        streamCalls += 1
+        throw new Error('不应创建评分流')
+      }
+    }
+    const m18 = createHotScoreManager({
+      database,
+      contextEngine,
+      gateway: gw,
+      clusterer: {
+        async cluster() {
+          throw notReady
+        }
+      },
+      logger: () => {},
+      now: () => T0,
+      batchSize: 3,
+      cacheTtlMs: 0
+    })
+    let caught = null
+    try {
+      await m18.scoreBatch(p18.id, 'xiaohongshu')
+    } catch (e) {
+      caught = e
+    }
+    assertEq(caught?.code, 'OPENCLAW_NOT_READY', '聚类阶段的未就绪错误重抛')
+    assertEq(streamCalls, 0, '聚类未就绪时零 createChatStream')
   })
 
   for (const c of [...clients]) {

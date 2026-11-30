@@ -54,7 +54,7 @@
           <span class="text-sm" v-else-if="marketing.hotError || radar?.lastError" style="color: var(--red)">
             第一轮采集失败：{{ marketing.hotError || radar?.lastError }} · 点「立即刷新」重试
           </span>
-          <span class="text-sm text-muted" v-else>正在完成第一轮采集（头条/B站直连，约几秒）…</span>
+          <span class="text-sm text-muted" v-else>正在完成第一轮采集（头条/B站/百度直连，约几秒）…</span>
         </div>
         <div class="src-chips">
           <span
@@ -69,7 +69,7 @@
             <template v-else> · {{ s.error || '失败' }}</template>
           </span>
           <span v-if="dailyhotSkipped" class="src-chip skip" title="自部署 DailyHotApi（默认端口 6688）后，在配置里填写地址即可启用">
-            ⏭ 聚合源（抖音/微博/知乎/百度/快手）未配置，已跳过
+            ⏭ 聚合源（抖音/微博/知乎/快手）未配置，已跳过
           </span>
         </div>
         <div v-if="marketing.hotError" class="text-sm" style="color: var(--red)">⚠️ {{ marketing.hotError }}</div>
@@ -139,7 +139,7 @@
             </button>
           </div>
           <span class="text-sm text-muted">
-            AI 相关度评分在 Commit 12 上线；当前视角决定「带去内容中心」的默认发布平台
+            AI 商家匹配评分（相关度 + 平台适配）；当前视角决定「带去内容中心」的默认发布平台
           </span>
         </div>
         <div class="filter-row" v-if="sourceOptions.length > 1">
@@ -196,9 +196,9 @@
                 <div class="topic-title">
                   <a v-if="t.url" class="title-link" @click="openUrl(t.url)">{{ t.title }}</a>
                   <span v-else>{{ t.title }}</span>
+                  <span class="topic-source-list">（{{ sourceNames(t) }}）</span>
                 </div>
                 <div class="topic-meta">
-                  <span class="badge badge-blue">{{ sourceLabel(t.source_platform) }}</span>
                   <span v-if="lifecycleMeta(t.lifecycle)" class="badge" :class="lifecycleMeta(t.lifecycle)!.cls">
                     {{ lifecycleMeta(t.lifecycle)!.label }}
                   </span>
@@ -282,10 +282,18 @@ const dailyhotSkipped = computed(
   () => !!lastStatus.value && !radar.value?.lastError && !statusSources.value.some((s) => s.source.startsWith('dailyhot:'))
 )
 
+/** 聚合条目的来源平台集合（单源兜底用代表行；去重保序） */
+function topicPlatforms(t: HotTopic): string[] {
+  const list = t.sources?.length ? t.sources.map((s) => s.platform) : [t.source_platform]
+  return [...new Set(list.filter((p): p is string => typeof p === 'string' && !!p))]
+}
+
 const sourceOptions = computed(() => {
   const counts = new Map<string, number>()
   for (const t of radar.value?.board ?? []) {
-    counts.set(t.source_platform, (counts.get(t.source_platform) ?? 0) + 1)
+    for (const platform of topicPlatforms(t)) {
+      counts.set(platform, (counts.get(platform) ?? 0) + 1)
+    }
   }
   return [...counts.entries()]
     .map(([platform, count]) => ({ platform, count }))
@@ -294,7 +302,9 @@ const sourceOptions = computed(() => {
 
 const filteredBoard = computed(() => {
   const board = radar.value?.board ?? []
-  return sourceFilter.value ? board.filter((t) => t.source_platform === sourceFilter.value) : board
+  return sourceFilter.value
+    ? board.filter((t) => topicPlatforms(t).includes(sourceFilter.value))
+    : board
 })
 
 // v1.11 四档分组（阈值与后端 hotScoreManager.scoreTier 静态契约锁定，双端不得漂移）
@@ -303,7 +313,7 @@ const TIER_DEFS = [
   { key: 'hot', label: '值得跟', icon: '🔥', hint: '相关度与平台适配都 ≥70，优先跟' },
   { key: 'watch', label: '观察', icon: '👀', hint: '至少一项在 40-69，可结合排期观察' },
   { key: 'skip', label: '不建议', icon: '❌', hint: '两项都 <40，与当前商家/平台不匹配' },
-  { key: 'pending', label: '待分析', icon: '⏳', hint: 'AI 尚未评分，打开雷达后每批 30 条自动续评' }
+  { key: 'pending', label: '待分析', icon: '⏳', hint: 'AI 尚未评分，打开雷达后每批 30 个事件自动续评' }
 ] as const
 const TIER_PAGE = 10
 
@@ -368,6 +378,10 @@ function sourceLabel(platform: string): string {
   if (SOURCE_LABELS[platform]) return SOURCE_LABELS[platform]
   if (platform.startsWith('dailyhot:')) return '聚合·' + platform.slice('dailyhot:'.length)
   return platform
+}
+/** 标题后的来源括号：跨源聚合条目列出全部来源（如「头条、百度」），单源也标一条 */
+function sourceNames(t: HotTopic): string {
+  return topicPlatforms(t).map(sourceLabel).join('、')
 }
 
 const LIFECYCLE_META: Record<string, { label: string; cls: string }> = {
@@ -464,7 +478,9 @@ const scoringProgress = computed(() => {
 function takeSuggestion(): void {
   const s = marketing.hotSuggestion
   if (!s) return
-  const topic = radar.value?.board.find((t) => t.id === s.topicId)
+  const topic = radar.value?.board.find(
+    (t) => t.id === s.topicId || t.sources?.some((x) => x.id === s.topicId)
+  )
   if (topic) {
     takeToContent(topic)
     return
@@ -516,8 +532,10 @@ watch(publishPlatform, () => {
   void reload()
   scheduleScore()
 })
-// 时间窗只改展示范围（评分候选窗固定 7 天），不触发评分
+// 时间窗只改展示范围（评分候选窗固定 7 天），不触发评分；
+// 清掉旧来源筛选，避免新窗口里该来源消失、筛选行只剩单个来源被隐藏后空榜且无「全部」可点
 watch(windowHours, () => {
+  sourceFilter.value = ''
   void reload()
 })
 
@@ -651,6 +669,11 @@ onBeforeUnmount(() => {
   font-size: 14px;
   line-height: 1.5;
   word-break: break-all;
+}
+.topic-source-list {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
 }
 .title-link {
   cursor: pointer;

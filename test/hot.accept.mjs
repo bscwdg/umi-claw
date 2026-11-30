@@ -6,7 +6,7 @@
 //
 // 覆盖点（§七 11 行 / §六 v1.7-v1.12 架构 / 硬规则 8/9/12）：
 //   H1  collector 契约：成功描述符平台键 / 失败描述符一致 / dailyhot 无 base 静默跳过
-//   H2  同源去重（指纹 + 批内包含合并）；跨平台同事件不合并；日历 cal: 指纹/无生命周期
+//   H2  同源去重（指纹 + 批内包含合并）；跨平台存储不合并（读取层聚合）；日历 cal: 指纹/无生命周期
 //   H3  upsert 幂等（二轮零新增、samples 追加、last_seen 推进）
 //   H4  采样裁剪 maxSamples（超出留最近 N 条）
 //   H5  生命周期纯函数 + 热度变化积分（new/rising/breaking/long_tail/peak）
@@ -14,8 +14,8 @@
 //   H7  single-flight：并发 collect 复用同一 Promise，collector 只起一轮
 //   H8  全源失败：HOT_SOURCE_ERROR、不推进 last_fetch、写 error；恢复后清空 error
 //   H9  collector 整体超时 kill 后不留僵尸，下一轮可正常采
-//   H10 listRadar：24h 窗口、board/calendar 分组、评分 LEFT 关联（project × 平台隔离）、
-//       参数校验、getTopic NOT_FOUND、getStatus
+//   H10 listRadar：24h 窗口、board/calendar 分组、跨源同事件聚合（sources 来源列表）、
+//       评分 LEFT 关联（project × 平台隔离）、参数校验、getTopic NOT_FOUND、getStatus
 //   H11 7 天落榜清理 + contents 引用例外（v1.11）+ samples 级联
 //   H12 静态契约：3 通道三处一致且无 score / worker 白名单零改 / extraResources 随包 /
 //       collector 零依赖不碰 electron / manager 不 import electron 不发 HTTP 不直写 SQL /
@@ -138,6 +138,24 @@ function createFakeUpstream() {
       }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ data: { list: biliRows() } }))
+      return
+    }
+    // 百度热搜直连夹具：榜单在 data.cards[].content（word / hotScore / index / rawUrl）
+    if (url.startsWith('/baidu')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        success: true,
+        data: {
+          cards: [{
+            content: [
+              // 真实接口 index 是 0-based；adapter 不信任它，名次按内容数组顺序生成。
+              // 夹具故意给乱序 index，确保测的是「忽略 index」而不是 index+1。
+              { word: '百度热搜测试一', hotScore: '123456', index: 7, rawUrl: 'https://www.baidu.com/s?wd=baidu1' },
+              { word: '百度热搜测试二', hotScore: '98765', index: 99, url: 'https://www.baidu.com/s?wd=baidu2' }
+            ]
+          }]
+        }
+      }))
       return
     }
     // A2 夹具：DailyHotApi 聚合协议——douyin 失败、weibo 成功（成功/失败描述符必须同 source=host）
@@ -316,10 +334,33 @@ try {
     return '成功/失败/跳过三态描述符契约 ✓'
   })
 
+  // ── H1b 百度热搜直连 ─────────────────────────────────────────────────────
+  await r.check('H1b', '百度热搜：平台键 baidu / 成功与失败描述符一致', async () => {
+    const ok = await runCollector(['--sources', 'baidu', '--baidu-url', base + '/baidu'])
+    assertEq(ok.code, 0, '退出码 0')
+    assertEq(ok.descriptors.length, 1, '1 个数据源描述符')
+    const d = ok.descriptors[0]
+    assert(d.ok === true && d.source === 'baidu-web' && d.sourcePlatform === 'baidu', '百度平台键 baidu')
+    assertEq(d.origin, 'board', '百度 origin=board')
+    assertEq(d.items.length, 2, '百度 2 条')
+    assertEq(d.items[0].heat, 123456, 'hotScore 转数字热度')
+    assertEq(d.items[0].rank, 1, '名次按数组顺序从 1 开始')
+    assertEq(d.items[1].rank, 2, '名次不信任 0-based index（夹具 index=99 仍排第 2）')
+    assert(d.items[0].url === 'https://www.baidu.com/s?wd=baidu1', 'rawUrl 优先')
+    assert(d.items[1].url === 'https://www.baidu.com/s?wd=baidu2', 'url 兜底')
+
+    const fail = await runCollector(['--sources', 'baidu', '--baidu-url', base + '/missing'])
+    const fd = fail.descriptors.find((x) => x.source === 'baidu-web')
+    assert(fd && fd.ok === false, '百度失败描述符存在')
+    assertEq(fd.sourcePlatform, 'baidu', '失败描述符平台键与成功时一致')
+    assertEq(fd.origin, 'board', '失败描述符 origin')
+    return '百度直连成功/失败描述符 ✓'
+  })
+
   manager = makeManager()
 
-  // ── H2 同源去重 / 跨平台不合并 / 日历指纹 ────────────────────────────────
-  await r.check('H2', '同源指纹去重 + 批内包含合并；跨平台不合并；日历 cal: 指纹', async () => {
+  // ── H2 同源去重 / 跨平台存储不合并（读取层聚合） / 日历指纹 ───────────────
+  await r.check('H2', '同源指纹去重 + 批内包含合并；跨平台存储不合并（读取层聚合）；日历 cal: 指纹', async () => {
     const st = await manager.collect(true)
     assert(st, '首轮采集有状态')
     assertEq(st.inserted, 9, '新增 4 头条 + 2 B站 + 3 日历')
@@ -346,7 +387,7 @@ try {
     assert(cal.every((c) => c.fingerprint.startsWith('cal:')), '日历指纹 cal:<id>')
     assert(cal.every((c) => c.lifecycle === null && c.heat === null), '日历不判生命周期、无热度')
     assertEq(cal[0].source, 'builtin-calendar', 'source 记录具体 adapter')
-    return '头条 4/B站 2/日历 3；跨平台同事件各一行 ✓'
+    return '头条 4/B站 2/日历 3；跨平台同事件存储各一行（读取层聚合） ✓'
   })
 
   // ── H3 幂等 + samples 追加 ───────────────────────────────────────────────
@@ -466,7 +507,7 @@ try {
   })
 
   // ── H10 listRadar ────────────────────────────────────────────────────────
-  await r.check('H10', 'listRadar：24h 窗口/分组/评分 LEFT 关联/校验/状态', async () => {
+  await r.check('H10', 'listRadar：24h 窗口/分组/跨源聚合/评分 LEFT 关联/校验/状态', async () => {
     const pa = await projects.createProject({ name: '甲摄影店' })
     const pb = await projects.createProject({ name: '乙摄影店' })
 
@@ -491,6 +532,81 @@ try {
     assertEq(view.board[0].source_platform, 'bilibili', '榜首来自 B站')
     assert(view.board.every((t) => t.score === null), '11 无评分时 score 恒 null')
 
+    // 跨源同事件聚合：头条 "同一个事件！" + B站 "同一个事件" 在读取层聚成一条，来源进 sources
+    const merged = view.board[0]
+    assertEq(merged.sources.length, 2, '跨源同事件聚成一条（头条 + B站）')
+    assert(merged.sources.some((s) => s.platform === 'bilibili'), '聚合来源含 B站')
+    assert(merged.sources.some((s) => s.platform === 'toutiao'), '聚合来源含 头条')
+    assertEq(merged.heat, 5000, '聚合条目的热度取成员最高')
+    assertEq(merged.sources[0].platform, 'bilibili', '代表行（sources[0]）= 热度最高来源')
+
+    // 保守兜底：包含关系（短标题≥8字）可聚；高相似但事实不同的标题不误并
+    await database.request('hot_topics.create', {
+      data: {
+        id: 'agg-a', source_platform: 'toutiao', source: 'toutiao-web', origin: 'board',
+        title: '武汉市委书记调整', url: null, fingerprint: 'agg-a', heat: 900, rank: 1,
+        lifecycle: 'new', first_seen_at: clock.t, last_seen_at: clock.t
+      }
+    })
+    await database.request('hot_topics.create', {
+      data: {
+        id: 'agg-b', source_platform: 'baidu', source: 'baidu-web', origin: 'board',
+        title: '武汉市委书记调整最新消息', url: null, fingerprint: 'agg-b', heat: 800, rank: 1,
+        lifecycle: 'new', first_seen_at: clock.t, last_seen_at: clock.t
+      }
+    })
+    const viewAgg = await manager.listRadar(pa.id, { skipCollect: true })
+    const agg = viewAgg.board.find((t) => t.sources.some((s) => s.id === 'agg-a'))
+    assert(agg, '包含关系跨源聚合成一条')
+    assertEq(agg.sources.length, 2, '包含关系聚合 2 个来源')
+    assert(agg.sources.some((s) => s.platform === 'baidu'), '包含关系聚合来源含百度')
+    assert(!hotMod.titlesLikelySameEvent('金正恩将访华', '金正恩将访俄'), '短标题只信全等，不误并不同事件')
+    assert(!hotMod.titlesLikelySameEvent('张某被判处有期徒刑三年', '张某被判处有期徒刑十年'), '只差数字不误并')
+    assert(!hotMod.titlesLikelySameEvent('某地发布暴雨橙色预警', '某地暴雨橙色预警信号解除'), '同句式不同语义不误并')
+
+    // AI 聚类映射优先：两条标题不相似、但模型判为同一事件 → 读取层按 app_meta 的 eventKeys 聚合
+    await database.request('hot_topics.create', {
+      data: {
+        id: 'ai-a', source_platform: 'toutiao', source: 'toutiao-web', origin: 'board',
+        title: '摄影棚开业活动', url: null, fingerprint: 'ai-a', heat: 700, rank: 1,
+        lifecycle: 'new', first_seen_at: clock.t, last_seen_at: clock.t
+      }
+    })
+    await database.request('hot_topics.create', {
+      data: {
+        id: 'ai-b', source_platform: 'baidu', source: 'baidu-web', origin: 'board',
+        title: '新品到店试拍', url: null, fingerprint: 'ai-b', heat: 600, rank: 1,
+        lifecycle: 'new', first_seen_at: clock.t, last_seen_at: clock.t
+      }
+    })
+    try {
+      assert(!hotMod.titlesLikelySameEvent('摄影棚开业活动', '新品到店试拍'), '这两条标题本身不相似')
+      await database.request('app_meta.upsert', {
+        data: { key: 'hot.event_clusters', value: JSON.stringify({ updatedAt: clock.t, byTopic: { 'ai-a': 'ev:ai', 'ai-b': 'ev:ai' } }) }
+      })
+      const metaProbe = await database.request('app_meta.get', { keys: { key: 'hot.event_clusters' } })
+      assert(metaProbe && metaProbe.value, 'AI 聚类映射已落库')
+      const directClusters = hotMod.clusterBoardTopics(
+        (await listTopics()).filter((t) => t.id === 'ai-a' || t.id === 'ai-b'),
+        new Map([['ai-a', 'ev:ai'], ['ai-b', 'ev:ai']])
+      )
+      assert(directClusters.length === 1 && directClusters[0].length === 2, 'clusterBoardTopics 收到映射后能聚合')
+      const viewAi = await manager.listRadar(pa.id, { skipCollect: true })
+      const aiMerged = viewAi.board.find((t) => t.sources.some((s) => s.id === 'ai-a'))
+      assert(aiMerged, 'AI 映射的条目不丢')
+      assertEq(aiMerged.sources.length, 2, 'AI 聚类映射优先：不同标题也聚成一条')
+      assert(aiMerged.sources.some((s) => s.id === 'ai-b'), 'AI 聚类成员进同一 sources')
+    } finally {
+      // 即使断言失败也清掉，避免污染后续 H16 的过期清理计数
+      await database.request('hot_topics.delete', { keys: { id: 'ai-a' } })
+      await database.request('hot_topics.delete', { keys: { id: 'ai-b' } })
+      await database.request('app_meta.upsert', {
+        data: { key: 'hot.event_clusters', value: JSON.stringify({ updatedAt: clock.t, byTopic: {} }) }
+      })
+      await database.request('hot_topics.delete', { keys: { id: 'agg-a' } })
+      await database.request('hot_topics.delete', { keys: { id: 'agg-b' } })
+    }
+
     const topicId = byTitle(await listTopics('toutiao'), T.same2).id
     await database.request('project_hot_topics.create', {
       data: {
@@ -500,12 +616,13 @@ try {
       }
     })
     const viewAx = await manager.listRadar(pa.id, { platform: 'xiaohongshu' })
-    const scored = viewAx.board.find((t) => t.id === topicId)
+    const scored = viewAx.board.find((t) => t.sources.some((s) => s.id === topicId))
+    assert(scored, '聚合视图中能找到评分成员')
     assertEq(scored.score?.content_angle, '拍一组家庭合影套餐种草', 'A店×小红书 LEFT 关联到评分')
     const viewAd = await manager.listRadar(pa.id, { platform: 'douyin' })
-    assertEq(viewAd.board.find((t) => t.id === topicId).score, null, 'A店×抖音查不到小红书评分')
+    assertEq(viewAd.board.find((t) => t.sources.some((s) => s.id === topicId)).score, null, 'A店×抖音查不到小红书评分')
     const viewB = await manager.listRadar(pb.id)
-    assertEq(viewB.board.find((t) => t.id === topicId).score, null, 'B店查不到 A店评分')
+    assertEq(viewB.board.find((t) => t.sources.some((s) => s.id === topicId)).score, null, 'B店查不到 A店评分')
 
     await expectCode(manager.listRadar('   '), 'VALIDATION_ERROR', '空 projectId')
     await expectCode(manager.listRadar(pa.id, { platform: 'weibo' }), 'VALIDATION_ERROR', '非法发布平台')
@@ -514,7 +631,7 @@ try {
     await expectCode(manager.getTopic('no-such-id'), 'NOT_FOUND', 'getTopic 不存在')
     const status = await manager.getStatus()
     assert(status.lastStatus && Array.isArray(status.lastStatus.sources), 'getStatus 带持久化状态')
-    return '24h 窗口 + 分组 + 评分 project×平台隔离 + 校验 ✓'
+    return '24h 窗口 + 跨源聚合（标题兜底 + AI 映射优先）+ 评分 project×平台隔离 + 校验 ✓'
   })
 
   // ── H11 落榜清理 + contents 引用例外 ─────────────────────────────────────
@@ -703,6 +820,10 @@ try {
     assert(!/globalThis\.fetch|\brequire\s*\(/.test(mgrSrc), 'manager 不发 HTTP / 不 require')
     assert(!/INSERT INTO|UPDATE\s+\w+\s+SET|prepare\(/.test(mgrSrc), 'manager 不直写 SQL（硬规则 8）')
     assert(mgrSrc.includes('HOT_SOURCE_ERROR'), 'manager 使用 HOT_SOURCE_ERROR')
+    assert(
+      mgrSrc.includes('titlesLikelySameEvent') && mgrSrc.includes('clusterBoardTopics'),
+      'listRadar 跨源同事件聚合（读取层，DB 仍各平台一行）'
+    )
 
     const errSrc = read('electron/main/services/errors.ts')
     assert(errSrc.includes("HOT_SOURCE_ERROR: 'HOT_SOURCE_ERROR'"), '错误码表含 HOT_SOURCE_ERROR')
@@ -711,6 +832,20 @@ try {
       read('electron/main/index.ts') +
       readFileSync(join(repoRoot, 'plugins', 'marketing', 'main.ts'), 'utf-8') +
       readFileSync(join(repoRoot, mkSrc('runtime.ts')), 'utf-8')
+    // R24 回归：collector 不能直拼 ctx.host.paths.resourcesPath（Electron 的 process.resourcesPath
+    // 在 dev 下是 node_modules/electron/dist/resources），必须走 resources/ 双路径解析
+    assert(
+      !/`\$\{runtimeDir\}\/collector\/index\.mjs`/.test(mainSrc) &&
+        /collectorScriptPath:\s*join\(resourcesRoot,\s*'collector',\s*'index\.mjs'\)/.test(mainSrc),
+      'R24 回归：collector 路径按 dev(appPath/resources) / 安装包(resourcesPath/resources) 解析'
+    )
+    const dailyhotSrc = read('resources/collector/sources/dailyhot.mjs')
+    assert(!/\bDEFAULT_ROUTES\s*=\s*\[[^\]]*baidu/.test(dailyhotSrc), '百度已改直连：默认聚合路由不再含 baidu（防双线重复）')
+    const collectorIndexSrc = read('resources/collector/index.mjs')
+    assert(
+      collectorIndexSrc.includes("'calendar,toutiao,bilibili,baidu,dailyhot'"),
+      '默认采集源含百度直连（未显式传 sources 时也抓百度）'
+    )
     // 4.2 B3：abortHotCollectors 不再由宿主直接引用（改插件自注册）；
     // 这里断言「有中止机制 + 有注册接线」，机制实体在插件侧。
     for (const token of ['registerHotIpc', 'ctx.jobs.every']) {
@@ -736,6 +871,7 @@ try {
     const routeSrc = read('plugins/marketing/renderer.ts')
     assert(routeSrc.includes('./ui/pages/HotCenter.vue'), '/marketing/hot 换真页（插件 renderer 贡献）')
     const viewSrc = read('plugins/marketing/ui/pages/HotCenter.vue')
+    assert(viewSrc.includes('sourceNames') && viewSrc.includes('topic-source-list'), '标题后括号展示聚合来源')
     assert(viewSrc.includes('setContentPrefill'), '热点页带 payload 跳 Content Center')
     for (const field of ['topicId', 'title', 'sourcePlatform', 'platform', 'contentAngle', 'lifecycleAdvice']) {
       assert(viewSrc.includes(field), 'payload 六字段含 ' + field)
