@@ -369,6 +369,60 @@ try {
     return `3 版齐（v{1,2,3}）；快照含任务/平台/角度/资料 ✓`
   })
 
+  // ── C3b 版本标签绑定「生成时」的覆盖表，而非落库时的实时表 ──
+  await r.check('C3b', '版本标签用生成时捕获的覆盖表：生成期间改覆盖，不得把标签改成本版没用过的新版本', async () => {
+    // 可变 getter：生成开始后把它换成 v2，模拟「用户边等边改提示词」
+    let current = {
+      'content.angle.direct': {
+        active: 1,
+        revisions: [{ v: 1, mode: 'full', body: '生成时用的直给风格：先给结论再展开。', at: 1, origin: 'user' }]
+      }
+    }
+    const pinned = createContentManager({
+      database,
+      contextEngine,
+      gateway,
+      logger,
+      promptOverrides: () => current
+    })
+    const before = fake.state.bodies.length
+    fake.state.mode = 'slowAll' // 三路各 40 帧、实测约 1.1–1.5s（Windows 定时器粒度），给足改表窗口
+    try {
+      const gen = await pinned.generate(project.id, { platform: 'xiaohongshu', topic: '标签时序' })
+      // 网关已收到请求 ⇒ 生成开始时那份 overrides 已被捕获（标签应基于它）
+      await waitFor(() => fake.state.bodies.length > before, { label: '网关收到生成请求', timeout: 5000 })
+      // 结构性防线：此刻必须还没有版本行落库。若这里已经有版本行，说明「改表太晚」，
+      // 本用例会退化成恒绿（旧实现也能过）——直接断言死，把它变成红灯而不是假绿。
+      assertEq(
+        await countRows(database, 'content_versions', { content_id: gen.contentId }),
+        0,
+        '改覆盖表时必须尚无版本行落库（否则本用例测不到生成期间改表）'
+      )
+      current = {
+        'content.angle.direct': {
+          active: 2,
+          revisions: [
+            { v: 1, mode: 'full', body: '生成时用的直给风格：先给结论再展开。', at: 1, origin: 'user' },
+            { v: 2, mode: 'full', body: '生成后才加的直给风格：换成别的写法。', at: 2, origin: 'user' }
+          ]
+        }
+      }
+      await drainAll(gen.streams)
+      await Promise.all(gen.streams.map((s) => s.result))
+      const rows = await pinned.listVersions(project.id, gen.contentId)
+      const directRow = rows.find((row) => row.prompt.includes('【本版角度】直给'))
+      assert(directRow, '直给那路应有版本行')
+      assert(
+        directRow.prompt.includes('content.angle.direct@v1'),
+        `标签必须是生成时那版（@v1），实际快照：${String(directRow.prompt).slice(-80)}`
+      )
+      assert(!directRow.prompt.includes('content.angle.direct@v2'), '不得标成生成期间才加上的 v2（归因错位）')
+    } finally {
+      fake.state.mode = 'ok'
+    }
+    return '版本标签绑定生成时覆盖表（@v1），不受生成期间改表影响 ✓'
+  })
+
   // ── C4 单路中止 ──
   await r.check('C4', '只停第 1 路：上游真断（服务端观测 close）、该路 aborted 不落版本，其余两路照常落库', async () => {
     fake.state.mode = 'slow1'

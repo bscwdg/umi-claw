@@ -663,7 +663,7 @@ export class ContentManager {
           handles.push(raw)
           streams.push(wrapHandleSaveVersion(raw, {
             isCancelled: () => cancelled || controller.signal.aborted,
-            persist: (text) => this.persistAiVersion(contentId, text, angle, promptSnapshot)
+            persist: (text) => this.persistAiVersion(contentId, text, angle, promptSnapshot, overrides)
           }))
         }
       }
@@ -747,12 +747,20 @@ export class ContentManager {
 
   // ── 内部 ──────────────────────────────────────────────────────────────────
 
-  /** 生成成功文本 → 版本行（版本写入在 appendVersion 里按 contentId 串行化） */
+  /**
+   * 生成成功文本 → 版本行（版本写入在 appendVersion 里按 contentId 串行化）。
+   *
+   * promptOverrides 必须传「本次生成实际用的那份」快照（生成开始时捕获的，见 generate 里的
+   * `const overrides = this.promptOverrides()`），不能在这里重新读实时 getter——否则生成期间用户
+   * 改了覆盖表，版本标签会标成本版未实际使用的新版本（归因错位）。
+   * 参数**必填**（可为 null=本次生成无覆盖表），漏传直接编译错，避免将来新增调用点静默错标。
+   */
   private async persistAiVersion(
     contentId: string,
     text: string,
     angle: GenerationAngle,
-    promptSnapshot: string
+    promptSnapshot: string,
+    promptOverrides: PromptOverrideMap | null
   ): Promise<ContentVersionRow> {
     const body = truncateContent(normalizeRecognizedBody(text))
     if (!body) {
@@ -770,7 +778,7 @@ export class ContentManager {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, `未知内容角度：${angle.key}`, { angle: angle.key })
     }
     const anglePromptId: PromptId = `content.angle.${angle.key}`
-    const angleVersion = promptVersionLabel(anglePromptId, resolvePrompt(anglePromptId, this.promptOverrides()))
+    const angleVersion = promptVersionLabel(anglePromptId, resolvePrompt(anglePromptId, promptOverrides))
     const prompt = truncatePrompt(
       promptSnapshot + `\n【本版角度】${angle.label}（${angleVersion}）：${angle.instruction}`
     )
