@@ -62,16 +62,9 @@
                 分镜脚本
               </button>
             </div>
-          </div>
-          <div v-if="contentType === 'shooting_script'" class="gen-row">
-            <span class="gen-label">业务线</span>
-            <div class="tabs">
-              <button class="tab" :class="{ on: businessLine === '' }" @click="businessLine = ''">通用</button>
-              <button class="tab" :class="{ on: businessLine === 'photography' }" @click="businessLine = 'photography'">摄影</button>
-              <button class="tab" :class="{ on: businessLine === 'fashion' }" @click="businessLine = 'fashion'">服饰</button>
-              <button class="tab" :class="{ on: businessLine === 'ai' }" @click="businessLine = 'ai'">AI/知识</button>
-            </div>
-            <span class="text-sm text-muted">按商家行业预选，可改；只影响本次生成</span>
+            <span v-if="contentType === 'shooting_script'" class="text-sm text-muted">
+              行业口径：{{ businessLineLabel }}（商家资料：{{ marketing.currentProject?.industry || '未填行业' }}）
+            </span>
           </div>
           <div class="gen-row">
             <span class="gen-label">发布平台</span>
@@ -671,6 +664,7 @@ import {
 import ModalShell from '../components/ModalShell.vue'
 import { IMAGE_PROMPT_MAX, deriveImagePrompt, normalizeImagePrompt } from '../imagePrompt'
 import { stripComposedPrompt } from '../../shared/promptText'
+import { BUSINESS_LINE_LABELS, deriveBusinessLine, type BusinessLine } from '../../shared/businessLine'
 import { initialPromptExpanded, splitPromptSections } from '../promptSections'
 import { priceConflictPrompt } from '../../domain/priceConflict'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
@@ -711,8 +705,13 @@ const topic = ref('')
 const customer = ref('')
 /** 产物类型（post=三路图文；shooting_script=单路分镜脚本） */
 const contentType = ref<'post' | 'shooting_script'>('post')
-/** 业务线预选：''=通用 / photography / fashion / ai（从 project.industry 推导，UI 可改） */
-const businessLine = ref('')
+/**
+ * 业务线（shooting_script 专用）：只由商家资料里的 industry 推导，不再提供手选。
+ * 写死的「摄影/服饰/AI」选项与老板真实行业无关时只会误导，且占了表单一行；
+ * 未知行业走「通用」，行业原文由主进程 businessLineText 一并注入 prompt。
+ */
+const businessLine = computed<BusinessLine | null>(() => deriveBusinessLine(marketing.currentProject?.industry ?? null))
+const businessLineLabel = computed(() => (businessLine.value ? BUSINESS_LINE_LABELS[businessLine.value] : '通用'))
 /** 价格核对已提示过的正文签名：同一正文第二次点发布才放行（避免误报卡死老板） */
 const priceConflictSignature = ref('')
 
@@ -722,20 +721,6 @@ function setContentType(type: 'post' | 'shooting_script'): void {
   if (type === 'shooting_script' && platform.value !== 'douyin') platform.value = 'douyin'
 }
 
-/** 从行业推导业务线预选（与主进程 deriveBusinessLine 同口径，渲染端本地副本） */
-function deriveBusinessLine(industry: string | null | undefined): string {
-  const s = String(industry ?? '')
-  if (!s) return ''
-  // 与主进程 deriveBusinessLine 同序：具体行业优先 AI（AI 摄影→摄影；K12 辅导→通用）
-  if (/摄|婚纱|写真|照相/.test(s)) return 'photography'
-  if (/服装|服饰|女装|男装|童装|穿搭|鞋包|箱包|配饰/.test(s)) return 'fashion'
-  // 餐饮/教育/美业没有对应业务线 → 通用；不能因为行业名里带 AI 就硬套 AI 业务线
-  if (/餐|饮|咖啡|茶|烘焙|甜品|小吃|火锅|教育|培训|课程|学校|辅导|考试|考研|考公|美容|美业|美甲|美睫|美发|皮肤|健身|养生|医美/.test(s)) {
-    return ''
-  }
-  if (/AI|人工智能|大模型|智能体|科技|软件|互联网|知识|自媒体|数字化|自动化/i.test(s)) return 'ai'
-  return ''
-}
 const genError = ref('')
 const adopted = reactive<Record<string, boolean>>({})
 /** 已采用的版数（步骤条第 4 步用） */
@@ -1848,7 +1833,7 @@ onMounted(async () => {
   if (!marketing.projects.length) await marketing.load()
   void loadRuns()
   void loadImageKeyStatus()
-  businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
+  // 业务线是 computed（自动跟随 currentProject.industry），这里不需要预选赋值
   // 热点 payload 一次性消费（11 未上线前不会有真值；路径先行）
   const p = consumeContentPrefill()
   if (p) {
@@ -1861,13 +1846,7 @@ onMounted(async () => {
   await reload()
 })
 
-// 改行业（同一商家）后也要重新预选业务线，否则「AI 摄影」改「AI 工具教学」仍停在摄影
-watch(
-  () => marketing.currentProject?.industry,
-  () => {
-    businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
-  }
-)
+// 业务线由 computed 跟随 industry 自动更新（改行业后无需再手工重算）
 
 watch(
   () => marketing.currentProjectId,
@@ -1884,7 +1863,6 @@ watch(
     filterStatus.value = ''
     page.value = 1
     contentType.value = 'post'
-    businessLine.value = deriveBusinessLine(marketing.currentProject?.industry ?? null)
     reload()
     // 生成记录按 project 隔离：不重载会显示上一个商家的记录
     void loadRuns()

@@ -947,7 +947,7 @@ export function buildShootingScriptMessages(
   const instruction = [
     `发布平台：${platform}。`,
     topic ? `选题/主题：${topic}。` : '选题：由你从商家资料里挑一个最适合拍短视频的点。',
-    businessLineText(businessLine),
+    businessLineText(businessLine, pack.projectIndustry),
     renderRevisionSection(revisionCtx),
     '',
     shootingScriptContractText(),
@@ -979,7 +979,11 @@ export function buildPromptSnapshot(
   if (contentType === 'shooting_script') {
     // 业务线是 shooting_script 专有概念：post 路径从不消费它，快照里也就不能出现「业务线：通用…」，
     // 否则复盘会把一个根本没参与生成的参数当成真实参数。
-    head.push(businessLineText(normalizeBusinessLine(options.businessLine)), '', shootingScriptContractText())
+    head.push(
+      businessLineText(normalizeBusinessLine(options.businessLine), pack.projectIndustry),
+      '',
+      shootingScriptContractText()
+    )
   }
   return [
     ...head,

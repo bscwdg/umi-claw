@@ -2623,9 +2623,12 @@ await r.check('U37', '商家大脑/分镜按行业自适应：AI 工作室不再
   assert(!brain.includes('如 XX 摄影工作室'), '商家名占位符不能写死摄影')
 
   const ui = readFileSync(join(repoRoot, 'plugins/marketing/ui/pages/ContentCenter.vue'), 'utf8')
-  assert(ui.includes("businessLine = 'ai'"), '分镜脚本要有 AI/知识 业务线')
-  assert(/AI\/知识/.test(ui), '业务线标签要出现 AI/知识')
-  return 'AI/通用/摄影 分组正确；BusinessBrain/分镜不再写死摄影 ✓'
+  // 业务线不再手选：写死的 4 个 tab 与老板真实行业无关时只会误导（口径从「不写死摄影」升级为「不写死任何选项」）
+  assert(!ui.includes("businessLine = 'ai'"), '分镜业务线不能再写死 AI/知识 选项')
+  assert(!ui.includes("businessLine === 'photography'"), '分镜业务线不能再写死摄影 tab')
+  assert(ui.includes('deriveBusinessLine(marketing.currentProject?.industry'), '业务线要按商家资料行业动态推导')
+  assert(ui.includes('BUSINESS_LINE_LABELS'), '行业口径展示要跟随推导结果（不再手选）')
+  return 'AI/通用/摄影 分组正确；BusinessBrain/分镜不再写死摄影或业务线选项 ✓'
 })
 
 // ── U38~U41 按钮规范静态门禁 ────────────────────────────────────────────────

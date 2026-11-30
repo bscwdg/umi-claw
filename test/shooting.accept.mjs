@@ -341,6 +341,8 @@ try {
     const contract = shootingScriptContractText()
     assert(contract.includes('"shots"'), '契约含 shots')
   assert(businessLineText('ai').includes('AI/知识'), 'ai 业务线要有专属 prompt 说明')
+    assert(businessLineText(null, '宠物用品店').includes('宠物用品店'), '没命中业务线时行业原文仍要进 prompt')
+    assert(businessLineText(null, '宠物用品店').includes('不要套'), '通用口径要明确禁止套其他业态模板')
     assert(contract.includes('1-300'), '契约含时长范围')
     assert(SHOOTING_SCRIPT_GUARDRAILS.includes('脚本文案'), '护栏点明产物是文案不是视频')
     return '纯模块 30+ 断言全过 ✓'
@@ -379,6 +381,7 @@ try {
     assert(req.system.includes('JSON'), 'system 脚本护栏')
     assert(req.instruction.includes('严格只输出一个 JSON 对象'), 'JSON 契约注入')
     assert(req.instruction.includes('业务线：摄影'), '业务线注入')
+    assert(req.instruction.includes('商家资料里的行业：摄影'), '商家行业原文注入')
     assert(req.instruction.includes('婚纱套系 5999'), 'Context Pack 知识库注入')
     assert(req.instruction.includes('【发布平台规则：抖音'), '抖音平台规则注入')
 
@@ -391,6 +394,7 @@ try {
     assert(versions[0].prompt.includes('shooting-script'), '快照标任务')
     assert(versions[0].prompt.includes('"shots"'), '快照含 JSON 契约')
     assert(versions[0].prompt.includes('业务线：摄影'), '快照含业务线')
+    assert(versions[0].prompt.includes('商家资料里的行业：摄影'), '快照含商家行业原文')
     assertEq(typeof versions[0].rendered_content, 'string', '版本视图可重渲染')
     assert(versions[0].rendered_content.includes('镜头 1'))
 
