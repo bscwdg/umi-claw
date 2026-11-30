@@ -525,6 +525,54 @@ try {
     return `hash 稳定且可区分（${a.hash} → ${c.hash}）✓`
   })
 
+  // ── P7b hash 算法契约 + 「预留归因字段」登记（当前无生产逻辑消费，见本 check 注释）──
+  await r.check('P7b', 'computePromptHash 算法向量钉死；hash 仅作预留版本指纹不参与业务判定', async () => {
+    // 1) 独立重实现生产实际算法做向量锁（不调用被测函数）：offset-basis 0x811c9dc5、prime 0x01000193、
+    //    每字符先 xor 再「普通乘法 + >>>0」收 32 位、结果 8 位小写 hex 补零。
+    //    如实标注：这里刻意用普通乘法 (h*prime)>>>0 复刻生产，而不是 Math.imul。真实分界线是 double
+    //    安全整数上限 2^53（不是 2^32，也与串长短无直接关系）：本算法单步 h*prime 恒在 ~2^55 量级、
+    //    几乎每步都超 2^53，实测单字符就有约 75% 概率与 Math.imul 分叉（'a' 不岔只是舍入巧合）。
+    //    精度丢失发生在 double 乘法舍入那一步，>>>0 只做确定性 ToUint32。本函数是稳定指纹而非密码学
+    //    哈希，保持与既有实现逐位一致比「纠正成标准 FNV」更重要（改算法会让所有已落库快照的 hash 归因
+    //    漂移），故测试钉死的是现状算法，不替它改成 Math.imul。
+    function referenceHash(text) {
+      let h = 0x811c9dc5
+      for (let i = 0; i < text.length; i += 1) {
+        h ^= text.charCodeAt(i)
+        h = (h * 0x01000193) >>> 0
+      }
+      return h.toString(16).padStart(8, '0')
+    }
+    for (const sample of ['', 'a', '你好，世界', 'x'.repeat(100), '{"shots":30}']) {
+      assertEq(reg.computePromptHash(sample), referenceHash(sample), `hash 算法向量必须一致：${JSON.stringify(sample).slice(0, 12)}`)
+    }
+    // 空串就是 offset-basis 本身（已知金标），防止初值/位运算被改
+    assertEq(reg.computePromptHash(''), (0x811c9dc5 >>> 0).toString(16).padStart(8, '0'), '空串 hash 应等于 offset-basis')
+    // 单字符已知向量（手算可验）：'a' = 0x811c9dc5 xor 0x61 后乘 prime
+    assertEq(reg.computePromptHash('a'), referenceHash('a'), "单字符 'a' 向量一致")
+    // hash 是渲染正文的纯函数：同 text 恒定；逐字差一个字符必不同（本样本集无碰撞）
+    const base = '同一段提示词正文'
+    assertEq(reg.computePromptHash(base), reg.computePromptHash(base), '同正文 hash 恒定')
+    assert(reg.computePromptHash(base) !== reg.computePromptHash(base + '。'), '差一个字符 hash 必须不同')
+    // 8 位小写十六进制的形状契约（IPC/UI 若将来展示它，依赖这个固定形状）
+    assert(/^[0-9a-f]{8}$/.test(reg.resolvePrompt('advisor.security').hash), 'resolution.hash 必须是 8 位小写 hex')
+
+    // 2) 「预留归因字段」登记：当前全仓 hash 没有任何生产逻辑消费（不进版本标签、不进快照、不做分支判定），
+    //    它只是随 resolution 经 IPC 透传给渲染端的版本指纹。下面用源码扫描把这个现状钉死——若未来真的接入
+    //    消费点，应同时更新本断言与 PromptResolution.hash 的注释（避免后人误以为已有下游依赖而不敢改）。
+    const registrySrc = readRel('plugins/marketing/domain/promptRegistry.ts')
+    // 版本标签只用 version（id@vN / id@default），不读 hash
+    const labelFn = registrySrc.slice(registrySrc.indexOf('export function promptVersionLabel'))
+    assert(!labelFn.includes('.hash'), 'promptVersionLabel 不得依赖 hash（归因标签走 version）')
+    // 快照打标走 buildPromptVersionTag/promptVersionLabel，buildPromptSnapshot 内不读 resolution.hash
+    const contentSrc = readRel('plugins/marketing/domain/contentManager.ts')
+    assert(!contentSrc.includes('.hash'), 'contentManager 不消费 prompt hash（快照归因走版本标签）')
+    // UI 只读 resolution.text，不读 hash
+    const uiSrc = readRel('plugins/marketing/ui/pages/PromptCenter.vue')
+    assert(!/resolution\.hash|\.hash\b/.test(uiSrc), 'PromptCenter 不消费 hash（预留字段，当前仅透传）')
+    return 'hash 算法向量钉死、形状契约固定；预留归因字段现状已登记 ✓'
+  })
+
   // ── P8 locked ──
   await r.check('P8', 'locked：JSON 契约/OCR 类不可编辑，且 validate 硬拒', async () => {
     const spec = reg.PROMPT_SPECS['shooting.contract']

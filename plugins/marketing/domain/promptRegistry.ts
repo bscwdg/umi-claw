@@ -249,7 +249,11 @@ export interface PromptResolution {
   source: 'default' | 'append' | 'full'
   /** 生效版本号（default 为 0） */
   version: number
-  /** 渲染后正文的短 hash（8 位十六进制，归因用） */
+  /**
+   * 渲染后正文的短 hash（8 位十六进制，FNV-1a 变体，归因用）。
+   * 预留版本指纹：随 resolution 经 IPC 透传，但当前无任何生产逻辑消费它（版本归因走 version/版本标签）。
+   * 若未来接入真实消费点，同步更新 prompt-registry.accept.mjs 的 P7b 登记断言。
+   */
   hash: string
   /** true=覆盖异常已回落默认（fail-open，可观测） */
   degraded: boolean
