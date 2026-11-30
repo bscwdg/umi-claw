@@ -25,6 +25,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Recorder, assert, assertEq, assertDeepEq, printResult, writeJson, __dirname, repoRoot, domainUiSrc, waitFor } from './_lib.mjs'
+import { parse as parseTemplate } from '@vue/compiler-dom'
 import {
   writeStubs, compileVuePage, importPreloadApi, mountPage, esbuildBundle,
   collectRendererChannels, loadWorkIpcChannels, serialize
@@ -2625,6 +2626,270 @@ await r.check('U37', '商家大脑/分镜按行业自适应：AI 工作室不再
   assert(ui.includes("businessLine = 'ai'"), '分镜脚本要有 AI/知识 业务线')
   assert(/AI\/知识/.test(ui), '业务线标签要出现 AI/知识')
   return 'AI/通用/摄影 分组正确；BusinessBrain/分镜不再写死摄影 ✓'
+})
+
+// ── U38~U41 按钮规范静态门禁 ────────────────────────────────────────────────
+// 为什么要有：门禁只覆盖少数页面，按钮高度/语义靠人肉记不住。这里对全仓
+// .vue 模板做静态扫描（@vue/compiler-dom 解析，零渲染），锁住四件事：
+//   U38 三档高度唯一来源 + 禁止内联尺寸 + 禁止未登记的自制按钮类
+//   U39 同一按钮区只允许一种尺寸档（含跨 wrapper 的视觉行）+ 输入框同行必须 md
+//   U40 删除/移除/卸载/撤销/停用 → btn-danger（切换型按状态动态挂）
+//   U41 按钮行间距口径（.btn-row / 上下 ≥12px / 全局 empty-card gap）
+const BUTTON_LIGHT_CONTROLS = new Set([
+  'tab', 'source-tab', 'seg-btn', 'version-btn', 'chip', 'profile-chip', 'swatch',
+  'theme-card', 'title-btn', 'close-btn', 'mini', 'branch', 'ps-item', 'ps-current',
+  'hint-link', 'link-btn', 'prompt-sec-head', 'completeness-nudge'
+])
+const BUTTON_ROW_TOKEN = /^(?:flex|row|actions?|action-row|footer|modal-footer|modal-foot|page-head|section-head|card-head|toolbar|buttons?|btns|controls|status-actions|batch-btns|head-actions|input-with-action|search-row|rec-actions|model-actions|docs-row|quick-bar|agreement-actions|olddb-actions|push-actions|ps-actions|ps-form-actions|gen-actions|edit-actions|suggest-actions|clone-actions|detail-actions|copy-row|next-step-bar|workflow-bar|matter-add|quick-actions)$/
+
+function walkVueDirs(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name)
+    const st = statSync(p)
+    if (st.isDirectory()) {
+      if (['node_modules', 'dist', 'dist-electron', '.git', 'test', 'data'].includes(name)) continue
+      walkVueDirs(p, out)
+    } else if (name.endsWith('.vue')) out.push(p)
+  }
+  return out
+}
+function templateStaticAttr(node, name) {
+  const p = (node.props || []).find((x) => x.type === 6 && x.name === name)
+  return p ? p.value?.content ?? '' : ''
+}
+function templateBoundAttr(node, name) {
+  const p = (node.props || []).find((x) => x.type === 7 && x.name === 'bind' && x.arg?.content === name)
+  return p ? p.exp?.content ?? '' : ''
+}
+function templateClasses(node) {
+  return `${templateStaticAttr(node, 'class')} ${templateBoundAttr(node, 'class')}`
+    .split(/\s+/).filter(Boolean)
+}
+function buttonNodeText(node) {
+  let out = ''
+  for (const c of node.children || []) {
+    if (c.type === 2) out += ' ' + (c.content ?? '')
+    else if (c.type === 5) out += ' ' + (c.content?.content ?? '')
+    else if (c.type === 1) out += ' ' + buttonNodeText(c)
+  }
+  return out
+}
+function buttonLabel(node) {
+  const text = buttonNodeText(node)
+  const quoted = [...text.matchAll(/['"]([^'"]{1,30})['"]/g)].map((m) => m[1]).join(' ')
+  const plain = text.replace(/['"][^'"]*['"]/g, ' ')
+  return (plain + ' ' + quoted).replace(/[（(][^）)]*[）)]/g, ' ').replace(/\s+/g, ' ').trim()
+}
+function templateSubtreeHasClass(node, re) {
+  if (!node || node.type !== 1) return false
+  if (re.test(templateStaticAttr(node, 'class'))) return true
+  for (const c of node.children || []) if (templateSubtreeHasClass(c, re)) return true
+  return false
+}
+function templateCountButtons(node) {
+  let n = node.type === 1 && node.tag === 'button' ? 1 : 0
+  for (const c of node.children || []) if (c.type === 1) n += templateCountButtons(c)
+  return n
+}
+// scoped CSS 里重写按钮尺寸（§2.6）：Dashboard <1100px 响应式降档是 §3.9 已登记例外
+function scopedButtonSizeOverrides(files) {
+  const out = []
+  for (const file of files) {
+    const rel = file.slice(repoRoot.length + 1).replace(/\\/g, '/')
+    const src = readFileSync(file, 'utf-8')
+    for (const style of src.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) {
+      const css = style[1].replace(/\/\*[\s\S]*?\*\//g, '')
+      for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const sel = rule[1].replace(/\s+/g, ' ').trim()
+        const body = rule[2]
+        if (!/\bbutton\b|(?:^|[\s>+~,])\.btn(?:-(?:sm|lg|icon))?(?![\w-])/.test(sel)) continue
+        if (!/(?:^|\;)\s*(height|min-height|padding|font-size|line-height)\s*:/.test(`;${body}`)) continue
+        if (/\.status-actions\s+\.btn(?![\w-])/.test(sel)) continue
+        out.push(`${rel}: ${sel}`)
+      }
+    }
+  }
+  return out
+}
+function scanAllButtons() {
+  const files = [...walkVueDirs(join(repoRoot, 'src')), ...walkVueDirs(join(repoRoot, 'plugins'))]
+  const buttons = []
+  const inlineStyle = []
+  const noClass = []
+  for (const file of files) {
+    const src = readFileSync(file, 'utf-8')
+    let ast
+    try { ast = parseTemplate(src) } catch { continue }
+    const rel = file.slice(repoRoot.length + 1).replace(/\\/g, '/')
+    const visit = (node, parent) => {
+      if (!node) return
+      if (node.type !== 1) {
+        // ROOT / TEMPLATE 容器：继续向下，template 对分组透明
+        for (const child of node.children || []) visit(child, parent)
+        return
+      }
+      node.__btnParent = parent
+      const tokens = templateClasses(node)
+      // .btn 也可能挂在 router-link 等非 button 标签上（语义链接按钮），尺寸规则同样适用
+      if (node.tag === 'button' || tokens.includes('btn')) {
+        const item = {
+          rel,
+          line: src.slice(0, node.loc.start.offset).split('\n').length,
+          tokens,
+          node,
+          stat: templateStaticAttr(node, 'class'),
+          dyn: templateBoundAttr(node, 'class'),
+          style: templateStaticAttr(node, 'style')
+        }
+        if (node.tag === 'button') buttons.push(item)
+        if (/(height|min-height|padding|font-size|line-height|margin)\s*:/.test(item.style)) inlineStyle.push(item)
+        if (node.tag === 'button' && !tokens.includes('btn') && !tokens.some((t) => BUTTON_LIGHT_CONTROLS.has(t))) noClass.push(item)
+      }
+      const passParent = node.tag === 'template' ? parent : node
+      for (const child of node.children || []) if (child.type === 1) visit(child, passParent)
+    }
+    visit(ast, null)
+  }
+  const isTextButton = (b) => b.tokens.includes('btn') && !b.tokens.includes('btn-icon') && !b.tokens.some((t) => BUTTON_LIGHT_CONTROLS.has(t))
+  // 条件渲染的互斥分支（v-if / v-else-if / v-else）不会同时出现，不算「同区两个 primary」
+  const isConditional = (b) => (b.node.props || []).some((p) => p.type === 7 && ['if', 'else-if', 'else'].includes(p.name))
+  const tierOf = (b) => (b.tokens.includes('btn-sm') ? 'sm' : b.tokens.includes('btn-lg') ? 'lg' : 'md')
+  const rowAncestor = (btn) => {
+    let p = btn.node.__btnParent
+    for (let depth = 0; p && depth < 3; depth++) {
+      if (templateClasses(p).some((t) => BUTTON_ROW_TOKEN.test(t))) return p
+      p = p.__btnParent
+    }
+    return null
+  }
+  // 每个按钮归到最近的视觉行；没有行容器时按直接父级；父级只有单钮时向上找「恰好包住两个按钮」的最近 wrapper，
+  // 覆盖「一行两个按钮各自套一层 wrapper」的写法（左右两个 wrapper 不会被判成两个独立按钮区）。
+  const groups = new Map()
+  for (const b of buttons) {
+    let owner = rowAncestor(b) || b.node.__btnParent
+    if (owner && templateCountButtons(owner) < 2) {
+      let p = owner.__btnParent
+      for (let depth = 0; p && depth < 2; depth++) {
+        const childCount = (p.children || []).filter((c) => c.type === 1).length
+        // 只认「恰好包住两个按钮、且子元素很少」的小 wrapper，避免把同一卡片里不同区块的按钮并成一行
+        if (templateCountButtons(p) === 2 && childCount <= 3) { owner = p; break }
+        p = p.__btnParent
+      }
+    }
+    if (!owner) continue
+    if (!groups.has(owner)) groups.set(owner, [])
+    groups.get(owner).push(b)
+  }
+  const mixedRows = []
+  const multiPrimary = []
+  for (const list of groups.values()) {
+    const text = list.filter(isTextButton)
+    if (text.length < 2) continue
+    const tiers = [...new Set(text.map(tierOf))]
+    if (tiers.length > 1) mixedRows.push({ text, tiers })
+    const primaries = text.filter((b) => b.tokens.includes('btn-primary') && !isConditional(b))
+    if (primaries.length > 1) multiPrimary.push(primaries)
+  }
+  // btn-sm 与 form-input/form-select/form-textarea 同一视觉行 = 矮 6px
+  const formRowIssues = []
+  for (const b of buttons) {
+    if (!b.tokens.includes('btn') || tierOf(b) !== 'sm') continue
+    let p = b.node.__btnParent
+    for (let depth = 0; p && depth < 3; depth++) {
+      const isRow = templateClasses(p).some((t) => BUTTON_ROW_TOKEN.test(t))
+      if (isRow && templateSubtreeHasClass(p, /\bform-(?:input|select|textarea)\b/)) {
+        formRowIssues.push(b)
+        break
+      }
+      p = p.__btnParent
+    }
+  }
+  // 危险动作未挂危险色（切换型允许 :class 动态出现 btn-danger）
+  const dangerIssues = []
+  for (const b of buttons) {
+    if (!b.tokens.includes('btn')) continue
+    if (!/(删除|移除|卸载|撤销|停用)/.test(buttonLabel(b.node))) continue
+    if (/(?:^|\s)btn-danger(?:\s|$)/.test(b.stat) || /btn-danger/.test(b.dyn)) continue
+    dangerIssues.push(b)
+  }
+  return { buttons, inlineStyle, noClass, mixedRows, multiPrimary, formRowIssues, dangerIssues, scopedOverrides: scopedButtonSizeOverrides(files) }
+}
+let BUTTON_SCAN = null
+const buttonScan = () => (BUTTON_SCAN ??= scanAllButtons())
+const fmtButton = (b) => `${b.rel}:${b.line} 「${buttonLabel(b.node).slice(0, 24)}」 class="${b.stat}"`
+
+await r.check('U38', '按钮尺寸口径：三档高度只走 token、无内联尺寸、无未登记自制按钮类', async () => {
+  const css = readFileSync(join(repoRoot, 'src', 'assets', 'style.css'), 'utf-8')
+  assert(/\.btn\s*\{[^}]*height:\s*var\(--control-h-md\)/s.test(css), '.btn 必须高 34px（--control-h-md）')
+  assert(/\.btn-sm\s*\{[^}]*height:\s*var\(--control-h-sm\)/s.test(css), '.btn-sm 必须高 28px（--control-h-sm）')
+  assert(/\.btn-lg\s*\{[^}]*height:\s*var\(--control-h-lg\)/s.test(css), '.btn-lg 必须高 40px（--control-h-lg）')
+  assert(/\.btn-icon\s*\{[^}]*width:\s*var\(--control-h-md\)/s.test(css), '.btn-icon 必须 34×34')
+  assert(/\.btn-icon\.btn-sm\s*\{[^}]*width:\s*var\(--control-h-sm\)/s.test(css), '.btn-icon.btn-sm 必须 28×28')
+  assert(/\.btn-row\s*\{[^}]*gap:\s*var\(--space-2\)/s.test(css), '全局 .btn-row 必须存在且 gap 走 --space-2')
+
+  const scan = buttonScan()
+  assertEq(scan.inlineStyle.length, 0, '按钮禁止内联 height/padding/font-size/margin：' + scan.inlineStyle.map(fmtButton).join('; '))
+  assertEq(scan.noClass.length, 0, '按钮必须是 .btn 体系或登记过的非按钮控件：' + scan.noClass.map(fmtButton).join('; '))
+  // scoped CSS 也不准重写按钮尺寸（§3.9 登记的 Dashboard <1100px 响应式降档除外）
+  assertEq(scan.scopedOverrides.length, 0, 'scoped CSS 禁止重写 .btn/button 尺寸：' + scan.scopedOverrides.join('; '))
+  return `尺寸 token 三档 + .btn-row 就位；${scan.buttons.length} 个按钮：内联尺寸 0、未登记自制类 0 ✓`
+})
+
+await r.check('U39', '同一按钮区尺寸档一致：视觉行不混 sm/md/lg、输入框同行必须 md、每区只一个 primary', async () => {
+  const scan = buttonScan()
+  const mixed = scan.mixedRows.map((g) => g.text.map(fmtButton).join(' + ')).join(' | ')
+  assertEq(scan.mixedRows.length, 0, '同一按钮区混排尺寸档：' + mixed)
+  assertEq(scan.formRowIssues.length, 0, 'btn-sm 与输入框/下拉框同行（矮 6px）：' + scan.formRowIssues.map(fmtButton).join('; '))
+  const multi = scan.multiPrimary.map((g) => g.map(fmtButton).join(' + ')).join(' | ')
+  assertEq(scan.multiPrimary.length, 0, '同一按钮区出现多个 btn-primary：' + multi)
+  return '视觉行尺寸档唯一、输入框同行按钮均 md、同区 primary 唯一 ✓'
+})
+
+await r.check('U40', '危险动作语义：删除/移除/卸载/撤销/停用 → btn-danger（切换型动态挂色）', async () => {
+  const scan = buttonScan()
+  assertEq(scan.dangerIssues.length, 0, '危险动作未挂 btn-danger：' + scan.dangerIssues.map(fmtButton).join('; '))
+
+  const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
+  // 静态危险动作
+  assert(/class="btn btn-sm btn-danger"[^>]*@click="askRemove/.test(read('src/views/Skills.vue')), 'Skills「移除」必须是 btn-danger')
+  assert(/class="btn btn-danger"\s+@click="removeLocalModel"/.test(read('src/views/ObsidianPage.vue')), 'Obsidian「卸载」必须是 btn-danger')
+  assert(/class="btn btn-danger"[\s\S]{0,200}clearImageKeyHandler/.test(read('plugins/marketing/ui/pages/ContentCenter.vue')), '内容中心「清除配图 Key」必须是 btn-danger')
+  assert(/class="btn btn-sm btn-danger" @click\.stop="removeItem\(k\)"/.test(read('plugins/marketing/ui/pages/KnowledgeBase.vue')), '资料库「删除」必须是 btn-danger')
+  // 切换型：按当前状态动态挂 danger/primary（或 success）
+  assert(/gateEnabled \? 'btn-danger' : 'btn-primary'/.test(read('src/views/Logs.vue')), '审批闸门切换必须动态 danger↔primary')
+  assert(/granted \? 'btn-danger' : 'btn-primary'/.test(read('src/views/PluginManager.vue')), '插件权限切换必须动态 danger↔primary')
+  assert(/proactiveEnabled \? 'btn-danger' : 'btn-primary'/.test(read('src/character/CharacterPage.vue')), '主动消息切换必须动态 danger↔primary')
+  assert(/:class="\{ 'btn-success': m\.status !== 'active' \}"/.test(read('plugins/work/ui/pages/RecordsPage.vue')), '事项「归档」不是删除（可恢复），只给「恢复」挂 success，归档保持无修饰')
+  // 非危险动作不得染红（清空/重置/缓存不删持久数据）
+  assert(/<button class="btn" @click="clearLogs">/.test(read('src/views/Logs.vue')), 'Logs「清空」日志不是删除，保持无修饰 .btn')
+  assert(/class="btn" :disabled="busy" @click="clearCache">清理缓存/.test(read('src/views/voice/VoicePage.vue')), '语音「清理缓存」不是危险动作，保持无修饰 .btn')
+  return '危险动作全部挂 btn-danger（切换型动态）；清空/缓存保持无修饰 ✓'
+})
+
+await r.check('U41', '按钮行间距：.btn-row 统一 gap、按钮行与正文 ≥12px、空态卡 gap 走 token', async () => {
+  const css = readFileSync(join(repoRoot, 'src', 'assets', 'style.css'), 'utf-8')
+  assert(/\.empty-card\s*\{[^}]*gap:\s*var\(--space-3\)/s.test(css), '全局 .empty-card 的 gap 必须是 --space-3（按钮与正文 ≥12px）')
+
+  const guide = readFileSync(join(repoRoot, 'docs', 'ui-style-guide.md'), 'utf-8')
+  for (const phrase of ['尺寸档唯一口径', '同行控件同高', '危险动作语义', '按钮行与间距', '已登记的按钮级例外']) {
+    assert(guide.includes(phrase), `UI 规范必须写明「${phrase}」`)
+  }
+
+  const expectMarginTop = [
+    ['src/views/PluginManager.vue', /\.actions\s*\{[^}]*margin-top:\s*var\(--space-3\)/s, '插件管理 .actions 按钮行须与上文隔 12px'],
+    ['src/views/Logs.vue', /\.approval-head\s*\{[^}]*margin-bottom:\s*var\(--space-3\)/s, '审批卡头按钮行须与状态正文隔 12px'],
+    ['src/views/Skills.vue', /\.update-actions\s*\{[^}]*margin-top:\s*var\(--space-3\)/s, '技能更新按钮行须与勾选列表隔 12px'],
+    ['src/views/ChannelsPage.vue', /\.docs-row\s*\{[^}]*gap:\s*var\(--space-2\)/s, '渠道文档按钮行须有 8px 间距'],
+    ['plugins/marketing/ui/pages/ContentCenter.vue', /\.gen-actions\s*\{[^}]*gap:\s*var\(--space-2\)/s, '内容中心生成面板按钮行须有 8px 间距']
+  ]
+  for (const [rel, re, msg] of expectMarginTop) {
+    assert(re.test(readFileSync(join(repoRoot, rel), 'utf-8')), msg)
+  }
+
+  // 静态内联 margin 表达按钮间距已收编：按钮行内联样式必须在 U38 归零
+  const inline = buttonScan().inlineStyle
+  assertEq(inline.length, 0, '按钮不得用内联 margin/尺寸表达间距：' + inline.map(fmtButton).join('; '))
+  return '按钮行 gap/上下间距走 token；内联间距 0 ✓'
 })
 
 const result = r.toJSON({})
