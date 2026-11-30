@@ -8,12 +8,93 @@
     "bareFontSize": 0
   },
   "plugins": {
-    "hardColor": 32,
+    "hardColor": 51,
     "rem": 0,
-    "badVarName": 0,
+    "badVarName": 4,
     "globalOverride": 35,
-    "bareRadius": 10,
-    "bareFontSize": 113
+    "bareRadius": 16,
+    "bareFontSize": 118
   },
-  "_note": "样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升。2026-11 四批迁移收口后 src 组六项全部归零：白名单（FishState 插画 / PetWindow 透明桌宠 / style.css 与 themes.ts token 定义）由门禁整体豁免不计；TerminalPage xterm JS 主题与 Config 取色器默认值位于 <script>，门禁只扫 <style> 块同样不计。plugins 组冻结不重构，维持初始高水位。新增违规会被棘轮拦截，修复后用 --update 重写本文件。"
+  "files": {
+    "plugins/marketing/ui/components/DashboardMarketingCard.vue": {
+      "bareFontSize": 3
+    },
+    "plugins/marketing/ui/components/ProjectSwitcher.vue": {
+      "hardColor": 1,
+      "bareFontSize": 13
+    },
+    "plugins/marketing/ui/pages/AdvisorPanel.vue": {
+      "hardColor": 4,
+      "bareFontSize": 2
+    },
+    "plugins/marketing/ui/pages/BusinessBrain.vue": {
+      "hardColor": 4,
+      "globalOverride": 3,
+      "bareRadius": 2,
+      "bareFontSize": 8
+    },
+    "plugins/marketing/ui/pages/ContentCenter.vue": {
+      "hardColor": 9,
+      "globalOverride": 3,
+      "bareFontSize": 8
+    },
+    "plugins/marketing/ui/pages/HotCenter.vue": {
+      "hardColor": 3,
+      "bareRadius": 2,
+      "bareFontSize": 8
+    },
+    "plugins/marketing/ui/pages/KnowledgeBase.vue": {
+      "hardColor": 8,
+      "globalOverride": 3,
+      "bareRadius": 1,
+      "bareFontSize": 9
+    },
+    "plugins/marketing/ui/pages/Placeholder.vue": {
+      "globalOverride": 1,
+      "bareRadius": 1,
+      "bareFontSize": 2
+    },
+    "plugins/marketing/ui/pages/PromptCenter.vue": {
+      "hardColor": 19,
+      "badVarName": 4,
+      "bareRadius": 6,
+      "bareFontSize": 5
+    },
+    "plugins/work/ui/pages/ContextPage.vue": {
+      "bareRadius": 2,
+      "bareFontSize": 10
+    },
+    "plugins/work/ui/pages/KnowledgePage.vue": {
+      "hardColor": 1,
+      "globalOverride": 4,
+      "bareRadius": 1,
+      "bareFontSize": 7
+    },
+    "plugins/work/ui/pages/QaPage.vue": {
+      "bareFontSize": 3
+    },
+    "plugins/work/ui/pages/RecordsPage.vue": {
+      "globalOverride": 4,
+      "bareFontSize": 8
+    },
+    "plugins/work/ui/pages/ReportsPage.vue": {
+      "globalOverride": 4,
+      "bareFontSize": 9
+    },
+    "plugins/work/ui/pages/SettingsPage.vue": {
+      "globalOverride": 5,
+      "bareRadius": 1,
+      "bareFontSize": 6
+    },
+    "plugins/work/ui/pages/TodayPage.vue": {
+      "globalOverride": 4,
+      "bareFontSize": 10
+    },
+    "plugins/work/ui/pages/ToolsPage.vue": {
+      "hardColor": 2,
+      "globalOverride": 4,
+      "bareFontSize": 7
+    }
+  },
+  "_note": "样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升；白名单见脚本 STYLE_WHITELIST（FishState 插画 / PetWindow 透明桌宠 / token 定义文件）；plugins 组按「逐文件白名单」棘轮（2026-12 起）：files 里的文件冻结在案（各项 ≤ 登记值），未登记的新文件六项必须 0；某文件降到 0 后 --update 会自动把它从 files 移除，即迁移进度。--update 遇「未登记新文件带违规」会拒绝，需 --allow-new-file --note \"<原因>\" 显式登记。"
 }

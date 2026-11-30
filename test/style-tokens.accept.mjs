@@ -123,36 +123,65 @@ await r.check('T6', '白名单生效：插画/桌宠/token 定义文件不进汇
   for (const white of STYLE_WHITELIST) {
     assert(!details.some((d) => d.file === white), `${white} 应被白名单豁免`)
   }
-  return `白名单 ${STYLE_WHITELIST.length} 项全部生效`
+  // 已知盲区（既有，非本次引入）：themes.ts 在 STYLE_WHITELIST 里但 walk 只收 .vue/.css，
+  // 该文件从不进扫描，本断言对它恒真。保留该项是为了将来 walk 扩到 .ts 时它仍被豁免。
+  return `白名单 ${STYLE_WHITELIST.length} 项全部生效（其中 themes.ts 因 walk 只收 .vue/.css 未被扫描）`
 })
 
-await r.check('T7', '基线棘轮：超标报违例、持平放行、六键两组齐全', async () => {
+await r.check('T7', '基线棘轮：组级超标报违例、持平放行、六键两组齐全；逐文件老冻结/新零容忍', async () => {
   const baseline = JSON.parse(readFileSync(join(repoRoot, 'scripts', 'style-tokens-baseline.json'), 'utf8'))
   for (const group of ['src', 'plugins']) {
     for (const key of CHECK_KEYS) {
       assertEq(typeof baseline[group][key], 'number', `基线 ${group}.${key} 应为数字`)
     }
   }
+  const zero = { src: { hardColor: 0 }, plugins: { hardColor: 0 }, files: {} }
   const good = compareBaseline(
     { src: { hardColor: 1 }, plugins: { hardColor: 0 } },
-    { src: { hardColor: 1 }, plugins: { hardColor: 0 } }
+    {},
+    { src: { hardColor: 1 }, plugins: { hardColor: 0 }, files: {} }
   )
   assertEq(good.length, 0, '持平基线放行')
   const bad = compareBaseline(
     { src: { hardColor: 2 }, plugins: { hardColor: 0 } },
-    { src: { hardColor: 1 }, plugins: { hardColor: 0 } }
+    {},
+    { src: { hardColor: 1 }, plugins: { hardColor: 0 }, files: {} }
   )
-  assertEq(bad.length, 1, '超标必须报违例')
+  assertEq(bad.length, 1, '组级超标必须报违例')
   assert(bad[0].includes('src.hardColor'), '违例信息点名分组与检查项')
-  return '棘轮方向正确（只准降），基线结构完整'
+
+  // 逐文件：未登记的新文件写裸值必须红（这是本次改版的核心——新增代码零容忍）
+  const newFile = compareBaseline(
+    zero,
+    { 'plugins/x/NewPage.vue': { hardColor: 1 } },
+    { src: { hardColor: 0 }, plugins: { hardColor: 0 }, files: {} }
+  )
+  assertEq(newFile.length, 1, '未登记文件违规必须报违例')
+  assert(newFile[0].includes('plugins/x/NewPage.vue'), '违例信息点名具体文件')
+  assert(newFile[0].includes('新文件必须为 0'), '提示这是新文件零容忍规则')
+
+  // 逐文件：老文件超过自己登记的现值必须红；降到登记值以下必须放行（迁移进度）
+  const regBaseline = {
+    src: { hardColor: 0 },
+    plugins: { hardColor: 5 },
+    files: { 'plugins/x/Old.vue': { hardColor: 5 } }
+  }
+  const grew = compareBaseline({ src: { hardColor: 0 }, plugins: { hardColor: 6 } }, { 'plugins/x/Old.vue': { hardColor: 6 } }, regBaseline)
+  assert(grew.some((v) => v.includes('plugins/x/Old.vue') && v.includes('> 该文件登记 5')), '老文件超登记必须红')
+  const shrank = compareBaseline({ src: { hardColor: 0 }, plugins: { hardColor: 3 } }, { 'plugins/x/Old.vue': { hardColor: 3 } }, regBaseline)
+  assertEq(shrank.length, 0, '老文件降到登记值以下放行（可逐步迁移）')
+  return '组级 ratchet + 逐文件（老冻结/新零容忍）方向正确，基线结构完整'
 })
 
-await r.check('T8', 'live 扫描不高于基线（防回退硬约束）', async () => {
-  const { groups } = collectAll()
+await r.check('T8', 'live 扫描不高于基线（组级 + 逐文件防回退硬约束）', async () => {
+  const { groups, byFile } = collectAll()
+  // 防假绿：扫描根失效（目录不存在/改名）会让 byFile 为空、所有计数为 0，门禁会「通过」却什么都没查
+  assert(Object.keys(byFile).length > 0, 'live 扫描必须真的扫到有命中的文件（byFile 非空）')
+  assert(groups.plugins.hardColor + groups.plugins.bareFontSize > 0, 'plugins 组应有既有命中（扫描未失效）')
   const baseline = JSON.parse(readFileSync(join(repoRoot, 'scripts', 'style-tokens-baseline.json'), 'utf8'))
-  const violations = compareBaseline(groups, baseline)
+  const violations = compareBaseline(groups, byFile, baseline)
   assertEq(violations.length, 0, violations.join('；'))
-  return `实测 ${JSON.stringify(groups)} 全部 ≤ 基线`
+  return `实测 ${JSON.stringify(groups)} 全部 ≤ 基线；live 文件 ${Object.keys(byFile).length} 个、基线登记 ${Object.keys(baseline.files || {}).length} 个`
 })
 
 /** 取精确选择器对应的单条规则体，避免 [\s\S]* 跨过无关规则造成假绿 */

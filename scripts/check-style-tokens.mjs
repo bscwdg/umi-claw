@@ -9,10 +9,18 @@
 //   3. badVarName       不存在的旧变量名（--bg-primary/--bg-secondary/--border-color/--text-color）
 //   4. globalOverride   scoped 样式重定义全局保留类（.btn/.card/.badge/.form-*/.toggle/.modal-*/.alert/.toast）
 //   5. bareRadius       border-radius 裸 px（应走 --radius-*）
-//   6. bareFontSize     font-size 裸 px（应走 --text-*）
+//   6. bareFontSize     font-size 裸 px（应走 --text-*、--text-lg 等）
+//   以上**六项**对未登记的新文件全部零容忍（写 rem 或重定义全局类一样会红）。
 //
-// 白名单整体豁免：SVG 插画、透明桌宠窗、token 定义文件；plugins/** 单独分组冻结。
-// 基线（scripts/style-tokens-baseline.json）只准降不准升，--update 重写。
+// 白名单整体豁免：SVG 插画、透明桌宠窗、token 定义文件。
+//
+// 棘轮口径（2026-12 改版：全局计数 → 逐文件白名单）：
+//   - src 组：按组校验（已全部归零，保持满强度）；
+//   - plugins 组：**逐文件**校验——已登记文件冻结在案（各项 ≤ 登记值），**未登记的新文件四项必须 0**。
+//     为什么这样改：旧的全局计数 ratchet 下，新增任何一个插件页面写样式都会把总量顶高，只剩
+//     「放宽全局基线（掩盖）」或「不敢写样式」两条路，ratchet 退化成页面数计数器。逐文件后，
+//     存量欠账逐文件可见（没被掩盖），新增代码才是真零容忍；改完一个文件把它从基线删掉即是迁移进度。
+//   组级总和保留作双保险（防跨文件腾挪式回退），只准降不准升。--update 重写本文件。
 //
 // 用法：node scripts/check-style-tokens.mjs [--update] [--json]
 
@@ -77,8 +85,10 @@ const HEX_RE = /#[0-9a-fA-F]{3,8}\b/g
 const RGB_RE = /rgba?\([^)]*\)/g
 const REM_RE = /[0-9.]+rem\b/gi
 const BAD_VAR_RE = /--(?:bg-primary|bg-secondary|border-color|text-color)\b/g
-const BARE_RADIUS_RE = /border-radius:\s*([0-9]+)px/gi
-const BARE_FONT_RE = /font-size:\s*([0-9]+)px/gi
+// 裸 px 正则：允许冒号前后空白与小数（font-size: 13.5px / font-size : 14px 也要抓）——
+// 否则「新文件零容忍」留一个只要写小数或加空格就能绕过的口子。
+const BARE_RADIUS_RE = /border-radius\s*:\s*([0-9]+(?:\.[0-9]+)?)px/gi
+const BARE_FONT_RE = /font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)px/gi
 const OVERRIDE_RE = new RegExp(
   `(?:^|\\})\\s*\\.(${GLOBAL_CLASSES.join('|')})(?![\\w-])[^{]*\\{`,
   'gm'
@@ -129,7 +139,7 @@ function isWhitelisted(rel) {
   return STYLE_WHITELIST.includes(rel)
 }
 
-/** 全仓扫描，按 src / plugins 两组汇总计数与明细 */
+/** 全仓扫描，按 src / plugins 两组汇总计数，并返回逐文件计数（byFile，仅含非零文件） */
 export function collectAll() {
   const files = [
     ...walk(join(repoRoot, 'src')),
@@ -139,18 +149,27 @@ export function collectAll() {
     src: emptySummary(),
     plugins: emptySummary()
   }
+  const byFile = {}
   const details = []
   for (const abs of files) {
     const rel = relative(repoRoot, abs).replace(/\\/g, '/')
     if (isWhitelisted(rel)) continue
     const scanned = scanFile(abs)
     const group = rel.startsWith('plugins/') ? 'plugins' : 'src'
+    const perFile = emptySummary()
+    let hasHit = false
     for (const key of CHECK_KEYS) {
-      groups[group][key] += scanned[key].length
-      if (scanned[key].length) details.push(...scanned[key])
+      const n = scanned[key].length
+      groups[group][key] += n
+      perFile[key] = n
+      if (n) {
+        hasHit = true
+        details.push(...scanned[key])
+      }
     }
+    if (hasHit) byFile[rel] = perFile
   }
-  return { groups, details }
+  return { groups, byFile, details }
 }
 
 function emptySummary() {
@@ -161,8 +180,14 @@ function readBaseline() {
   return JSON.parse(readFileSync(baselinePath, 'utf8'))
 }
 
-/** 棘轮：每组每项实测不得高于基线；返回违例列表 */
-export function compareBaseline(groups, baseline) {
+/**
+ * 棘轮校验：
+ *   - src 组按组比（清零后应保持 0）；
+ *   - plugins 组双保险：组级总和 ≤ 基线总和，且**逐文件**——已登记文件各项 ≤ 其登记值，
+ *     未登记文件（新文件）各项必须 0。
+ * 返回违例列表（空 = 通过）。
+ */
+export function compareBaseline(groups, byFile, baseline) {
   const violations = []
   for (const group of ['src', 'plugins']) {
     const base = baseline[group]
@@ -171,48 +196,107 @@ export function compareBaseline(groups, baseline) {
       continue
     }
     for (const key of CHECK_KEYS) {
-      const actual = groups[group][key]
+      const actual = groups[group]?.[key] ?? 0
       const allowed = base[key] ?? 0
       if (actual > allowed) {
         violations.push(`${group}.${key} 实测 ${actual} > 基线 ${allowed}`)
       }
     }
   }
+  // 逐文件：老文件冻结在案，新文件零容忍
+  const registered = baseline.files || {}
+  for (const [rel, counts] of Object.entries(byFile || {})) {
+    const allowed = registered[rel]
+    for (const key of CHECK_KEYS) {
+      const actual = counts[key] ?? 0
+      if (!actual) continue
+      if (!allowed) {
+        violations.push(`${rel}: ${key} 实测 ${actual}，新文件必须为 0（不得写裸值/裸 px）`)
+        continue
+      }
+      const limit = allowed[key] ?? 0
+      if (actual > limit) {
+        violations.push(`${rel}: ${key} 实测 ${actual} > 该文件登记 ${limit}`)
+      }
+    }
+  }
   return violations
 }
 
-function writeBaseline(groups) {
-  const prev = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, 'utf8')) : {}
+const BASELINE_NOTE =
+  '样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升；' +
+  '白名单见脚本 STYLE_WHITELIST（FishState 插画 / PetWindow 透明桌宠 / token 定义文件）；' +
+  'plugins 组按「逐文件白名单」棘轮（2026-12 起）：files 里的文件冻结在案（各项 ≤ 登记值），' +
+  '未登记的新文件六项必须 0；某文件降到 0 后 --update 会自动把它从 files 移除，即迁移进度。' +
+  '--update 遇「未登记新文件带违规」会拒绝，需 --allow-new-file --note "<原因>" 显式登记。'
+
+function writeBaseline(groups, byFile, note) {
   const payload = {
-    ...groups,
-    _note: prev._note ||
-      '样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升；' +
-      '白名单见脚本 STYLE_WHITELIST（FishState 插画 / PetWindow 透明桌宠 / token 定义文件）；' +
-      'plugins 组冻结，宿主页面迁移只降 src 组。--update 重写本文件。'
+    src: groups.src,
+    plugins: groups.plugins,
+    // 逐文件登记：只登记有命中的文件（降到 0 的文件自动从基线消失，即迁移进度）
+    files: Object.fromEntries(
+      Object.entries(byFile)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([rel, counts]) => [rel, Object.fromEntries(CHECK_KEYS.filter((k) => counts[k]).map((k) => [k, counts[k]]))])
+    ),
+    _note: note || BASELINE_NOTE
   }
   writeFileSync(baselinePath, JSON.stringify(payload, null, 2) + '\n', 'utf8')
+}
+
+/** --update 的闸：未登记文件带违规必须显式 --allow-new-file --note 才登记（防「一条命令把新债洗白」） */
+function unregisteredOffenders(byFile, baseline) {
+  const registered = baseline.files || {}
+  const out = []
+  for (const [rel, counts] of Object.entries(byFile)) {
+    if (registered[rel]) continue
+    const hits = CHECK_KEYS.filter((k) => counts[k])
+    if (hits.length) out.push({ rel, hits: hits.map((k) => `${k}×${counts[k]}`).join(', ') })
+  }
+  return out
 }
 
 // 直接执行时跑主流程；被 test/style-tokens.accept.mjs import 时不执行
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) {
-  const { groups, details } = collectAll()
+  const { groups, byFile, details } = collectAll()
   if (process.argv.includes('--update')) {
-    writeBaseline(groups)
-    console.log('[style-tokens] 基线已更新：', JSON.stringify(groups))
+    const baseline = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, 'utf8')) : { files: {} }
+    const offenders = unregisteredOffenders(byFile, baseline)
+    if (offenders.length) {
+      const noteIdx = process.argv.indexOf('--note')
+      const givenNote = noteIdx >= 0 ? String(process.argv[noteIdx + 1] ?? '').trim() : ''
+      if (!process.argv.includes('--allow-new-file')) {
+        console.error('\n✗ 拒绝把「未登记新文件」的违规写进基线（新文件六项必须为 0，请改样式或显式登记）：')
+        for (const o of offenders) console.error(`  - ${o.rel}: ${o.hits}`)
+        console.error('  若确属存量迁移/改名，用 --allow-new-file --note "<原因>" 并写进提交信息')
+        process.exit(1)
+      }
+      if (!givenNote) {
+        console.error('\n✗ --allow-new-file 必须同时给 --note "<原因>"')
+        process.exit(1)
+      }
+      const stamp = new Date().toISOString().slice(0, 10)
+      writeBaseline(groups, byFile, `${baseline._note || BASELINE_NOTE} | ${stamp} 新增登记（--allow-new-file）: ${givenNote}`)
+      console.log('[style-tokens] 基线已更新（含新增登记）：', JSON.stringify(groups), `files=${Object.keys(byFile).length}`)
+      process.exit(0)
+    }
+    writeBaseline(groups, byFile)
+    console.log('[style-tokens] 基线已更新：', JSON.stringify(groups), `files=${Object.keys(byFile).length}`)
     process.exit(0)
   }
   if (process.argv.includes('--json')) {
-    console.log(JSON.stringify({ groups, details }, null, 2))
+    console.log(JSON.stringify({ groups, byFile, details }, null, 2))
     process.exit(0)
   }
   const baseline = readBaseline()
-  const violations = compareBaseline(groups, baseline)
+  const violations = compareBaseline(groups, byFile, baseline)
   console.log('[style-tokens] 实测：', JSON.stringify(groups))
   if (violations.length) {
     console.error('[style-tokens] ❌ 门禁失败（只允许下调基线，修复样式或经评审后 --update）：')
     for (const v of violations) console.error('  - ' + v)
     process.exit(1)
   }
-  console.log('[style-tokens] ✅ 全部计数 ≤ 基线')
+  console.log(`[style-tokens] ✅ 老文件冻结在案（${Object.keys(byFile).length} 个）、新文件零违规`)
 }

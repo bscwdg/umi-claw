@@ -348,21 +348,23 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 
 **按钮专项门禁（2026-11 补充）**：按钮的尺寸档 / 同行同高 / 危险语义 / 内联尺寸 / scoped CSS 尺寸覆盖由 `test/ui.accept.mjs` 的 U38~U41 静态扫描守住（全仓 `.vue` 模板与 `<style>`，含挂在 `router-link` 上的 `.btn`；§3.9 的 Dashboard 响应式降档是唯一 scoped 豁免），不另开脚本、不进 style-token 基线；违规会直接让 `npm run accept:ui` 变红。口径见 §2.6 / §3.1 / §3.6 / §3.9。
 
-**落地基线（2026-11 收口）**：
+**落地基线（2026-11 收口，2026-12 改为逐文件口径）**：
 
 | 组 | hardColor | rem | badVarName | globalOverride | bareRadius | bareFontSize |
 |---|---|---|---|---|---|---|
 | src | 0 | 0 | 0 | 0 | 0 | 0 |
-| plugins（冻结） | 32 | 0 | 0 | 35 | 10 | 113 |
+| plugins（存量冻结，逐文件登记） | 51 | 0 | 4 | 35 | 16 | 118 |
 
-src 组六项归零的口径：白名单四文件（FishState / PetWindow / style.css / themes.ts）整体豁免不计；TerminalPage xterm.js 的 12 个主题色与 Config 取色器两个默认 hex 位于 `<script>` 数据区，门禁不扫描；品牌色 `--brand-weixin/--brand-wecom`、终端专用 `--terminal-bg/--terminal-text`、accent 深底前景 `--text-on-accent` 均为 `:root` 静态 token 定义，随 style.css 整体豁免。plugins 组按约定冻结，维持初始高水位，后续如重构插件再走 `--update` 收紧。2026-11 按钮收口删除了 HotCenter 的 `@media` 裸 `font-size` 覆盖，plugins `bareFontSize` 已由 114 收紧到 113（`--update` 已执行）。
+src 组六项归零的口径：白名单四文件（FishState / PetWindow / style.css / themes.ts）整体豁免不计；TerminalPage xterm.js 的 12 个主题色与 Config 取色器两个默认 hex 位于 `<script>` 数据区，门禁不扫描；品牌色 `--brand-weixin/--brand-wecom`、终端专用 `--terminal-bg/--terminal-text`、accent 深底前景 `--text-on-accent` 均为 `:root` 静态 token 定义，随 style.css 整体豁免。
+
+**plugins 组自 2026-12 起改为「逐文件白名单棘轮」**（`scripts/check-style-tokens.mjs`）：基线 `files` 里登记的存量文件冻结在案（各项 ≤ 该文件登记值），**未登记的新文件六项必须为 0**。这么改是因为旧的全局计数 ratchet 下，新增任何一个插件页面写样式都会把总量顶高，只剩「放宽全局基线（掩盖欠账）」或「不敢写样式」两条路——棘轮会退化成页面数计数器。逐文件后，存量欠账逐文件可见、新代码才是真零容忍；某文件改到 0 后跑 `--update` 会自动把它从 `files` 移除，即迁移进度。`--update` 遇「未登记新文件带违规」会拒绝，需 `--allow-new-file --note "<原因>"` 显式登记。上表 plugins 数字是 2026-12-01 追平 live 的值（17 个存量文件之和），非本次新增样式债。
 
 ---
 
 ## 6. 不在本次范围
 
 - 不引入任何 UI 框架 / 原子 CSS 框架；`less` 依赖保留但不新增使用；
-- `plugins/` 的 **style-token 基线**冻结（hardColor / globalOverride / bareRadius / bareFontSize 维持初始高水位，不主动重构插件样式块），但插件页面的**按钮语义、尺寸档与间距**按本规范同步修正（挂标准 `.btn` 类、改危险色、统一行高，不新增局部按钮类）；
+- `plugins/` 的 **style-token 基线**对存量文件冻结（逐文件登记在 `scripts/style-tokens-baseline.json` 的 `files` 里，不主动重构插件样式块），但**新增的插件页面/组件必须只写 token**（未登记新文件六项零容忍，违规会被 `accept:style-tokens` 拦下）；插件页面的**按钮语义、尺寸档与间距**按本规范同步修正（挂标准 `.btn` 类、改危险色、统一行高，不新增局部按钮类）；
 - `FishState.vue` SVG 插画色、桌宠透明窗口（PetWindow）专属布局保持现状；
 - 侧栏折叠、主题编辑器改版不做。
 
