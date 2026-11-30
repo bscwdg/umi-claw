@@ -6788,8 +6788,14 @@ P3 一并处理：`¥1.5万` 不再抽 1.5（只 15000）、`RMB 500`/`999-1999`
   本轮收尾复审为 `5a75bfa`(57670302→3a5aa06a 通过)、`ff29791`(29153a35 通过)、`2f891c6`(b993cafb 通过)、
   归因修复(1b88ffae 通过)。各审查的「属实→已修 / 前提不成立→登记」处置均写在各提交正文。
 
-**登记待办**：① 平台规则版本标签的同族残留窗口——`contextEngine.ts:413` 在 `buildContextPack` 开头读实时 getter
-解析 `platformRule`，而 `contentManager.ts:598` 在 pack 构建完成后才第二次读 getter 写「【提示词版本】…platform@vN」；
-若用户恰好在这个（热库 ~3ms、冷库更宽）窗口内保存平台提示词，落库快照会「头标 v2、正文规则 v1」。修法：把 overrides
-捕获前移到 pack 构建之前，或给 `buildContextPack` 加 `promptOverrides` 参数（单独提交）。② `store.save` 每次整表替换
-（非原地 mutate）是「捕获引用=快照」的前提，若将来改成原地改 map，归因修复会静默失效。
+**同源修复（本轮收口，`f1f82c0`）**：① 上一条登记的「平台规则版本标签同族残留窗口」**已修**——
+`BuildContextPackOptions` 新增 `promptOverridesSnapshot`，`contentManager.generate` 与
+`advisorManager.ask` 都把覆盖表捕获前移到 `buildContextPack` **之前**并一路传下去（pack 平台规则、
+快照头标签、角度文案、【本版角度】、advisor 的 system 护栏与日志 `prompt=x@vN` 全部共用同一份）。
+判定用 `=== undefined`（`null`=本次无覆盖表是合法值，不得被当「没传」再读一次）；platform 为空时不读
+getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/C3d（分镜路径）、advisor A2b（含日志
+标签），变异（删传参 / `??` / 日志错源 / system 错源）全部可红。审查 5208bc51 通过。
+② 仍登记：`store.save` 每次整表替换（非原地 mutate）是「捕获引用=快照」的前提，若将来改成原地改 map，
+上述归因修复会静默失效——改 store 写法时需同步复查。
+③ 仍登记：`null` 态在生产不可达（`main.ts` getter 恒返回对象），该分支只守 API 契约（advisor 未注入时
+默认 `() => null`），不按线上 bug 计。
