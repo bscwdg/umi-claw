@@ -1,0 +1,745 @@
+<template>
+  <div class="pc">
+    <div class="page-header">
+      <div>
+        <h1>🛡️ 提示词管理</h1>
+        <p class="text-muted text-sm" style="margin-top: 4px">
+          管理 AI 顾问、内容护栏、写作角度与平台规则。改动只影响本机，并保留全部历史版本可随时回滚。
+        </p>
+      </div>
+      <div class="flex gap-2">
+        <button class="btn" @click="openLockDialog()">
+          {{ lock.locked ? '🔒 编辑锁已开启' : '🔓 设置编辑锁' }}
+        </button>
+      </div>
+    </div>
+
+    <div v-if="loadError" class="card text-sm" style="color: var(--red); border-color: var(--red)">
+      ⚠️ 提示词配置加载失败：{{ loadError }}。已临时回落内置默认，不影响正常生成。
+    </div>
+
+    <!-- 提示词分组列表 -->
+    <div v-for="group in groups" :key="group.key" class="card pc-group">
+      <div class="pc-group-head">
+        <h3>{{ group.label }}</h3>
+        <span class="text-muted text-sm">{{ group.hint }}</span>
+      </div>
+      <div v-for="spec in group.specs" :key="spec.id" class="pc-row">
+        <div class="pc-row-main">
+          <div class="pc-row-title">
+            {{ spec.title }}
+            <span v-if="spec.edit === 'none'" class="pc-tag pc-tag-locked">已锁定</span>
+            <span v-else-if="spec.edit === 'append'" class="pc-tag">仅可追加</span>
+            <span v-else class="pc-tag">可改写</span>
+            <span v-if="overrides[spec.id]" class="pc-tag pc-tag-custom">已自定义 v{{ overrides[spec.id].active }}</span>
+          </div>
+          <div class="text-muted text-sm">{{ spec.description }}</div>
+        </div>
+        <div class="pc-row-actions">
+          <button class="btn btn-sm" @click="openDetail(spec)">查看 / 编辑</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 详情 / 编辑抽屉 -->
+    <div v-if="detail.spec" class="modal-overlay" @click.self="closeDetail()">
+      <div class="modal-card modal-lg pc-detail">
+        <div class="modal-header">
+          <span class="modal-icon">📝</span>
+          <h4>{{ detail.spec.title }}</h4>
+        </div>
+        <div class="modal-body pc-detail-body">
+          <!-- 锁定提示 -->
+          <div v-if="riskLevel === 'locked'" class="pc-locked-note">
+            🔒 {{ detailRisk?.message }}
+          </div>
+
+          <template v-else>
+            <div class="pc-risk" :class="`pc-risk-${riskLevel}`">
+              <strong>{{ riskLevel === 'high' ? '高风险' : '中风险' }}：</strong>{{ detailRisk?.message }}
+            </div>
+
+            <!-- 编辑锁 PIN 入口（仅上锁且要写时出现） -->
+            <div v-if="lock.locked" class="pc-pin-row">
+              <label class="text-sm">编辑锁 PIN（查看不需要，仅保存/回滚时校验）</label>
+              <input v-model="detail.pin" type="password" class="pc-input" placeholder="6-12 位字母或数字" autocomplete="off" />
+            </div>
+
+            <div class="pc-editor-grid">
+              <div>
+                <div class="text-sm text-muted pc-col-head">
+                  {{ isAppend ? '内置默认段（只读，会被保留在前面）' : '当前生效版本（只读对照）' }}
+                </div>
+                <pre class="pc-pre">{{ isAppend ? detail.defaultBody : detail.currentBody }}</pre>
+              </div>
+              <div>
+                <div class="text-sm text-muted pc-col-head">
+                  {{ isAppend ? '追加补充段（只编辑这部分）' : '编辑草稿' }}
+                  <span class="pc-char" :class="{ 'pc-char-bad': draftCharCount > detail.spec.maxChars }">
+                    {{ draftCharCount }}/{{ detail.spec.maxChars }}
+                  </span>
+                </div>
+                <textarea
+                  v-model="detail.draft"
+                  class="pc-textarea"
+                  rows="14"
+                  :placeholder="isAppend ? '在内置默认段之后追加你的补充要求；默认段不可在此修改' : ''"
+                ></textarea>
+              </div>
+            </div>
+
+            <!-- 红线片段提示 -->
+            <div v-if="detail.spec.requiredFragments.length" class="pc-fragments text-sm">
+              <div class="text-muted">必须保留的红线片段：</div>
+              <ul>
+                <li v-for="f in detail.spec.requiredFragments" :key="f" :class="fragmentMissing(f) ? 'pc-frag-miss' : 'pc-frag-ok'">
+                  {{ fragmentMissing(f) ? '✗' : '✓' }} {{ f }}
+                </li>
+              </ul>
+            </div>
+
+            <!-- 校验错误 -->
+            <div v-if="detailValidation.errors.length" class="pc-errors text-sm">
+              <div v-for="(err, i) in detailValidation.errors" :key="i" class="pc-error-line">⚠️ {{ err.message }}</div>
+            </div>
+
+            <!-- diff 预览 -->
+            <div v-if="detailDiff.hasChanges" class="pc-diff">
+              <div class="text-sm text-muted pc-col-head">改动对比（相对当前生效版）</div>
+              <pre class="pc-pre pc-diff-pre"><span
+                v-for="(row, i) in detailDiff.rows"
+                :key="i"
+                :class="`pc-diff-${row.type}`"
+              >{{ row.type === 'add' ? '+ ' : row.type === 'del' ? '- ' : '  ' }}{{ row.text }}&#10;</span></pre>
+            </div>
+
+            <!-- 历史版本 -->
+            <div v-if="detailVersionView.items.length" class="pc-versions">
+              <div class="text-sm text-muted pc-col-head">历史版本（新→旧，最多保留 10 版）</div>
+              <div v-for="it in detailVersionView.items" :key="it.v" class="pc-version-row">
+                <span class="pc-version-v" :class="{ 'pc-version-active': it.isActive }">v{{ it.v }}</span>
+                <span class="pc-version-meta">{{ it.origin === 'ai' ? 'AI 优化' : '手动' }} · {{ formatTime(it.at) }}</span>
+                <button
+                  v-if="it.canRollback"
+                  class="btn btn-sm"
+                  :disabled="busy"
+                  @click="requestRollback(it.v)"
+                >回滚到此版</button>
+                <span v-else class="pc-version-current text-sm text-muted">当前生效</span>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn" @click="closeDetail()">关闭</button>
+          <template v-if="detail.spec.edit !== 'none'">
+            <button class="btn btn-danger" :disabled="busy || !hasOverride" @click="requestReset()">还原默认</button>
+            <button
+              class="btn btn-primary"
+              :disabled="busy || !detailDiff.hasChanges || !detailValidation.ok"
+              @click="requestSave()"
+            >{{ busy ? '保存中…' : '保存为新版本' }}</button>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- 风险二次确认（统一 ConfirmDialog，禁 window.confirm） -->
+    <ConfirmDialog
+      v-model:visible="riskConfirm.open"
+      icon="⚠️"
+      title="确认修改高风险提示词"
+      confirm-text="我已了解风险，确认保存"
+      cancel-text="再想想"
+      danger
+      @confirm="doSave"
+    >
+      <p class="text-sm">
+        你正在修改「<strong>{{ riskConfirm.title }}</strong>」。这是护栏提示词，改动会影响<strong>此后每一次 AI 产出</strong>的事实红线。
+      </p>
+      <p class="text-sm text-muted">保存后会生成不可变新版本，旧版本仍可在历史记录里一键回滚。</p>
+    </ConfirmDialog>
+
+    <!-- 回滚 / 还原确认 -->
+    <ConfirmDialog
+      v-model:visible="actionConfirm.open"
+      :icon="actionConfirm.icon"
+      :title="actionConfirm.title"
+      :confirm-text="busy ? '处理中…' : '确认'"
+      cancel-text="取消"
+      danger
+      @confirm="actionConfirm.onConfirm"
+    >
+      <p class="text-sm">{{ actionConfirm.message }}</p>
+    </ConfirmDialog>
+
+    <!-- 编辑锁设置 / 解除 -->
+    <ConfirmDialog
+      v-model:visible="lockDialog.open"
+      icon="🔒"
+      :title="lockDialog.title"
+      :confirm-text="lock.locked ? '解除锁定' : '开启锁定'"
+      cancel-text="取消"
+      @confirm="doLockAction"
+    >
+      <div class="pc-lock-form">
+        <p class="text-sm text-muted">
+          编辑锁只锁定「修改/回滚/还原」，不影响查看。PIN 经系统安全存储加密保存，不明文落盘。
+        </p>
+        <label v-if="lock.locked" class="text-sm">当前 PIN</label>
+        <input v-if="lock.locked" v-model="lockDialog.currentPin" type="password" class="pc-input" placeholder="输入当前 PIN" autocomplete="off" />
+        <label class="text-sm">{{ lock.locked ? '新 PIN（留空则仅解除）' : '设置 PIN' }}</label>
+        <input v-model="lockDialog.newPin" type="password" class="pc-input" placeholder="6-12 位字母或数字" autocomplete="off" />
+      </div>
+    </ConfirmDialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { marketingApi } from '../../../shared/hostBridge'
+import { useToast } from '../../../../plugin-sdk/src/client-official'
+import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import {
+  assessRisk,
+  buildSavePlan,
+  buildVersionView,
+  decideSaveRequest,
+  diffDraft,
+  initialDraft,
+  lockGate,
+  validateDraft,
+  type PromptRecordView,
+  type PromptSpecView
+} from '../promptEditor'
+
+const { showToast } = useToast()
+
+interface OverrideSummary {
+  active: number
+  revisionCount: number
+  latestAt: number | null
+}
+
+const specs = ref<PromptSpecView[]>([])
+const overrides = ref<Record<string, OverrideSummary>>({})
+const lock = reactive({ locked: false })
+const loadError = ref('')
+const busy = ref(false)
+
+// 分组（task 字段来自主进程 specView，用于展示归类）
+const groups = computed(() => {
+  const order: Array<{ key: string; label: string; hint: string; tasks: string[] }> = [
+    { key: 'guard', label: '事实护栏', hint: '约束 AI 不许编造、只输出成品', tasks: ['advisor-qa', 'content-draft', 'shooting-script'] },
+    { key: 'angle', label: '写作角度', hint: '决定三路文案的风格切入', tasks: ['content-draft'] },
+    { key: 'platform', label: '平台规则与契约', hint: '发布方式与固定解析结构', tasks: ['platform-rule', 'shooting-script'] }
+  ]
+  return order
+    .map((g) => {
+      const groupSpecs = specs.value.filter((s) => {
+        if (g.key === 'guard') return s.id.includes('.security')
+        if (g.key === 'angle') return s.id.includes('.angle.')
+        return s.id.startsWith('platform.') || s.id.endsWith('.contract')
+      })
+      return { ...g, specs: groupSpecs }
+    })
+    .filter((g) => g.specs.length)
+})
+
+// ── 详情/编辑状态 ──
+const detail = reactive<{
+  spec: PromptSpecView | null
+  record: PromptRecordView | null
+  currentBody: string
+  draft: string
+  pin: string
+  defaultBody: string
+}>({
+  spec: null,
+  record: null,
+  currentBody: '',
+  draft: '',
+  pin: '',
+  defaultBody: ''
+})
+
+const detailRisk = computed(() => (detail.spec ? assessRisk(detail.spec) : null))
+// append 模式校验要把左侧只读默认段拼进来（与主进程落库口径一致）；full 直接核对草稿本体
+const detailValidation = computed(() =>
+  detail.spec
+    ? validateDraft(detail.spec, detail.draft, {
+        mode: detail.spec.edit === 'append' ? 'append' : 'full',
+        defaultBody: detail.defaultBody
+      })
+    : { ok: false, errors: [] }
+)
+const detailDiff = computed(() => {
+  if (!detail.spec) return { rows: [], hasChanges: false }
+  // append：只对比补充段（active revision.body），默认段不变不参与 diff；full：对比生效全文
+  if (detail.spec.edit === 'append') {
+    const active = detail.record?.revisions.find((rev) => rev.v === detail.record?.active) ?? null
+    return diffDraft(active ? active.body : '', detail.draft)
+  }
+  return diffDraft(detail.currentBody, detail.draft)
+})
+const detailVersionView = computed(() => buildVersionView(detail.record))
+const isAppend = computed(() => detail.spec?.edit === 'append')
+const draftCharCount = computed(() => detail.draft.trim().length)
+const hasOverride = computed(() => Boolean(detail.record && detail.record.revisions.length))
+const riskLevel = computed(() => detailRisk.value?.level ?? 'locked')
+
+// append 模式红线落在只读默认段里，补充段本身不含红线是正常的，故按拼接后的整体判断
+function fragmentMissing(fragment: string): boolean {
+  const whole = isAppend.value ? `${detail.defaultBody}\n\n${detail.draft}` : detail.draft
+  return !whole.includes(fragment)
+}
+
+function formatTime(at: number): string {
+  if (!at) return '—'
+  try {
+    return new Date(at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return '—'
+  }
+}
+
+async function loadAll(): Promise<void> {
+  try {
+    const res = await marketingApi().prompt.list()
+    if (res?.ok) {
+      specs.value = res.data.specs
+      overrides.value = res.data.overrides ?? {}
+      loadError.value = ''
+    } else {
+      loadError.value = res?.error?.message ?? '未知错误'
+    }
+    const lockRes = await marketingApi().prompt.lockStatus()
+    if (lockRes?.ok) lock.locked = lockRes.data.locked === true
+  } catch (e) {
+    loadError.value = (e as Error)?.message ?? String(e)
+  }
+}
+
+async function openDetail(spec: PromptSpecView): Promise<void> {
+  busy.value = true
+  try {
+    const res = await marketingApi().prompt.get(spec.id)
+    if (!res?.ok) {
+      // 加载失败不残留上一条 detail（避免弹窗里展示旧提示词）
+      closeDetail()
+      showToast(res?.error?.message ?? '加载提示词失败', 'error')
+      return
+    }
+    detail.spec = spec
+    detail.record = res.data.record
+    detail.defaultBody = res.data.defaultBody
+    detail.currentBody = res.data.resolution.text
+    // append 只把「补充段」放进编辑框（默认段在左侧只读），full/无覆盖才放生效全文，避免默认段重复落库
+    detail.draft = initialDraft(spec, res.data.record, res.data.resolution.text)
+    detail.pin = ''
+  } finally {
+    busy.value = false
+  }
+}
+
+function closeDetail(): void {
+  detail.spec = null
+  detail.record = null
+  detail.currentBody = ''
+  detail.draft = ''
+  detail.defaultBody = ''
+  detail.pin = ''
+}
+
+// ── 保存（高风险走 ConfirmDialog）──
+const riskConfirm = reactive<{ open: boolean; title: string }>({ open: false, title: '' })
+
+function requestSave(): void {
+  if (!detail.spec) return
+  // 两段式决策走纯函数：预检只拦 PIN/校验，高风险单独决定弹确认（修原静默 return 导致弹窗不可达的 P0）
+  const decision = decideSaveRequest(detail.spec, detail.draft, {
+    locked: lock.locked,
+    pin: detail.pin,
+    defaultBody: detail.defaultBody
+  })
+  if (decision.action === 'block') {
+    if (decision.reason === 'PIN_REQUIRED') showToast('请先输入编辑锁 PIN', 'warning')
+    else showToast('草稿未通过红线/长度校验，请先修正', 'warning')
+    return
+  }
+  if (decision.action === 'confirm') {
+    riskConfirm.title = detail.spec.title
+    riskConfirm.open = true
+    return
+  }
+  void doSave()
+}
+
+async function doSave(): Promise<void> {
+  if (!detail.spec) return
+  const plan = buildSavePlan(detail.spec, detail.draft, {
+    confirmed: true,
+    pin: detail.pin,
+    locked: lock.locked,
+    defaultBody: detail.defaultBody
+  })
+  if (!plan.allowed || !plan.plan) {
+    showToast('保存计划未通过校验', 'error')
+    return
+  }
+  busy.value = true
+  try {
+    const res = await marketingApi().prompt.save(plan.plan.id, {
+      mode: plan.plan.mode,
+      body: plan.plan.body,
+      pin: plan.plan.pin
+    })
+    if (!res?.ok) {
+      showToast(res?.error?.message ?? '保存失败', 'error')
+      return
+    }
+    showToast('已保存为新版本', 'success')
+    await loadAll()
+    await openDetail(detail.spec)
+  } catch (e) {
+    showToast((e as Error)?.message ?? '保存失败', 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+// ── 回滚 / 还原（都走确认弹窗）──
+const actionConfirm = reactive<{
+  open: boolean
+  title: string
+  icon: string
+  message: string
+  onConfirm: () => void
+}>({
+  open: false,
+  title: '',
+  icon: '↩️',
+  message: '',
+  onConfirm: () => undefined
+})
+
+function requestRollback(version: number): void {
+  if (!detail.spec) return
+  const gate = lockGate({ locked: lock.locked, pin: detail.pin })
+  if (gate.needPinForWrite && !gate.pinReady) {
+    showToast('请先输入编辑锁 PIN', 'warning')
+    return
+  }
+  actionConfirm.title = '回滚提示词版本'
+  actionConfirm.icon = '↩️'
+  actionConfirm.message = `将把「${detail.spec.title}」的生效版本切换到 v${version}（只移动指针，历史版本不删除）。`
+  actionConfirm.onConfirm = () => doRollback(version)
+  actionConfirm.open = true
+}
+
+async function doRollback(version: number): Promise<void> {
+  if (!detail.spec) return
+  busy.value = true
+  try {
+    const res = await marketingApi().prompt.rollback(detail.spec.id, { version, pin: detail.pin || null })
+    if (!res?.ok) {
+      showToast(res?.error?.message ?? '回滚失败', 'error')
+      return
+    }
+    showToast(`已回滚到 v${version}`, 'success')
+    await loadAll()
+    await openDetail(detail.spec)
+  } catch (e) {
+    showToast((e as Error)?.message ?? '回滚失败', 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+function requestReset(): void {
+  if (!detail.spec) return
+  const gate = lockGate({ locked: lock.locked, pin: detail.pin })
+  if (gate.needPinForWrite && !gate.pinReady) {
+    showToast('请先输入编辑锁 PIN', 'warning')
+    return
+  }
+  actionConfirm.title = '还原为内置默认'
+  actionConfirm.icon = '🧹'
+  actionConfirm.message = `将清除「${detail.spec.title}」的全部自定义版本，恢复到系统内置提示词。此操作只清该条，不影响其它提示词。`
+  actionConfirm.onConfirm = () => doReset()
+  actionConfirm.open = true
+}
+
+async function doReset(): Promise<void> {
+  if (!detail.spec) return
+  busy.value = true
+  try {
+    const res = await marketingApi().prompt.reset(detail.spec.id, { pin: detail.pin || null })
+    if (!res?.ok) {
+      showToast(res?.error?.message ?? '还原失败', 'error')
+      return
+    }
+    showToast('已还原为内置默认', 'success')
+    await loadAll()
+    closeDetail()
+  } catch (e) {
+    showToast((e as Error)?.message ?? '还原失败', 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+// ── 编辑锁设置/解除 ──
+const lockDialog = reactive({ open: false, title: '', currentPin: '', newPin: '' })
+
+function openLockDialog(): void {
+  lockDialog.title = lock.locked ? '管理编辑锁' : '开启编辑锁'
+  lockDialog.currentPin = ''
+  lockDialog.newPin = ''
+  lockDialog.open = true
+}
+
+async function doLockAction(): Promise<void> {
+  busy.value = true
+  try {
+    if (lock.locked) {
+      if (!lockDialog.currentPin) {
+        showToast('请输入当前 PIN', 'warning')
+        return
+      }
+      if (lockDialog.newPin.trim()) {
+        const res = await marketingApi().prompt.lockSet({ pin: lockDialog.newPin, oldPin: lockDialog.currentPin })
+        if (!res?.ok) {
+          showToast(res?.error?.message ?? '修改 PIN 失败', 'error')
+          return
+        }
+        showToast('编辑锁 PIN 已更新', 'success')
+      } else {
+        const res = await marketingApi().prompt.lockClear({ pin: lockDialog.currentPin })
+        if (!res?.ok) {
+          showToast(res?.error?.message ?? '解除锁定失败', 'error')
+          return
+        }
+        showToast('编辑锁已解除', 'success')
+      }
+    } else {
+      if (!lockDialog.newPin.trim()) {
+        showToast('请输入要设置的 PIN', 'warning')
+        return
+      }
+      const res = await marketingApi().prompt.lockSet({ pin: lockDialog.newPin })
+      if (!res?.ok) {
+        showToast(res?.error?.message ?? '设置编辑锁失败', 'error')
+        return
+      }
+      showToast('编辑锁已开启', 'success')
+    }
+    await loadAll()
+  } catch (e) {
+    showToast((e as Error)?.message ?? '编辑锁操作失败', 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(loadAll)
+</script>
+
+<style scoped>
+.pc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.pc-group {
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.pc-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.pc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.18));
+}
+.pc-row-title {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+.pc-tag {
+  font-size: 12px;
+  font-weight: 400;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.14);
+}
+.pc-tag-locked {
+  background: rgba(220, 80, 80, 0.16);
+  color: var(--red);
+}
+.pc-tag-custom {
+  background: rgba(64, 150, 255, 0.16);
+  color: var(--primary, #4096ff);
+}
+.pc-detail {
+  width: min(960px, 94vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+.pc-detail-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.pc-locked-note {
+  padding: var(--space-2);
+  border-radius: 8px;
+  background: rgba(220, 80, 80, 0.1);
+  color: var(--red);
+}
+.pc-risk {
+  padding: var(--space-2);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.pc-risk-high {
+  background: rgba(220, 80, 80, 0.1);
+  border: 1px solid rgba(220, 80, 80, 0.35);
+}
+.pc-risk-medium {
+  background: rgba(220, 160, 60, 0.1);
+  border: 1px solid rgba(220, 160, 60, 0.35);
+}
+.pc-pin-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pc-input {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
+  background: transparent;
+  color: inherit;
+}
+.pc-editor-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+@media (max-width: 720px) {
+  .pc-editor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.pc-col-head {
+  margin-bottom: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.pc-pre {
+  margin: 0;
+  padding: var(--space-2);
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.08);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
+}
+.pc-textarea {
+  width: 100%;
+  padding: var(--space-2);
+  border-radius: 8px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.pc-char {
+  font-variant-numeric: tabular-nums;
+}
+.pc-char-bad {
+  color: var(--red);
+  font-weight: 600;
+}
+.pc-fragments ul {
+  margin: 4px 0 0;
+  padding-left: var(--space-3);
+}
+.pc-frag-ok {
+  color: var(--green, #2ea043);
+}
+.pc-frag-miss {
+  color: var(--red);
+  font-weight: 600;
+}
+.pc-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--red);
+}
+.pc-diff-pre {
+  max-height: 220px;
+}
+.pc-diff-same {
+  color: var(--text-muted, #888);
+}
+.pc-diff-add {
+  color: var(--green, #2ea043);
+}
+.pc-diff-del {
+  color: var(--red);
+}
+.pc-versions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pc-version-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 0;
+  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.14));
+}
+.pc-version-v {
+  font-weight: 600;
+  min-width: 36px;
+}
+.pc-version-active {
+  color: var(--primary, #4096ff);
+}
+.pc-version-meta {
+  flex: 1;
+  font-size: 12px;
+  color: var(--text-muted, #888);
+}
+.pc-lock-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+</style>

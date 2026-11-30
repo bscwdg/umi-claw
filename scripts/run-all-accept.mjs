@@ -69,6 +69,8 @@ const ACCEPT = [
   ['prompt-registry', 'test/prompt-registry.accept.mjs'],
   // 2026-11-30 提示词管理二期 2a-1：prompt:* IPC + 编辑锁（PIN/safeStorage）
   ['prompt-ipc', 'test/prompt-ipc.accept.mjs'],
+  // 2026-11-30 提示词管理二期 2a-2：设置页纯逻辑（风险分级/锁交互/校验/版本视图/保存闸门）
+  ['prompt-editor', 'test/prompt-editor.accept.mjs'],
   ['scan', 'test/scan.accept.mjs'],
   ['content', 'test/content.accept.mjs'],
   ['shooting', 'test/shooting.accept.mjs'],

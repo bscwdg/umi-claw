@@ -1,0 +1,399 @@
+// test/prompt-editor.accept.mjs —— 提示词管理二期 2a-2：设置页纯逻辑 + 风险确认 + diff/回滚 验收
+//
+// 2a-2 的渲染页面 PromptCenter.vue 很薄，可测规则全部抽到 ui/promptEditor.ts（纯函数、零 Vue 依赖）。
+// 本套件打真源码断言这些规则，Vue 组件本身的契约（ConfirmDialog/无 window.confirm/样式类）另在 ui.accept 守。
+//
+// 锁住的承诺：
+//   E1 风险分级：改护栏类（security）= 高风险必须弹确认；改角度 = 中；改平台规则 append = 中；
+//      locked（none）根本不允许进入编辑；返回的风险文案要说明「影响此后每一次 AI 产出」
+//   E2 编辑锁交互态：未锁可直接进编辑；已锁必须先验 PIN，PIN 入口只在写动作前出现，查看永不被挡
+//   E3 保存前校验汇总：把一期 requiredFragments/maxChars/edit 级别翻译成 UI 可展示的错误清单，
+//      红线片段缺失逐条列出，超长按 trim 后给当前/上限字符数；locked 直接禁写；
+//      append 口径与主进程一致（默认段+补充段整体核对，defaultBody 走独立入参，夹具与 specView 同形）
+//   E4 版本组织：把 record.revisions 整理成「新→旧」视图，标出 active、origin(user/ai)、
+//      回滚候选只列保留窗口内版本，已丢弃版本不出现在可回滚列表
+//   E4b append 草稿初始值：initialDraft 只预填补充段（默认段不进编辑框，杜绝保存时默认段重复落库）
+//   E5 diff 接线：复用 versionDiff.diffLines，给「当前生效版 vs 编辑草稿」生成行级 diff，
+//      无变化时返回空 add/del（用于禁用保存按钮）
+//   E6 风险确认是写操作的唯一闸门：buildSavePlan 在未确认高风险时拒绝产出保存计划，
+//      确认后才允许调用 IPC（这里只验证纯函数闸门，不碰真实 IPC）；三条 .security 护栏锁死为高风险
+//   E7 Vue 页面合规契约：ConfirmDialog/无 window.confirm/按 code 分支/PIN 不回显
+//   E8 接线契约：路由导航注册、IPC 桥八方法、页面只经 hostBridge 且复用纯逻辑（含 initialDraft/defaultBody 接线）
+//   E9 保存两段式决策 decideSaveRequest：高风险合法草稿→confirm（弹窗可达，P0 回归）、
+//      中风险→save、缺 PIN/非法草稿→block，风险闸与 PIN/校验闸解耦
+//
+// 用法：node test/prompt-editor.accept.mjs（npm run accept:prompt-editor）
+
+import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { Recorder, assert, assertEq, bundleEntry, printResult, writeJson, __dirname } from './_lib.mjs'
+import { join } from 'node:path'
+
+const r = new Recorder('prompt-editor（提示词设置页：风险分级/锁交互/校验汇总/版本组织/diff 闸门）')
+
+const editorPath = bundleEntry('plugins/marketing/ui/promptEditor.ts', 'prompt-editor.mjs')
+const editor = await import(pathToFileURL(editorPath).href)
+
+/** 读仓库内文本文件（Vue 源码契约断言用，与营销页既有套件同套路） */
+function read(rel) {
+  return readFileSync(join(__dirname, '..', rel), 'utf8')
+}
+
+// 构造一条接近真实的 spec 夹具（字段与主进程 specView 对齐）
+const securitySpec = {
+  id: 'content.security',
+  task: 'content-draft',
+  title: '内容护栏',
+  description: '约束内容生成的事实红线',
+  edit: 'full',
+  requiredFragments: ['只能引用', '不许编一个数字', '只输出文案成品本身'],
+  maxChars: 4000,
+  lockedReason: null
+}
+const angleSpec = {
+  id: 'content.angle.direct',
+  task: 'content-draft',
+  title: '直给角度',
+  description: '开头即卖点',
+  edit: 'full',
+  requiredFragments: [],
+  maxChars: 400,
+  lockedReason: null
+}
+const platformSpec = {
+  id: 'platform.xiaohongshu',
+  task: 'platform-rule',
+  title: '小红书平台规则',
+  description: '发布方式与合规红线',
+  edit: 'append',
+  requiredFragments: ['合规红线', '发布方式'],
+  maxChars: 10000,
+  lockedReason: null
+}
+const lockedSpec = {
+  id: 'shooting.contract',
+  task: 'shooting-script',
+  title: '分镜 JSON 契约',
+  description: '解析器依赖的固定结构',
+  edit: 'none',
+  requiredFragments: [],
+  maxChars: 2000,
+  lockedReason: '该提示词是分镜解析器依赖的 JSON 契约，锁定不可编辑'
+}
+// 平台规则的内置默认正文（模拟主进程 get 通道 res.data.defaultBody，真实数据走独立入参而非 spec 字段）
+const platformDefaultBody = '内置平台规则正文：必须遵守合规红线，并按规定的发布方式执行，不得违规。'
+// advisor 护栏（append）的默认正文，覆盖审查发现的最高优先级 append 护栏场景
+const advisorSpec = {
+  id: 'advisor.security',
+  task: 'advisor-qa',
+  title: '顾问护栏',
+  description: '顾问回答的事实红线',
+  edit: 'append',
+  requiredFragments: ['不许编造', '只基于资料'],
+  maxChars: 8000,
+  lockedReason: null
+}
+const advisorDefaultBody = '顾问默认护栏：不许编造事实，只基于资料回答。'
+
+try {
+  // ── E1 风险分级 ──
+  await r.check('E1', '风险分级：security=高、角度/平台=中、locked 不可编辑，文案提示影响面', async () => {
+    const high = editor.assessRisk(securitySpec)
+    assertEq(high.level, 'high', '护栏类是高风险')
+    assert(high.requireConfirm === true, '高风险必须二次确认')
+    assert(/每一次|所有|此后/.test(high.message), '高风险文案要说明影响面')
+    const midAngle = editor.assessRisk(angleSpec)
+    assertEq(midAngle.level, 'medium', '角度是中风险')
+    const midPlatform = editor.assessRisk(platformSpec)
+    assertEq(midPlatform.level, 'medium', '平台规则是中风险')
+    const locked = editor.assessRisk(lockedSpec)
+    assertEq(locked.level, 'locked', 'none 级别判为 locked')
+    assert(locked.canEdit === false, 'locked 不可进入编辑')
+    assert(locked.lockedReason.includes('JSON'), 'locked 要带锁定原因给 UI 展示')
+    return '四类编辑级别风险分级正确 ✓'
+  })
+
+  // ── E2 编辑锁交互态 ──
+  await r.check('E2', '编辑锁交互：未锁可编辑；已锁写动作要 PIN；查看永不被挡', async () => {
+    const unlocked = editor.lockGate({ locked: false })
+    assertEq(unlocked.canView, true, '未锁可查看')
+    assertEq(unlocked.canEditWithoutPin, true, '未锁免 PIN 编辑')
+    assertEq(unlocked.needPinForWrite, false, '未锁写动作不要 PIN')
+    const lockedGate = editor.lockGate({ locked: true })
+    assertEq(lockedGate.canView, true, '上锁后仍可查看（锁只挡写）')
+    assertEq(lockedGate.canEditWithoutPin, false, '上锁后不能免 PIN 编辑')
+    assertEq(lockedGate.needPinForWrite, true, '上锁后写动作必须带 PIN')
+    // PIN 输入态：空 PIN 不应被当成「已验证」
+    assertEq(editor.lockGate({ locked: true, pin: '' }).pinReady, false, '空 PIN 不算就绪')
+    assertEq(editor.lockGate({ locked: true, pin: 'abc123' }).pinReady, true, '非空 PIN 才算就绪')
+    return '锁交互态正确，查看与写入分离 ✓'
+  })
+
+  // ── E3 保存前校验汇总 ──
+  await r.check('E3', '校验汇总：红线缺失逐条列、超长带字数、locked 禁写、合法通过', async () => {
+    // 缺两条红线
+    const missingTwo = editor.validateDraft(securitySpec, '随便写，编数字也行。')
+    assertEq(missingTwo.ok, false, '缺红线不通过')
+    const missingFragments = missingTwo.errors.filter((e) => e.code === 'PROMPT_REQUIRED_FRAGMENT_MISSING')
+    assertEq(missingFragments.length, 3, '三条红线都缺应逐条列出（实际 ' + missingFragments.length + '）')
+    // 合法 full（含全部红线）
+    const good =
+      '你是撰稿人。只能引用资料，不许编一个数字。最后只输出文案成品本身。'
+    const okRes = editor.validateDraft(securitySpec, good)
+    assertEq(okRes.ok, true, '含全部红线应通过')
+    assertEq(okRes.errors.length, 0, '通过时无错误')
+    // 超长（angleSpec 上限 400）
+    const longBody = 'x'.repeat(angleSpec.maxChars + 1)
+    const tooLong = editor.validateDraft(angleSpec, longBody)
+    assertEq(tooLong.ok, false, '超长不通过')
+    const lenErr = tooLong.errors.find((e) => e.code === 'PROMPT_BODY_TOO_LONG')
+    assert(lenErr, '应有超长错误码')
+    assert(lenErr.detail.current === angleSpec.maxChars + 1, '超长错误带当前字数')
+    assert(lenErr.detail.max === angleSpec.maxChars, '超长错误带上限')
+    // trim 边界（审查建议①）：有效字符恰为上限、首尾带空白时按 trim 后长度判定，应通过（不被误拒）
+    const boundary = '  ' + 'x'.repeat(angleSpec.maxChars) + '  '
+    const boundaryRes = editor.validateDraft(angleSpec, boundary)
+    assertEq(boundaryRes.ok, true, 'trim 后等于上限应通过（长度口径与主进程一致）')
+    // 空正文
+    const empty = editor.validateDraft(angleSpec, '   ')
+    assertEq(empty.errors.some((e) => e.code === 'PROMPT_BODY_REQUIRED'), true, '空白正文判空')
+    // locked 禁写
+    const lockedRes = editor.validateDraft(lockedSpec, '{"a":1}')
+    assertEq(lockedRes.ok, false, 'locked 不可写')
+    assertEq(lockedRes.errors[0].code, 'PROMPT_NOT_EDITABLE', 'locked 错误码')
+    // append 口径与主进程一致（B1a 回归）：补充段不含红线词，但默认段含红线，整体核对应通过。
+    // 关键：defaultBody 走独立入参（真实 get 通道字段），spec 与 specView 同形、不含任何额外字段。
+    const appendOk = editor.validateDraft(platformSpec, '我的额外补充要求，没有重复红线词。', {
+      mode: 'append',
+      defaultBody: platformDefaultBody
+    })
+    assertEq(appendOk.ok, true, 'append 正常补充段必须能通过（红线在只读默认段里）')
+    // advisor 护栏同为 append，同样不能被假拒（审查点名的最高优先级场景）
+    const advisorOk = editor.validateDraft(advisorSpec, '补充一条顾问语气要求。', {
+      mode: 'append',
+      defaultBody: advisorDefaultBody
+    })
+    assertEq(advisorOk.ok, true, 'advisor append 护栏正常补充应通过')
+    // 反例：漏传 defaultBody（模拟接线断开）时，append 必须暴露红线缺失而不是静默放行
+    const disconnected = editor.validateDraft(platformSpec, '我的补充', { mode: 'append' })
+    assertEq(disconnected.ok, false, '未接默认段时 append 要能暴露红线缺失（防接线回退）')
+    assert(
+      disconnected.errors.some((e) => e.code === 'PROMPT_REQUIRED_FRAGMENT_MISSING'),
+      'append 红线缺失走同一错误码'
+    )
+    return '校验汇总与一期错误码对齐，append/full 口径与主进程一致 ✓'
+  })
+
+  // ── E4 版本组织 ──
+  await r.check('E4', '版本组织：新→旧、标 active/origin，回滚候选只含保留窗口', async () => {
+    const record = {
+      active: 2,
+      revisions: [
+        { v: 1, mode: 'full', body: '第一版', at: 1000, origin: 'user' },
+        { v: 2, mode: 'full', body: '第二版', at: 2000, origin: 'ai' }
+      ]
+    }
+    const view = editor.buildVersionView(record)
+    assertEq(view.items.length, 2, '两版都在')
+    assertEq(view.items[0].v, 2, '新→旧：第一个是 v2')
+    assertEq(view.items[0].isActive, true, 'v2 是 active')
+    assertEq(view.items[0].origin, 'ai', '标注 AI 来源')
+    assertEq(view.items[1].isActive, false, 'v1 非 active')
+    // 回滚候选：窗口内、且不是当前 active
+    const rollbackable = view.items.filter((it) => it.canRollback)
+    assertEq(rollbackable.length, 1, '只有非 active 的 v1 可回滚')
+    assertEq(rollbackable[0].v, 1, '回滚候选是 v1')
+    // 模拟裁剪：record 里只剩 v3..v5，回滚到 v1 必须不可选
+    const trimmed = {
+      active: 5,
+      revisions: [
+        { v: 3, mode: 'full', body: 'v3', at: 3, origin: 'user' },
+        { v: 4, mode: 'full', body: 'v4', at: 4, origin: 'user' },
+        { v: 5, mode: 'full', body: 'v5', at: 5, origin: 'user' }
+      ]
+    }
+    const trimmedView = editor.buildVersionView(trimmed)
+    const versions = trimmedView.items.map((it) => it.v)
+    assert(!versions.includes(1) && !versions.includes(2), '已丢弃版本不出现在视图')
+    // 无覆盖记录
+    const emptyView = editor.buildVersionView(null)
+    assertEq(emptyView.items.length, 0, '无记录时空视图')
+    assertEq(emptyView.usesDefault, true, '无记录时标记用默认')
+    return '版本组织与回滚窗口正确 ✓'
+  })
+
+  // ── E4b append 草稿初始值（B1b 回归：默认段不得重复落库） ──
+  await r.check('E4b', 'initialDraft：append 只预填补充段、full 预填全文、无覆盖补充段为空', async () => {
+    const appendRecord = {
+      active: 2,
+      revisions: [
+        { v: 1, mode: 'append', body: '第一次补充', at: 1, origin: 'user' },
+        { v: 2, mode: 'append', body: '第二次补充', at: 2, origin: 'user' }
+      ]
+    }
+    const resolved = `${platformDefaultBody}\n\n第二次补充`
+    // append：编辑框只取 active 补充段，绝不能是含默认段的生效全文（否则保存会再拼一次默认段）
+    const appendDraft = editor.initialDraft(platformSpec, appendRecord, resolved)
+    assertEq(appendDraft, '第二次补充', 'append 草稿只含补充段')
+    assert(!appendDraft.includes(platformDefaultBody), 'append 草稿不得含默认段（防重复落库）')
+    // append 但无覆盖记录：补充段为空，等用户追加
+    const freshAppend = editor.initialDraft(platformSpec, null, platformDefaultBody)
+    assertEq(freshAppend, '', '无覆盖的 append 草稿为空')
+    // full：编辑框即最终全文，直接用生效正文
+    const fullRecord = { active: 1, revisions: [{ v: 1, mode: 'full', body: '完整改写正文', at: 1, origin: 'user' }] }
+    const fullDraft = editor.initialDraft(angleSpec, fullRecord, '完整改写正文')
+    assertEq(fullDraft, '完整改写正文', 'full 草稿预填生效全文')
+    // full 无覆盖：预填内置默认
+    const fullFresh = editor.initialDraft(angleSpec, null, '内置角度默认正文')
+    assertEq(fullFresh, '内置角度默认正文', 'full 无覆盖时预填默认正文')
+    return 'append/full 草稿初始语义正确，默认段不会重复落库 ✓'
+  })
+
+  // ── E5 diff 接线 ──
+  await r.check('E5', 'diff：当前版 vs 草稿出行级差异；无变化时空 add/del（可据此禁用保存）', async () => {
+    const current = '第一行\n第二行\n第三行'
+    const changed = '第一行\n第二行改了\n第三行\n新增行'
+    const d = editor.diffDraft(current, changed)
+    assert(Array.isArray(d.rows), '返回行数组')
+    assert(d.rows.some((row) => row.type === 'del' && row.text.includes('第二行')), '应识别删除行')
+    assert(d.rows.some((row) => row.type === 'add' && row.text.includes('第二行改了')), '应识别新增/修改行')
+    assert(d.hasChanges === true, '有差异时 hasChanges=true')
+    const same = editor.diffDraft(current, current)
+    assertEq(same.hasChanges, false, '完全相同 hasChanges=false')
+    assertEq(same.rows.filter((row) => row.type !== 'same').length, 0, '无差异时无 add/del')
+    return 'diff 接线正确，可驱动保存按钮禁用态 ✓'
+  })
+
+  // ── E6 高风险确认闸门 ──
+  await r.check('E6', '保存计划闸门：高风险未确认拒绝产出；确认后/低风险可产出，带正确 mode 与 PIN', async () => {
+    const draft = '改后的护栏正文，只能引用资料，不许编一个数字，只输出文案成品本身。'
+    // 高风险未确认
+    const blocked = editor.buildSavePlan(securitySpec, draft, { confirmed: false, pin: null })
+    assertEq(blocked.allowed, false, '高风险未确认必须拦截')
+    assertEq(blocked.reason, 'RISK_NOT_CONFIRMED', '拦截原因明确')
+    // 高风险已确认
+    const allowed = editor.buildSavePlan(securitySpec, draft, { confirmed: true, pin: null })
+    assertEq(allowed.allowed, true, '确认后放行')
+    assertEq(allowed.plan.id, 'content.security', '计划带正确 id')
+    assertEq(allowed.plan.mode, 'full', 'full 编辑级别透传')
+    assertEq(allowed.plan.body, draft, '计划带草稿正文')
+    // 中风险不需要确认
+    const angleDraft = '角度草稿正文'
+    const mid = editor.buildSavePlan(angleSpec, angleDraft, { confirmed: false, pin: null })
+    assertEq(mid.allowed, true, '中风险无需强制确认')
+    // 上锁时计划必须携带 PIN
+    const lockedPlan = editor.buildSavePlan(angleSpec, angleDraft, { confirmed: false, pin: 'abc123', locked: true })
+    assertEq(lockedPlan.plan.pin, 'abc123', '上锁时计划透传 PIN 给 IPC')
+    const noPinLocked = editor.buildSavePlan(angleSpec, angleDraft, { confirmed: false, pin: '', locked: true })
+    assertEq(noPinLocked.allowed, false, '上锁但没给 PIN 拦截')
+    assertEq(noPinLocked.reason, 'PIN_REQUIRED', '缺 PIN 原因明确')
+    // append 计划：mode 必须是 append，且带 defaultBody 后正常补充能产出保存计划（B1a 端到端闸门）
+    const appendPlan = editor.buildSavePlan(platformSpec, '我的补充段', {
+      confirmed: false,
+      pin: null,
+      defaultBody: platformDefaultBody
+    })
+    assertEq(appendPlan.allowed, true, 'append 正常补充应能产出保存计划')
+    assertEq(appendPlan.plan.mode, 'append', 'append 规格透传 append mode')
+    assertEq(appendPlan.plan.body, '我的补充段', '计划只携带补充段（默认段由主进程拼接，不重复）')
+    // 高风险 id 后缀锁死：三条护栏 id 都必须判 high（防未来新增护栏 id 不含 .security 而静默降级）
+    for (const guardId of ['advisor.security', 'content.security', 'shooting.security']) {
+      const guardSpec = { ...angleSpec, id: guardId, edit: 'full' }
+      assertEq(editor.assessRisk(guardSpec).level, 'high', `${guardId} 必须是高风险`)
+    }
+    return '写操作闸门正确，确认/PIN 是保存前置条件，append/高风险口径锁死 ✓'
+  })
+
+  // ── E9 保存两段式决策（P0 回归：高风险必须能进入 confirm，不能被预检静默拦下） ──
+  await r.check('E9', 'decideSaveRequest：高风险→confirm、中风险→save、缺 PIN/非法草稿→block', async () => {
+    // 高风险 full（含全部红线的合法草稿）：预检跳过风险闸，单独由 assessRisk 决定弹窗
+    const highDraft = '改后的护栏正文，只能引用资料，不许编一个数字，只输出文案成品本身。'
+    const high = editor.decideSaveRequest(securitySpec, highDraft, { locked: false })
+    assertEq(high.action, 'confirm', '高风险合法草稿必须进入确认弹窗（P0：不能静默 return）')
+    // 高风险 append（advisor）同样要能进弹窗，不能因预检 confirmed:false 被拦
+    const highAppend = editor.decideSaveRequest(advisorSpec, '补充语气要求。', {
+      locked: false,
+      defaultBody: advisorDefaultBody
+    })
+    assertEq(highAppend.action, 'confirm', '高风险 append 也要进入确认弹窗')
+    // 中风险合法草稿：直接保存，不弹窗
+    const mid = editor.decideSaveRequest(angleSpec, '角度草稿正文', { locked: false })
+    assertEq(mid.action, 'save', '中风险直接保存')
+    // 上锁但没给 PIN：block/PIN_REQUIRED（即使是高风险，PIN 闸先于弹窗）
+    const noPin = editor.decideSaveRequest(securitySpec, highDraft, { locked: true, pin: '' })
+    assertEq(noPin.action, 'block', '上锁缺 PIN 阻断')
+    assertEq(noPin.reason, 'PIN_REQUIRED', '阻断原因是缺 PIN')
+    // 草稿不合法（缺红线）：block/VALIDATION_FAILED，高风险也不弹窗
+    const badDraft = editor.decideSaveRequest(securitySpec, '随便写，编数字也行。', { locked: false })
+    assertEq(badDraft.action, 'block', '非法草稿阻断')
+    assertEq(badDraft.reason, 'VALIDATION_FAILED', '阻断原因是校验失败')
+    // 上锁且给了 PIN 的高风险合法草稿：仍应进入 confirm（PIN 满足后回到风险弹窗）
+    const pinHigh = editor.decideSaveRequest(securitySpec, highDraft, { locked: true, pin: 'abc123' })
+    assertEq(pinHigh.action, 'confirm', 'PIN 满足后高风险照常弹窗')
+    // PIN×风险矩阵补全：中风险 + 上锁缺 PIN → block/PIN_REQUIRED（PIN 闸独立于风险等级生效）
+    const midNoPin = editor.decideSaveRequest(angleSpec, '角度草稿正文', { locked: true, pin: '' })
+    assertEq(midNoPin.action, 'block', '中风险上锁缺 PIN 也要阻断')
+    assertEq(midNoPin.reason, 'PIN_REQUIRED', '中风险缺 PIN 的原因是 PIN_REQUIRED 而非校验失败')
+    // 中风险 + 上锁且给 PIN → 直接 save（无需风险弹窗，PIN 满足即放行）
+    const midPin = editor.decideSaveRequest(angleSpec, '角度草稿正文', { locked: true, pin: 'abc123' })
+    assertEq(midPin.action, 'save', '中风险给 PIN 后直接保存')
+    return '两段式保存决策正确，高风险弹窗可达，PIN/校验闸与风险闸解耦 ✓'
+  })
+
+  // ── E7 Vue 页面合规契约（与营销页既有套件同套路：读真源码，不挂载） ──
+  await r.check('E7', 'PromptCenter.vue：用 ConfirmDialog、无 window.confirm/alert、按 code 分支、PIN 不回显', async () => {
+    const vue = read('plugins/marketing/ui/pages/PromptCenter.vue')
+    assert(vue.includes("import ConfirmDialog from '@/views/components/ConfirmDialog.vue'"), '必须用统一 ConfirmDialog')
+    // 三处 ConfirmDialog：高风险保存、回滚/还原、编辑锁
+    const dialogCount = (vue.match(/<ConfirmDialog/g) || []).length
+    assert(dialogCount >= 3, `至少 3 个确认弹窗（风险/回滚还原/锁），实际 ${dialogCount}`)
+    assert(!/window\.(confirm|alert)\s*\(/.test(vue), '禁止 window.confirm/alert')
+    assert(!/message\.includes\s*\(/.test(vue), '错误分支按 code，禁止 message.includes')
+    // 错误都读 res.error.code / res.error.message，不字符串匹配
+    assert(/res\?\.error\?\.message|res\.error\.message/.test(vue), '失败走统一信封 error.message')
+    // PIN 输入框必须是 password 类型且 autocomplete=off，页面不缓存明文 PIN 到列表/快照
+    assert(/type="password"[^>]*autocomplete="off"|autocomplete="off"[^>]*type="password"/.test(vue), 'PIN 输入为 password 且关自动填充')
+    assert(!/console\.log/.test(vue), '页面不打印日志（防 PIN 泄露）')
+    return '页面合规契约满足 ✓'
+  })
+
+  // ── E8 接线契约：路由/导航/IPC 桥/纯逻辑接线齐全 ──
+  await r.check('E8', '路由导航注册、IPC 桥八方法、页面只经 hostBridge 调 prompt.*', async () => {
+    const renderer = read('plugins/marketing/renderer.ts')
+    assert(renderer.includes("path: '/marketing/prompts'"), '路由注册 /marketing/prompts')
+    assert(renderer.includes("to: '/marketing/prompts'"), '导航项注册')
+    assert(renderer.includes("import('./ui/pages/PromptCenter.vue')"), '路由懒加载真页面')
+    const pluginJson = JSON.parse(read('plugins/marketing/plugin.json'))
+    assert(pluginJson.contributes.routes.includes('/marketing/prompts'), 'plugin.json contributes.routes 含新路由')
+    const vue = read('plugins/marketing/ui/pages/PromptCenter.vue')
+    assert(vue.includes("import { marketingApi } from '../../../shared/hostBridge'"), '只经 hostBridge 访问宿主')
+    // 八个 IPC 方法都被页面用到（list/get/save/rollback/reset/lockStatus/lockSet/lockClear）
+    for (const method of ['list', 'get', 'save', 'rollback', 'reset', 'lockStatus', 'lockSet', 'lockClear']) {
+      assert(vue.includes(`prompt.${method}(`), `页面应调用 prompt.${method}`)
+    }
+    // 页面必须复用纯逻辑模块（规则单一真源，不在组件里另写一套）
+    for (const fn of ['assessRisk', 'buildSavePlan', 'buildVersionView', 'decideSaveRequest', 'diffDraft', 'initialDraft', 'lockGate', 'validateDraft']) {
+      assert(vue.includes(fn), `页面应复用纯逻辑 ${fn}`)
+    }
+    // P0 回归：requestSave 必须经 decideSaveRequest 两段式决策，不能再用 confirmed:false 预检导致风险弹窗不可达
+    assert(/function requestSave[\s\S]{0,400}?decideSaveRequest\(/.test(vue), 'requestSave 必须走 decideSaveRequest（守高风险弹窗可达）')
+    assert(!/requestSave[\s\S]{0,300}?confirmed:\s*false/.test(vue), 'requestSave 不得用 confirmed:false 预检（P0 静默 return 根因）')
+    // B1b 回归：openDetail 必须经 initialDraft 初始化草稿，不能把生效全文直接塞进可编辑框
+    assert(/detail\.draft\s*=\s*initialDraft\(/.test(vue), '草稿初始化必须走 initialDraft（防 append 默认段重复落库）')
+    // B1a 回归：校验必须把真实 defaultBody 接进纯逻辑，不能依赖 specView 不存在的字段
+    assert(!/defaultBodyPlaceholder/.test(vue), '页面不得引用 specView 不返回的 defaultBodyPlaceholder')
+    assert(/defaultBody:\s*detail\.defaultBody/.test(vue), '校验必须透传 IPC 返回的 defaultBody')
+    return '路由/导航/IPC/纯逻辑接线齐全 ✓'
+  })
+} catch (e) {
+  console.error('验收脚本自身异常:', e)
+  r.check('SETUP', '脚本前置（模块打包与加载）', () => {
+    throw e
+  })
+}
+
+const result = r.toJSON({ bundle: editorPath })
+const ok = printResult(result)
+writeJson(join(__dirname, 'accept-result-prompt-editor.json'), result)
+console.log('结果已写入 test/accept-result-prompt-editor.json')
+process.exit(ok ? 0 : 1)
