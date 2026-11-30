@@ -163,43 +163,50 @@
       </div>
     </div>
 
-    <!-- 风险二次确认（统一 ConfirmDialog，禁 window.confirm） -->
-    <ConfirmDialog
-      v-model:visible="riskConfirm.open"
-      icon="⚠️"
+    <!-- 风险二次确认（插件内 ModalShell：插件 UI 不 import 宿主组件，见 PROGRESS-4.0:3080 的显式例外）。
+         ★ 层级必须高于详情抽屉：抽屉用全局 .modal-overlay（z-index: var(--z-modal) = 2000），
+         ModalShell 默认 1000 会被抽屉整块盖住且不可点（三个确认框都传 2001）。 -->
+    <ModalShell
+      v-if="riskConfirm.open"
       title="确认修改高风险提示词"
-      confirm-text="我已了解风险，确认保存"
-      cancel-text="再想想"
-      danger
-      @confirm="doSave"
+      width="440px"
+      :z-index="2001"
+      @close="riskConfirm.open = false"
     >
       <p class="text-sm">
         你正在修改「<strong>{{ riskConfirm.title }}</strong>」。这是护栏提示词，改动会影响<strong>此后每一次 AI 产出</strong>的事实红线。
       </p>
       <p class="text-sm text-muted">保存后会生成不可变新版本，旧版本仍可在历史记录里一键回滚。</p>
-    </ConfirmDialog>
+      <div class="pc-dialog-actions">
+        <button type="button" class="btn" @click="riskConfirm.open = false">再想想</button>
+        <button type="button" class="btn btn-danger" @click="confirmRiskSave()">我已了解风险，确认保存</button>
+      </div>
+    </ModalShell>
 
-    <!-- 回滚 / 还原确认 -->
-    <ConfirmDialog
-      v-model:visible="actionConfirm.open"
-      :icon="actionConfirm.icon"
+    <!-- 回滚 / 还原确认（插件内 ModalShell；层级同风险确认，须压在详情抽屉之上） -->
+    <ModalShell
+      v-if="actionConfirm.open"
       :title="actionConfirm.title"
-      :confirm-text="busy ? '处理中…' : '确认'"
-      cancel-text="取消"
-      danger
-      @confirm="actionConfirm.onConfirm"
+      width="440px"
+      :z-index="2001"
+      @close="actionConfirm.open = false"
     >
       <p class="text-sm">{{ actionConfirm.message }}</p>
-    </ConfirmDialog>
+      <div class="pc-dialog-actions">
+        <button type="button" class="btn" @click="actionConfirm.open = false">取消</button>
+        <button type="button" class="btn btn-danger" :disabled="busy" @click="confirmAction()">
+          {{ busy ? '处理中…' : '确认' }}
+        </button>
+      </div>
+    </ModalShell>
 
-    <!-- 编辑锁设置 / 解除 -->
-    <ConfirmDialog
-      v-model:visible="lockDialog.open"
-      icon="🔒"
+    <!-- 编辑锁设置 / 解除（插件内 ModalShell，表单不是二次确认，不复用确认组件） -->
+    <ModalShell
+      v-if="lockDialog.open"
       :title="lockDialog.title"
-      :confirm-text="lock.locked ? '解除锁定' : '开启锁定'"
-      cancel-text="取消"
-      @confirm="doLockAction"
+      width="440px"
+      :z-index="2001"
+      @close="lockDialog.open = false"
     >
       <div class="pc-lock-form">
         <p class="text-sm text-muted">
@@ -210,7 +217,13 @@
         <label class="text-sm">{{ lock.locked ? '新 PIN（留空则仅解除）' : '设置 PIN' }}</label>
         <input v-model="lockDialog.newPin" type="password" class="pc-input" placeholder="6-12 位字母或数字" autocomplete="off" />
       </div>
-    </ConfirmDialog>
+      <div class="pc-dialog-actions">
+        <button type="button" class="btn" @click="lockDialog.open = false">取消</button>
+        <button type="button" class="btn btn-primary" @click="confirmLockAction()">
+          {{ lock.locked ? '解除锁定' : '开启锁定' }}
+        </button>
+      </div>
+    </ModalShell>
   </div>
 </template>
 
@@ -218,7 +231,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { marketingApi } from '../../../shared/hostBridge'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
-import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+// 插件 UI 不 import 宿主组件（pluginUiHostImport ratchet 4/4；PROGRESS-4.0:3080 的显式例外），
+// 弹窗用插件内 ModalShell 承载，二次确认的「取消/确认」语义与样式由页面自己保证。
+import ModalShell from '../components/ModalShell.vue'
 import {
   assessRisk,
   buildSavePlan,
@@ -374,7 +389,7 @@ function closeDetail(): void {
   detail.pin = ''
 }
 
-// ── 保存（高风险走 ConfirmDialog）──
+// ── 保存（高风险走插件内确认弹窗）──
 const riskConfirm = reactive<{ open: boolean; title: string }>({ open: false, title: '' })
 
 // ── AI 优化（2b）：只产草稿进编辑框，绝不自动落库；用户再走保存（origin='ai'）──
@@ -441,6 +456,12 @@ function requestSave(): void {
   void doSave()
 }
 
+// 风险确认弹窗的确认动作：先关弹窗（ModalShell 不会自动关）再走原保存流程
+function confirmRiskSave(): void {
+  riskConfirm.open = false
+  void doSave()
+}
+
 async function doSave(): Promise<void> {
   if (!detail.spec) return
   const plan = buildSavePlan(detail.spec, detail.draft, {
@@ -480,16 +501,21 @@ async function doSave(): Promise<void> {
 const actionConfirm = reactive<{
   open: boolean
   title: string
-  icon: string
   message: string
   onConfirm: () => void
 }>({
   open: false,
   title: '',
-  icon: '↩️',
   message: '',
   onConfirm: () => undefined
 })
+
+// 回滚/还原确认的确认动作：先关弹窗再执行待确认动作（ModalShell 不会自动关）
+function confirmAction(): void {
+  const run = actionConfirm.onConfirm
+  actionConfirm.open = false
+  run()
+}
 
 function requestRollback(version: number): void {
   if (!detail.spec) return
@@ -499,7 +525,6 @@ function requestRollback(version: number): void {
     return
   }
   actionConfirm.title = '回滚提示词版本'
-  actionConfirm.icon = '↩️'
   actionConfirm.message = `将把「${detail.spec.title}」的生效版本切换到 v${version}（只移动指针，历史版本不删除）。`
   actionConfirm.onConfirm = () => doRollback(version)
   actionConfirm.open = true
@@ -532,7 +557,6 @@ function requestReset(): void {
     return
   }
   actionConfirm.title = '还原为内置默认'
-  actionConfirm.icon = '🧹'
   actionConfirm.message = `将清除「${detail.spec.title}」的全部自定义版本，恢复到系统内置提示词。此操作只清该条，不影响其它提示词。`
   actionConfirm.onConfirm = () => doReset()
   actionConfirm.open = true
@@ -565,6 +589,12 @@ function openLockDialog(): void {
   lockDialog.currentPin = ''
   lockDialog.newPin = ''
   lockDialog.open = true
+}
+
+// 编辑锁弹窗的确认动作：先关弹窗再执行（失败由 doLockAction 内部 toast 提示）
+function confirmLockAction(): void {
+  lockDialog.open = false
+  void doLockAction()
 }
 
 async function doLockAction(): Promise<void> {
@@ -755,6 +785,13 @@ onMounted(loadAll)
 }
 .pc-ai-btn {
   white-space: nowrap;
+}
+/* 插件内弹窗的按钮行：右对齐、取消在左确认在右（与宿主 ConfirmDialog 的布局口径一致） */
+.pc-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
 }
 /* 取消优化按钮：警示色描边，和「发起优化」的主操作在视觉上区分，降低误触预期 */
 .pc-ai-cancel {

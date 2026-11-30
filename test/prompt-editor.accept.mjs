@@ -1,7 +1,7 @@
 // test/prompt-editor.accept.mjs —— 提示词管理二期 2a-2：设置页纯逻辑 + 风险确认 + diff/回滚 验收
 //
 // 2a-2 的渲染页面 PromptCenter.vue 很薄，可测规则全部抽到 ui/promptEditor.ts（纯函数、零 Vue 依赖）。
-// 本套件打真源码断言这些规则，Vue 组件本身的契约（ConfirmDialog/无 window.confirm/样式类）另在 ui.accept 守。
+// 本套件打真源码断言这些规则，Vue 组件本身的契约（插件内 ModalShell/无 window.confirm/样式类）另在 ui.accept 守。
 //
 // 锁住的承诺：
 //   E1 风险分级：改护栏类（security）= 高风险必须弹确认；改角度 = 中；改平台规则 append = 中；
@@ -17,7 +17,7 @@
 //      无变化时返回空 add/del（用于禁用保存按钮）
 //   E6 风险确认是写操作的唯一闸门：buildSavePlan 在未确认高风险时拒绝产出保存计划，
 //      确认后才允许调用 IPC（这里只验证纯函数闸门，不碰真实 IPC）；三条 .security 护栏锁死为高风险
-//   E7 Vue 页面合规契约：ConfirmDialog/无 window.confirm/按 code 分支/PIN 不回显
+//   E7 Vue 页面合规契约：插件内弹窗（不 import 宿主组件）/无 window.confirm/按 code 分支/PIN 不回显
 //   E8 接线契约：路由导航注册、IPC 桥十方法（含 abort 取消）、页面只经 hostBridge 且复用纯逻辑（含 initialDraft/defaultBody 接线）
 //   E9 保存两段式决策 decideSaveRequest：高风险合法草稿→confirm（弹窗可达，P0 回归）、
 //      中风险→save、缺 PIN/非法草稿→block，风险闸与 PIN/校验闸解耦
@@ -353,14 +353,42 @@ try {
   })
 
   // ── E7 Vue 页面合规契约（与营销页既有套件同套路：读真源码，不挂载） ──
-  await r.check('E7', 'PromptCenter.vue：用 ConfirmDialog、无 window.confirm/alert、按 code 分支、PIN 不回显', async () => {
+  await r.check('E7', 'PromptCenter.vue：插件内弹窗（不 import 宿主组件）、无 window.confirm/alert、按 code 分支、PIN 不回显', async () => {
     const vue = read('plugins/marketing/ui/pages/PromptCenter.vue')
     // 去注释后的真源码：注释掉真调用不该让契约断言假绿（与 E8 同口径）
     const vueCode = stripComments(vue)
-    assert(vueCode.includes("import ConfirmDialog from '@/views/components/ConfirmDialog.vue'"), '必须用统一 ConfirmDialog')
-    // 三处 ConfirmDialog：高风险保存、回滚/还原、编辑锁
-    const dialogCount = (vueCode.match(/<ConfirmDialog/g) || []).length
-    assert(dialogCount >= 3, `至少 3 个确认弹窗（风险/回滚还原/锁），实际 ${dialogCount}`)
+    // 插件 UI 不得 import 宿主渲染端组件：pluginUiHostImport ratchet 4/4，PROGRESS-4.0:3080 明确
+    // 「插件内联实现，不 import 宿主 ConfirmDialog；将来组件下沉共享层再改回统一组件」。
+    assert(!/from\s+['"]@\/views/.test(vueCode), '插件页面不得 import 宿主渲染端组件（@/views/*）')
+    assert(!/<ConfirmDialog/.test(vueCode), '不得使用宿主 ConfirmDialog 组件')
+    // 三处弹窗（高风险保存、回滚/还原、编辑锁）用插件内 ModalShell 承载
+    const modalCount = (vueCode.match(/<ModalShell/g) || []).length
+    assert(modalCount >= 3, `至少 3 个插件内弹窗（风险/回滚还原/锁），实际 ${modalCount}`)
+    // 结构：每个弹窗都要有独立的按钮行（取消 + 确认），防只留确认按钮的误触实现
+    const actionRows = (vueCode.match(/class="pc-dialog-actions"/g) || []).length
+    assertEq(actionRows, modalCount, '每个弹窗都要有独立按钮行（取消/确认）')
+    const cancelCount = (vueCode.match(/>取消<|>再想想</g) || []).length
+    assert(cancelCount >= 3, `每个弹窗都要有取消/再想想按钮，实际 ${cancelCount}`)
+    // 层级：必须显式高于详情抽屉（全局 .modal-overlay 用 var(--z-modal)），否则确认框被抽屉盖住且不可点。
+    // 逐块解析而不是全局计数——全局计数可被「删掉某个弹窗的 z-index、再给别的元素补一个」绕过（对抗审查 N1）。
+    const modalBlocks = vueCode.split(/<ModalShell/).slice(1)
+    assertEq(modalBlocks.length, modalCount, 'ModalShell 块数应与标签计数一致')
+    // 门禁值从 style.css 真源解析，避免 2000/2001 双份硬编码（对抗审查建议 2）
+    const styleCss = read('src/assets/style.css')
+    const zModalMatch = styleCss.match(/--z-modal:\s*(\d+)/)
+    assert(zModalMatch, 'style.css 必须定义 --z-modal（详情抽屉层级真源）')
+    const zModal = Number(zModalMatch[1])
+    for (const [i, block] of modalBlocks.entries()) {
+      const head = block.slice(0, block.indexOf('>'))
+      const zMatch = head.match(/:z-index="(\d+)"/)
+      assert(zMatch, `第 ${i + 1} 个弹窗必须显式传 :z-index`)
+      assert(Number(zMatch[1]) > zModal, `第 ${i + 1} 个弹窗层级必须高于 --z-modal(${zModal})，实际 ${zMatch[1]}`)
+    }
+    // 结构：弹窗必须直接挂在 .pc 下（4 空格缩进），防被包裹层困在更低的层叠上下文（对抗审查 N2）
+    // 已知限制：源码静态断言只能校验「写法 + 缩进」，无法计算真实层叠上下文——把整块包进带 z-index
+    // 的 div 而缩进不变时本断言仍会绿。改动弹窗模板嵌套后需人工确认层级（浏览器里看确认框是否可点）。
+    const topLevelModals = (vueCode.match(/\n    <ModalShell/g) || []).length
+    assertEq(topLevelModals, modalBlocks.length, 'ModalShell 必须是 .pc 的直接子节点（不被包裹层困住）')
     assert(!/window\.(confirm|alert)\s*\(/.test(vueCode), '禁止 window.confirm/alert')
     assert(!/message\.includes\s*\(/.test(vueCode), '错误分支按 code，禁止 message.includes')
     // 错误都读 res.error.code / res.error.message，不字符串匹配

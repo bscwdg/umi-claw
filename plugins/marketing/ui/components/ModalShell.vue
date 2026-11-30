@@ -1,5 +1,5 @@
 <template>
-  <div class="ms-mask" role="presentation" @click.self="emit('close')">
+  <div class="ms-mask" role="presentation" :style="{ zIndex: zIndex ?? 1000 }" @click.self="emit('close')">
     <div
       ref="panelRef"
       class="ms-panel"
@@ -45,6 +45,12 @@ defineProps<{
   title: string
   /** 面板最大宽度（默认 760px） */
   width?: string
+  /**
+   * 遮罩层级（默认 1000）。★ 若本弹窗与**更高层级**的遮罩同层并存，必须显式传更高值：
+   * 页面详情抽屉用的是全局 `.modal-overlay`（z-index: var(--z-modal) = 2000），ModalShell 默认
+   * 1000 会被它整个盖住且不可点（PromptCenter 的确认框就踩过这个坑，故那里传 2001）。
+   */
+  zIndex?: number
 }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
@@ -79,7 +85,9 @@ onBeforeUnmount(() => {
 .ms-mask {
   position: fixed;
   inset: 0;
-  /* 与页面既有 .modal-mask 同档（1000）；确认框在 DOM 之后、同档位显示在其上 */
+  /* CSS 里的 1000 只是**未传 zIndex 时**的兜底（inline style 优先）：页面自有 .modal-mask 也在这档，
+     靠 DOM 顺序压在其上。若与更高层遮罩（全局 .modal-overlay = var(--z-modal)=2000）并存，
+     调用方必须显式传 zIndex，否则会被整个盖住。 */
   z-index: 1000;
   display: flex;
   align-items: center;
