@@ -263,6 +263,83 @@ try {
     return '版本不可变 + 指针回滚 + 10 版上限 + 丢弃版回滚/回滚后续存边界 ✓'
   })
 
+  // ── P13 并发写串行化（防 read-modify-write 丢更新）──
+  await r.check('P13', '并发 save/rollback 不丢更新：整个 store 的写操作按发起顺序串行落盘', async () => {
+    // 可武装的 set 闸门 KV：arm() 之后的第一次 set 会挂起，直到 release()。
+    // 打底写在 arm 之前正常落盘；并发段 A 读完旧表后停在第一次 set 前，B 得以在 A 落盘前
+    // 完成自己的 read-modify——这是无队列时 lost-update 的确定交错点。
+    // 不能在 get 处等「两个 get 同时在途」：正确的串行队列下两个 get 本就不会并发，那种闸门会死锁。
+    function makeArmedKv() {
+      const data = new Map()
+      let armed = false
+      let gateResolve
+      const gate = new Promise((resolve) => { gateResolve = resolve })
+      let firstEnteredResolve
+      const firstSetEntered = new Promise((resolve) => { firstEnteredResolve = resolve })
+      let tripped = false
+      return {
+        kv: {
+          async get(key) { return data.has(key) ? data.get(key) : null },
+          async set(key, value) {
+            if (armed && !tripped) {
+              tripped = true
+              firstEnteredResolve()
+              await gate // 仅挂起武装后的第一次 set
+            }
+            if (value === null) data.delete(key)
+            else data.set(key, String(value))
+          },
+          async keys() { return [...data.keys()] }
+        },
+        arm() { armed = true },
+        release() { gateResolve() },
+        firstSetEntered
+      }
+    }
+    const gated = makeArmedKv()
+    const racyStore = storeMod.createPromptOverrideStore({ kv: gated.kv })
+    // 打底写（武装前，正常完成）
+    await racyStore.save('content.angle.direct', 'full', 'base 正文')
+    // 武装后并发两个不同提示词的写
+    gated.arm()
+    const saveA = racyStore.save('content.angle.direct', 'full', 'A 写的正文')
+    await gated.firstSetEntered // A 已读完旧表、停在落盘前
+    const saveB = racyStore.save('content.angle.objection', 'full', 'B 写的正文')
+    gated.release() // 放行：有队列时 A 先落盘、B 再读改写；无队列时两者基于同一旧表互相覆盖
+    await Promise.all([saveA, saveB])
+    const map = await racyStore.load()
+    // 两条不同提示词的写都必须存活（无队列时后写者的整表会覆盖先写者，A 会丢）
+    assert(map['content.angle.direct'], 'A 的写入不得被 B 的整表持久化覆盖')
+    assert(map['content.angle.objection'], 'B 的写入必须落盘')
+    assertEq(map['content.angle.direct'].active, 2, 'A 在 base 之上递增到 v2（未被回退/覆盖）')
+    assertEq(map['content.angle.objection'].active, 1, 'B 独立从 v1 起')
+
+    // 同一提示词高并发连存 20 次：受 10 版上限裁剪，但版本号不得丢/撞号，最终保留最新 10 版、active=20
+    const kv2 = makeFakeKv()
+    const hotStore = storeMod.createPromptOverrideStore({ kv: kv2 })
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) => hotStore.save('content.angle.story', 'full', `并发第 ${i + 1} 版正文`))
+    )
+    const rec = (await hotStore.load())['content.angle.story']
+    assertEq(rec.revisions.length, reg.PROMPT_MAX_REVISIONS, '并发写仍遵守版本上限裁剪（保留最新 10 版）')
+    const versions = rec.revisions.map((rev) => rev.v)
+    assertEq(versions.join(','), Array.from({ length: 20 }, (_, i) => i + 1).slice(10).join(','), '裁剪后版本号严格连续 11..20，无丢号/撞号')
+    assertEq(rec.active, 20, 'active 指向最后一版')
+    // 每版正文都对应唯一版本，证明 20 次写入的 read-modify-write 没有互相覆盖
+    const bodies = new Set(rec.revisions.map((rev) => rev.body))
+    assertEq(bodies.size, rec.revisions.length, '保留的每版正文互不相同（无并发覆盖）')
+
+    // 写失败不得永久卡死队列：一次非法 save 抛错后，后续写仍能进入并成功
+    const kv3 = makeFakeKv()
+    const failStore = storeMod.createPromptOverrideStore({ kv: kv3 })
+    let threw = false
+    try { await failStore.save('content.angle.story', 'full', '   ') } catch (e) { threw = e?.code === 'VALIDATION_ERROR' }
+    assert(threw, '空正文保存应抛 VALIDATION_ERROR')
+    await failStore.save('content.angle.story', 'full', '失败后的正常正文')
+    assertEq((await failStore.load())['content.angle.story'].active, 1, '前一次写抛错后队列仍可继续，不被毒化')
+    return '并发写按序串行、不丢更新不丢号，写失败不毒化队列 ✓'
+  })
+
   // ── P7 hash ──
   await r.check('P7', '渲染 hash：同文本同值、异文本异值、覆盖后变化', async () => {
     const a = reg.resolvePrompt('advisor.security')
