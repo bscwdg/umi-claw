@@ -65,6 +65,8 @@ const ACCEPT = [
   ['advisor', 'test/advisor.accept.mjs'],
   // 2026-11-30 对抗审查：顾问面板 store 状态机（状态三态/计时/停止竞态）
   ['advisor-ui', 'test/advisor-ui.accept.mjs'],
+  // 2026-11-30 提示词管理一期：注册表/覆盖/校验/不可变版本/fail-open
+  ['prompt-registry', 'test/prompt-registry.accept.mjs'],
   ['scan', 'test/scan.accept.mjs'],
   ['content', 'test/content.accept.mjs'],
   ['shooting', 'test/shooting.accept.mjs'],

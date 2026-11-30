@@ -42,7 +42,7 @@ import {
   type KnowledgeRow
 } from './knowledgeManager'
 import type { ProjectManager } from './projectManager'
-import { getPlatformRule } from './platformRules'
+import { resolvePlatformRule, type PromptOverrideMap } from './promptRegistry'
 import { estimateTokens, sliceToTokenBudget } from '../../../plugin-sdk/src/official-context'
 import { assembleLoop } from '../../../plugin-sdk/src/official-context'
 import { computeBudget } from '../../../plugin-sdk/src/official-context'
@@ -235,6 +235,8 @@ export interface ContextEngineOptions {
   logger?: (message: string) => void
   /** 默认上下文窗口覆盖（主进程集中配置用；调用方仍可按次覆盖） */
   defaultContextWindowTokens?: number
+  /** 提示词覆盖 getter（装配层注入；缺省=内置平台规则默认） */
+  promptOverrides?: () => PromptOverrideMap | null
 }
 
 // ── 确定性文本化（无 AI、无平台规则模板——模板归 Commit 10） ──────────────────
@@ -360,6 +362,8 @@ export class ContextEngine {
   private readonly watchlistManager: WatchlistManager
   private readonly logger?: (message: string) => void
   private readonly defaultContextWindowTokens: number
+  /** 提示词覆盖 getter（平台规则可被「补充要求」追加；fail-open 由 resolvePrompt 兜底） */
+  private readonly promptOverrides: () => PromptOverrideMap | null
   /** phase 2/3：资料分析结果（doc_type/keywords），由主进程注入；未注入时退化为整篇/全量 */
   private knowledgeAnalysisSource: KnowledgeAnalysisSummarySource | null = null
 
@@ -386,6 +390,7 @@ export class ContextEngine {
       options.defaultContextWindowTokens === undefined || options.defaultContextWindowTokens === null
         ? DEFAULT_CONTEXT_WINDOW_TOKENS
         : requireWindow(options.defaultContextWindowTokens, 'defaultContextWindowTokens')
+    this.promptOverrides = options.promptOverrides ?? (() => null)
   }
 
   private log(message: string): void {
@@ -404,7 +409,8 @@ export class ContextEngine {
   async buildContextPack(projectId: string, options: BuildContextPackOptions = {}): Promise<ContextPack> {
     const pid = requireId(projectId, 'buildContextPack')
     const platform = normalizePlatform(options?.platform)
-    const platformRule = platform ? getPlatformRule(platform) : null
+    // 平台规则走注册表（老板的补充要求可追加；覆盖损坏时 resolvePrompt 内部 fail-open 回落默认）
+    const platformRule = platform ? resolvePlatformRule(platform, this.promptOverrides()) : null
     const task = optionalPackText(options?.task, 'task')
     const customer = optionalPackText(options?.customer, 'customer')
     const query = optionalQuery(options?.query)

@@ -41,6 +41,7 @@
     "accept:business": "node test/business.accept.mjs",
     "accept:advisor": "node test/advisor.accept.mjs",
     "accept:advisor-ui": "node test/advisor-ui.accept.mjs",
+    "accept:prompt-registry": "node test/prompt-registry.accept.mjs",
     "accept:scan": "node test/scan.accept.mjs",
     "accept:content": "node test/content.accept.mjs",
     "accept:shooting": "node test/shooting.accept.mjs",

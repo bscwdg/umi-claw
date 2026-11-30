@@ -39,6 +39,16 @@ import type { MarketingDatabase } from './database'
 import { PLATFORMS, renderContextPackText, type ContextEngine, type ContextPack, type Platform } from './contextEngine'
 import { renderPackRuleSection } from './platformRules'
 import {
+  PROMPT_SPECS,
+  buildPromptVersionTag,
+  promptVersionLabel,
+  resolveContentAngle,
+  resolveGuardrails,
+  resolvePrompt,
+  type PromptId,
+  type PromptOverrideMap
+} from './promptRegistry'
+import {
   parseShootingScript,
   serializeShootingScript,
   renderScriptText,
@@ -112,25 +122,22 @@ export interface GenerationAngle {
   /** 写给模型的指令（进 user 消息，也进 prompt 快照） */
   instruction: string
 }
-/** 三个固定角度（§一「3 个角度/语气供选」；写死、确定性，不让模型自己决定怎么分版本） */
+/** 三个固定角度（§一「3 个角度/语气供选」；角度文案真源在 promptRegistry，可被老板覆盖） */
 export const CONTENT_GENERATION_ANGLES: GenerationAngle[] = [
   {
     key: 'direct',
     label: '直给卖点',
-    instruction:
-      '风格：直给。开头即卖点与优惠/价值主张，信息密度高，读者三秒内知道「这是什么、为什么值得」。'
+    instruction: PROMPT_SPECS['content.angle.direct'].defaultBody()
   },
   {
     key: 'story',
     label: '场景故事',
-    instruction:
-      '风格：场景叙事。从目标客户的真实使用场景切入，讲一个具体的小故事/画面，卖点藏在故事里。'
+    instruction: PROMPT_SPECS['content.angle.story'].defaultBody()
   },
   {
     key: 'objection',
     label: '异议处理',
-    instruction:
-      '风格：问答拆解。围绕客户最常见的顾虑（价格、效果、对比同行），逐条正面回应，化解疑虑后收口。'
+    instruction: PROMPT_SPECS['content.angle.objection'].defaultBody()
   }
 ]
 
@@ -141,30 +148,12 @@ export const SCRIPT_ANGLE: GenerationAngle = {
   instruction: '单路严格 JSON 契约产物。'
 }
 
+// 护栏正文搬到 promptRegistry（唯一真源，可被 append 覆盖）；这里保留导出名给既有验收/UI。
 /** 内容生成护栏（§一「不硬编」+ 硬规则 10；与 08 同源但面向「成稿」） */
-export const CONTENT_GUARDRAILS = [
-  '你是这位老板的文案撰稿人。任务：为指定平台写一篇可直接使用的营销内容。',
-  '',
-  '硬性规则：',
-  '1) 价格、套餐、优惠、承诺、卖点、案例——**只能引用下面商家资料里出现过的信息**；',
-  '   资料里没有的，宁可写「具体价格到店咨询」这类诚实表述，也不许编一个数字或承诺。',
-  '2) 不虚构客户、不虚构效果、不虚构资质；不确定就模糊处理并留一行「（此处资料缺失，建议补充）」。',
-  '3) 成稿即成品：严格按「发布平台规则」规定的结构产出（小红书图文 / 抖音口播三件套），拿掉指令性文字，不要输出「以下是文案」这类前言。',
-  '4) 只输出文案成品本身，不要解释、不要代码块围栏、不要多个版本混排。'
-].join('\n')
+export const CONTENT_GUARDRAILS = PROMPT_SPECS['content.security'].defaultBody()
 
 /** 分镜脚本护栏（shooting_script 专用；单路 JSON 契约，产出的是脚本文案不是视频） */
-export const SHOOTING_SCRIPT_GUARDRAILS = [
-  '你是这位老板的短视频分镜导演。任务：产出一份可直接照着拍的分镜脚本（JSON 格式）。',
-  '',
-  '硬性规则：',
-  '1) 价格、套餐、优惠、承诺、卖点、案例——只能引用下面商家资料里出现过的信息；资料里没有的不编，',
-  '   宁可给「到店咨询」这类诚实表述。',
-  '2) 不虚构客户、效果、资质；你产出的是**脚本文案**（画面建议 + 口播稿），不是视频本身，',
-  '   也不代表账号做任何发布动作；发布由老板人工完成。',
-  '3) 严格按约定的 JSON 契约输出：只输出一个 JSON 对象，不要 markdown 围栏、不要解释、不要多个对象。',
-  '4) 分镜数量与时长守契约上限（shots ≤ 30、durationSec 1-300 秒）；口播短句口语化，念着不绕口。'
-].join('\n')
+export const SHOOTING_SCRIPT_GUARDRAILS = PROMPT_SPECS['shooting.security'].defaultBody()
 
 // ── 类型 ──────────────────────────────────────────────────────────────────────
 
@@ -307,6 +296,8 @@ export interface ContentManagerOptions {
   gateway: GatewayClient
   logger?: (message: string) => void
   listLimit?: number
+  /** 提示词覆盖 getter（装配层注入；缺省=全部用内置默认，验收/纯 Node 场景可省） */
+  promptOverrides?: () => PromptOverrideMap | null
 }
 
 // ── ContentManager ────────────────────────────────────────────────────────────
@@ -319,6 +310,8 @@ export class ContentManager {
   private readonly gateway: GatewayClient
   private readonly logger?: (message: string) => void
   private readonly listLimit: number
+  /** 提示词覆盖（同步 getter：装配层在 activate 时读 KV 一次，保存时刷新这张内存表） */
+  private readonly promptOverrides: () => PromptOverrideMap | null
   /** 在途生成任务（genTaskId → cancel）；abort 两路定位与 before-quit 都查这张表 */
   private readonly activeGenerations = new Map<string, { cancel: () => boolean; projectId: string }>()
 
@@ -340,6 +333,7 @@ export class ContentManager {
     this.gateway = options.gateway
     this.logger = options.logger
     this.listLimit = clamp(options.listLimit, DEFAULT_LIST_LIMIT, 1, 5000)
+    this.promptOverrides = options.promptOverrides ?? (() => null)
   }
 
   private log(message: string): void {
@@ -601,7 +595,12 @@ export class ContentManager {
       knowledgeTokenCap: CONTENT_KNOWLEDGE_TOKEN_CAP,
       chunkRetrieval: true
     })
-    const promptSnapshot = buildPromptSnapshot(pack, platform, topic, { contentType, businessLine })
+    const overrides = this.promptOverrides()
+    const promptSnapshot = buildPromptSnapshot(pack, platform, topic, {
+      contentType,
+      businessLine,
+      promptOverrides: overrides
+    })
 
     const genTaskId = `content-${++genTaskSeq}-${Date.now().toString(36)}`
     const controller = new AbortController()
@@ -635,7 +634,7 @@ export class ContentManager {
           projectId: pid,
           // 唯一会话键：单路同样不进商家 sticky 历史，也不与其它任务并发穿插
           conversationKey: `content-${genTaskId}-script`,
-          messages: buildShootingScriptMessages(pack, platform, topic, businessLine, revisionCtx),
+          messages: buildShootingScriptMessages(pack, platform, topic, businessLine, revisionCtx, overrides),
           temperature: 0.4,
           signal: controller.signal
         })
@@ -646,13 +645,18 @@ export class ContentManager {
         }))
       } else {
         for (let i = 0; i < CONTENT_GENERATION_ANGLES.length; i++) {
-          const angle = CONTENT_GENERATION_ANGLES[i]
+          const base = CONTENT_GENERATION_ANGLES[i]
+          // 角度文案走注册表（老板可整段改写风格；label 只是 UI 展示，不变）
+          const angle: GenerationAngle =
+            base.key === 'direct' || base.key === 'story' || base.key === 'objection'
+              ? { ...base, instruction: resolveContentAngle(base.key, overrides) }
+              : base
           const raw = this.gateway.createChatStream({
             projectId: pid,
             // 每角度独立会话键：三路并行不共用 sticky user（并发写会互相穿插），
             // 也不进商家 Advisor 的历史（05b 同口径）
             conversationKey: `content-${genTaskId}-a${i}`,
-            messages: buildGenerationMessages(pack, platform, topic, angle, promptSnapshot, revisionCtx),
+            messages: buildGenerationMessages(pack, platform, topic, angle, promptSnapshot, revisionCtx, overrides),
             temperature: 0.8, // 创作允许发挥；护栏在 system 里兜底（08 的 0 是给「忠实转录/回答」的）
             signal: controller.signal
           })
@@ -759,8 +763,17 @@ export class ContentManager {
         reason: 'empty-generation'
       })
     }
-    // §四：source='ai' 的 prompt 必带快照（角度差异也在快照里体现）
-    const prompt = truncatePrompt(promptSnapshot + `\n【本版角度】${angle.label}：${angle.instruction}`)
+    // §四：source='ai' 的 prompt 必带快照（角度差异也在快照里体现）。
+    // 角度版本逐版标注：这一路实际用的是哪个 angle id 的哪一版，与共享快照的版本标签互补。
+    if (angle.key !== 'direct' && angle.key !== 'story' && angle.key !== 'objection') {
+      // persistAiVersion 只服务图文三路；分镜走 persistShootingScriptVersion，走到这里就是接线错误
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, `未知内容角度：${angle.key}`, { angle: angle.key })
+    }
+    const anglePromptId: PromptId = `content.angle.${angle.key}`
+    const angleVersion = promptVersionLabel(anglePromptId, resolvePrompt(anglePromptId, this.promptOverrides()))
+    const prompt = truncatePrompt(
+      promptSnapshot + `\n【本版角度】${angle.label}（${angleVersion}）：${angle.instruction}`
+    )
     return this.appendVersion(contentId, body, 'ai', prompt)
   }
 
@@ -909,7 +922,8 @@ export function buildGenerationMessages(
   topic: string | null,
   angle: GenerationAngle,
   promptSnapshot: string,
-  revisionCtx?: GenerationRevisionContext | null
+  revisionCtx?: GenerationRevisionContext | null,
+  promptOverrides?: PromptOverrideMap | null
 ): GatewayChatMessage[] {
   void promptSnapshot // system 里只放护栏；Context Pack 快照随版本落库，不重复塞进每条请求
   const instruction = [
@@ -931,7 +945,7 @@ export function buildGenerationMessages(
     .filter(Boolean)
     .join('\n')
   return [
-    { role: 'system', content: CONTENT_GUARDRAILS },
+    { role: 'system', content: resolveGuardrails('content', promptOverrides) },
     { role: 'user', content: [textPart(instruction)] }
   ]
 }
@@ -942,7 +956,8 @@ export function buildShootingScriptMessages(
   platform: Platform,
   topic: string | null,
   businessLine: BusinessLine | null,
-  revisionCtx?: GenerationRevisionContext | null
+  revisionCtx?: GenerationRevisionContext | null,
+  promptOverrides?: PromptOverrideMap | null
 ): GatewayChatMessage[] {
   const instruction = [
     `发布平台：${platform}。`,
@@ -960,22 +975,42 @@ export function buildShootingScriptMessages(
     .filter(Boolean)
     .join('\n')
   return [
-    { role: 'system', content: SHOOTING_SCRIPT_GUARDRAILS },
+    { role: 'system', content: resolveGuardrails('shooting', promptOverrides) },
     { role: 'user', content: [textPart(instruction)] }
   ]
 }
 
-/** prompt 快照正文（§四：source=ai 必存）：任务 + 平台 + 选题 +（业务线/JSON 契约）+ Context Pack */
+/** prompt 快照正文（§四：source=ai 必存）：任务 + 平台 + 选题 +（业务线/JSON 契约）+ Context Pack
+ *
+ * 头部追加 `【提示词版本】…`（一期归因）：快照里存下「这次用的是哪几条提示词、各自哪一版」，
+ * 出问题时能直接回答「是改了提示词之后变差的吗」。
+ */
 export function buildPromptSnapshot(
   pack: ContextPack,
   platform: Platform,
   topic: string | null,
-  options: { contentType?: ContentType; businessLine?: BusinessLine | null } = {}
+  options: {
+    contentType?: ContentType
+    businessLine?: BusinessLine | null
+    promptOverrides?: PromptOverrideMap | null
+  } = {}
 ): string {
   const contentType = normalizeContentType(options.contentType)
   const taskLabel =
     contentType === 'shooting_script' ? 'shooting-script（分镜脚本，单路 JSON）' : 'content-draft'
-  const head: string[] = [`【任务】${taskLabel}（平台=${platform}）`, `【选题】${topic || '（由模型自选）'}`]
+  const platformId = platform === 'xiaohongshu' ? 'platform.xiaohongshu' : 'platform.douyin'
+  // 共享快照只标「三路都用得到」的提示词；三个写作角度各属一路，
+  // 它们的版本随 persistAiVersion 的【本版角度】逐版标注，避免给每路版本行标上没用过的角度（假归因）
+  const promptIds =
+    contentType === 'shooting_script'
+      ? (['shooting.security', 'shooting.contract', platformId] as const)
+      : (['content.security', platformId] as const)
+  const versionTag = buildPromptVersionTag([...promptIds], options.promptOverrides ?? null)
+  const head: string[] = [
+    versionTag,
+    `【任务】${taskLabel}（平台=${platform}）`,
+    `【选题】${topic || '（由模型自选）'}`
+  ]
   if (contentType === 'shooting_script') {
     // 业务线是 shooting_script 专有概念：post 路径从不消费它，快照里也就不能出现「业务线：通用…」，
     // 否则复盘会把一个根本没参与生成的参数当成真实参数。

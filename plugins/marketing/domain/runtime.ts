@@ -20,6 +20,7 @@ import { createHotScoreManager, type HotScoreManager } from './hotScoreManager'
 import { createHotEventClusterer } from './hotEventClusterer'
 import { createContentRunManager, type ContentRunManager } from './contentRun'
 import { createImageGenService, ImageGenService } from './imageGen'
+import type { PromptOverrideMap } from './promptRegistry'
 import type { MarketingDatabase } from './database'
 import type { GatewayClient } from '../../../plugin-sdk/src/official-gateway'
 
@@ -55,6 +56,8 @@ export interface MarketingRuntimeDeps {
   imageryEnabled?: boolean
   /** skill 候选目录（装配层给：便携技能目录 / 内置技能目录 / 旧版 ~/.openclaw） */
   imageSkillDirs?: string[]
+  /** 提示词覆盖 getter（提示词管理一期：注册表版本/打标；缺省=全部内置默认） */
+  promptOverrides?: () => PromptOverrideMap | null
   logger?: (message: string) => void
 }
 
@@ -93,18 +96,21 @@ export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRun
     businessManager: business,
     knowledgeManager: knowledge,
     watchlistManager: watchlist,
+    promptOverrides: deps.promptOverrides,
     logger: log
   })
   const advisor = createAdvisorManager({
     contextEngine,
     gateway: deps.gateway,
     watchlistManager: watchlist,
+    promptOverrides: deps.promptOverrides,
     logger: log
   })
   const content = createContentManager({
     database: deps.database,
     contextEngine,
     gateway: deps.gateway,
+    promptOverrides: deps.promptOverrides,
     logger: log
   })
   const scan = createScanRecognizer({

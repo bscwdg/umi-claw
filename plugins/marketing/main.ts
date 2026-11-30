@@ -28,6 +28,8 @@ import { abortAllScanStreams } from './main/ipc/scan'
 import { join } from 'node:path'
 import { resolvePdfjsAssets, resolveResourcesRoot } from '../../plugin-sdk/src/official-knowledge'
 import { buildOpenClawGateway } from './gatewayAdapter'
+import { createPromptOverrideStore } from './domain/promptOverrides'
+import type { PromptOverrideMap } from './domain/promptRegistry'
 import {
   clearLegacyImportRetry,
   registerLegacyImportRetry,
@@ -100,6 +102,20 @@ export default definePlugin({
       resourcesPath: ctx.host.paths.resourcesPath
     }
     const resourcesRoot = resolveResourcesRoot(assetRoots)
+
+    // 提示词管理一期：激活时从插件 KV 读覆盖表（不可变版本 + 活动指针）。
+    // 读失败 fail-open 成空表——一条提示词配置坏掉不能挡住老板发内容（与注册表同一红线）。
+    // 写路径（编辑/回滚/还原）在二期 IPC 落地，一期只读、只做解析归因与快照打标。
+    const promptStore = createPromptOverrideStore({ kv: ctx.services.kv ?? null })
+    let promptOverrideMap: PromptOverrideMap = {}
+    try {
+      promptOverrideMap = await promptStore.load()
+    } catch (e) {
+      ctx.logger.warn(`[marketing] 提示词覆盖加载失败，回落内置默认: ${String(e)}`)
+    }
+    // 二期写入后只需刷新这个闭包变量，Manager 侧每次解析都取最新值，不用重建装配
+    const getPromptOverrides = (): PromptOverrideMap => promptOverrideMap
+
     const marketing = createMarketingRuntime({
       database: db,
       gateway: buildOpenClawGateway(openclaw),
@@ -118,6 +134,7 @@ export default definePlugin({
       // 只经 env 交给 skill 子进程（不落盘、不进命令行），见 imageGen 的安全红线。
       readImageApiKey: async () => (await resolveImageKey()).key,
       imageryEnabled: ctx.services.config?.get('imageryEnabled') !== false,
+      promptOverrides: getPromptOverrides,
       logger: (m) => ctx.logger.info(m)
     })
 

@@ -29,6 +29,13 @@ import {
   type Platform
 } from './contextEngine'
 import { renderPackRuleSection } from './platformRules'
+import {
+  PROMPT_SPECS,
+  promptVersionLabel,
+  resolveGuardrails,
+  resolvePrompt,
+  type PromptOverrideMap
+} from './promptRegistry'
 import type { GatewayClient, GatewayChatMessage, GatewayStreamHandle, GatewayUsage } from '../../../plugin-sdk/src/official-gateway'
 
 /** 提问长度上限（防把整篇文档粘进来；顾问问题是短问句） */
@@ -49,18 +56,8 @@ export const WATCH_CANDIDATE_PROMPT = [
   'type 只能是 industry（行业）/ product（产品）/ audience（受众）/ region（地域）。'
 ].join('\n')
 
-/** 事实护栏：写死的 system 规则（§一「不硬编」+ 硬规则 10） */
-export const ADVISOR_GUARDRAILS = [
-  '你是这位老板的营销顾问。**只能依据下面给出的商家资料回答**，不得编造。',
-  '',
-  '硬性规则：',
-  '1) 价格、套餐、优惠、承诺、卖点、案例——只能引用资料里出现过的原文信息；资料里没有，就直说',
-  '   「资料里没有，建议补充」，并说明补什么最有用。',
-  '2) 不编数字、不编效果、不编客户案例；不确定就说不确定。',
-  '3) 建议要能直接拿去用（给具体文案/话术/标题/角度），不要只给空泛方向。',
-  '4) 内容一律由老板人工确认后手动发布：不要建议「自动回复」「自动发布」。',
-  '5) 如果上面的资料缺口列表非空，请在回答末尾用一行「建议补充：…」列出来。'
-].join('\n')
+/** 事实护栏（§一「不硬编」+ 硬规则 10）；正文真源已搬到 promptRegistry，可被「补充要求」追加 */
+export const ADVISOR_GUARDRAILS = PROMPT_SPECS['advisor.security'].defaultBody()
 
 export interface AdvisorAskInput {
   /** 当前 Project（硬规则 9：显式传参） */
@@ -104,6 +101,8 @@ export interface AdvisorManagerOptions {
   /** 04 的 Watchlist（扩词候选要去重既有词） */
   watchlistManager: WatchlistManager
   logger?: (message: string) => void
+  /** 提示词覆盖 getter（装配层注入；缺省=内置默认，纯 Node 验收可省） */
+  promptOverrides?: () => PromptOverrideMap | null
 }
 
 export class AdvisorManager {
@@ -111,6 +110,7 @@ export class AdvisorManager {
   private readonly gateway: GatewayClient
   private readonly watchlistManager: WatchlistManager
   private readonly logger?: (message: string) => void
+  private readonly promptOverrides: () => PromptOverrideMap | null
 
   constructor(options: AdvisorManagerOptions) {
     if (!options || typeof options !== 'object') {
@@ -129,6 +129,7 @@ export class AdvisorManager {
     this.gateway = options.gateway
     this.watchlistManager = options.watchlistManager
     this.logger = options.logger
+    this.promptOverrides = options.promptOverrides ?? (() => null)
   }
 
   private log(message: string): void {
@@ -137,7 +138,9 @@ export class AdvisorManager {
 
   /** 组装 system prompt：事实护栏 + Context Pack 渲染 + 资料缺口（§一「生成前主动追问缺口」） */
   buildSystemPrompt(pack: ContextPack, platform: Platform | null): string {
-    const parts = [ADVISOR_GUARDRAILS, '', '——— 以下是这位商家的资料 ———', renderContextPackText(pack)]
+    // 护栏走注册表（老板的「补充要求」在此生效；fail-open 已在 resolvePrompt 内部兜底）
+    const guardrails = resolveGuardrails('advisor', this.promptOverrides())
+    const parts = [guardrails, '', '——— 以下是这位商家的资料 ———', renderContextPackText(pack)]
     if (platform) {
       // 规则正文取 pack.platformRule（与 pack 同源；ask() 里两者由同一 platform 构建）
       parts.push('', `本次面向的发布平台：${platform}`, '', renderPackRuleSection(platform, pack.platformRule))
@@ -183,6 +186,9 @@ export class AdvisorManager {
       { role: 'user', content: question }
     ]
 
+    // 归因：日志带上本次生效的护栏版本（默认/补充第几版），出问题能对上 prompt 历史
+    const guardrailResolution = resolvePrompt('advisor.security', this.promptOverrides())
+
     const handle = this.gateway.createChatStream({
       projectId,
       messages,
@@ -192,7 +198,8 @@ export class AdvisorManager {
     this.log(
       `[advisor] ask project=${projectId} platform=${platform ?? '-'} ` +
         `knowledge=${pack.knowledge.length}/${pack.budget.knowledgeTotal} ` +
-        `mode=${pack.budget.mode} used=${pack.budget.usedTokens}/${pack.budget.budgetTokens}`
+        `mode=${pack.budget.mode} used=${pack.budget.usedTokens}/${pack.budget.budgetTokens} ` +
+        `prompt=${promptVersionLabel('advisor.security', guardrailResolution)}`
     )
     return { projectId, systemPrompt, question, pack, handle, platform }
   }
