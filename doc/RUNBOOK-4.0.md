@@ -111,7 +111,7 @@ npm run build               # 生成 + 构建（含插件代码）
 npm run typecheck:node      # 主进程
 npm run typecheck:web       # 渲染端（tsc 只管 .ts；.vue 由构建期 vite/vue 编译检查）
 node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（71 项）
-npm run accept               # 全量验收（2026-11-28 本机基线：80 套 = ACCEPT 75 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json（当前 78 个 result JSON；obsidian 16 项未落 JSON；config-writer node:test 21 条另计））
+npm run accept               # 全量验收（2026-12-01 release/5.0 实测：96 套 = ACCEPT 91 + e2e×4 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
 node test/packaged.smoke.mjs# 打包态静态冒烟
 node test/one-day.e2e.mjs   # 「一天」端到端
 ```
@@ -131,6 +131,22 @@ node test/one-day.e2e.mjs   # 「一天」端到端
 - 确认 `data` 目录可写：手动建一个文件再删掉即可（不需要命令行工具）；
 - 重装运行环境（应用内「环境初始化/更新」或删除 `data/runtime` 后重新初始化），并检查安全软件白名单；
 - 测试机若 `npm run accept` 报 SQLite 14/EPERM：验收脚本会自动把便携 Node 复制到系统临时目录规避（`test/_lib.mjs:resolveNodePath`），与产品问题无关，但要在用户终端复跑一次确认。
+
+### 8.1 全量验收的三个环境前提（2026-12-01 实测，均非仓库缺陷）
+
+| 前提 | 不满足时的症状 | 做法 |
+| --- | --- | --- |
+| **TEMP 指向系统短路径** | `claw-maintenance` 红：`本机 Windows 应支持 mklink /J`（junction linkPath 逼近 MAX_PATH 260） | 别把 `TEMP`/`TMP` 指到项目 `data/tmp`；用 `C:\Windows\Temp` 之类短目录 |
+| **collector 用便携 Node**（不要用 `UMI_ACCEPT_NODE` 指到系统 Node） | `hot` 红：collector 子进程退出码 `3221226505`（0xC0000409）+ libuv `async.c` 断言 | 不设 `UMI_ACCEPT_NODE`，让 `resolveNodePath()` 选便携 Node |
+| **打包态冒烟需产物或显式跳过** | `packaged smoke` 红：`缺少解包产物：请先 electron-builder --win --dir` | 先 `electron-builder --win --dir`，或设 `UMI_ALLOW_PACKAGE_SKIP=1` |
+
+复现全绿的一条命令：
+
+```powershell
+$env:TEMP='C:\Windows\Temp'; $env:TMP='C:\Windows\Temp'; $env:UMI_ALLOW_PACKAGE_SKIP='1'
+Remove-Item Env:UMI_ACCEPT_NODE -ErrorAction SilentlyContinue
+npm run accept   # ✅ 全部 96 套验收通过
+```
 
 ## 9. QQ 语音条发送（QQBot）
 

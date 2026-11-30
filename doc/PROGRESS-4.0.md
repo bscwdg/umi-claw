@@ -6736,3 +6736,60 @@ P3 一并处理：`¥1.5万` 不再抽 1.5（只 15000）、`RMB 500`/`999-1999`
 - 属实→已修：P1-1「归档挂 danger 与规范冲突」→ RecordsPage 归档改回无修饰、只给恢复 success，U40 断言同步；P1-2「停止语义文档失真」→ 文档收窄为「服务/进程中止 danger、AI 生成流停止无修饰」；P2-3 U39 跨 wrapper 漏判 → 增加「父级单钮时向上找恰好包两个按钮的小 wrapper」归组 + 探针验证；P2-4 U39 漏 form-textarea → 正则补 textarea + 探针；P2-5 scoped CSS 重写无门禁 → U38 新增 scoped 尺寸扫描（Dashboard 豁免）+ 文档标明唯一例外；P2-6 缺 PROGRESS 条目 → 本条；P2-7 `.btn` 挂在 router-link 不受检 → 扫描纳入任意含 `.btn` 元素的内联尺寸；P2-8 例外清单与规范不一致 → §3.9 补 `.prompt-sec-head/.completeness-nudge`、`.tab` 页面列全；P2-9 Obsidian「测试连通」本轮新引入 ghost 不一致 → 回退为无修饰 `.btn`（同页三处一致）；P3-11 Placeholder empty-card gap、P3-12 ps-form gap、P3-13 matter-row 按钮 gap → 已收 token；P3-14 危险词取文本用正则切标签不稳 → 改 AST 子节点取文本；P3-15 `.title-btn` 文案与代码不符 → 文档改「32×28 固定」；P3-16 `.btn-row` 注释/规范「统一」与实际用法不符 → 注释改 wrap、规范改「新代码优先」。
 - 接受并登记：P2-10 全局 `.empty-card` 让 AdvisorPanel/HotCenter 空态统一样式（此前引用该类但无定义，属补齐，已目视风险低）；P3-17 VoicePage「测试通道/重启网关」sm 同档且不与输入框同行（前提不成立，保持）；P3-18「丢弃生成结果」非持久删除（不列入危险词）；P3-19 `:class` 动态档位为已知盲区（规范已写明档位必须静态）。
 - 未做（登记）：插件自建确认弹窗（KnowledgeBase/ContentCenter）按钮语义/尺寸已统一，但未整体迁移 ModalShell；CharacterPage「重置数值」保持无修饰（历史提交有意与同区 danger 删除区分，已在 §3.9 登记）；CharacterPage `.row` 12px 属分组间距未收 8px。
+
+### 5.x 增量 4 · 提示词二期 8 项跟进 + 三处阻塞修复 + 归因修复（2026-12-01）
+
+**八个跟进项**（各自独立提交，每项提交前均过独立子代理对抗审查）：
+- A1 `567a649` 覆盖存储单链写队列：并发 read-modify-write 丢更新（同 id 20 并发只留 10 版且正文互相覆盖）；
+  `enqueueWrite` 失败不污染链、调用方仍拿真实 resolve/reject；P13 用「武装过的 set 闸」确定复现交错，变异可红。
+- A3 `fbc868b` `clearPin` 返回 `previouslyLocked`：UI 区分「真解锁」与「当前本来就未加锁」，重复清除不报错；
+  I4/I4b 锁域 + 信封断言。
+- A2 `bb24449` 覆盖表损坏可观测：`readOverridesWithDiagnostics` 报 unparsable / record-dropped（带 id+原因），
+  注入窄 logger 去重 warn（健康加载清空指纹，损坏→修复→再坏能重新告警），**fail-open 红线不变**（损坏永不抛、
+  日志自身抛错也吞）；源码级「只许委托」正反向断言（堵前缀自匹配 / 提前 return / 挪到别的函数）。
+- A4 `a2e6c9f` 平台规则与分镜契约的独立字面量金标（P1G-2）：测试自持原文，不经 re-export 自证恒真。
+- A5 `2d40622` `buildPromptSnapshot` 两路全文金标（P15）：锁段顺序/空行/版本标签/规则区块，不再只有片段 includes。
+- A6 `9b4f19e` hash 算法向量钉死 + 「预留归因字段」登记（P7b）：记录生产用普通乘法（非 Math.imul）的真实分叉线
+  2^53、单字符约 75% 分叉；并扫描锁住「hash 当前无生产消费」的现状。
+- A7 `81c43e4` AI 优化可取消：optimize 建 AbortController + 登记表、signal 透传 domain、新增
+  `marketing:prompt:abort`（有 id 精确 / 无 id 全量 / 幂等）、`abortAllPromptOptimizes` 接两处退出钩子、UI 取消按钮；
+  **取消判别下沉 domain 包装前**（`details.reason==='aborted'` / `AbortError` / signal 兜底），否则「取消瞬间恰好
+  断线」会被误标成用户取消。
+- A8 `5d5b492` `requiredFragments` 方向契约（必须包含、缺一即拒、只列缺项、顺序无关）+ 验收超时设施
+  （`UMI_ACCEPT_CHECK_TIMEOUT` / `UMI_ACCEPT_SUITE_TIMEOUT`，默认关闭/15min、夹 2^31-1）。
+
+**三处阻塞/既有问题修复**：
+- `5a75bfa` plugin-api ratchet：`PromptCenter` import 宿主 `ConfirmDialog` 违反本文件 `:3051/:3080` 的明文决定
+  （插件 UI 不 import 宿主组件），此前让 `npm run accept` 从 61a3b28 起一直红。改为插件内 `ModalShell`，
+  **基线不放宽**（`pluginUiHostImport` 保持 4、`hostBridgeConsumers` 13→14 追平，走 `--allow-raise --note`）。
+  审查抓到 **P0**：详情抽屉 `z-index: var(--z-modal)=2000` 会整块盖住 ModalShell 默认 1000 → `zIndex` prop +
+  三处传 2001 + 逐块层级断言（含「删一个补一个」绕过的加固）。
+- `ff29791` style-tokens 门禁改「逐文件白名单棘轮」：旧全局计数下**新增任何插件页面写样式都必然超基线**，
+  只剩「放宽基线掩盖」或「不敢写样式」。改为：老文件冻结在案（各项 ≤ 该文件登记值）、**未登记新文件六项零容忍**、
+  `--update` 拒绝登记新文件违规（需 `--allow-new-file --note`）、裸 px 正则补小数与冒号空格、T8 加「live 非空」防假绿；
+  基线追平既有 51/4/16/118（17 个文件逐一登记，逐文件之和相等）。
+- `2f891c6` 两处过期断言同步：content-revise 未跟进 `overrides` 第 7 参（3fee439 引入）、content-images 未跟进
+  间距 token 化（e877f2b 引入，旧 6/10 本身违反 guide「按钮行 ≥12」）；并各加行为断言（防「文本还在、行为丢了」）。
+
+**归因修复**（本次）：`persistAiVersion` 的「【本版角度】…（content.angle.xxx@vN）」标签改用**生成时捕获**的 overrides
+（参数改必填，漏传编译错），不再读实时 getter——生成期间用户改覆盖表会把标签标成本版未用过的新版本。
+新增 C3b 集成断言：`slowAll` 拖慢 + 网关收到请求后切换覆盖表 + **落库前零版本行**的结构性防线（防「改表太晚」假绿）。
+
+**验收（实测）**：`npm run accept` **96 套全绿**（accept×91 + e2e×4 + smoke）。环境前提（非仓库问题，已记入提交说明）：
+① `TEMP` 需短路径（本会话曾指向项目 `data/tmp`，使 claw-maintenance 的 junction linkPath 达 248、逼近 MAX_PATH）；
+② collector 需便携 Node（`UMI_ACCEPT_NODE` 指向系统 Node v24 会让 hot 的 collector 子进程崩 `0xC0000409`）；
+③ `packaged smoke` 需 `electron-builder --win --dir` 或 `UMI_ALLOW_PACKAGE_SKIP=1`。
+
+**两次独立检查（§12.2）**：
+- 事实核对（全量扫）：用独立 sweep 脚本顺序跑 96 套取红名单，先得 4 红（content-revise / content-images / hot /
+  packaged smoke），逐个定位根因后确认前两处是断言滞后、后两处是环境前提；修完后复跑 96 套仅剩 packaged smoke（环境），
+  加 `UMI_ALLOW_PACKAGE_SKIP=1` 后 **96 套全绿**。
+- 对抗复核（逐提交 + 收尾复审）：A1~A8 各自子代理审查（含 A7 首次判「需修」后修复复审、A8 首次判「需修」后修复复审）；
+  本轮收尾复审为 `5a75bfa`(57670302→3a5aa06a 通过)、`ff29791`(29153a35 通过)、`2f891c6`(b993cafb 通过)、
+  归因修复(1b88ffae 通过)。各审查的「属实→已修 / 前提不成立→登记」处置均写在各提交正文。
+
+**登记待办**：① 平台规则版本标签的同族残留窗口——`contextEngine.ts:413` 在 `buildContextPack` 开头读实时 getter
+解析 `platformRule`，而 `contentManager.ts:598` 在 pack 构建完成后才第二次读 getter 写「【提示词版本】…platform@vN」；
+若用户恰好在这个（热库 ~3ms、冷库更宽）窗口内保存平台提示词，落库快照会「头标 v2、正文规则 v1」。修法：把 overrides
+捕获前移到 pack 构建之前，或给 `buildContextPack` 加 `promptOverrides` 参数（单独提交）。② `store.save` 每次整表替换
+（非原地 mutate）是「捕获引用=快照」的前提，若将来改成原地改 map，归因修复会静默失效。
