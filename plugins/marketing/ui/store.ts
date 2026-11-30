@@ -677,6 +677,11 @@ export interface AdvisorMessage {
   aborted: boolean
   /** 失败时的错误码（§五；面板按 code 分支，不解析 message） */
   errorCode: string | null
+  /**
+   * 生成阶段文案（「正在整理商家资料…」→「AI 正在思考…」）；
+   * 首个非空增量到达后置 null——面板据此把「只有光标」换成有内容的状态行。
+   */
+  status: string | null
 }
 
 export interface WatchCandidate {
@@ -1219,7 +1224,12 @@ export const useMarketingStore = defineStore('marketing', () => {
   //     因此这里只订一次、并按**当前 streamId** 过滤——别的面板/别的流不会串台。
   //   - `stopAdvisor()` 既断上游（`abort`）也立刻收尾本地 UI：不等事件回来，避免按钮卡住。
   //   - 扩词候选**不写库**：勾选后走已有的 `addWatch`（04 的上限/去重/CONFLICT 语义全部复用）。
+  // 生成前两段状态文案：Context Pack 组装 → SSE 首字到达
+  const ADVISOR_STATUS_PACKING = '正在整理商家资料…'
+  const ADVISOR_STATUS_THINKING = 'AI 正在思考…'
   const advisorMessages = ref<AdvisorMessage[]>([]) as Ref<AdvisorMessage[]>
+  /** 等待首字的秒数（首帧/结束即清零），面板显示「已等 Ns」证明没卡死 */
+  const advisorElapsedSeconds = ref(0)
   const advisorStreaming = ref(false)
   const advisorPack = ref<AdvisorPackSummary | null>(null) as Ref<AdvisorPackSummary | null>
   const advisorError = ref<string | null>(null)
@@ -1229,6 +1239,41 @@ export const useMarketingStore = defineStore('marketing', () => {
   let advisorStreamId: string | null = null
   let advisorOff: Array<() => void> = []
   let advisorSeq = 0
+  /**
+   * ask 的代数：每次 `askAdvisor` 自增一次。
+   *
+   * 为什么需要：`advisorStreaming` 是**全局**状态，不能代表「这一次 ask 还有效」——
+   * 上一轮停止后立刻追问下一轮时，全局 streaming 已被新一轮置 true，
+   * 旧请求回来会走不进「已停止」分支，反而把旧 streamId 写进全局变量，
+   * 把新一轮的 chunk/done 全过滤掉（UI 卡「生成中」、旧流后台白跑）。
+   * 返回时按代数判定：代数不匹配 = 过期请求，只断自己的上游，不碰任何 store 状态。
+   */
+  let advisorAskGen = 0
+  let advisorStartedAt: number | null = null
+  let advisorTick: ReturnType<typeof setInterval> | null = null
+
+  /** 等待计时：只在「还没吐出第一个字」时跑；首帧/结束/中止都会停 */
+  function startAdvisorClock(): void {
+    stopAdvisorClock()
+    advisorStartedAt = Date.now()
+    advisorElapsedSeconds.value = 0
+    advisorTick = setInterval(() => {
+      if (advisorStartedAt !== null) {
+        advisorElapsedSeconds.value = Math.floor((Date.now() - advisorStartedAt) / 1000)
+      }
+    }, 1000)
+  }
+
+  function stopAdvisorClock(): void {
+    if (advisorTick !== null) {
+      clearInterval(advisorTick)
+      advisorTick = null
+    }
+    advisorStartedAt = null
+    // 停表即归零：秒数是「本次等待」的展示量，任务结束/中止后不该留给下一次
+    // （否则面板上会出现「已等 12s」这种与当前轮无关的旧读数）
+    advisorElapsedSeconds.value = 0
+  }
 
   function advisorNextId(): string {
     advisorSeq += 1
@@ -1252,7 +1297,15 @@ export const useMarketingStore = defineStore('marketing', () => {
         // M2a：重放/双订阅时同 index 只收一次（增量是拼接语义，重复就多出半句）
         if (!chunkGate.accept(payload.streamId, payload?.index)) return
         const last = advisorLastAssistant()
-        if (last?.streaming) last.content += String(payload?.delta ?? '')
+        if (last?.streaming) {
+          const delta = String(payload?.delta ?? '')
+          // 首个**非空**增量才算真正开吐：空 delta（usage/finish 帧）不清状态、不停表
+          if (delta) {
+            last.status = null
+            stopAdvisorClock()
+          }
+          last.content += delta
+        }
       }),
       marketingApi().advisor.onDone((payload) => {
         if (!advisorStreamId || payload?.streamId !== advisorStreamId) return
@@ -1260,12 +1313,14 @@ export const useMarketingStore = defineStore('marketing', () => {
         const last = advisorLastAssistant()
         if (last) {
           last.streaming = false
+          last.status = null
           last.aborted = payload?.aborted === true
           // 主进程带回了完整文本（含被 abort 时已收到的部分），以它为准
           if (typeof payload?.text === 'string' && payload.text) last.content = payload.text
         }
         advisorStreaming.value = false
         advisorStreamId = null
+        stopAdvisorClock()
       }),
       marketingApi().advisor.onError((payload) => {
         if (!advisorStreamId || payload?.streamId !== advisorStreamId) return
@@ -1275,12 +1330,14 @@ export const useMarketingStore = defineStore('marketing', () => {
         const last = advisorLastAssistant()
         if (last) {
           last.streaming = false
+          last.status = null
           last.errorCode = code
           if (!last.content) last.content = ERROR_TEXT[code] || String(payload?.error?.message ?? '生成失败')
         }
         advisorError.value = ERROR_TEXT[code] || String(payload?.error?.message ?? '生成失败')
         advisorStreaming.value = false
         advisorStreamId = null
+        stopAdvisorClock()
       })
     ]
   }
@@ -1295,6 +1352,7 @@ export const useMarketingStore = defineStore('marketing', () => {
       }
     }
     advisorOff = []
+    stopAdvisorClock()
   }
 
   /** 问一轮（流式）：本地先插 user/assistant 两条，增量由订阅追加 */
@@ -1302,6 +1360,12 @@ export const useMarketingStore = defineStore('marketing', () => {
     const q = String(question ?? '').trim()
     if (!q) return
     if (!projectId) throw new MarketingIpcError('VALIDATION_ERROR', '请先选择一个商家')
+    // 入口守卫：一轮没结束时再发一轮，会把两路流的增量写进同一条 assistant
+    // （chunk/done 只能按「全局 streamId + 最后一条 assistant」定位），后者还会把前者的流 abort 掉。
+    // UI 靠按钮 disabled 兜着，但 store 契约必须自己守住。
+    if (advisorStreaming.value) {
+      throw new MarketingIpcError('VALIDATION_ERROR', '上一条回答还在生成中，请先停止或等待完成')
+    }
     advisorError.value = null
     ensureAdvisorSubscription()
     advisorMessages.value.push({
@@ -1310,17 +1374,33 @@ export const useMarketingStore = defineStore('marketing', () => {
       content: q,
       streaming: false,
       aborted: false,
-      errorCode: null
+      errorCode: null,
+      status: null
     })
+    // 本条 assistant 的 id 要留住：过期返回时只能收尾**自己**这条，
+    // 不能按「最后一条 assistant」收尾（那已经属于后一轮了）
+    const assistantId = advisorNextId()
     advisorMessages.value.push({
-      id: advisorNextId(),
+      id: assistantId,
       role: 'assistant',
       content: '',
       streaming: true,
       aborted: false,
-      errorCode: null
+      errorCode: null,
+      status: ADVISOR_STATUS_PACKING
     })
+    /** 过期返回时收尾自己那条气泡：只降 streaming/清状态，不动其它轮 */
+    const settleStaleAssistant = (): void => {
+      const msg = advisorMessages.value.find((m) => m.id === assistantId)
+      if (!msg || !msg.streaming) return
+      msg.streaming = false
+      msg.status = null
+      msg.aborted = true
+    }
     advisorStreaming.value = true
+    startAdvisorClock()
+    // 本轮代数：返回时用它判断「这次 ask 是否还是当前这一次」
+    const gen = ++advisorAskGen
     try {
       const res = (await marketingApi().advisor.ask({
         projectId,
@@ -1328,20 +1408,42 @@ export const useMarketingStore = defineStore('marketing', () => {
         platform: platform ?? null
       })) as IpcEnvelope<any>
       if (!res?.ok) throw envelopeToError(res, '提问失败')
-      advisorStreamId = String(res.data?.streamId ?? '') || null
+      const streamId = String(res.data?.streamId ?? '') || null
+      // 过期（已停止，或已开始新一轮）时费事拿到的 streamId 必须立刻断上游：
+      // 渲染端已不再等它，放任自流就是后台白跑 + 悬挂流。**只断自己，不写全局**。
+      if (gen !== advisorAskGen || !advisorStreaming.value) {
+        settleStaleAssistant()
+        if (streamId) void Promise.resolve(marketingApi().advisor.abort(streamId)).catch(() => undefined)
+        return
+      }
+      advisorStreamId = streamId
       advisorPack.value = (res.data?.pack ?? null) as AdvisorPackSummary | null
+      // 资料已组装完、等 SSE 首字：状态从「整理资料」切到「思考」。
+      // 必须加 `!content`：首个增量可能早于 IPC 返回，此时状态已被增量清空，
+      // 无条件写回会把「AI 正在思考…」复活到答案正文上方。
+      const last = advisorLastAssistant()
+      if (last?.streaming && !last.content) last.status = ADVISOR_STATUS_THINKING
     } catch (e) {
       const err = e instanceof MarketingIpcError ? e : envelopeToError(null, '提问失败')
       const code = err.code || 'DB_ERROR'
+      // 过期请求（已停止或已开始新一轮）的失败：
+      //   - 不写任何状态（否则旧错误会盖掉后一轮的正常生成态，把「已停止」变成「未完成」）；
+      //   - 不抛给调用方（用户已经离开这一轮，再弹「提问失败」是误导）。
+      if (gen !== advisorAskGen || !advisorStreaming.value) {
+        settleStaleAssistant()
+        return
+      }
       const last = advisorLastAssistant()
       if (last) {
         last.streaming = false
+        last.status = null
         last.errorCode = code
         last.content = last.content || ERROR_TEXT[code] || err.message
       }
       advisorError.value = ERROR_TEXT[code] || err.message
       advisorStreaming.value = false
       advisorStreamId = null
+      stopAdvisorClock()
       throw e instanceof Error ? e : new MarketingIpcError(code, advisorError.value)
     }
   }
@@ -1354,8 +1456,10 @@ export const useMarketingStore = defineStore('marketing', () => {
     const last = advisorLastAssistant()
     if (last?.streaming) {
       last.streaming = false
+      last.status = null
       last.aborted = true
     }
+    stopAdvisorClock()
     if (!id) return
     try {
       await marketingApi().advisor.abort(id)
@@ -1366,9 +1470,15 @@ export const useMarketingStore = defineStore('marketing', () => {
 
   /** 清空对话（切商家时调用；历史由 OpenClaw sticky 会话承载，本地清空不影响服务端隔离） */
   function clearAdvisor(): void {
+    // 清空必须同时复位「生成态」与代数：只清消息列表会把 streaming=true / 旧 streamId
+    // 留在原地（在途 ask 返回后还会把状态写回已清空的列表），语义上等于「清空却仍在生成」。
     advisorMessages.value = []
     advisorPack.value = null
     advisorError.value = null
+    advisorStreamId = null
+    advisorStreaming.value = false
+    advisorAskGen += 1
+    stopAdvisorClock()
   }
 
   /** 扩词候选（不写库；写库走 addWatch） */
@@ -2221,6 +2331,7 @@ export const useMarketingStore = defineStore('marketing', () => {
     // AI Advisor（Commit 08）
     advisorMessages,
     advisorStreaming,
+    advisorElapsedSeconds,
     advisorPack,
     advisorError,
     advisorPlatform,

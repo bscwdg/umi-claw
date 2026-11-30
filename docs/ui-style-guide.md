@@ -279,6 +279,7 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 | `.ps-item/.ps-current`（ProjectSwitcher） | 列表项/下拉触发器 | 整行可点，非动作按钮 |
 | `.branch`（WizardModal） | 向导分支选项卡 | 等价 radio 卡片 |
 | `.prompt-sec-head`（ContentCenter） | 提示词折叠头按钮 | 整行宽、非动作按钮，不参与按钮比较 |
+| `.round-head`（AdvisorPanel） | 对话轮次折叠头（真 `button` + `aria-expanded`/`aria-controls`；生成中 `disabled` 强制展开） | 整行宽、34px（`--control-h-md`），非动作按钮，不参与按钮比较 |
 | `.completeness-nudge`（TodayPage） | 完整度提示的文本链接式按钮 | 行内文本，不占按钮档 |
 | `.hint-link`、`.link-btn` | 行内文本链接按钮 | 文本行内，不占按钮档 |
 | `.mini`（PetWindow） | 桌宠裸页面小钮 | 22×22，桌宠透明窗文档化例外 |

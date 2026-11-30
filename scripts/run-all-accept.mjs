@@ -63,6 +63,8 @@ const ACCEPT = [
   ['project', 'test/project.accept.mjs'],
   ['business', 'test/business.accept.mjs'],
   ['advisor', 'test/advisor.accept.mjs'],
+  // 2026-11-30 对抗审查：顾问面板 store 状态机（状态三态/计时/停止竞态）
+  ['advisor-ui', 'test/advisor-ui.accept.mjs'],
   ['scan', 'test/scan.accept.mjs'],
   ['content', 'test/content.accept.mjs'],
   ['shooting', 'test/shooting.accept.mjs'],

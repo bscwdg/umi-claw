@@ -2641,7 +2641,7 @@ await r.check('U37', '商家大脑/分镜按行业自适应：AI 工作室不再
 const BUTTON_LIGHT_CONTROLS = new Set([
   'tab', 'source-tab', 'seg-btn', 'version-btn', 'chip', 'profile-chip', 'swatch',
   'theme-card', 'title-btn', 'close-btn', 'mini', 'branch', 'ps-item', 'ps-current',
-  'hint-link', 'link-btn', 'prompt-sec-head', 'completeness-nudge'
+  'hint-link', 'link-btn', 'prompt-sec-head', 'completeness-nudge', 'round-head'
 ])
 const BUTTON_ROW_TOKEN = /^(?:flex|row|actions?|action-row|footer|modal-footer|modal-foot|page-head|section-head|card-head|toolbar|buttons?|btns|controls|status-actions|batch-btns|head-actions|input-with-action|search-row|rec-actions|model-actions|docs-row|quick-bar|agreement-actions|olddb-actions|push-actions|ps-actions|ps-form-actions|gen-actions|edit-actions|suggest-actions|clone-actions|detail-actions|copy-row|next-step-bar|workflow-bar|matter-add|quick-actions)$/
 
