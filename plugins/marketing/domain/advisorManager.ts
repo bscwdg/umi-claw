@@ -136,10 +136,21 @@ export class AdvisorManager {
     this.logger?.(message)
   }
 
-  /** 组装 system prompt：事实护栏 + Context Pack 渲染 + 资料缺口（§一「生成前主动追问缺口」） */
-  buildSystemPrompt(pack: ContextPack, platform: Platform | null): string {
+  /**
+   * 组装 system prompt：事实护栏 + Context Pack 渲染 + 资料缺口（§一「生成前主动追问缺口」）。
+   *
+   * promptOverrides 传「本次实际用的那份」快照时，护栏正文与调用方随后写日志的 `prompt=x@vN`
+   * 标签同源；不传（undefined）则读实时 getter。null 表示「本次没有覆盖表」（合法值，不回落 getter）。
+   */
+  buildSystemPrompt(
+    pack: ContextPack,
+    platform: Platform | null,
+    promptOverrides?: PromptOverrideMap | null
+  ): string {
     // 护栏走注册表（老板的「补充要求」在此生效；fail-open 已在 resolvePrompt 内部兜底）
-    const guardrails = resolveGuardrails('advisor', this.promptOverrides())
+    const overridesForGuard =
+      promptOverrides === undefined ? this.promptOverrides() : promptOverrides
+    const guardrails = resolveGuardrails('advisor', overridesForGuard)
     const parts = [guardrails, '', '——— 以下是这位商家的资料 ———', renderContextPackText(pack)]
     if (platform) {
       // 规则正文取 pack.platformRule（与 pack 同源；ask() 里两者由同一 platform 构建）
@@ -171,23 +182,30 @@ export class AdvisorManager {
     const platform = normalizePlatform(input?.platform)
     const model = input?.model ? String(input.model) : undefined
 
+    // 覆盖表在**组 pack 之前**捕获一次：pack 的平台规则、system 护栏、日志版本标签全部用它。
+    // 否则 pack（读实时 getter）与 system/标签（再读一次）之间用户改表，会出现
+    // 「system 里护栏 v2、平台规则 v1」这类自相矛盾的归因。
+    const overrides = this.promptOverrides()
+
     // 1) Context Pack（06 负责预算内全量打包 / 超预算裁剪）
     const pack = await this.contextEngine.buildContextPack(projectId, {
       platform,
       task: 'advisor-qa',
       customer: null,
-      query: question // 超预算时按问题做 LIKE 裁剪（§六）
+      query: question, // 超预算时按问题做 LIKE 裁剪（§六）
+      // 与本次 system/日志标签同源
+      promptOverridesSnapshot: overrides
     })
 
     // 2) 组装消息：system = 护栏 + 资料；user = 老板的问题（历史由 sticky user= 承载，不回灌）
-    const systemPrompt = this.buildSystemPrompt(pack, platform)
+    const systemPrompt = this.buildSystemPrompt(pack, platform, overrides)
     const messages: GatewayChatMessage[] = [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: question }
     ]
 
     // 归因：日志带上本次生效的护栏版本（默认/补充第几版），出问题能对上 prompt 历史
-    const guardrailResolution = resolvePrompt('advisor.security', this.promptOverrides())
+    const guardrailResolution = resolvePrompt('advisor.security', overrides)
 
     const handle = this.gateway.createChatStream({
       projectId,

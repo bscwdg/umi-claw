@@ -585,6 +585,11 @@ export class ContentManager {
     }
     const revisionCtx = revision ? { revision, previousDraft, feedback } : null
 
+    // 覆盖表在 **pack 构建之前**捕获一次，作为本次生成的唯一快照：pack 的平台规则、快照版本标签、
+    // 角度文案、落库的【本版角度】标签全部用它。若像以前那样在 pack 之后才读，用户在 pack 构建
+    // 窗口里改平台提示词，就会出现「快照头标 v2、正文 rules 还是 v1」的自相矛盾。
+    const overrides = this.promptOverrides()
+
     // Context Pack（06）：task 固定 + query 用选题（超预算 LIKE 裁剪，§六）
     const pack = await this.contextEngine.buildContextPack(pid, {
       platform,
@@ -593,9 +598,10 @@ export class ContentManager {
       query: normalizeOptionalText(spec?.query ?? topic, 200, 'query'),
       // 内容生成：分块检索 + 知识预算（只取与选题相关的片段；AI 顾问仍全量）
       knowledgeTokenCap: CONTENT_KNOWLEDGE_TOKEN_CAP,
-      chunkRetrieval: true
+      chunkRetrieval: true,
+      // 与本次快照标签同源：pack.platformRule 也用这份，避免生成期间改表导致头标与正文规则错位
+      promptOverridesSnapshot: overrides
     })
-    const overrides = this.promptOverrides()
     const promptSnapshot = buildPromptSnapshot(pack, platform, topic, {
       contentType,
       businessLine,

@@ -281,6 +281,57 @@ try {
     return `user=${expectedUser.slice(0, 22)}…；messages=2；system 含资料+价格+关注词+平台`
   })
 
+  // ── A2b 覆盖表同源（pack 平台规则 / system 护栏 / 日志标签共用一份）──
+  await r.check('A2b', '覆盖表同源：一次 ask 只读一次（pack 平台规则 + system 护栏 + 日志标签共用同一份快照）', async () => {
+    const v1Guard = '护栏V1标记：只能依据下面给出的商家资料回答，不得编造。'
+    const v2Guard = '护栏V2标记：后续才改的护栏，本版并未使用。'
+    let calls = 0
+    // 第 1 次给 v1、之后给 v2：若流程里读两次，system 与日志标签就会拿到不同版本
+    const countingGetter = () => {
+      calls += 1
+      return calls === 1
+        ? { 'advisor.security': { active: 1, revisions: [{ v: 1, mode: 'append', body: v1Guard, at: 1, origin: 'user' }] } }
+        : {
+            'advisor.security': {
+              active: 2,
+              revisions: [
+                { v: 1, mode: 'append', body: v1Guard, at: 1, origin: 'user' },
+                { v: 2, mode: 'append', body: v2Guard, at: 2, origin: 'user' }
+              ]
+            }
+          }
+    }
+    const logs = []
+    const sharedEngine = createContextEngine({
+      projectManager: projects,
+      businessManager: business,
+      knowledgeManager: knowledge,
+      watchlistManager: watchlist,
+      logger,
+      promptOverrides: countingGetter
+    })
+    const pinned = createAdvisorManager({
+      contextEngine: sharedEngine,
+      gateway,
+      watchlistManager: watchlist,
+      logger: (message) => logs.push(message),
+      promptOverrides: countingGetter
+    })
+    const turn = await pinned.ask({ projectId: project.id, question: '客户嫌贵怎么回？', platform: 'xiaohongshu' })
+    for await (const _ of turn.handle.iterator) {
+      /* 跑完流，确保整条 ask 流程都执行过 */
+    }
+    await turn.handle.result
+    assertEq(calls, 1, '一次 ask 必须只读一次覆盖表（否则 pack 与 system/标签可能不同源）')
+    // system 与日志标签必须来自同一份（v1）：护栏正文含 V1 标记、日志标签是 @v1
+    assert(turn.systemPrompt.includes('护栏V1标记'), 'system 必须用本次捕获的 v1 护栏正文')
+    assert(!turn.systemPrompt.includes('护栏V2标记'), 'system 不得混入后续才改的 v2 护栏')
+    const promptLog = logs.find((line) => String(line).includes('prompt='))
+    assert(promptLog, '应有带 prompt= 的归因日志')
+    assert(String(promptLog).includes('advisor.security@v1'), `日志标签必须是本次用的 v1，实际：${String(promptLog)}`)
+    return `一次 ask 只读 1 次覆盖表；system 与日志标签同为 v1 ✓`
+  })
+
   // ── A3 资料缺口显式入 prompt ──
   await r.check('A3', '资料缺口（missing）显式入 prompt（§一「生成前主动追问缺口」）', async () => {
     const turn = await advisor.ask({ projectId: project.id, question: '给我三个选题角度' })

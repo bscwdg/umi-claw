@@ -211,6 +211,18 @@ export interface BuildContextPackOptions {
    * 内容生成这类任务只需要与选题相关的片段，不能让 5 万字知识库把 prompt 撑爆。
    */
   knowledgeTokenCap?: number | null
+  /**
+   * 本次 Pack 组装用的提示词覆盖表快照。不传（undefined）= 内部读实时 getter。
+   *
+   * 为什么要能传：pack 的 `platformRule` 与「【提示词版本】」标签必须来自**同一份**覆盖表，
+   * 否则生成期间用户改平台提示词会让落库快照「头标 v2、正文规则 v1」自相矛盾。调用方（内容生成）
+   * 在开始时就捕获一份并同时用于 pack 与后续标签；注意 `null` 表示「本次没有覆盖表」，
+   * 与 undefined（未传）语义不同，故判等用 `=== undefined`。
+   *
+   * 名字带 Snapshot 是为了和 `ContextEngineOptions.promptOverrides`（getter）区分：这里是**值**，
+   * 那边是**取值函数**，混看容易误用。
+   */
+  promptOverridesSnapshot?: PromptOverrideMap | null
 }
 
 export interface KnowledgeAnalysisSummary {
@@ -409,8 +421,17 @@ export class ContextEngine {
   async buildContextPack(projectId: string, options: BuildContextPackOptions = {}): Promise<ContextPack> {
     const pid = requireId(projectId, 'buildContextPack')
     const platform = normalizePlatform(options?.platform)
-    // 平台规则走注册表（老板的补充要求可追加；覆盖损坏时 resolvePrompt 内部 fail-open 回落默认）
-    const platformRule = platform ? resolvePlatformRule(platform, this.promptOverrides()) : null
+    // 平台规则走注册表（老板的补充要求可追加；覆盖损坏时 resolvePrompt 内部 fail-open 回落默认）。
+    // 覆盖表优先用调用方传入的快照（与本次生成后续的版本标签同源）；未传才读实时 getter。
+    // 回落写在三元内：platform 为空时**不读** getter，与加这个入参之前的行为逐字一致。
+    const platformRule = platform
+      ? resolvePlatformRule(
+          platform,
+          options.promptOverridesSnapshot === undefined
+            ? this.promptOverrides()
+            : options.promptOverridesSnapshot
+        )
+      : null
     const task = optionalPackText(options?.task, 'task')
     const customer = optionalPackText(options?.customer, 'customer')
     const query = optionalQuery(options?.query)

@@ -102,7 +102,7 @@ const logger = (m) => logs.push(String(m))
 
 function createFakeGateway() {
   const state = {
-    mode: 'ok', // ok | slow1（只慢路 1）| slowAll（三路全慢）| auth | empty | fences
+    mode: 'ok', // ok | slow1（只慢路 1）| slowAll（三路全慢）| jsonShots（分镜 JSON）| auth | empty | fences
     bodies: [],
     closeEarly: 0,
     framesByAngle: {}, // angle -> 帧数
@@ -170,6 +170,20 @@ function createFakeGateway() {
         }
       } else if (state.mode === 'empty') {
         /* 只收尾，不吐正文 */
+      } else if (state.mode === 'jsonShots') {
+        // 分镜脚本路径（单路 JSON）：返回符合契约的最小 JSON，供同源断言用
+        await send(
+          JSON.stringify({
+            title: '分镜标题',
+            cover: '封面建议',
+            hook: '开头钩子',
+            cta: '到店咨询',
+            hashtags: ['婚纱', '杭州'],
+            shots: [
+              { index: 1, shot: '进门镜头', durationSec: 5, voiceover: '口播一', subtitle: '字幕一', cameraTip: '机位一' }
+            ]
+          })
+        )
       } else if (state.mode === 'fences') {
         await send('```\n\n```')
       } else {
@@ -421,6 +435,188 @@ try {
       fake.state.mode = 'ok'
     }
     return '版本标签绑定生成时覆盖表（@v1），不受生成期间改表影响 ✓'
+  })
+
+  // ── C3c 平台规则与快照版本标签必须同源（一次生成只读一份覆盖表）──
+  await r.check('C3c', '平台规则与【提示词版本】同源：生成流程只读一次覆盖表，头标签与正文规则必来自同一份', async () => {
+    const v1Rule = '平台规则V1标记：图文笔记文案，不产图、不产视频。'
+    const v2Rule = '平台规则V2标记：生成期间才改过的新规则，本版并未使用。'
+    // 平台规则是 append 规格（只允许追加补充段），full 覆盖会被解析器按 fail-open 回落 default
+    const snapshotOf = (withV2) => ({
+      'platform.xiaohongshu': {
+        active: withV2 ? 2 : 1,
+        revisions: withV2
+          ? [
+              { v: 1, mode: 'append', body: v1Rule, at: 1, origin: 'user' },
+              { v: 2, mode: 'append', body: v2Rule, at: 2, origin: 'user' }
+            ]
+          : [{ v: 1, mode: 'append', body: v1Rule, at: 1, origin: 'user' }]
+      }
+    })
+    // 计数型 getter：第 1 次给 v1、之后给 v2。这样不依赖任何时序假设——
+    // 修复前 pack（第 1 次）与标签（第 2 次）会拿到不同版本；修复后全流程只读 1 次。
+    // 关键：manager 与 contextEngine 注入**同一个** getter，与生产接线（main.ts 共享闭包）一致，
+    // 否则计数只会统计到其中一方，测不出「两份来源」。
+    let calls = 0
+    const countingGetter = () => {
+      calls += 1
+      return snapshotOf(calls > 1)
+    }
+    const pinnedEngine = createContextEngine({
+      projectManager: projects,
+      businessManager: business,
+      knowledgeManager: knowledge,
+      watchlistManager: watchlist,
+      logger,
+      promptOverrides: countingGetter
+    })
+    const pinned = createContentManager({
+      database,
+      contextEngine: pinnedEngine,
+      gateway,
+      logger,
+      promptOverrides: countingGetter
+    })
+    const gen = await pinned.generate(project.id, { platform: 'xiaohongshu', topic: '平台规则时序' })
+    await drainAll(gen.streams)
+    await Promise.all(gen.streams.map((s) => s.result))
+    const rows = await pinned.listVersions(project.id, gen.contentId)
+    const row = rows.find((item) => item.prompt.includes('【本版角度】'))
+    assert(row, '应有带【本版角度】的版本行')
+    // 核心断言：整条生成流程只读一次覆盖表（读两次 = pack 与标签可能拿到不同版本）
+    assertEq(calls, 1, '生成流程必须只读一次覆盖表（pack 与版本标签共用同一份）')
+    assert(
+      row.prompt.includes('platform.xiaohongshu@v1'),
+      `头标签必须是本次用的那版（@v1），实际：${String(row.prompt).slice(0, 160)}`
+    )
+    assert(row.prompt.includes('平台规则V1标记'), '正文规则必须也是 v1（与头标签同源）')
+    assert(!row.prompt.includes('平台规则V2标记'), '不得混入后续才改的 v2 规则（否则快照自相矛盾）')
+
+    // 2) getter 返回 null（本次无覆盖表）：仍只读一次、标签 default、正文用内置默认。
+    // 这条锁的是 `=== undefined` 判定——若误写成 `??`，传 null 会被当成「没传」再读一次 getter。
+    let nullCalls = 0
+    const nullGetter = () => {
+      nullCalls += 1
+      return null
+    }
+    const nullEngine = createContextEngine({
+      projectManager: projects,
+      businessManager: business,
+      knowledgeManager: knowledge,
+      watchlistManager: watchlist,
+      logger,
+      promptOverrides: nullGetter
+    })
+    const pinNull = createContentManager({
+      database,
+      contextEngine: nullEngine,
+      gateway,
+      logger,
+      promptOverrides: nullGetter
+    })
+    const genNull = await pinNull.generate(project.id, { platform: 'xiaohongshu', topic: '无覆盖表' })
+    await drainAll(genNull.streams)
+    await Promise.all(genNull.streams.map((s) => s.result))
+    const nullRows = await pinNull.listVersions(project.id, genNull.contentId)
+    const nullRow = nullRows.find((item) => item.prompt.includes('【本版角度】'))
+    assert(nullRow, '无覆盖表时也应有版本行')
+    assertEq(nullCalls, 1, '无覆盖表时同样只读一次 getter（null 是合法值，不得回落再读）')
+    assert(nullRow.prompt.includes('platform.xiaohongshu@default'), '无覆盖表时标签应为 @default')
+    assert(nullRow.prompt.includes('平台形态：小红书'), '无覆盖表时正文规则用内置默认')
+
+    // 3) getter 返回 {}（空覆盖表）：同样只读一次、标签 default、正文用内置默认。
+    // 与 null 段同构——空表是生产最常见的「无覆盖」形态（main.ts 初始就是 {}）。
+    let emptyCalls = 0
+    const emptyGetter = () => {
+      emptyCalls += 1
+      return {}
+    }
+    const emptyEngine = createContextEngine({
+      projectManager: projects,
+      businessManager: business,
+      knowledgeManager: knowledge,
+      watchlistManager: watchlist,
+      logger,
+      promptOverrides: emptyGetter
+    })
+    const pinEmpty = createContentManager({
+      database,
+      contextEngine: emptyEngine,
+      gateway,
+      logger,
+      promptOverrides: emptyGetter
+    })
+    const genEmpty = await pinEmpty.generate(project.id, { platform: 'xiaohongshu', topic: '空覆盖表' })
+    await drainAll(genEmpty.streams)
+    await Promise.all(genEmpty.streams.map((s) => s.result))
+    const emptyRows = await pinEmpty.listVersions(project.id, genEmpty.contentId)
+    const emptyRow = emptyRows.find((item) => item.prompt.includes('【本版角度】'))
+    assert(emptyRow, '空覆盖表时也应有版本行')
+    assertEq(emptyCalls, 1, '空覆盖表时同样只读一次 getter')
+    assert(emptyRow.prompt.includes('platform.xiaohongshu@default'), '空覆盖表时标签应为 @default')
+    assert(emptyRow.prompt.includes('平台形态：小红书'), '空覆盖表时正文规则用内置默认')
+    return `平台规则与版本标签同源（@v1 + 规则V1，全流程只读 1 次）；null/{} 时 @default 且不回落 ✓`
+  })
+
+  // ── C3d 分镜路径同源（shooting_script 也只读一份覆盖表）──
+  await r.check('C3d', '分镜路径同源：一次分镜生成只读一次覆盖表，快照头标签与正文规则同源', async () => {
+    const v1Rule = '分镜平台规则V1标记：口播脚本 + 标题 + 话题标签。'
+    const v2Rule = '分镜平台规则V2标记：后续才改过，本版并未使用。'
+    const snapshotOf = (withV2) => ({
+      'platform.douyin': {
+        active: withV2 ? 2 : 1,
+        revisions: withV2
+          ? [
+              { v: 1, mode: 'append', body: v1Rule, at: 1, origin: 'user' },
+              { v: 2, mode: 'append', body: v2Rule, at: 2, origin: 'user' }
+            ]
+          : [{ v: 1, mode: 'append', body: v1Rule, at: 1, origin: 'user' }]
+      }
+    })
+    let calls = 0
+    const countingGetter = () => {
+      calls += 1
+      return snapshotOf(calls > 1)
+    }
+    const sharedEngine = createContextEngine({
+      projectManager: projects,
+      businessManager: business,
+      knowledgeManager: knowledge,
+      watchlistManager: watchlist,
+      logger,
+      promptOverrides: countingGetter
+    })
+    const pinned = createContentManager({
+      database,
+      contextEngine: sharedEngine,
+      gateway,
+      logger,
+      promptOverrides: countingGetter
+    })
+    fake.state.mode = 'jsonShots'
+    try {
+      const gen = await pinned.generate(project.id, {
+        platform: 'douyin',
+        topic: '分镜同源',
+        contentType: 'shooting_script',
+        businessLine: 'photography'
+      })
+      await drainAll(gen.streams)
+      await Promise.all(gen.streams.map((s) => s.result))
+      const rows = await pinned.listVersions(project.id, gen.contentId)
+      assertEq(rows.length, 1, '分镜单路一版')
+      const prompt = rows[0].prompt
+      assertEq(calls, 1, '分镜生成也只读一次覆盖表（pack 与快照标签同源）')
+      assert(
+        prompt.includes('platform.douyin@v1'),
+        `分镜头标签必须是本次用的 v1，实际：${String(prompt).slice(0, 200)}`
+      )
+      assert(prompt.includes('分镜平台规则V1标记'), '分镜正文规则必须也是 v1')
+      assert(!prompt.includes('分镜平台规则V2标记'), '不得混入后续才改的 v2 规则')
+    } finally {
+      fake.state.mode = 'ok'
+    }
+    return '分镜路径同源（@v1 + 规则V1，全流程只读 1 次）✓'
   })
 
   // ── C4 单路中止 ──
