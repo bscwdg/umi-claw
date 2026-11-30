@@ -106,12 +106,12 @@ function mount(deps) {
 
 try {
   // ── I1 通道全集 + 命名 ──
-  await r.check('I1', '通道全集：8 条 marketing:prompt:* 命名且全部注册', async () => {
+  await r.check('I1', '通道全集：9 条 marketing:prompt:* 命名且全部注册', async () => {
     const secrets = makeFakeSecrets()
     const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
     const { channels, call } = mount({ kv: makeFakeKv(), lock, now: () => 1 })
     const names = Object.values(channels)
-    assertEq(names.length, 8, '应有 8 条通道')
+    assertEq(names.length, 9, '应有 9 条通道')
     for (const name of names) {
       assert(name.startsWith('marketing:prompt:'), `通道名必须在 marketing:prompt 命名空间（实际 ${name}）`)
       assert(typeof call === 'function', 'handler 应可调用')
@@ -122,12 +122,13 @@ try {
       'marketing:prompt:save',
       'marketing:prompt:rollback',
       'marketing:prompt:reset',
+      'marketing:prompt:optimize',
       'marketing:prompt:lock:status',
       'marketing:prompt:lock:set',
       'marketing:prompt:lock:clear'
     ]
     for (const name of expected) assert(names.includes(name), `缺通道 ${name}`)
-    return '8 条通道命名与注册齐全 ✓'
+    return '9 条通道命名与注册齐全 ✓'
   })
 
   // ── I2 只读不回 PIN、不要求解锁 ──
@@ -398,6 +399,145 @@ try {
     const ok = await call(channels.save, 'content.angle.direct', { mode: 'full', body: angleBody })
     assertEq(ok.ok, true, '合法 full mode 仍可保存')
     return '畸形入参与非法 mode 统一 VALIDATION_ERROR ✓'
+  })
+
+  // ── I11 AI 优化通道（2b）：假网关、只产草稿不落库、内容闸失败映射 VALIDATION_ERROR、无网关 SETUP_REQUIRED ──
+  await r.check('I11', 'optimize 通道：成功回草稿不落库；脏/超长/缺红线回 VALIDATION_ERROR；无网关 SETUP_REQUIRED', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    const angleDefault = registryMod.PROMPT_SPECS['content.angle.direct'].defaultBody()
+    // 假网关：返回标记包裹、且保留全部红线的优化正文（angle 无 requiredFragments，长度受控即可）
+    const gatewayCalls = []
+    const fakeGateway = {
+      async chat(input) {
+        gatewayCalls.push(input)
+        return { text: `<optimized_prompt>${angleDefault}（优化版，更精炼）</optimized_prompt>`, model: 'fake-model' }
+      }
+    }
+    const mounted = mount({ kv: makeFakeKv(), lock, gateway: fakeGateway })
+    const ch = mounted.channels
+    const call = mounted.call
+    // 成功：返回草稿，且不产生任何覆盖记录（不落库）
+    const okRes = await call(ch.optimize, 'content.angle.direct', {})
+    assertEq(okRes.ok, true, '优化成功')
+    assert(okRes.data.draft.text.includes('优化版'), '回草稿正文')
+    assertEq(okRes.data.draft.model, 'fake-model', '透传模型名')
+    assertEq(gatewayCalls.length, 1, '只调一次网关')
+    assert(/prompt-optimize/.test(gatewayCalls[0].conversationKey), '独立会话键')
+    assertEq(gatewayCalls[0].stream, false, '非流式')
+    const listAfter = await call(ch.list)
+    const overrideAfter = listAfter.data.overrides['content.angle.direct']
+    assertEq(overrideAfter, undefined, '优化不写覆盖记录（草稿制）')
+
+    // 脏输出（无标记）→ 内容闸失败，映射成宿主 VALIDATION_ERROR，details 带 domain 原因码
+    const dirty = mount({ kv: makeFakeKv(), lock, gateway: { async chat() { return { text: '没有标记的乱讲', model: 'm' } } } })
+    const dirtyRes = await dirty.call(dirty.channels.optimize, 'content.angle.direct', {})
+    assertEq(dirtyRes.ok, false, '脏输出失败')
+    assertEq(dirtyRes.error.code, 'VALIDATION_ERROR', 'domain 内容码映射成宿主 VALIDATION_ERROR')
+    assertEq(dirtyRes.error.details?.reason, 'PLUGIN_OPERATION_FAILED', 'details 保留 domain 原因供 UI 区分')
+
+    // 缺红线：content.security 是 full，优化结果丢红线 → VALIDATION_ERROR + 红线原因码
+    const secSpec = registryMod.PROMPT_SPECS['content.security']
+    assert(secSpec.requiredFragments.length > 0, '前置：security spec 确有红线')
+    const dropFrag = mount({
+      kv: makeFakeKv(),
+      lock,
+      gateway: { async chat() { return { text: '<optimized_prompt>完全没有保留任何红线的正文</optimized_prompt>', model: 'm' } } }
+    })
+    const fragRes = await dropFrag.call(dropFrag.channels.optimize, 'content.security', {})
+    assertEq(fragRes.ok, false, '缺红线失败')
+    assertEq(fragRes.error.code, 'VALIDATION_ERROR', '缺红线映射 VALIDATION_ERROR')
+    assertEq(fragRes.error.details?.reason, 'PROMPT_REQUIRED_FRAGMENT_MISSING', 'details 标红线原因')
+
+    // locked 规格：不调网关直接拒
+    let chatCount = 0
+    const lockedMount = mount({
+      kv: makeFakeKv(),
+      lock,
+      gateway: { async chat() { chatCount += 1; return { text: '' } } }
+    })
+    const lockedRes = await lockedMount.call(lockedMount.channels.optimize, 'shooting.contract', {})
+    assertEq(lockedRes.ok, false, 'locked 拒绝优化')
+    assertEq(chatCount, 0, 'locked 不触发网关（省 token）')
+
+    // 无网关注入：SETUP_REQUIRED
+    const noGw = mount({ kv: makeFakeKv(), lock })
+    const noGwRes = await noGw.call(noGw.channels.optimize, 'content.angle.direct', {})
+    assertEq(noGwRes.ok, false, '无网关失败')
+    assertEq(noGwRes.error.code, 'SETUP_REQUIRED', '无网关回 SETUP_REQUIRED')
+
+    // 未知 id：VALIDATION_ERROR
+    const badId = await call(ch.optimize, 'not.a.real.id', {})
+    assertEq(badId.error.code, 'VALIDATION_ERROR', '未知 id 回 VALIDATION_ERROR')
+
+    // 超长（>原长 1.2×）：reason 必须是 PROMPT_OPTIMIZE_TOO_LONG，且 detail 带字数
+    const angleSpec = registryMod.PROMPT_SPECS['content.angle.direct']
+    const angleBody = angleSpec.defaultBody()
+    const tooLong = mount({
+      kv: makeFakeKv(),
+      lock,
+      gateway: { async chat() { return { text: '<optimized_prompt>' + '长'.repeat(angleBody.length * 3) + '</optimized_prompt>', model: 'm' } } }
+    })
+    const longRes = await tooLong.call(tooLong.channels.optimize, 'content.angle.direct', { body: angleBody })
+    assertEq(longRes.ok, false, '超长失败')
+    assertEq(longRes.error.code, 'VALIDATION_ERROR', '超长映射 VALIDATION_ERROR')
+    assertEq(longRes.error.details?.reason, 'PROMPT_OPTIMIZE_TOO_LONG', '超长 reason 透传')
+    assert(typeof longRes.error.details?.max === 'number', 'detail 带上限字数')
+
+    // 网关 reject：AppError(PLUGIN_OPERATION_FAILED) 直传，不被兜底成 DB_ERROR
+    const rejectGw = mount({
+      kv: makeFakeKv(),
+      lock,
+      gateway: { async chat() { throw new Error('upstream timeout') } }
+    })
+    const rejectRes = await rejectGw.call(rejectGw.channels.optimize, 'content.angle.direct', { body: angleBody })
+    assertEq(rejectRes.ok, false, '网关故障失败')
+    assertEq(rejectRes.error.code, 'PLUGIN_OPERATION_FAILED', '网关故障码直传（非 DB_ERROR 兜底）')
+
+    // append 规格缺 body：显式 VALIDATION_ERROR，不允许把默认段当补充段发模型（R1#2 收口）
+    const appendMount = mount({
+      kv: makeFakeKv(),
+      lock,
+      gateway: { async chat() { throw new Error('不应被调用') } }
+    })
+    const noBodyRes = await appendMount.call(appendMount.channels.optimize, 'platform.xiaohongshu', {})
+    assertEq(noBodyRes.ok, false, 'append 缺 body 失败')
+    assertEq(noBodyRes.error.code, 'VALIDATION_ERROR', 'append 缺 body 回 VALIDATION_ERROR')
+    assertEq(noBodyRes.error.details?.reason, 'prompt-optimize-missing-body', '专用 reason')
+    // append 传空白 body 同样拒绝
+    const blankBodyRes = await appendMount.call(appendMount.channels.optimize, 'platform.xiaohongshu', { body: '   ' })
+    assertEq(blankBodyRes.ok, false, 'append 空白 body 同样拒绝')
+    // full 规格缺 body 仍允许（回退默认段，优化默认词是合法场景）
+    const fullNoBody = mount({ kv: makeFakeKv(), lock, gateway: fakeGateway })
+    const fullRes = await fullNoBody.call(fullNoBody.channels.optimize, 'content.angle.direct', {})
+    assertEq(fullRes.ok, true, 'full 缺 body 回退默认段仍成功')
+    return 'optimize 通道草稿制/内容闸/降级/入参全正确 ✓'
+  })
+
+  // ── I12 save 透传 origin（2b）：ai 标记进版本记录，畸形值回落 user ──
+  await r.check('I12', 'save origin：origin=ai 落库且 list/get 可见；畸形值回落 user；缺省 user', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    const kv = makeFakeKv()
+    const { channels, call } = mount({ kv, lock, now: () => 1000 })
+    const body = '风格：直给。开头即卖点，信息密度高，读者三秒知道卖点。'
+    // 第一版手动（缺省 origin）
+    const r1 = await call(channels.save, 'content.angle.direct', { mode: 'full', body: body + 'v1' })
+    assertEq(r1.ok, true, '第一版保存成功')
+    // 第二版标 AI
+    const r2 = await call(channels.save, 'content.angle.direct', { mode: 'full', body: body + 'v2', origin: 'ai' })
+    assertEq(r2.ok, true, 'AI 版保存成功')
+    const getRes = await call(channels.get, 'content.angle.direct')
+    const record = getRes.data.record
+    const origins = record.revisions.map((rev) => rev.origin)
+    assertEq(origins[0], 'user', '缺省 origin=user')
+    assertEq(origins[1], 'ai', 'origin=ai 落进版本记录')
+    // 畸形 origin 回落 user，不污染版本
+    const r3 = await call(channels.save, 'content.angle.direct', { mode: 'full', body: body + 'v3', origin: 'hacker' })
+    assertEq(r3.ok, true, '畸形 origin 不阻断保存')
+    const get2 = await call(channels.get, 'content.angle.direct')
+    assertEq(get2.data.record.revisions[2].origin, 'user', '畸形 origin 安全回落 user')
+    return 'origin 白名单透传与回落正确 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

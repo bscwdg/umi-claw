@@ -44,6 +44,7 @@
     "accept:prompt-registry": "node test/prompt-registry.accept.mjs",
     "accept:prompt-ipc": "node test/prompt-ipc.accept.mjs",
     "accept:prompt-editor": "node test/prompt-editor.accept.mjs",
+    "accept:prompt-optimize": "node test/prompt-optimize.accept.mjs",
     "accept:scan": "node test/scan.accept.mjs",
     "accept:content": "node test/content.accept.mjs",
     "accept:shooting": "node test/shooting.accept.mjs",

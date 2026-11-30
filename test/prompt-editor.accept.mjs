@@ -357,8 +357,8 @@ try {
     return '页面合规契约满足 ✓'
   })
 
-  // ── E8 接线契约：路由/导航/IPC 桥/纯逻辑接线齐全 ──
-  await r.check('E8', '路由导航注册、IPC 桥八方法、页面只经 hostBridge 调 prompt.*', async () => {
+  // ── E8 接线契约：路由/导航/IPC 桥/纯逻辑/AI 优化接线齐全 ──
+  await r.check('E8', '路由导航注册、IPC 桥九方法、hostBridge 唯一入口、AI 优化 origin 接线', async () => {
     const renderer = read('plugins/marketing/renderer.ts')
     assert(renderer.includes("path: '/marketing/prompts'"), '路由注册 /marketing/prompts')
     assert(renderer.includes("to: '/marketing/prompts'"), '导航项注册')
@@ -367,10 +367,23 @@ try {
     assert(pluginJson.contributes.routes.includes('/marketing/prompts'), 'plugin.json contributes.routes 含新路由')
     const vue = read('plugins/marketing/ui/pages/PromptCenter.vue')
     assert(vue.includes("import { marketingApi } from '../../../shared/hostBridge'"), '只经 hostBridge 访问宿主')
-    // 八个 IPC 方法都被页面用到（list/get/save/rollback/reset/lockStatus/lockSet/lockClear）
-    for (const method of ['list', 'get', 'save', 'rollback', 'reset', 'lockStatus', 'lockSet', 'lockClear']) {
+    // 九个 IPC 方法都被页面用到（list/get/save/rollback/reset/optimize/lockStatus/lockSet/lockClear）
+    for (const method of ['list', 'get', 'save', 'rollback', 'reset', 'optimize', 'lockStatus', 'lockSet', 'lockClear']) {
       assert(vue.includes(`prompt.${method}(`), `页面应调用 prompt.${method}`)
     }
+    // 2b AI 优化：草稿制 + origin 接线
+    assert(/function requestOptimize/.test(vue), '页面必须有 requestOptimize 处理函数')
+    assert(/prompt\.optimize\(/.test(vue), '优化必须走 prompt.optimize 通道')
+    assert(/origin:\s*draftIsAi\.value\s*\?\s*'ai'\s*:\s*'user'/.test(vue), '保存按草稿来源透传 origin（AI 草稿标 ai）')
+    assert(/@input="draftIsAi\s*=\s*false"/.test(vue), '手动改草稿必须把来源重置为 user')
+    // R2#5：AI 草稿来源的完整生命周期——openDetail 复位、AI 成功置真、手改回假、保存按此透传
+    assert(/draftIsAi\.value\s*=\s*false/.test(vue), '打开详情时 draftIsAi 必须复位（防跨提示词串态）')
+    assert(/draftIsAi\.value\s*=\s*true/.test(vue), 'AI 优化成功才把草稿标成 ai 来源')
+    assert(/optimizing\.value\s*=\s*true/.test(vue) && /finally\s*\{[\s\S]{0,80}?optimizing\.value\s*=\s*false/.test(vue), 'optimizing 态要在 finally 复位，防按钮永久禁用')
+    // preload 桥也要有 optimize 且 save 签名含 origin
+    const preload = read('electron/preload/index.ts')
+    assert(/marketing:prompt:optimize/.test(preload), 'preload 注册 optimize 通道')
+    assert(/origin\?:\s*'user'\s*\|\s*'ai'/.test(preload), 'preload save 签名含 origin')
     // 页面必须复用纯逻辑模块（规则单一真源，不在组件里另写一套）
     for (const fn of ['assessRisk', 'buildSavePlan', 'buildVersionView', 'decideSaveRequest', 'diffDraft', 'initialDraft', 'lockGate', 'validateDraft']) {
       assert(vue.includes(fn), `页面应复用纯逻辑 ${fn}`)

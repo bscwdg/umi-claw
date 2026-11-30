@@ -297,6 +297,8 @@ export default definePlugin({
         kv: ctx.services.kv ?? null,
         lock: promptLock,
         store: promptStore,
+        // 2b AI 优化：复用同一个 openclaw 窄网关（与 gateway IPC 同构造，每次独立适配器实例）
+        gateway: buildOpenClawGateway(openclaw),
         onPersist: (overrides) => {
           promptOverrideMap = overrides
         }

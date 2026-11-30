@@ -624,12 +624,14 @@ const api = {
     prompt: {
       list: () => ipcRenderer.invoke('marketing:prompt:list'),
       get: (id: string) => ipcRenderer.invoke('marketing:prompt:get', id),
-      save: (id: string, input: { mode: 'append' | 'full'; body: string; pin?: string | null }) =>
+      save: (id: string, input: { mode: 'append' | 'full'; body: string; pin?: string | null; origin?: 'user' | 'ai' }) =>
         ipcRenderer.invoke('marketing:prompt:save', id, input),
       rollback: (id: string, input: { version: number; pin?: string | null }) =>
         ipcRenderer.invoke('marketing:prompt:rollback', id, input),
       reset: (id: string, input?: { pin?: string | null }) =>
         ipcRenderer.invoke('marketing:prompt:reset', id, input ?? {}),
+      optimize: (id: string, input?: { body?: string; defaultBody?: string }) =>
+        ipcRenderer.invoke('marketing:prompt:optimize', id, input ?? {}),
       lockStatus: () => ipcRenderer.invoke('marketing:prompt:lock:status'),
       lockSet: (input: { pin: string; oldPin?: string | null }) =>
         ipcRenderer.invoke('marketing:prompt:lock:set', input),

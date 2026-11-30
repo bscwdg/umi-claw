@@ -20,6 +20,7 @@ import {
   type PromptOverrideMap
 } from '../../domain/promptRegistry'
 import { createPromptOverrideStore, type PromptKvLike, type PromptOverrideStore } from '../../domain/promptOverrides'
+import { optimizePrompt, type OptimizeGateway } from '../../domain/promptOptimizer'
 import type { PromptLock } from './promptLock'
 
 export type PromptIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
@@ -30,6 +31,7 @@ export const MARKETING_PROMPT_CHANNELS = {
   save: 'marketing:prompt:save',
   rollback: 'marketing:prompt:rollback',
   reset: 'marketing:prompt:reset',
+  optimize: 'marketing:prompt:optimize',
   lockStatus: 'marketing:prompt:lock:status',
   lockSet: 'marketing:prompt:lock:set',
   lockClear: 'marketing:prompt:lock:clear'
@@ -50,6 +52,8 @@ export interface PromptIpcDeps {
    * main.ts 用它刷新注入 Manager 的闭包快照——否则改了提示词、本进程 AI 在重启前仍用旧词。
    */
   onPersist?: (overrides: PromptOverrideMap) => void
+  /** AI 优化用窄网关（2b）；不传则 optimize 通道回 SETUP/未就绪错误，不影响其余通道 */
+  gateway?: OptimizeGateway | null
 }
 
 /** 给 UI 的 spec 视图：不带默认正文全文（正文走 get），只带元信息与红线提示 */
@@ -155,7 +159,7 @@ export function registerPromptIpc(deps: PromptIpcDeps): void {
 
   channelHandle(
     MARKETING_PROMPT_CHANNELS.save,
-    (id: string, input: { mode: 'append' | 'full'; body: string; pin?: string | null }) =>
+    (id: string, input: { mode: 'append' | 'full'; body: string; pin?: string | null; origin?: 'user' | 'ai' }) =>
       wrap(async () => {
         if (typeof id !== 'string' || !id) {
           throw new AppError(ERROR_CODES.VALIDATION_ERROR, '提示词 id 必须是非空字符串', { reason: 'prompt-bad-id' })
@@ -163,7 +167,9 @@ export function registerPromptIpc(deps: PromptIpcDeps): void {
         const arg = requireObject(input, MARKETING_PROMPT_CHANNELS.save)
         const mode = requireEditMode(arg.mode)
         await lock.requireUnlocked((arg.pin as string | null | undefined) ?? null)
-        await store.save(id as PromptId, mode, arg.body as string)
+        // origin 白名单：只许 user/ai，畸形值统一回落 user（默认手动保存），不透传脏值进版本记录
+        const origin = arg.origin === 'ai' ? 'ai' : 'user'
+        await store.save(id as PromptId, mode, arg.body as string, origin)
         const overrides = await persistAndNotify()
         return { record: overrides[id as PromptId] ?? null, resolution: resolvePrompt(id as PromptId, overrides) }
       })
@@ -196,6 +202,62 @@ export function registerPromptIpc(deps: PromptIpcDeps): void {
         await store.reset(id as PromptId)
         const overrides = await persistAndNotify()
         return { record: overrides[id as PromptId] ?? null, resolution: resolvePrompt(id as PromptId, overrides) }
+      })
+  )
+
+  // AI 优化（2b）：只产草稿、不落库。读操作不要 PIN；落库由用户随后走 save（带 origin:'ai'）。
+  channelHandle(
+    MARKETING_PROMPT_CHANNELS.optimize,
+    (id: string, input: { body?: string; defaultBody?: string } = {}) =>
+      wrap(async () => {
+        if (typeof id !== 'string' || !id) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, '提示词 id 必须是非空字符串', { reason: 'prompt-bad-id' })
+        }
+        if (!PROMPT_IDS.includes(id as PromptId)) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, `未知提示词：${id}`, { promptId: id })
+        }
+        if (!deps.gateway) {
+          // 网关未注入（如测试/降级环境）：明确报未就绪，不静默给空草稿
+          throw new AppError(ERROR_CODES.SETUP_REQUIRED, 'AI 网关未就绪，无法优化提示词', { reason: 'prompt-optimize-no-gateway' })
+        }
+        const spec = PROMPT_SPECS[id as PromptId]
+        const arg = requireObject(input ?? {}, MARKETING_PROMPT_CHANNELS.optimize)
+        // append 规格的待优化对象只能是用户写的补充段；缺 body 时若回退默认段，会把内置默认当成
+        // 「补充段」发给模型，语义错误，故显式拒绝（full 规格允许回退默认段——优化默认词本身合法）。
+        if (spec.edit === 'append' && !(typeof arg.body === 'string' && arg.body.trim())) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'append 提示词优化必须提供待优化的补充段正文', {
+            reason: 'prompt-optimize-missing-body'
+          })
+        }
+        // 待优化正文：full 缺省回退内置默认，保证总有基准；append 已在上面保证 body 非空
+        const originalBody =
+          typeof arg.body === 'string' && arg.body ? arg.body : spec.defaultBody()
+        const result = await optimizePrompt(
+          {
+            id: spec.id,
+            title: spec.title,
+            edit: spec.edit,
+            requiredFragments: spec.requiredFragments,
+            maxChars: spec.maxChars,
+            lockedReason: spec.lockedReason ?? null
+          },
+          originalBody,
+          {
+            gateway: deps.gateway,
+            // append 红线整体复验需要内置默认段
+            defaultBody: typeof arg.defaultBody === 'string' ? arg.defaultBody : spec.defaultBody()
+          }
+        )
+        if (!result.ok) {
+          // domain 的 PROMPT_* 内容码不在宿主 ERROR_CODES 白名单内。AppError 虽会原样透传非法码，
+          // 但那会污染信封契约、让渲染端拿到无法在 ERROR_CODES 分支里处理的码；这里统一成宿主合法码
+          // VALIDATION_ERROR，原始 domain 码放进 details.reason 供 UI 精确分支（不依赖 message 文案）。
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, result.error.message, {
+            reason: result.error.code,
+            ...(result.error.detail ?? {})
+          })
+        }
+        return { draft: result.draft }
       })
   )
 

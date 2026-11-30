@@ -75,8 +75,17 @@
               <div>
                 <div class="text-sm text-muted pc-col-head">
                   {{ isAppend ? '追加补充段（只编辑这部分）' : '编辑草稿' }}
-                  <span class="pc-char" :class="{ 'pc-char-bad': draftCharCount > detail.spec.maxChars }">
-                    {{ draftCharCount }}/{{ detail.spec.maxChars }}
+                  <span class="pc-col-tools">
+                    <span class="pc-char" :class="{ 'pc-char-bad': draftCharCount > detail.spec.maxChars }">
+                      {{ draftCharCount }}/{{ detail.spec.maxChars }}
+                    </span>
+                    <button
+                      type="button"
+                      class="btn btn-sm pc-ai-btn"
+                      :disabled="busy || optimizing"
+                      :title="isAppend ? '让 AI 优化你写的补充段（默认段不动），结果只进草稿、需你手动保存' : '让 AI 优化这段提示词，结果只进草稿、需你手动保存'"
+                      @click="requestOptimize()"
+                    >{{ optimizing ? 'AI 优化中…' : '✨ AI 优化' }}</button>
                   </span>
                 </div>
                 <textarea
@@ -84,6 +93,7 @@
                   class="pc-textarea"
                   rows="14"
                   :placeholder="isAppend ? '在内置默认段之后追加你的补充要求；默认段不可在此修改' : ''"
+                  @input="draftIsAi = false"
                 ></textarea>
               </div>
             </div>
@@ -227,6 +237,9 @@ const overrides = ref<Record<string, OverrideSummary>>({})
 const lock = reactive({ locked: false })
 const loadError = ref('')
 const busy = ref(false)
+// AI 优化进行中（独立于 busy，避免和保存态互相干扰）；draftIsAi 标记当前草稿是否来自 AI（保存时带 origin:'ai'）
+const optimizing = ref(false)
+const draftIsAi = ref(false)
 
 // 分组（task 字段来自主进程 specView，用于展示归类）
 const groups = computed(() => {
@@ -338,6 +351,7 @@ async function openDetail(spec: PromptSpecView): Promise<void> {
     // append 只把「补充段」放进编辑框（默认段在左侧只读），full/无覆盖才放生效全文，避免默认段重复落库
     detail.draft = initialDraft(spec, res.data.record, res.data.resolution.text)
     detail.pin = ''
+    draftIsAi.value = false
   } finally {
     busy.value = false
   }
@@ -354,6 +368,35 @@ function closeDetail(): void {
 
 // ── 保存（高风险走 ConfirmDialog）──
 const riskConfirm = reactive<{ open: boolean; title: string }>({ open: false, title: '' })
+
+// ── AI 优化（2b）：只产草稿进编辑框，绝不自动落库；用户再走保存（origin='ai'）──
+async function requestOptimize(): Promise<void> {
+  if (!detail.spec || optimizing.value) return
+  optimizing.value = true
+  try {
+    // 待优化基准：append 只优化补充段（detail.draft 即补充段），full 优化当前草稿全文
+    const res = await marketingApi().prompt.optimize(detail.spec.id, {
+      body: detail.draft,
+      defaultBody: detail.defaultBody
+    })
+    if (!res?.ok) {
+      // 按 code 区分：超长/缺红线给具体提示，其余走信封 message
+      const reason = res?.error?.details?.reason
+      if (reason === 'PROMPT_OPTIMIZE_TOO_LONG') showToast('AI 优化结果超出 1.2× 长度上限，已拒绝采用，请重试或手动优化', 'warning')
+      else if (reason === 'PROMPT_REQUIRED_FRAGMENT_MISSING') showToast('AI 优化丢失了必须保留的红线片段，已拒绝采用', 'warning')
+      else showToast(res?.error?.message ?? 'AI 优化失败', 'error')
+      return
+    }
+    detail.draft = res.data.draft.text
+    // 标记草稿来自 AI；一旦用户手动改 textarea（@input）会自动回到 user 来源
+    draftIsAi.value = true
+    showToast('AI 优化草稿已填入，确认无误后请手动保存', 'success')
+  } catch (e) {
+    showToast((e as Error)?.message ?? 'AI 优化失败', 'error')
+  } finally {
+    optimizing.value = false
+  }
+}
 
 function requestSave(): void {
   if (!detail.spec) return
@@ -393,7 +436,9 @@ async function doSave(): Promise<void> {
     const res = await marketingApi().prompt.save(plan.plan.id, {
       mode: plan.plan.mode,
       body: plan.plan.body,
-      pin: plan.plan.pin
+      pin: plan.plan.pin,
+      // 仅当草稿确实来自 AI 且之后未被手动改写时标 ai；其余手动保存一律 user
+      origin: draftIsAi.value ? 'ai' : 'user'
     })
     if (!res?.ok) {
       showToast(res?.error?.message ?? '保存失败', 'error')
@@ -679,6 +724,14 @@ onMounted(loadAll)
 }
 .pc-char {
   font-variant-numeric: tabular-nums;
+}
+.pc-col-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.pc-ai-btn {
+  white-space: nowrap;
 }
 .pc-char-bad {
   color: var(--red);
