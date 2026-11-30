@@ -238,6 +238,70 @@ try {
     assertEq(r6.ok, true, 'append 长度按整体基准，不被短补充段的 1.2× 误杀')
     return 'fail-open 三道闸 + locked 拦截 + append 成功，脏草稿到不了用户 ✓'
   })
+
+  // ── O7 取消判别：AbortError/aborted reason/已中止 signal → aborted；普通故障 → gateway（两者严格分流）──
+  await r.check('O7', 'optimizePrompt 取消与真网关故障严格分流：aborted 不吞真故障，错误 reason 可区分', async () => {
+    // 1) 标准 AbortError（DOMException 同名）→ aborted
+    const abortErrGw = {
+      async chat() {
+        const e = new Error('The operation was aborted')
+        e.name = 'AbortError'
+        throw e
+      }
+    }
+    let threw = null
+    try { await mod.optimizePrompt(fullSpec, originalBody, { gateway: abortErrGw }) } catch (e) { threw = e }
+    assert(threw, 'AbortError 要抛错')
+    assertEq(threw.code, 'PLUGIN_OPERATION_FAILED', '统一宿主码')
+    assertEq(threw.details?.reason, 'prompt-optimize-aborted', 'AbortError 标 aborted')
+
+    // 2) 生产 gatewayClient 形态：AppError(..., details.reason='aborted') → aborted
+    const reasonAbortGw = {
+      async chat() {
+        const e = new Error('OPENCLAW_TIMEOUT')
+        e.name = 'AppError'
+        e.details = { reason: 'aborted' }
+        throw e
+      }
+    }
+    let threw2 = null
+    try { await mod.optimizePrompt(fullSpec, originalBody, { gateway: reasonAbortGw }) } catch (e) { threw2 = e }
+    assertEq(threw2?.details?.reason, 'prompt-optimize-aborted', "details.reason='aborted' 标 aborted")
+
+    // 3) 取消与断线同帧：signal 已 abort，网关抛的是普通 NetworkError。此时不靠错误名、按 signal 兜底判为
+    //    取消——对用户而言「我点了取消」语义正确（而不是报一个看不懂的网络故障）。锁定该兜底行为。
+    const controller = new AbortController()
+    const networkAfterAbortGw = {
+      async chat() {
+        controller.abort() // 模拟取消与断线同帧：先 abort，再抛普通网络错误
+        throw new Error('network down')
+      }
+    }
+    let threw3 = null
+    try {
+      await mod.optimizePrompt(fullSpec, originalBody, { gateway: networkAfterAbortGw, signal: controller.signal })
+    } catch (e) { threw3 = e }
+    assertEq(threw3?.details?.reason, 'prompt-optimize-aborted', 'signal 已 abort 时普通错误也归取消（取消优先语义）')
+
+    // 4) 真故障对照组：signal 未 abort、普通 Error → gateway，绝不标 aborted
+    const plainGw = { async chat() { throw new Error('ECONNREFUSED') } }
+    let threw4 = null
+    try { await mod.optimizePrompt(fullSpec, originalBody, { gateway: plainGw }) } catch (e) { threw4 = e }
+    assertEq(threw4?.details?.reason, 'prompt-optimize-gateway', '普通连接错误标 gateway 而非 aborted')
+    assert(threw4?.message.includes('ECONNREFUSED'), '真故障保留原始 message 便于诊断')
+
+    // 5) 已接受边界（记录，非缺陷）：signal 已 abort，但网关不尊重 signal、仍返回合法草稿 → ok=true。
+    //    生产 gatewayClient 会监听 signal 并销毁 socket（不会走到这里），只有替换/第三方网关不检查 signal 时才会。
+    //    产品口径：网关既然已返回合格草稿就采用，不额外丢弃（丢弃只会让用户白等一次再重来）。
+    const controller2 = new AbortController()
+    controller2.abort()
+    const ignoreSignalGw = {
+      async chat() { return { text: `<optimized_prompt>${originalBody}</optimized_prompt>`, model: 'm' } }
+    }
+    const ignored = await mod.optimizePrompt(fullSpec, originalBody, { gateway: ignoreSignalGw, signal: controller2.signal })
+    assertEq(ignored.ok, true, '已接受边界：网关不尊重 signal 时仍采用其合格草稿（有注释记录，非要静默）')
+    return 'AbortError/aborted reason/signal 兜底 → aborted；普通故障 → gateway；不尊重 signal 的网关按已接受边界处理 ✓'
+  })
 } catch (e) {
   console.error('验收脚本自身异常:', e)
   r.check('SETUP', '脚本前置（模块打包与加载）', () => {

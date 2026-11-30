@@ -37,7 +37,7 @@ mkdirSync(dirname(entryAbs), { recursive: true })
 writeFileSync(
   entryAbs,
   [
-    "export { registerPromptIpc, MARKETING_PROMPT_CHANNELS } from '../../plugins/marketing/main/ipc/prompt'",
+    "export { registerPromptIpc, MARKETING_PROMPT_CHANNELS, abortAllPromptOptimizes, activePromptOptimizeCount, listActivePromptOptimizeIds } from '../../plugins/marketing/main/ipc/prompt'",
     "export { setChannelRegistrar } from '../../plugins/marketing/main/ipc/channelRegistrar'",
     "export { createPromptLock } from '../../plugins/marketing/main/ipc/promptLock'",
     "export { createPromptOverrideStore } from '../../plugins/marketing/domain/promptOverrides'",
@@ -106,12 +106,12 @@ function mount(deps) {
 
 try {
   // ── I1 通道全集 + 命名 ──
-  await r.check('I1', '通道全集：9 条 marketing:prompt:* 命名且全部注册', async () => {
+  await r.check('I1', '通道全集：10 条 marketing:prompt:* 命名且全部注册', async () => {
     const secrets = makeFakeSecrets()
     const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
     const { channels, call } = mount({ kv: makeFakeKv(), lock, now: () => 1 })
     const names = Object.values(channels)
-    assertEq(names.length, 9, '应有 9 条通道')
+    assertEq(names.length, 10, '应有 10 条通道')
     for (const name of names) {
       assert(name.startsWith('marketing:prompt:'), `通道名必须在 marketing:prompt 命名空间（实际 ${name}）`)
       assert(typeof call === 'function', 'handler 应可调用')
@@ -123,12 +123,13 @@ try {
       'marketing:prompt:rollback',
       'marketing:prompt:reset',
       'marketing:prompt:optimize',
+      'marketing:prompt:abort',
       'marketing:prompt:lock:status',
       'marketing:prompt:lock:set',
       'marketing:prompt:lock:clear'
     ]
     for (const name of expected) assert(names.includes(name), `缺通道 ${name}`)
-    return '9 条通道命名与注册齐全 ✓'
+    return '10 条通道命名与注册齐全 ✓'
   })
 
   // ── I2 只读不回 PIN、不要求解锁 ──
@@ -566,6 +567,121 @@ try {
     const get2 = await call(channels.get, 'content.angle.direct')
     assertEq(get2.data.record.revisions[2].origin, 'user', '畸形 origin 安全回落 user')
     return 'origin 白名单透传与回落正确 ✓'
+  })
+
+  // ── I13 AI 优化可取消：optimize 回 optimizeId；abort 通道触发 AbortController 并透传 signal 给网关 ──
+  await r.check('I13', 'optimize 取消：回 optimizeId、网关收到 AbortSignal、abort 中止在途请求且幂等、退出可全量 abort', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    const angleDefault = registryMod.PROMPT_SPECS['content.angle.direct'].defaultBody()
+
+    // 1) 成功路径信封带 optimizeId（取消句柄），且传给网关的 input 带 AbortSignal、初始未中止
+    const seenSignals = []
+    const okGw = {
+      async chat(input) {
+        seenSignals.push(input.signal)
+        return { text: `<optimized_prompt>${angleDefault}（优化版）</optimized_prompt>`, model: 'm' }
+      }
+    }
+    const okMount = mount({ kv: makeFakeKv(), lock, gateway: okGw })
+    const okRes = await okMount.call(okMount.channels.optimize, 'content.angle.direct', {})
+    assertEq(okRes.ok, true, '优化成功')
+    assert(typeof okRes.data.optimizeId === 'string' && okRes.data.optimizeId.length > 0, '成功信封必须带非空 optimizeId')
+    assert(seenSignals[0] instanceof AbortSignal, '网关必须收到 AbortSignal')
+    assertEq(seenSignals[0].aborted, false, '正常完成时 signal 未中止')
+
+    // 2) 进行中 abort：网关挂在 gate 上，abort 触发 controller.abort()，signal 变 aborted，
+    //    网关以 AbortError 拒绝；IPC 翻译成宿主合法失败信封（code 取自 ERROR_CODES，不发明新码、不崩）。
+    let gateRelease
+    const gate = new Promise((resolve) => { gateRelease = resolve })
+    let abortObserved = false
+    const hangingGw = {
+      async chat(input) {
+        input.signal.addEventListener('abort', () => { abortObserved = true })
+        await gate
+        if (input.signal.aborted) {
+          const err = new Error('The operation was aborted')
+          err.name = 'AbortError'
+          throw err
+        }
+        return { text: '<optimized_prompt>不应走到</optimized_prompt>', model: 'm' }
+      }
+    }
+    const m2 = mount({ kv: makeFakeKv(), lock, gateway: hangingGw })
+    const optimizePromise = m2.call(m2.channels.optimize, 'content.angle.direct', {})
+    await new Promise((resolve) => setImmediate(resolve))
+    assertEq(ipcMod.activePromptOptimizeCount(), 1, '在途优化应登记 1 个 controller')
+    // 全量 abort（对应应用退出钩子路径）：当前唯一在途任务被中止
+    const abortedAll = ipcMod.abortAllPromptOptimizes()
+    assertEq(abortedAll, 1, 'abortAll 返回中止数 1')
+    assertEq(abortObserved, true, 'abort 必须经 signal 传到网关')
+    gateRelease()
+    const abortedRes = await optimizePromise
+    assertEq(abortedRes.ok, false, '被中止的优化回失败信封而非抛异常')
+    assertEq(abortedRes.error.code, 'PLUGIN_OPERATION_FAILED', 'AbortError 归并到宿主合法码（不发明取消码）')
+    assertEq(ipcMod.activePromptOptimizeCount(), 0, '中止后 controller 登记被清理')
+
+    // 3) 单 id abort 通道：幂等。发一个在途，用巡检 helper 取其 optimizeId，再按 id 取消
+    let gate2Release
+    const gate2 = new Promise((resolve) => { gate2Release = resolve })
+    const idGw = {
+      async chat() {
+        await gate2
+        return { text: `<optimized_prompt>${angleDefault}x</optimized_prompt>`, model: 'm' }
+      }
+    }
+    const m3 = mount({ kv: makeFakeKv(), lock, gateway: idGw })
+    const p3 = m3.call(m3.channels.optimize, 'content.angle.direct', {})
+    await new Promise((resolve) => setImmediate(resolve))
+    const liveIds = ipcMod.listActivePromptOptimizeIds()
+    assertEq(liveIds.length, 1, 'm3 有 1 个在途')
+    const capturedId = liveIds[0]
+    const abortRes = await m3.call(m3.channels.abort, { optimizeId: capturedId })
+    assertEq(abortRes.ok, true, 'abort 通道成功')
+    assertEq(abortRes.data.aborted, true, '首次 abort 报 aborted=true')
+    // 幂等：同一 id 再 abort（已清理）→ aborted=false 而非报错
+    const again = await m3.call(m3.channels.abort, { optimizeId: capturedId })
+    assertEq(again.ok, true, '重复 abort 不报错（幂等）')
+    assertEq(again.data.aborted, false, '已结束的 id 再 abort 报 aborted=false')
+    // 畸形入参 → VALIDATION_ERROR
+    const bad = await m3.call(m3.channels.abort, { optimizeId: 123 })
+    assertEq(bad.ok, false, '畸形 abort 入参失败')
+    assertEq(bad.error.code, 'VALIDATION_ERROR', '入参校验码')
+    gate2Release()
+    await p3
+
+    // 4) 无 id abort（UI 取消按钮路径）：不传 id 中止当前全部在途，回 count；无在途时 aborted=false 不报错
+    let gate3Release
+    const gate3 = new Promise((resolve) => { gate3Release = resolve })
+    let uiAbortObserved = false
+    const uiGw = {
+      async chat(input) {
+        input.signal.addEventListener('abort', () => { uiAbortObserved = true })
+        await gate3
+        const err = new Error('aborted')
+        err.name = 'AbortError'
+        throw err
+      }
+    }
+    const m4 = mount({ kv: makeFakeKv(), lock, gateway: uiGw })
+    const p4 = m4.call(m4.channels.optimize, 'content.angle.direct', {})
+    await new Promise((resolve) => setImmediate(resolve))
+    // 无参调用（preload 传 {}）
+    const uiAbort = await m4.call(m4.channels.abort, {})
+    assertEq(uiAbort.ok, true, '无 id abort 成功')
+    assertEq(uiAbort.data.aborted, true, '有在途时 aborted=true')
+    assertEq(uiAbort.data.count, 1, '回中止计数 1')
+    assertEq(uiAbortObserved, true, '无 id abort 也经 signal 传到网关')
+    gate3Release()
+    const uiRes = await p4
+    assertEq(uiRes.ok, false, '被取消的优化回失败信封')
+    assertEq(uiRes.error.details?.reason, 'prompt-optimize-aborted', 'UI 按 reason 识别取消而非真故障')
+    // 无在途时再 abort：幂等不报错
+    const idleAbort = await m4.call(m4.channels.abort, {})
+    assertEq(idleAbort.ok, true, '空闲态 abort 不报错')
+    assertEq(idleAbort.data.aborted, false, '无在途 aborted=false')
+    assertEq(idleAbort.data.count, 0, '计数 0')
+    return 'optimize 取消句柄/signal 透传/abort 幂等/无 id UI 取消/退出全量中止全部正确 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

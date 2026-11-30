@@ -18,7 +18,7 @@
 //   E6 风险确认是写操作的唯一闸门：buildSavePlan 在未确认高风险时拒绝产出保存计划，
 //      确认后才允许调用 IPC（这里只验证纯函数闸门，不碰真实 IPC）；三条 .security 护栏锁死为高风险
 //   E7 Vue 页面合规契约：ConfirmDialog/无 window.confirm/按 code 分支/PIN 不回显
-//   E8 接线契约：路由导航注册、IPC 桥八方法、页面只经 hostBridge 且复用纯逻辑（含 initialDraft/defaultBody 接线）
+//   E8 接线契约：路由导航注册、IPC 桥十方法（含 abort 取消）、页面只经 hostBridge 且复用纯逻辑（含 initialDraft/defaultBody 接线）
 //   E9 保存两段式决策 decideSaveRequest：高风险合法草稿→confirm（弹窗可达，P0 回归）、
 //      中风险→save、缺 PIN/非法草稿→block，风险闸与 PIN/校验闸解耦
 //
@@ -37,6 +37,18 @@ const editor = await import(pathToFileURL(editorPath).href)
 /** 读仓库内文本文件（Vue 源码契约断言用，与营销页既有套件同套路） */
 function read(rel) {
   return readFileSync(join(__dirname, '..', rel), 'utf8')
+}
+
+/**
+ * 去掉块注释、整行行注释、HTML 注释（保留字符串字面量里的 // 不易，本仓 .vue 断言目标不含此类歧义）。
+ * 关键作用：防止「把真调用注释掉、只留关键字在注释里」让 includes 类断言假绿（审查发现的 E8 护栏失效）。
+ * HTML 注释必须一起剥：Vue 模板里把整块按钮 <!-- --> 掉，模板文本仍在源码里但运行时已不渲染。
+ */
+function stripComments(src) {
+  return src
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
 }
 
 // 构造一条接近真实的 spec 夹具（字段与主进程 specView 对齐）
@@ -343,22 +355,24 @@ try {
   // ── E7 Vue 页面合规契约（与营销页既有套件同套路：读真源码，不挂载） ──
   await r.check('E7', 'PromptCenter.vue：用 ConfirmDialog、无 window.confirm/alert、按 code 分支、PIN 不回显', async () => {
     const vue = read('plugins/marketing/ui/pages/PromptCenter.vue')
-    assert(vue.includes("import ConfirmDialog from '@/views/components/ConfirmDialog.vue'"), '必须用统一 ConfirmDialog')
+    // 去注释后的真源码：注释掉真调用不该让契约断言假绿（与 E8 同口径）
+    const vueCode = stripComments(vue)
+    assert(vueCode.includes("import ConfirmDialog from '@/views/components/ConfirmDialog.vue'"), '必须用统一 ConfirmDialog')
     // 三处 ConfirmDialog：高风险保存、回滚/还原、编辑锁
-    const dialogCount = (vue.match(/<ConfirmDialog/g) || []).length
+    const dialogCount = (vueCode.match(/<ConfirmDialog/g) || []).length
     assert(dialogCount >= 3, `至少 3 个确认弹窗（风险/回滚还原/锁），实际 ${dialogCount}`)
-    assert(!/window\.(confirm|alert)\s*\(/.test(vue), '禁止 window.confirm/alert')
-    assert(!/message\.includes\s*\(/.test(vue), '错误分支按 code，禁止 message.includes')
+    assert(!/window\.(confirm|alert)\s*\(/.test(vueCode), '禁止 window.confirm/alert')
+    assert(!/message\.includes\s*\(/.test(vueCode), '错误分支按 code，禁止 message.includes')
     // 错误都读 res.error.code / res.error.message，不字符串匹配
-    assert(/res\?\.error\?\.message|res\.error\.message/.test(vue), '失败走统一信封 error.message')
+    assert(/res\?\.error\?\.message|res\.error\.message/.test(vueCode), '失败走统一信封 error.message')
     // PIN 输入框必须是 password 类型且 autocomplete=off，页面不缓存明文 PIN 到列表/快照
-    assert(/type="password"[^>]*autocomplete="off"|autocomplete="off"[^>]*type="password"/.test(vue), 'PIN 输入为 password 且关自动填充')
-    assert(!/console\.log/.test(vue), '页面不打印日志（防 PIN 泄露）')
+    assert(/type="password"[^>]*autocomplete="off"|autocomplete="off"[^>]*type="password"/.test(vueCode), 'PIN 输入为 password 且关自动填充')
+    assert(!/console\.log/.test(vueCode), '页面不打印日志（防 PIN 泄露）')
     return '页面合规契约满足 ✓'
   })
 
   // ── E8 接线契约：路由/导航/IPC 桥/纯逻辑/AI 优化接线齐全 ──
-  await r.check('E8', '路由导航注册、IPC 桥九方法、hostBridge 唯一入口、AI 优化 origin 接线', async () => {
+  await r.check('E8', '路由导航注册、IPC 桥十方法、hostBridge 唯一入口、AI 优化 origin 与取消接线', async () => {
     const renderer = read('plugins/marketing/renderer.ts')
     assert(renderer.includes("path: '/marketing/prompts'"), '路由注册 /marketing/prompts')
     assert(renderer.includes("to: '/marketing/prompts'"), '导航项注册')
@@ -366,36 +380,47 @@ try {
     const pluginJson = JSON.parse(read('plugins/marketing/plugin.json'))
     assert(pluginJson.contributes.routes.includes('/marketing/prompts'), 'plugin.json contributes.routes 含新路由')
     const vue = read('plugins/marketing/ui/pages/PromptCenter.vue')
-    assert(vue.includes("import { marketingApi } from '../../../shared/hostBridge'"), '只经 hostBridge 访问宿主')
-    // 九个 IPC 方法都被页面用到（list/get/save/rollback/reset/optimize/lockStatus/lockSet/lockClear）
-    for (const method of ['list', 'get', 'save', 'rollback', 'reset', 'optimize', 'lockStatus', 'lockSet', 'lockClear']) {
-      assert(vue.includes(`prompt.${method}(`), `页面应调用 prompt.${method}`)
+    // 去注释后的真源码（含剥 HTML 注释）：防止「真调用被注释/整块模板被注释、关键字只留在注释里」的假绿
+    const vueCode = stripComments(vue)
+    assert(vueCode.includes("import { marketingApi } from '../../../shared/hostBridge'"), '只经 hostBridge 访问宿主')
+    // 去注释后的真源码：防止「真调用被注释、关键字只留在注释里」的假绿（对抗审查发现的弱断言）
+    // 注：vueCode 已在上面定义
+    // 十个 IPC 方法都被页面用到（list/get/save/rollback/reset/optimize/abort/lockStatus/lockSet/lockClear）
+    for (const method of ['list', 'get', 'save', 'rollback', 'reset', 'optimize', 'abort', 'lockStatus', 'lockSet', 'lockClear']) {
+      assert(vueCode.includes(`prompt.${method}(`), `页面应真实调用 prompt.${method}（去注释后仍在）`)
     }
     // 2b AI 优化：草稿制 + origin 接线
-    assert(/function requestOptimize/.test(vue), '页面必须有 requestOptimize 处理函数')
-    assert(/prompt\.optimize\(/.test(vue), '优化必须走 prompt.optimize 通道')
-    assert(/origin:\s*draftIsAi\.value\s*\?\s*'ai'\s*:\s*'user'/.test(vue), '保存按草稿来源透传 origin（AI 草稿标 ai）')
-    assert(/@input="draftIsAi\s*=\s*false"/.test(vue), '手动改草稿必须把来源重置为 user')
+    assert(/function requestOptimize/.test(vueCode), '页面必须有 requestOptimize 处理函数')
+    assert(/prompt\.optimize\(/.test(vueCode), '优化必须走 prompt.optimize 通道')
+    // 取消接线（去注释后匹配，杜绝注释假绿）：有 cancelOptimize、真调 prompt.abort、按 reason 分支
+    assert(/function cancelOptimize[\s\S]{0,200}?prompt\.abort\(\s*\)/.test(vueCode), 'cancelOptimize 函数体内必须真调 prompt.abort()')
+    assert(/prompt-optimize-aborted/.test(vueCode), '取消必须按 reason 分支（不靠 message 文案）')
+    // 取消按钮只在 optimizing 态出现（v-if/v-else 两态切换），且不与发起优化共用一个可误触按钮
+    assert(/v-if="!optimizing"[\s\S]{0,400}?requestOptimize\(\)/.test(vueCode), '非优化态显示「AI 优化」按钮')
+    assert(/v-else[\s\S]{0,300}?cancelOptimize\(\)/.test(vueCode), '优化态切换为「取消优化」按钮')
+    assert(/origin:\s*draftIsAi\.value\s*\?\s*'ai'\s*:\s*'user'/.test(vueCode), '保存按草稿来源透传 origin（AI 草稿标 ai）')
+    assert(/@input="draftIsAi\s*=\s*false"/.test(vueCode), '手动改草稿必须把来源重置为 user')
     // R2#5：AI 草稿来源的完整生命周期——openDetail 复位、AI 成功置真、手改回假、保存按此透传
-    assert(/draftIsAi\.value\s*=\s*false/.test(vue), '打开详情时 draftIsAi 必须复位（防跨提示词串态）')
-    assert(/draftIsAi\.value\s*=\s*true/.test(vue), 'AI 优化成功才把草稿标成 ai 来源')
-    assert(/optimizing\.value\s*=\s*true/.test(vue) && /finally\s*\{[\s\S]{0,80}?optimizing\.value\s*=\s*false/.test(vue), 'optimizing 态要在 finally 复位，防按钮永久禁用')
+    assert(/draftIsAi\.value\s*=\s*false/.test(vueCode), '打开详情时 draftIsAi 必须复位（防跨提示词串态）')
+    assert(/draftIsAi\.value\s*=\s*true/.test(vueCode), 'AI 优化成功才把草稿标成 ai 来源')
+    assert(/optimizing\.value\s*=\s*true/.test(vueCode) && /finally\s*\{[\s\S]{0,80}?optimizing\.value\s*=\s*false/.test(vueCode), 'optimizing 态要在 finally 复位，防按钮永久禁用')
     // preload 桥也要有 optimize 且 save 签名含 origin
     const preload = read('electron/preload/index.ts')
     assert(/marketing:prompt:optimize/.test(preload), 'preload 注册 optimize 通道')
+    assert(/marketing:prompt:abort/.test(preload), 'preload 注册 abort 通道')
     assert(/origin\?:\s*'user'\s*\|\s*'ai'/.test(preload), 'preload save 签名含 origin')
     // 页面必须复用纯逻辑模块（规则单一真源，不在组件里另写一套）
     for (const fn of ['assessRisk', 'buildSavePlan', 'buildVersionView', 'decideSaveRequest', 'diffDraft', 'initialDraft', 'lockGate', 'validateDraft']) {
-      assert(vue.includes(fn), `页面应复用纯逻辑 ${fn}`)
+      assert(vueCode.includes(fn), `页面应复用纯逻辑 ${fn}`)
     }
     // P0 回归：requestSave 必须经 decideSaveRequest 两段式决策，不能再用 confirmed:false 预检导致风险弹窗不可达
-    assert(/function requestSave[\s\S]{0,400}?decideSaveRequest\(/.test(vue), 'requestSave 必须走 decideSaveRequest（守高风险弹窗可达）')
-    assert(!/requestSave[\s\S]{0,300}?confirmed:\s*false/.test(vue), 'requestSave 不得用 confirmed:false 预检（P0 静默 return 根因）')
+    assert(/function requestSave[\s\S]{0,400}?decideSaveRequest\(/.test(vueCode), 'requestSave 必须走 decideSaveRequest（守高风险弹窗可达）')
+    assert(!/requestSave[\s\S]{0,300}?confirmed:\s*false/.test(vueCode), 'requestSave 不得用 confirmed:false 预检（P0 静默 return 根因）')
     // B1b 回归：openDetail 必须经 initialDraft 初始化草稿，不能把生效全文直接塞进可编辑框
-    assert(/detail\.draft\s*=\s*initialDraft\(/.test(vue), '草稿初始化必须走 initialDraft（防 append 默认段重复落库）')
+    assert(/detail\.draft\s*=\s*initialDraft\(/.test(vueCode), '草稿初始化必须走 initialDraft（防 append 默认段重复落库）')
     // B1a 回归：校验必须把真实 defaultBody 接进纯逻辑，不能依赖 specView 不存在的字段
-    assert(!/defaultBodyPlaceholder/.test(vue), '页面不得引用 specView 不返回的 defaultBodyPlaceholder')
-    assert(/defaultBody:\s*detail\.defaultBody/.test(vue), '校验必须透传 IPC 返回的 defaultBody')
+    assert(!/defaultBodyPlaceholder/.test(vueCode), '页面不得引用 specView 不返回的 defaultBodyPlaceholder')
+    assert(/defaultBody:\s*detail\.defaultBody/.test(vueCode), '校验必须透传 IPC 返回的 defaultBody')
     return '路由/导航/IPC/纯逻辑接线齐全 ✓'
   })
 } catch (e) {

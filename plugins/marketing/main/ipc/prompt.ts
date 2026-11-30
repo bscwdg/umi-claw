@@ -32,10 +32,49 @@ export const MARKETING_PROMPT_CHANNELS = {
   rollback: 'marketing:prompt:rollback',
   reset: 'marketing:prompt:reset',
   optimize: 'marketing:prompt:optimize',
+  abort: 'marketing:prompt:abort',
   lockStatus: 'marketing:prompt:lock:status',
   lockSet: 'marketing:prompt:lock:set',
   lockClear: 'marketing:prompt:lock:clear'
 } as const
+
+/**
+ * 在途 AI 优化的取消句柄表（optimizeId → AbortController），模块级单例。
+ * 为什么放在模块作用域而不是 registerPromptIpc 闭包里：应用退出钩子（main.ts 的 before-quit /
+ * deactivate）要在不持有某次 mount 实例的情况下统一 abort 所有在途优化，和 content/advisor 流的
+ * activeStreams 同构。测试用 activePromptOptimizeCount/listActivePromptOptimizeIds 巡检。
+ */
+const activeOptimizes = new Map<string, AbortController>()
+let optimizeSeq = 0
+
+function nextOptimizeId(): string {
+  optimizeSeq += 1
+  return `opt-${Date.now().toString(36)}-${optimizeSeq.toString(36)}`
+}
+
+/** 退出前中止所有在途优化；返回中止数（照抄 abortAllContentGenerations 的尽力而为语义） */
+export function abortAllPromptOptimizes(): number {
+  const count = activeOptimizes.size
+  for (const [, controller] of activeOptimizes) {
+    try {
+      controller.abort()
+    } catch {
+      /* 忽略：单个 controller 中止失败不挡其余清理 */
+    }
+  }
+  activeOptimizes.clear()
+  return count
+}
+
+/** 巡检用：在途优化数（不参与业务判定） */
+export function activePromptOptimizeCount(): number {
+  return activeOptimizes.size
+}
+
+/** 巡检用：当前在途优化 id 快照（测试取取消句柄/精确 abort 用；UI 取消走无 id 全量 abort，不读本 helper） */
+export function listActivePromptOptimizeIds(): string[] {
+  return [...activeOptimizes.keys()]
+}
 
 export interface PromptIpcDeps {
   kv: PromptKvLike | null
@@ -232,22 +271,33 @@ export function registerPromptIpc(deps: PromptIpcDeps): void {
         // 待优化正文：full 缺省回退内置默认，保证总有基准；append 已在上面保证 body 非空
         const originalBody =
           typeof arg.body === 'string' && arg.body ? arg.body : spec.defaultBody()
-        const result = await optimizePrompt(
-          {
-            id: spec.id,
-            title: spec.title,
-            edit: spec.edit,
-            requiredFragments: spec.requiredFragments,
-            maxChars: spec.maxChars,
-            lockedReason: spec.lockedReason ?? null
-          },
-          originalBody,
-          {
-            gateway: deps.gateway,
-            // append 红线整体复验需要内置默认段
-            defaultBody: typeof arg.defaultBody === 'string' ? arg.defaultBody : spec.defaultBody()
-          }
-        )
+        // 取消句柄：每次优化一个 AbortController，登记到模块表供 abort 通道/退出钩子中止，结束即清理
+        const optimizeId = nextOptimizeId()
+        const controller = new AbortController()
+        activeOptimizes.set(optimizeId, controller)
+        let result
+        try {
+          result = await optimizePrompt(
+            {
+              id: spec.id,
+              title: spec.title,
+              edit: spec.edit,
+              requiredFragments: spec.requiredFragments,
+              maxChars: spec.maxChars,
+              lockedReason: spec.lockedReason ?? null
+            },
+            originalBody,
+            {
+              gateway: deps.gateway,
+              signal: controller.signal,
+              // append 红线整体复验需要内置默认段
+              defaultBody: typeof arg.defaultBody === 'string' ? arg.defaultBody : spec.defaultBody()
+            }
+          )
+        } finally {
+          // 取消/故障/成功三条路径都要摘登记，防 Map 泄漏；具体失败 reason 由 domain 在包装前判别后抛出
+          activeOptimizes.delete(optimizeId)
+        }
         if (!result.ok) {
           // domain 的 PROMPT_* 内容码不在宿主 ERROR_CODES 白名单内。AppError 虽会原样透传非法码，
           // 但那会污染信封契约、让渲染端拿到无法在 ERROR_CODES 分支里处理的码；这里统一成宿主合法码
@@ -257,7 +307,43 @@ export function registerPromptIpc(deps: PromptIpcDeps): void {
             ...(result.error.detail ?? {})
           })
         }
-        return { draft: result.draft }
+        return { draft: result.draft, optimizeId }
+      })
+  )
+
+  // AI 优化取消（2b 跟进）：传 optimizeId 精确中止某一次；不传 id 则中止当前全部在途（渲染端同一编辑面板
+  // 同时只有一个 optimize 在途，拿不到 in-flight id 时走这条）。注意这是「全局」语义——activeOptimizes 是
+  // 模块级单例、不按面板/项目隔离，多窗口或快速切换抽屉时无 id abort 会跨面板中止所有在途优化；当前 UI 靠
+  // optimizing 入口 guard 保证单面板不并发，故可接受。幂等——已结束/不存在回 aborted=false 不报错，
+  // 因为面板卸载/重复点击总会多调一次；真正的中止结果由 optimize 调用方收到的失败信封体现。
+  channelHandle(
+    MARKETING_PROMPT_CHANNELS.abort,
+    (input: { optimizeId?: unknown } = {}) =>
+      wrap(async () => {
+        const arg = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+        // 无 id（含空串）：中止当前全部在途（UI 取消按钮路径）；空串与 undefined 同归全量，不单独报错
+        if (arg.optimizeId === undefined || arg.optimizeId === null || arg.optimizeId === '') {
+          const ids = [...activeOptimizes.keys()]
+          for (const id of ids) {
+            try {
+              activeOptimizes.get(id)?.abort()
+            } catch {
+              /* 单个失败不挡其余清理 */
+            }
+            activeOptimizes.delete(id)
+          }
+          return { optimizeId: null, aborted: ids.length > 0, count: ids.length }
+        }
+        if (typeof arg.optimizeId !== 'string') {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'optimizeId 必须是非空字符串或省略', {
+            reason: 'prompt-abort-bad-id'
+          })
+        }
+        const controller = activeOptimizes.get(arg.optimizeId)
+        if (!controller) return { optimizeId: arg.optimizeId, aborted: false, count: 0 }
+        controller.abort()
+        activeOptimizes.delete(arg.optimizeId)
+        return { optimizeId: arg.optimizeId, aborted: true, count: 1 }
       })
   )
 

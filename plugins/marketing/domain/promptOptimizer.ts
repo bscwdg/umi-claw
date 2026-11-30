@@ -229,6 +229,26 @@ export async function optimizePrompt(
       signal: options.signal
     })
   } catch (e) {
+    // 取消 vs 真网关故障必须在这里、包装之前判别——一旦包成 AppError，原始错误名会被固定成 'AppError'，
+    // IPC 只看外部 signal.aborted 会把「取消瞬间恰好断线」的真故障误标成用户取消。这里原始错误还在：
+    //   - 生产 gatewayClient 中止时抛 AppError(OPENCLAW_TIMEOUT, details.reason='aborted')；
+    //   - 标准 fetch/AbortController 中止抛 name='AbortError'（DOMException 同名）；
+    //   - 已中止的 signal 是兜底（部分网关直接 reject 一个不带特征的错误，但 signal 确已 abort）。
+    // 已知并接受的边界：若网关完全不尊重 signal、abort 后仍**成功返回**合格草稿，这里不做 await 后二次
+    // signal 检查，直接采用该草稿（产品口径：已有合格结果就不让用户白等；gatewayClient 正常会销毁 socket，
+    // 走不到这条路）。该边界由 test/prompt-optimize.accept.mjs 的 O7 第 5 例显式记录，不是漏测。
+    const aborted =
+      (e as { details?: { reason?: unknown } })?.details?.reason === 'aborted' ||
+      (e as Error)?.name === 'AbortError' ||
+      options.signal?.aborted === true
+    if (aborted) {
+      // 统一宿主合法码，IPC 透传 reason='prompt-optimize-aborted' 供 UI 区分「已取消」与真故障
+      throw new AppError(
+        ERROR_CODES.PLUGIN_OPERATION_FAILED,
+        'AI 优化已取消',
+        { reason: 'prompt-optimize-aborted' }
+      )
+    }
     // 网关本身故障：抛宿主合法码，IPC 可直接转信封（与内容不合格区分开）
     throw new AppError(
       ERROR_CODES.PLUGIN_OPERATION_FAILED,

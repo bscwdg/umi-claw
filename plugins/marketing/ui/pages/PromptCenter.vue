@@ -80,12 +80,20 @@
                       {{ draftCharCount }}/{{ detail.spec.maxChars }}
                     </span>
                     <button
+                      v-if="!optimizing"
                       type="button"
                       class="btn btn-sm pc-ai-btn"
-                      :disabled="busy || optimizing"
+                      :disabled="busy"
                       :title="isAppend ? '让 AI 优化你写的补充段（默认段不动），结果只进草稿、需你手动保存' : '让 AI 优化这段提示词，结果只进草稿、需你手动保存'"
                       @click="requestOptimize()"
-                    >{{ optimizing ? 'AI 优化中…' : '✨ AI 优化' }}</button>
+                    >✨ AI 优化</button>
+                    <button
+                      v-else
+                      type="button"
+                      class="btn btn-sm pc-ai-btn pc-ai-cancel"
+                      title="中止本次 AI 优化（不影响已保存的提示词）"
+                      @click="cancelOptimize()"
+                    >取消优化</button>
                   </span>
                 </div>
                 <textarea
@@ -380,13 +388,16 @@ async function requestOptimize(): Promise<void> {
       defaultBody: detail.defaultBody
     })
     if (!res?.ok) {
-      // 按 code 区分：超长/缺红线给具体提示，其余走信封 message
+      // 按 code/reason 区分：用户取消单独提示、超长/缺红线给具体提示，其余走信封 message
       const reason = res?.error?.details?.reason
-      if (reason === 'PROMPT_OPTIMIZE_TOO_LONG') showToast('AI 优化结果超出 1.2× 长度上限，已拒绝采用，请重试或手动优化', 'warning')
+      if (reason === 'prompt-optimize-aborted') {
+        showToast('已取消本次 AI 优化', 'warning')
+      } else if (reason === 'PROMPT_OPTIMIZE_TOO_LONG') showToast('AI 优化结果超出 1.2× 长度上限，已拒绝采用，请重试或手动优化', 'warning')
       else if (reason === 'PROMPT_REQUIRED_FRAGMENT_MISSING') showToast('AI 优化丢失了必须保留的红线片段，已拒绝采用', 'warning')
       else showToast(res?.error?.message ?? 'AI 优化失败', 'error')
       return
     }
+    // 记录草稿来自 AI；主进程在返回前已清理该任务的取消句柄
     detail.draft = res.data.draft.text
     // 标记草稿来自 AI；一旦用户手动改 textarea（@input）会自动回到 user 来源
     draftIsAi.value = true
@@ -395,6 +406,17 @@ async function requestOptimize(): Promise<void> {
     showToast((e as Error)?.message ?? 'AI 优化失败', 'error')
   } finally {
     optimizing.value = false
+  }
+}
+
+// 取消在途 AI 优化：同一编辑面板同时只有一个 optimize 在途，abort 通道按「中止当前在途」处理；
+// 主进程把中止翻译成 reason=prompt-optimize-aborted 的失败信封，由仍在 await 的 requestOptimize 接住提示。
+async function cancelOptimize(): Promise<void> {
+  if (!optimizing.value) return
+  try {
+    await marketingApi().prompt.abort()
+  } catch {
+    /* abort 尽力而为：通道异常时让 optimize 自身的失败/超时收尾，不额外弹窗干扰 */
   }
 }
 
@@ -733,6 +755,11 @@ onMounted(loadAll)
 }
 .pc-ai-btn {
   white-space: nowrap;
+}
+/* 取消优化按钮：警示色描边，和「发起优化」的主操作在视觉上区分，降低误触预期 */
+.pc-ai-cancel {
+  color: var(--red);
+  border-color: var(--red);
 }
 .pc-char-bad {
   color: var(--red);

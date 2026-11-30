@@ -632,6 +632,8 @@ const api = {
         ipcRenderer.invoke('marketing:prompt:reset', id, input ?? {}),
       optimize: (id: string, input?: { body?: string; defaultBody?: string }) =>
         ipcRenderer.invoke('marketing:prompt:optimize', id, input ?? {}),
+      abort: (optimizeId?: string) =>
+        ipcRenderer.invoke('marketing:prompt:abort', optimizeId ? { optimizeId } : {}),
       lockStatus: () => ipcRenderer.invoke('marketing:prompt:lock:status'),
       lockSet: (input: { pin: string; oldPin?: string | null }) =>
         ipcRenderer.invoke('marketing:prompt:lock:set', input),

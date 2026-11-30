@@ -25,6 +25,7 @@ import { registerMarketingGatewayIpc } from './main/ipc/gateway'
 import { abortAllAdvisorStreams } from './main/ipc/advisor'
 import { abortAllContentGenerations } from './main/ipc/content'
 import { abortAllScanStreams } from './main/ipc/scan'
+import { abortAllPromptOptimizes } from './main/ipc/prompt'
 import { join } from 'node:path'
 import { resolvePdfjsAssets, resolveResourcesRoot } from '../../plugin-sdk/src/official-knowledge'
 import { buildOpenClawGateway } from './gatewayAdapter'
@@ -56,6 +57,7 @@ function stopBackgroundWork(marketing: MarketingRuntime): void {
   attempt('Advisor 流', () => abortAllAdvisorStreams())
   attempt('扫描件识别', () => abortAllScanStreams())
   attempt('内容生成', () => abortAllContentGenerations())
+  attempt('提示词优化', () => abortAllPromptOptimizes())
 }
 
 /**
@@ -352,6 +354,7 @@ export default definePlugin({
           attempt(() => abortAllAdvisorStreams())
           attempt(() => abortAllScanStreams())
           attempt(() => abortAllContentGenerations())
+          attempt(() => abortAllPromptOptimizes())
           return n
         })
       )
