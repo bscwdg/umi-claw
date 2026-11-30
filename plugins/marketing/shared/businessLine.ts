@@ -26,7 +26,8 @@ export function deriveBusinessLine(industry: unknown): BusinessLine | null {
   const s = String(industry ?? '')
   if (!s) return null
   if (/摄|婚纱|写真|照相/.test(s)) return 'photography'
-  if (/服装|服饰|女装|男装|童装|穿搭|鞋包|箱包|配饰/.test(s)) return 'fashion'
+  // 面料与 industryPresets 服饰组关键词对齐：否则「纺织面料批发」预设词落服饰、业务线却落通用
+  if (/服装|服饰|女装|男装|童装|穿搭|鞋包|箱包|配饰|面料/.test(s)) return 'fashion'
   // 餐饮/教育/美业没有对应业务线 → 通用；不能因为行业名里带 AI 就硬套 AI 业务线
   if (
     /餐|饮|咖啡|茶|烘焙|甜品|小吃|火锅|教育|培训|课程|学校|辅导|考试|考研|考公|美容|美业|美甲|美睫|美发|皮肤|健身|养生|医美/.test(
@@ -35,6 +36,9 @@ export function deriveBusinessLine(industry: unknown): BusinessLine | null {
   ) {
     return null
   }
-  if (/AI|人工智能|大模型|智能体|科技|软件|互联网|知识|自媒体|数字化|自动化/i.test(s)) return 'ai'
+  if (/人工智能|大模型|智能体|科技|软件|互联网|知识|自媒体|数字化|自动化/.test(s)) return 'ai'
+  // 裸 AI 必须是独立词片段：email/detail/training/retail 里的 ai 是字母片段不是 AI 业务
+  // （词边界口径与 industryPresets.resolveIndustryPresets 同源，避免两页判定相反）
+  if (/(^|[^a-z])ai([^a-z]|$)/i.test(s)) return 'ai'
   return null
 }

@@ -326,6 +326,14 @@ try {
   assertEq(deriveBusinessLine('AI 摄影'), 'photography', '具体行业优先 AI：AI 摄影→摄影')
   assertEq(deriveBusinessLine('K12 辅导'), null, '教育/辅导不硬套 AI（走通用）')
   assertEq(deriveBusinessLine('AI 教育'), null, 'AI 教育不硬套 AI（通用，避免误配）')
+    // 英文子串反例：email/detail/training/retail 里的 ai 是字母片段，不是 AI 业务线
+    // （词边界口径与 industryPresets.resolveIndustryPresets 同源）
+    assertEq(deriveBusinessLine('email 营销服务'), null, 'email 含字母片段 ai 不能误判 AI 业务线')
+    assertEq(deriveBusinessLine('detail 咨询'), null, 'detail 含字母片段 ai 不能误判')
+    assertEq(deriveBusinessLine('专业 training 服务'), null, 'training 含字母片段 ai 不能误判')
+    assertEq(deriveBusinessLine('retail design'), null, '拉丁词里的 ai 不能命中 AI 业务线')
+    assertEq(deriveBusinessLine('面料'), 'fashion', '面料归服饰业务线（与行业预设词服饰组对齐）')
+    assertEq(deriveBusinessLine('纺织面料批发'), 'fashion', '纺织面料批发归服饰业务线')
     assertEq(deriveBusinessLine(null), null)
 
     assertEq(normalizeContentType(undefined), 'post', '缺省 → post')
