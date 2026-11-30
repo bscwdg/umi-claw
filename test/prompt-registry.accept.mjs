@@ -632,6 +632,90 @@ try {
     assertEq(pseudo.length, 1, '白名单外标题不应切段')
     return '版本标签真实切段成功，伪标题不干扰 ✓'
   })
+
+  // ── P15 buildPromptSnapshot 全文金标：锁定段顺序/空行/版本标签/平台规则区块（不只片段 includes）──
+  await r.check('P15', 'buildPromptSnapshot 两路全文逐字正确：post 与 shooting_script 的拼装结构', async () => {
+    // 最小可用 pack（只填 buildPromptSnapshot/renderContextPackText/renderPackRuleSection 真正读到的字段）
+    // 注意：金标里的「【商家资料库】…超上下文预算，已裁剪 0/0 条…」一行与 retrieval/budget 的 mode 强耦合，
+    // 这里显式锁 mode:'like'；若改成 chunks/full，资料库行文案会变，必须同步改下面的金标。
+    function makeSnapshotPack(overrides = {}) {
+      return {
+        projectId: 'p1',
+        projectName: '测试商家',
+        projectIndustry: null,
+        business: null,
+        businessSummary: null,
+        businessCompleteness: { missing: [], filled: 0, required: 4 },
+        knowledge: [],
+        watchlist: [],
+        customer: null,
+        platform: 'xiaohongshu',
+        platformRule: '【平台规则】小红书图文笔记规则占位',
+        task: 'content-draft',
+        budget: { mode: 'like', knowledgeTotal: 0, knowledgeIncluded: 0, percent: 0 },
+        dropped: [],
+        retrieval: { mode: 'like', query: null },
+        builtAt: 1,
+        ...overrides
+      }
+    }
+
+    // 1) post 路（contentType 默认/显式 post）：头部三行 + 空行 + pack 文本 + 空行 + 平台规则区块
+    const postPack = makeSnapshotPack()
+    const postSnapshot = contentMod.buildPromptSnapshot(postPack, 'xiaohongshu', '秋款上新', { contentType: 'post' })
+    const goldenPost = [
+      '【提示词版本】content.security@default；platform.xiaohongshu@default',
+      '【任务】content-draft（平台=xiaohongshu）',
+      '【选题】秋款上新',
+      '',
+      '【商家资料】',
+      '（商家资料尚未填写）',
+      '',
+      '【本次语境】',
+      '发布平台：xiaohongshu',
+      '本次任务：content-draft',
+      '',
+      '【商家资料库】（0/0 条，超上下文预算，已裁剪 0/0 条（优先保留与本次任务关键词命中的资料））',
+      '（商家资料库为空，请先导入资料）',
+      '',
+      '【发布平台规则：小红书（xiaohongshu）】',
+      '【平台规则】小红书图文笔记规则占位'
+    ].join('\n')
+    assertEq(postSnapshot, goldenPost, 'post 快照必须与全文金标逐字一致（段顺序/空行/版本标签/规则区块）')
+
+    // 2) shooting_script 路：标签含 shooting.security+shooting.contract+平台；头部多业务线与契约文本；无角度假归因
+    const scriptPack = makeSnapshotPack({ platform: 'douyin', platformRule: '【平台规则】抖音口播规则占位' })
+    const scriptSnapshot = contentMod.buildPromptSnapshot(scriptPack, 'douyin', '门店引流', {
+      contentType: 'shooting_script',
+      businessLine: null
+    })
+    const goldenScript = [
+      '【提示词版本】shooting.security@default；shooting.contract@default；platform.douyin@default',
+      '【任务】shooting-script（分镜脚本，单路 JSON）（平台=douyin）',
+      '【选题】门店引流',
+      '业务线：通用（商家资料未填行业）——按商家资料本身处理，不套任何行业模板。',
+      '',
+      scriptMod.shootingScriptContractText(),
+      '',
+      '【商家资料】',
+      '（商家资料尚未填写）',
+      '',
+      '【本次语境】',
+      '发布平台：douyin',
+      '本次任务：content-draft',
+      '',
+      '【商家资料库】（0/0 条，超上下文预算，已裁剪 0/0 条（优先保留与本次任务关键词命中的资料））',
+      '（商家资料库为空，请先导入资料）',
+      '',
+      '【发布平台规则：抖音（douyin）】',
+      '【平台规则】抖音口播规则占位'
+    ].join('\n')
+    assertEq(scriptSnapshot, goldenScript, 'shooting_script 快照必须与全文金标逐字一致（含业务线+契约+三标签）')
+    // 假归因护栏（独立于全文金标的意图断言，与 P9 同主题呼应）：分镜快照不得把某一路角度标进来。
+    // 平台规则区块的存在已被上面的全文金标逐字覆盖，不再重复断言。
+    assert(!scriptSnapshot.includes('content.angle.'), '分镜快照不得标内容角度（角度各属一路，防假归因）')
+    return 'post / shooting_script 两路快照全文结构逐字正确 ✓'
+  })
 } catch (e) {
   console.error('验收脚本自身异常:', e)
   r.check('SETUP', '脚本前置（源码打包与 import）', () => {
