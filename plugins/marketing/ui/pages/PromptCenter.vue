@@ -566,7 +566,8 @@ async function doLockAction(): Promise<void> {
           showToast(res?.error?.message ?? '解除锁定失败', 'error')
           return
         }
-        showToast('编辑锁已解除', 'success')
+        // previouslyLocked=false 表示本来就没锁（幂等清除），文案如实区分，不误导成「刚解了锁」
+        showToast(res.data?.previouslyLocked ? '编辑锁已解除' : '当前本来就未加锁', 'success')
       }
     } else {
       if (!lockDialog.newPin.trim()) {

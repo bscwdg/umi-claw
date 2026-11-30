@@ -217,12 +217,40 @@ try {
       clearDenied = e?.code
     }
     assertEq(clearDenied, 'PLUGIN_PERMISSION_DENIED', 'clear 用旧 PIN 应拒绝')
-    await lock.clearPin({ pin: 'second2' })
+    const clearResult = await lock.clearPin({ pin: 'second2' })
     assertEq(await lock.isLocked(), false, 'clear 后应解锁')
+    assertEq(clearResult?.previouslyLocked, true, 'clear 成功应回传 previouslyLocked=true（清之前确实锁着）')
+    // 未锁状态再清：幂等返回 previouslyLocked=false，不抛错
+    const clearAgain = await lock.clearPin({ pin: 'second2' })
+    assertEq(clearAgain?.previouslyLocked, false, '本来就没锁时 clear 回传 previouslyLocked=false')
     // 哈希存 secrets，固定 key 命名空间
     const keyTouched = secrets.touched.some((t) => t.key === 'promptEditPin')
     assert(keyTouched, '锁哈希应经注入的 secrets 持久化')
     return '首设/改设/clear/格式校验全路径正确 ✓'
+  })
+
+  // ── I4b lockClear 信封回传 previouslyLocked（UI 区分「真解锁」与「本就未锁」）──
+  await r.check('I4b', 'lockClear 成功信封带 previouslyLocked；未锁时幂等返回 false', async () => {
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'pin4b' })
+    const { channels, call } = mount({ kv: makeFakeKv(), lock })
+    // 未锁先清：不抛错，previouslyLocked=false
+    const idle = await call(channels.lockClear, { pin: 'whatever' })
+    assertEq(idle.ok, true, '未锁状态 clear 不报错（幂等）')
+    assertEq(idle.data.previouslyLocked, false, '未锁时 previouslyLocked=false')
+    // 上锁后用正确 PIN 清：previouslyLocked=true，且信封仍带 locked=false
+    await lock.setPin({ pin: 'abc123' })
+    const cleared = await call(channels.lockClear, { pin: 'abc123' })
+    assertEq(cleared.ok, true, '正确 PIN 清除成功')
+    assertEq(cleared.data.previouslyLocked, true, '真解锁回传 previouslyLocked=true')
+    assertEq(cleared.data.locked, false, '信封同时给当前 locked=false')
+    // 错 PIN 仍拒绝：失败信封只有 error、没有 data，previouslyLocked 等内部信号绝不随失败外泄
+    await lock.setPin({ pin: 'abc123' })
+    const denied = await call(channels.lockClear, { pin: 'badpin' })
+    assertEq(denied.ok, false, '错 PIN 拒绝')
+    assertEq(denied.error.code, 'PLUGIN_PERMISSION_DENIED', '错 PIN 权限码')
+    assertEq(denied.data, undefined, '失败信封不得带 data（防锁状态/信号外泄）')
+    return 'lockClear previouslyLocked 信号在 domain 与信封层一致 ✓'
   })
 
   // ── I5 save 走一期校验 + 成功可读 ──

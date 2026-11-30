@@ -37,8 +37,8 @@ export interface PromptLock {
   verifyPin(pin: string): Promise<boolean>
   /** 首设免旧 PIN；已锁后改设必须给对 oldPin */
   setPin(input: { pin: string; oldPin?: string | null }): Promise<void>
-  /** 清除锁（必须给对当前 PIN） */
-  clearPin(input: { pin: string }): Promise<void>
+  /** 清除锁（必须给对当前 PIN）；返回清之前是否真的锁着，供 UI 区分「真解锁」与「本就未锁」 */
+  clearPin(input: { pin: string }): Promise<{ previouslyLocked: boolean }>
   /** 写操作守卫：未锁直接放行；锁了但 PIN 不对就抛 PLUGIN_PERMISSION_DENIED */
   requireUnlocked(pin?: string | null): Promise<void>
 }
@@ -96,16 +96,17 @@ export function createPromptLock(options: PromptLockOptions): PromptLock {
     await secrets.set(secretKey, hashPin(input.pin))
   }
 
-  async function clearPin(input: { pin: string }): Promise<void> {
+  async function clearPin(input: { pin: string }): Promise<{ previouslyLocked: boolean }> {
     const stored = await storedHash()
     // stored 非空说明 secrets 必然存在（storedHash 在 secrets 缺失时恒返回 null），这里显式收口类型
-    if (!stored || !secrets) return
+    if (!stored || !secrets) return { previouslyLocked: false }
     if (!(await verifyPin(input?.pin ?? ''))) {
       throw new AppError(ERROR_CODES.PLUGIN_PERMISSION_DENIED, 'PIN 不正确，无法解除编辑锁', {
         reason: 'prompt-pin-clear-mismatch'
       })
     }
     await secrets.clear(secretKey)
+    return { previouslyLocked: true }
   }
 
   async function requireUnlocked(pin?: string | null): Promise<void> {

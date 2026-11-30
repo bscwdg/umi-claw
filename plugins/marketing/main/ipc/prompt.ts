@@ -278,8 +278,8 @@ export function registerPromptIpc(deps: PromptIpcDeps): void {
   channelHandle(MARKETING_PROMPT_CHANNELS.lockClear, (input: { pin: string }) =>
     wrap(async () => {
       const arg = requireObject(input, MARKETING_PROMPT_CHANNELS.lockClear)
-      await lock.clearPin({ pin: arg.pin as string })
-      return { locked: false }
+      const { previouslyLocked } = await lock.clearPin({ pin: arg.pin as string })
+      return { locked: false, previouslyLocked }
     })
   )
 }
