@@ -6694,3 +6694,45 @@ P3 一并处理：`¥1.5万` 不再抽 1.5（只 15000）、`RMB 500`/`999-1999`
 复查：content **15/15**（C30 折扣/万/区间/裸小数/提示签名、C31 剥注释+死分支）、ui **37/37**（U37 补茶艺培训/retail/子串反例）、shooting 9/9、hotscore 15/15；三项 typecheck、build、boundary、style、全量 `npm run accept` **91 套全绿**。
 
 **复核轮（上条最终报告处置的再验证）**：红队确认 5 项已修，但新发现 P2-1「发布前检查签名无条件落盘」——首次无价目/无冲突时也把签名记成「已提示」，后续导入价目同正文会静默放行（重构引入的回退）。已修：签名只在 `if (prompt.warn)` 块内记录；C31 增加「签名必须在 warn 块内」结构断言。同时按 P3 处置：满减门槛只认「满 X（元）…减」（不把「满 3 件」当价格）、「优惠/折扣」加 `(?!价)`（优惠价是价格、优惠 1000 是减免）、区间补「到/—/–」、价目 fallback 只认「数字+元」（不再命中评价/元素）、热点关键词 character 排除加断言、宿主 4 个摄影数组补 `@deprecated`。P3-8 已知残留登记接受：`广东省 500 元` 的「省」仍会被当优惠前缀、`-500 元`/10 位金额边界未特殊处理（实际商家文案极低概率，且只影响提示不影响发布）。
+
+
+**按钮规范收口（2026-11-30，release/5.0）**
+
+**现象（用户反馈）**：同一按钮区两个按钮高度不一致；同尺寸类型高度不统一；页面里有尺寸不一样的按钮混用；按钮上下边距经常紧挨正文；删除按钮是否都用了危险样式。
+
+**根因（静态审计 + 三个只读子代理交叉复核）**：
+1. `Config.vue` 测试按钮内联 `height:36px`，API Key/模型/服务商行的按钮用 `btn-sm`(28px) 与 `form-input`(34px) 并排 → 同页两行按钮一个 28 一个 36，都不等于输入框 34；
+2. 弹窗右上角 ✕ 有的 34×34（ModelPicker）有的 28×28；ModelPicker 列表行自制 `.icon-btn`(≈22px) 与 `btn-sm` 并排；
+3. 危险色缺失：Skills「移除」（从磁盘删技能）、Obsidian「卸载」、marketing 三处「删除」、ContentCenter「清除配图 Key」都是无修饰 `.btn`；切换型只挂一半（Logs 审批闸门、PluginManager 撤销权限只覆盖 granted 态）；
+4. 按钮行没有间距/结构：PluginManager 已安装行 5–6 个按钮塞在 `.meta` 文本流；ChannelsPage `.docs-row` 无 gap；ContentCenter 多处按钮行 margin/gap 6–10px；marketing `.empty-card` gap 10px；
+5. 同一操作区双 `btn-primary`（ReportsPage 保存草稿+确认报告）；`HotCenter` scoped `@media` 重写按钮 padding/font-size（640px 断点在 900 最小窗下本就不命中，属死代码）。
+
+**规范变更（docs/ui-style-guide.md）**：
+- §2.6 扩「尺寸档唯一口径」表（28/34/40 + icon 两档）、同行控件同高（与 `.form-input/.form-select/.form-textarea` 同一 flex 行必须 md）、禁内联/禁 scoped 重写（唯一豁免 §3.9 Dashboard 响应式降档）、尺寸档必须静态 class（`:class` 只做颜色，动态档位登记为已知盲区）；
+- §3.1 补「危险动作语义」（删除/卸载/移除/撤销/停用→danger；切换型按状态动态挂 danger↔primary/success；清空/重置/清空缓存不算）+「按钮行与间距」（`.btn-row`、按钮间 8px、按钮行与正文上下 ≥12px、禁内联 margin）；
+- §3.2/§3.3 补全局 `.empty-card`；§3.6 补弹窗头尾口径（✕ 统一 `btn btn-icon btn-sm` 28×28、底部统一 md、插件自建弹窗同口径）；
+- 新增 §3.9「非按钮控件与登记特例」：`.title-btn/.close-btn/.tab/.source-tab/.seg-btn/.version-btn/.chip/.profile-chip/.src-chip/.swatch/.theme-card/.ps-item/.ps-current/.branch/.prompt-sec-head/.completeness-nudge/.hint-link/.link-btn/.mini` 逐个登记；按钮级例外登记 Dashboard 窄窗降档、Terminal quick-bar sm、服务/进程中止用 danger 而 AI 生成流停止用无修饰、归档/重置/清空不算危险；
+- §4.3 补 `.icon-btn`/`.notice-close` 收编映射；§5 补按钮专项门禁说明；§7 增批次 5。
+
+**全局样式**：`style.css` 新增 `.btn-row`（flex + gap 8 + wrap）与 `.empty-card`（纵排居中 gap 12/padding 32×24）；style-token 基线 plugins `bareFontSize` 114→113（删除 HotCenter `@media` 裸 font-size，脚本 `--update` 已执行）。
+
+**修复（24 个代码文件 + style-tokens 基线）**：
+- 高度/尺寸：Config（去内联 36px；👁/📋 改 `btn-icon`；模型按钮 sm→md；`.input-with-action` align-items:center）、ModelPicker（✕ 28、`.icon-btn`→`btn btn-sm btn-outline/danger` 并删局部类）、PluginManager（`.config-form` 的 `.input`→`.form-input/.form-select`）、RecordsPage（matter-add 添加 sm→md）、Setup（节点更新按钮 sm→md）、TodayPage（去开启 sm→md）、VoicePage（查询音色/添加本地服务/取消合成 sm→md）、Skills 弹窗补 ✕28、work KnowledgePage 弹窗头「关闭」文字钮→✕28；
+- 危险语义：Skills 移除、Obsidian 卸载、BusinessBrain/ContentCenter/KnowledgeBase 删除、ContentCenter 清除配图 Key → danger；Logs 审批闸门、PluginManager 两处权限切换 → 动态 danger↔primary；CharacterPage「断开聊天渠道」outline→danger、「主动消息」切换动态；VoicePage「清理缓存」danger→无修饰（缓存非持久数据）；RecordsPage「归档」保持无修饰（可恢复），只给「恢复」success；
+- 间距/结构：PluginManager 已安装行重构为「元信息 + `.btn-row` + 配置表单」；ChannelsPage `.docs-row` gap+上间距、`.step-desc` 8→12；Logs `.approval-head` 下间距 12/`.approval-actions` 上间距 8；Config 负 margin 内联→`.section-sub`；Skills `.update-actions`；Obsidian 两处内联 margin→本地类；Setup 两处内联 margin→`btn-row mt-4`；ContentCenter 6 处 gap/margin 收 token + 收起条内联样式收编；marketing 三个 `.empty-card`/DashboardMarketingCard/HotCenter suggest/HotCenter suggest-actions；SettingsPage、RecordPage、KnowledgePage、TodayPage、ProjectSwitcher 的 gap 6/10→8/12。
+
+**新增门禁（test/ui.accept.mjs U38~U41，全仓 47 个 .vue / 445 个按钮）**：
+- U38：三档高度只走 token、`.btn-row` 存在；模板内联尺寸/间距=0；未登记自制按钮类=0（例外清单=§3.9）；scoped CSS 重写 `.btn/button` 尺寸=0（Dashboard 响应式降档豁免）；`.btn` 挂在 `router-link` 上也受检；
+- U39：最近视觉行（含跨 ≤2 层 wrapper，父级单钮时向上找「恰好包两个按钮的小 wrapper」）尺寸档唯一、输入框/下拉框/文本域同行必须 md、同区 primary 唯一（v-if/v-else-if/v-else 互斥分支豁免）；
+- U40：删除/移除/卸载/撤销/停用 → btn-danger（含动态 `:class`）；并锁死 Skills/Obsidian/ContentCenter/KnowledgeBase plus Logs/PluginManager/CharacterPage 切换型；反向锁「清空日志/清理缓存保持无修饰」；
+- U41：`.btn-row`/`.empty-card`/规范关键文字/关键文件 12px 间距断言；按钮内联间距=0。
+- MUTATION 验证（已还原）：Config 加内联 `height:36px`→U38/U41 红；KnowledgeBase 清除改 btn-sm→U39 红；Skills 移除去 danger→U40 红；探针 `.probe-line > 左右 wrapper 各一钮 sm/md`→U39 红；探针 `.flex` 内 `form-textarea + btn-sm`→U39 红；探针 scoped `.zz-wrap .btn{height}`→U38 红；探针 `router-link.btn style="height:40px"`→U38/U41 红。探针文件已删，git status 与复核前一致（26 项）。
+
+**验证**：`node test/ui.accept.mjs` **41/41**；`npm run accept:style-tokens` **10/10**（live plugins bareFontSize 113 ≤ baseline 113，其余持平）；`typecheck:web` / `typecheck:node` 0 错；`typecheck:vue` 52=基线 52；`npm run build` 通过；`check:boundary` 0/0/0。
+
+**事实核对（verifier 独立复跑）**：accept:ui 41/41、style-tokens 10/10、双 typecheck 0 错、docs §5 表 113 与实测一致；漏改扫描 47 .vue / 445 按钮，视觉行混排 0、btn-sm 与表单控件同行 0（ProjectSwitcher `.ps-form` 是 flex-column 不算同行）；60 个危险词候选逐个核对，危险动作全部 danger/动态 danger，清空类保持无修饰。
+
+**对抗复核处置（verify-buttons，报告全部处置）**：
+- 属实→已修：P1-1「归档挂 danger 与规范冲突」→ RecordsPage 归档改回无修饰、只给恢复 success，U40 断言同步；P1-2「停止语义文档失真」→ 文档收窄为「服务/进程中止 danger、AI 生成流停止无修饰」；P2-3 U39 跨 wrapper 漏判 → 增加「父级单钮时向上找恰好包两个按钮的小 wrapper」归组 + 探针验证；P2-4 U39 漏 form-textarea → 正则补 textarea + 探针；P2-5 scoped CSS 重写无门禁 → U38 新增 scoped 尺寸扫描（Dashboard 豁免）+ 文档标明唯一例外；P2-6 缺 PROGRESS 条目 → 本条；P2-7 `.btn` 挂在 router-link 不受检 → 扫描纳入任意含 `.btn` 元素的内联尺寸；P2-8 例外清单与规范不一致 → §3.9 补 `.prompt-sec-head/.completeness-nudge`、`.tab` 页面列全；P2-9 Obsidian「测试连通」本轮新引入 ghost 不一致 → 回退为无修饰 `.btn`（同页三处一致）；P3-11 Placeholder empty-card gap、P3-12 ps-form gap、P3-13 matter-row 按钮 gap → 已收 token；P3-14 危险词取文本用正则切标签不稳 → 改 AST 子节点取文本；P3-15 `.title-btn` 文案与代码不符 → 文档改「32×28 固定」；P3-16 `.btn-row` 注释/规范「统一」与实际用法不符 → 注释改 wrap、规范改「新代码优先」。
+- 接受并登记：P2-10 全局 `.empty-card` 让 AdvisorPanel/HotCenter 空态统一样式（此前引用该类但无定义，属补齐，已目视风险低）；P3-17 VoicePage「测试通道/重启网关」sm 同档且不与输入框同行（前提不成立，保持）；P3-18「丢弃生成结果」非持久删除（不列入危险词）；P3-19 `:class` 动态档位为已知盲区（规范已写明档位必须静态）。
+- 未做（登记）：插件自建确认弹窗（KnowledgeBase/ContentCenter）按钮语义/尺寸已统一，但未整体迁移 ModalShell；CharacterPage「重置数值」保持无修饰（历史提交有意与同区 danger 删除区分，已在 §3.9 登记）；CharacterPage `.row` 12px 属分组间距未收 8px。

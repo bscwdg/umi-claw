@@ -127,8 +127,21 @@
 ### 2.6 控件高度（静态）
 
 `--control-h-sm:28px` / `--control-h-md:34px` / `--control-h-lg:40px`。
-同一行的按钮、输入框、下拉框必须同高（默认 md）。
+**同行控件同高**：同一行的按钮、输入框、下拉框必须同高（默认 md）。
 **同一按钮区只允许一种尺寸档**（`.btn-sm` / 默认 md / `.btn-lg` 不得混排）；弹窗底部操作区尤其如此，关闭/取消不得小于确认/保存按钮。图标按钮 `.btn-icon`（可带 `.btn-sm`）是例外：它表达的是自身方形尺寸，不与并排文字按钮比高。
+
+**尺寸档唯一口径（2026-11 按钮收口补充）**：
+
+| 档位 | 高度 | 谁可以用 |
+|---|---|---|
+| `.btn-sm` / `.btn-icon.btn-sm` | 28px | 列表行内动作、表格行、卡片内第三顺位；**不得**与输入框并排 |
+| `.btn`（默认 md） | 34px | 页面/卡片主次动作、弹窗底部、**与输入框/下拉框并排**、工具栏常规动作 |
+| `.btn-lg` | 40px | 页面级单一主操作（控制台状态卡、Setup 完成页）；同区不得混档 |
+| `.btn-icon` | 34×34 | 图标按钮；与 `btn-sm` 并排时用 `.btn-icon.btn-sm`（28×28），右上角弹窗关闭固定用这一档 |
+
+- 高度只准来自 token。**禁止**模板内联 `style="height:…/min-height:…/padding:…/font-size:…"` 覆盖按钮尺寸；**禁止**在 scoped CSS 里重写 `.btn` / `button` 的尺寸（唯一例外：§3.9 登记的 Dashboard `<1100px` 响应式降档）。需要小/大档就挂 `.btn-sm` / `.btn-lg`；尺寸档必须写在静态 `class` 上，`:class` 只用于颜色修饰（动态档位门禁扫不到，登记为已知盲区）。
+- **与表单控件同一行时按钮必须默认 md**：`.input-with-action`、`.search-row`、`.matter-add`、`.profiles-query-row` 这类「输入框 + 按钮」同一 flex 行，按钮挂 `btn-sm` 会比输入框矮 6px，属于违规。
+- 同一语义在不同页面必须同档：弹窗右上角关闭统一 `.btn btn-icon btn-sm`（不得一处 34 一处 28）；列表行内「删除/编辑」统一行内档（`btn-sm`），不得有的行 sm 有的行 md。
 
 ### 2.7 阴影 / 层级 / 动效
 
@@ -161,7 +174,7 @@
 | `.btn-ghost` | 淡表面底 + 细描边（**2026-11 从「透明无底」调整**：旧样式在深/浅主题下都看不出是按钮） | 卡片内弱动作、第三顺位 |
 | `.btn-outline` | 透明/淡 accent 底 + accent 描边 + **主文字色**（浅色主题下 accent 直接当文字对比不足，2026-11 调整） | 次级但需要存在感的动作 |
 
-**尺寸**：`.btn-sm`（28px）、默认（34px）、`.btn-lg`（40px）、`.btn-icon`（34×34 方形；`.btn-icon.btn-sm` 28×28）。
+**尺寸**：`.btn-sm`（28px）、默认（34px）、`.btn-lg`（40px）、`.btn-icon`（34×34 方形；`.btn-icon.btn-sm` 28×28）。尺寸档口径、同行同高与内联样式禁令见 §2.6，本节不再重复。
 
 **品牌修饰**（仅渠道页）：`.btn-weixin`（`#10b981`）、`.btn-wecom`（`#0082f0`），色值定义在 `:root` 注释标明品牌白名单。
 
@@ -170,13 +183,26 @@
 - **同一按钮区只允许一种尺寸档**：`.btn-sm` / 默认（md）/ `.btn-lg` 三者不得混排；弹窗底部操作区尤其如此，关闭/取消不得小于确认/保存按钮（默认同挂 md 档）。图标按钮 `.btn-icon`（可带 `.btn-sm`）不受此限，因为它不是并排文字按钮；
 - 弹窗内按钮顺序：取消（无修饰）在左，确认动作在右；危险确认的确认钮挂 `.btn-danger`；
 - 旧写法 `class="btn primary"` / `class="btn ghost"`（CharacterPage）迁移为 `btn btn-primary` / `btn btn-ghost`；
-- 一次性按钮类收编：`.title-btn→.btn-icon`（标题栏特例可保留类名但引用 token）、`.docs-btn/.q-btn/.send-btn/.icon-btn/.help-btn/.notice-close/.link` 按语义并入标准类或改为 `.btn-ghost`/`.btn-icon`。
+- `.btn` 也可挂在 `router-link` 等语义链接上（链接按钮），类与尺寸规则与 `<button>` 相同；
+- 一次性按钮类收编：`.title-btn` 是标题栏窗口按钮特例（保留类名，32×28 固定、不进 `.btn` 体系）；`.docs-btn/.q-btn/.send-btn/.icon-btn/.help-btn/.notice-close/.link` 一律并入标准类——图标类改 `.btn btn-icon`（并排 `btn-sm` 时加 `.btn-sm`），文字类按语义改 `.btn` / `.btn-ghost` / `.btn-outline`，**不得再新增局部按钮类**。
 
 **列表行内动作（2026-11 补充）**：同一行只放 2–3 个动作，按语义挂修饰类，不用无修饰 `.btn` 表示可操作状态（深/浅主题下容易与卡片底混在一起）：
 - 编辑/编辑副本/新增 → `.btn-outline`（accent 描边，次级但有存在感）；
 - 停用/删除 → `.btn-danger`；
 - 恢复 → `.btn-success`（仅指列表行内的恢复；工具条「恢复内置全部」可继续用 `.btn-outline`）；
 - 导出/刷新等第三顺位 → `.btn-ghost`。
+
+**危险动作语义（2026-11 补充）**：颜色表达后果，不是装饰。
+- 删除 / 卸载 / 移除 / 撤销权限 / 撤销同意 / 停用 → `.btn-danger`；
+- **切换型按钮按当前状态动态挂色**：将进入「停用/撤销」态时挂 `.btn-danger`，进入「启用」态时挂 `.btn-primary`（或 `.btn-success`）；示例：`class="btn" :class="enabled ? 'btn-danger' : 'btn-primary'"`；
+- **不算危险动作**（保持无修饰 `.btn`）：清空输入框/清空筛选、重置表单、清空聊天上下文、清空日志缓存——这些只重置视图或临时数据，不删持久内容（先例：CharacterPage「清空」聊天、Logs「清空」日志、ModelPicker「重置」表单）；
+- 同一按钮区只允许一个 `.btn-primary`，其余用无修饰/ghost 拉开层级。
+
+**按钮行与间距（2026-11 补充）**：
+- 并排按钮优先放 `.btn-row`（全局类：`display:flex; align-items:center; gap:var(--space-2); flex-wrap:wrap`），不要给单个按钮写 margin 或页面各自重写 flex 布局；存量 `.flex gap-2` / `.actions` 可保留，新代码用 `.btn-row`；
+- 按钮行与上方正文/标题的垂直间距 **≥ `--space-3`(12px)**，推荐 `--space-4`(16px)；与下方正文同样 ≥12px；父容器已有 flex `gap` 时依赖 gap，但 gap 不得小于 12px；
+- 按钮之间 gap 用 `--space-2`(8px)，按钮组之间 `--space-3`(12px)；
+- 禁止用内联静态 `style="margin-top:…"` 表达间距（用 `.mt-2/.mt-3/.mt-4` 工具类或页面 scoped 布局类）。
 
 ### 3.2 表单
 
@@ -189,6 +215,7 @@
 ### 3.3 卡片 `.card`
 
 统一为：bg `--bg-surface`、1px `--border`、圆角 md、padding `--space-5`。新增 `.card-compact`（padding `--space-4`）供密集列表使用。scoped 里不得再重定义 `.card`。
+新增全局 `.empty-card`（2026-11 收编）：纵向居中、`gap: var(--space-3)`、`padding: var(--space-8) var(--space-6)`；插件页原有同名 scoped 布局可保留，但新空态一律挂全局类，按钮与正文间距不再各写一套。
 
 ### 3.4 徽标 `.badge`
 
@@ -211,6 +238,11 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 
 **底部按钮尺寸**：弹窗底部操作区（`.modal-footer` 或本地 `.actions`）只允许一种尺寸档；关闭/取消不得小于确认按钮，禁止 `btn-sm` 与默认混排。2026-11 统一口径：**所有弹窗底部按钮都用默认 md（34px）**，包括 ConfirmDialog、Skills 安装弹窗、ModelPickerModal；只有右上角 ✕ 图标按钮例外（`btn btn-icon btn-sm`）。
 
+**弹窗头/尾口径（2026-11 按钮收口补充）**：
+- 右上角关闭按钮统一 `btn btn-icon btn-sm`（28×28），不得有的弹窗 34×34、有的 28×28；插件内自建弹窗（如 marketing 的 `ModalShell`、work 的本地 `.modal`）同样适用。
+- 插件自建弹窗的头部关闭若是文字按钮（如「关闭」`btn btn-sm`），要改成右上角图标 ✕ 口径，不能「文字按钮 28 + 底部按钮 34」混档。
+- 弹窗底部/表单行内与输入框并排的按钮一律默认 md（`btn-sm` 会矮 6px）。
+
 ### 3.7 Toast
 
 - `useToast()` 的 API **不变**；统一样式类：`.toast-container`（fixed 右下、z `--z-toast`）+ `.toast.success/.error/.warning`，底色用语义色实色、白字；
@@ -231,6 +263,31 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 - 禁止再写不带 `minmax()` 的固定列网格（Config/Skills 现有 auto-fill 写法是正面范例）；两列表单网格（`1fr 1fr`）作为例外允许保留，但容器需具备折行/收缩能力；
 - 侧栏不做折叠（固定 220px），内容区不得依赖固定像素宽度，最小窗口 900×600 下不得横向溢出；flex 行优先补 `min-width:0` 保护，需要恒定同行的操作区用 `flex-wrap:nowrap` + `flex-shrink:0`（Dashboard 状态卡为参考实现），不要靠折行消化宽度；
 - **全幅表面例外**：TerminalPage 是恒定深色的终端表面（`height:100vh`、自带 padding、xterm.js 配色在 JS 内写死），不挂 `.page-container`，与 PetWindow 同属文档化例外，其样式块仅允许引用 `--terminal-bg/--terminal-text` 两个专用静态 token。
+
+### 3.9 非按钮控件与登记特例（2026-11 按钮收口补充）
+
+以下控件**不属于 `.btn` 体系**，不参与按钮高度/尺寸档判定；新增同类控件必须登记在这里，禁止再造第三种写法：
+
+| 类/位置 | 性质 | 高度口径 |
+|---|---|---|
+| `.title-btn/.close-btn`（`src/App.vue`） | 标题栏窗口按钮 | 32×28 固定，不进 `.btn` |
+| `.tab`（VoicePage / ContentCenter / HotCenter / KnowledgeBase / ReportsPage）、`.source-tab`（ObsidianPage） | 页签/分段切换 | 按页面布局，组内同高；不参与按钮比较 |
+| `.seg-btn`、`.version-btn` | 分段控件/版本 pill | 本轮已把 `.version-btn` 提到约 28px；组内同高 |
+| `.chip`、`.profile-chip`、`.src-chip` | 可选标签/预设词 | 约 26–28px，允许略低于 `btn-sm`，不参与按钮比较 |
+| `.swatch` | 颜色色块 | 固定 18×18 |
+| `.theme-card`（Config） | 主题预览卡 | 卡片控件，非按钮 |
+| `.ps-item/.ps-current`（ProjectSwitcher） | 列表项/下拉触发器 | 整行可点，非动作按钮 |
+| `.branch`（WizardModal） | 向导分支选项卡 | 等价 radio 卡片 |
+| `.prompt-sec-head`（ContentCenter） | 提示词折叠头按钮 | 整行宽、非动作按钮，不参与按钮比较 |
+| `.completeness-nudge`（TodayPage） | 完整度提示的文本链接式按钮 | 行内文本，不占按钮档 |
+| `.hint-link`、`.link-btn` | 行内文本链接按钮 | 文本行内，不占按钮档 |
+| `.mini`（PetWindow） | 桌宠裸页面小钮 | 22×22，桌宠透明窗文档化例外 |
+
+**已登记的按钮级例外（改这些不用再审）**：
+- Dashboard 状态卡 `<1100px` 断点把三颗 `btn-lg` 降为 md 档（U31 锁死，属响应式降档而非尺寸混排，也是 scoped 尺寸覆盖的唯一豁免）；
+- TerminalPage `.quick-bar` 快捷命令条统一 `btn-sm`（终端紧凑工具条特例）；
+- 中止「正在运行的服务/进程」（Dashboard 停止、Terminal 停止、Obsidian 取消安装、审批拒绝）沿用 `.btn-danger`；而 AI 生成流的「停止生成 / 取消合成 / 停止识别」用无修饰 `.btn`（只中断本次请求，不伤数据）；
+- 「重置数值 / 重置表单 / 清空聊天 / 清空筛选 / 清空缓存 / 归档」**不算**危险动作，用无修饰 `.btn`（归档可恢复；与「删除」区分）。
 
 ---
 
@@ -270,6 +327,8 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 | 各页 `.toast`（浮层） | 全局 `.toast` |
 | 各页内联提示条 | `.alert .alert-*` |
 | 自制 modal 遮罩 | `.modal-overlay/.modal-card` |
+| `.icon-btn`（ModelPicker 列表行自制小按钮） | `.btn btn-sm btn-outline`（编辑）/ `.btn btn-sm btn-danger`（删除） |
+| `.notice-close`（VoicePage 提示条 ×） | `.btn btn-icon btn-sm btn-ghost` |
 
 ---
 
@@ -286,21 +345,23 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 
 接入 `npm run accept`（`accept:style-tokens`，与 boundary 检查同级），基线文件 `scripts/style-tokens-baseline.json`，分 `src` / `plugins` 两组。
 
+**按钮专项门禁（2026-11 补充）**：按钮的尺寸档 / 同行同高 / 危险语义 / 内联尺寸 / scoped CSS 尺寸覆盖由 `test/ui.accept.mjs` 的 U38~U41 静态扫描守住（全仓 `.vue` 模板与 `<style>`，含挂在 `router-link` 上的 `.btn`；§3.9 的 Dashboard 响应式降档是唯一 scoped 豁免），不另开脚本、不进 style-token 基线；违规会直接让 `npm run accept:ui` 变红。口径见 §2.6 / §3.1 / §3.6 / §3.9。
+
 **落地基线（2026-11 收口）**：
 
 | 组 | hardColor | rem | badVarName | globalOverride | bareRadius | bareFontSize |
 |---|---|---|---|---|---|---|
 | src | 0 | 0 | 0 | 0 | 0 | 0 |
-| plugins（冻结） | 32 | 0 | 0 | 35 | 10 | 114 |
+| plugins（冻结） | 32 | 0 | 0 | 35 | 10 | 113 |
 
-src 组六项归零的口径：白名单四文件（FishState / PetWindow / style.css / themes.ts）整体豁免不计；TerminalPage xterm.js 的 12 个主题色与 Config 取色器两个默认 hex 位于 `<script>` 数据区，门禁不扫描；品牌色 `--brand-weixin/--brand-wecom`、终端专用 `--terminal-bg/--terminal-text`、accent 深底前景 `--text-on-accent` 均为 `:root` 静态 token 定义，随 style.css 整体豁免。plugins 组按约定冻结，维持初始高水位，后续如重构插件再走 `--update` 收紧。
+src 组六项归零的口径：白名单四文件（FishState / PetWindow / style.css / themes.ts）整体豁免不计；TerminalPage xterm.js 的 12 个主题色与 Config 取色器两个默认 hex 位于 `<script>` 数据区，门禁不扫描；品牌色 `--brand-weixin/--brand-wecom`、终端专用 `--terminal-bg/--terminal-text`、accent 深底前景 `--text-on-accent` 均为 `:root` 静态 token 定义，随 style.css 整体豁免。plugins 组按约定冻结，维持初始高水位，后续如重构插件再走 `--update` 收紧。2026-11 按钮收口删除了 HotCenter 的 `@media` 裸 `font-size` 覆盖，plugins `bareFontSize` 已由 114 收紧到 113（`--update` 已执行）。
 
 ---
 
 ## 6. 不在本次范围
 
 - 不引入任何 UI 框架 / 原子 CSS 框架；`less` 依赖保留但不新增使用；
-- `plugins/` 16 个组件不主动重构（自动继承新 token 与全局类增强），仅在门禁基线中登记现状；
+- `plugins/` 的 **style-token 基线**冻结（hardColor / globalOverride / bareRadius / bareFontSize 维持初始高水位，不主动重构插件样式块），但插件页面的**按钮语义、尺寸档与间距**按本规范同步修正（挂标准 `.btn` 类、改危险色、统一行高，不新增局部按钮类）；
 - `FishState.vue` SVG 插画色、桌宠透明窗口（PetWindow）专属布局保持现状；
 - 侧栏折叠、主题编辑器改版不做。
 
@@ -312,6 +373,7 @@ src 组六项归零的口径：白名单四文件（FishState / PetWindow / styl
 | 2 | CharacterPage（大肥鱼）整页迁移：错误变量、scoped `.btn/.card/input`、硬编码状态色、页头/网格骨架、自适应 | 该页 hex/rem/错误变量清零；7 主题下逐屏目视；`accept:ui` 全绿 | ✅ 已落地 |
 | 3 | VoicePage、ChannelsPage、TerminalPage、ModelPickerModal、四个弹窗组件、Setup/Logs/About 等硬编码重灾区迁移；`rgba(255,255,255,*)` 清零；浅色主题专项目视 | 全项目 `rgba(255,255,255` 清零；浅色/米纸主题下无隐形控件 | ✅ 已落地（Grep 静态证据全清零） |
 | 4 | 全部页面响应式断点与 max-width 收口（9 个视图根节点挂 `.page-container`）、Toast/弹窗统一、基线 src 组归零；本规范文档转为正式状态；跑 `npm run accept` 全量 + 对抗复查 | 900×600 最小窗口无横向溢出；门禁基线只降不升；输出对抗复查记录 | ✅ 专项自测通过（双 typecheck / style-tokens 10/10 / accept:ui 27/27 / build）；⚠️ 全量 accept 在本机受便携 Node SQLite 权限与 maintenance junction 环境阻断 |
+| 5 | **按钮一致性收口（2026-11）**：三档高度口径表 + 同行同高 + 禁内联尺寸；危险动作语义（删除/卸载/移除/撤销/停用→danger，切换型动态挂色；清空/重置不算）；按钮行间距（`.btn-row`，上下 ≥12px）；弹窗头尾口径（✕ 统一 28×28、底部统一 md）；一次性按钮类收编（`.icon-btn`/`.notice-close`） | 新增 `accept:ui` U38~U41 静态门禁全绿；`accept:style-tokens` 基线不升；双 typecheck 0 错；真实文件逐条复核 | ✅ 已落地（见 PROGRESS 按钮收口条目） |
 
 **落地期沉淀的补充约定**（前文已散见，此处汇总）：
 
