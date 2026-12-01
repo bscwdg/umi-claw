@@ -4241,3 +4241,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（A2 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① P1 扫描器可被反斜杠/大小写/`.mjs` 绕过、清空扫描器无测试能红 → 归一化（`\`→`/`、折叠 `//`、小写）+ 扩展名扩到 ts/tsx/vue/mjs/cjs/js + boundary B10 合成负例 5/5（删扫描逻辑会红）；② P1「pack 把 SDK 静态打进 main.js」与实现不符 → 新增 `scripts/plugin-sdk-bundle.mjs` 并在 `umi-plugin pack` 接入，A5 真打包后 require 验证 + official 拒绝；③ P1 文档矛盾（official external/静态打包、§15 旧口径）→ PLUGIN-API/PLAN/模板 README 统一；④ P2 A3 只查 `sdkAlias` 存在不查目标 → 精确断言 `resolve(__dirname,'plugin-sdk/src')` + 目录存在；A4 补 official 入口打包；⑤ P2 exports/alias 子路径绕过 → pack 对 `public/../official` 等非 `public` 子路径直接拒绝（A5 行为锁）；⑥ P3 `--json` 缺 sdk hits → 补；⑦ P3 A5 自证 → 改为真实 pack/bundle 行为。
 - 前提不成立/登记：① trace-id T8 断言 ERROR_CODES=22 为 HEAD 既有陈旧基线（errors.ts 实际 23），非 A2 引入，单独修；② apiVersion 为作者自报、SDK 版本不 stamp（文档已改弱契约口径）；③ `moduleReferences` 对模板字符串内静态 import 会误判（既有门禁边界，不在本批扩大）；④ 未跑全量 accept/e2e/smoke/真 Electron 第三方加载。
+
+---
+
+### 5.x 增量 27 · 修正 trace-id / db-worker 陈旧错误码基线（2026-12-02）
+
+**原断言错在哪**
+- `test/trace-id.accept.mjs` T8 与 `test/db-worker.accept.mjs` W13 都断言 `ERROR_CODES` 为 **22 项**。
+- 22 是 `ad85848`（2026-11-28，H1 trace 改造）时 `errors.ts` 的真实项数；`f404d38`（2026-12-02，A4）新增 `PLUGIN_KILL_SWITCH`（22→23）并同步 AGENTS/新增 K3，但漏改这两处计数断言。
+- `git log f404d38..HEAD -- electron/main/services/errors.ts` 为空；A2 `f1a7dc0` 未碰 errors.ts → 属**测试陈旧**，不是 errors.ts 被误加码，`PLUGIN_KILL_SWITCH` 有生产使用（installer/runtime），不能为凑 22 删除。
+
+**改动**
+- `trace-id` T8：断言 23 + 显式 `PLUGIN_KILL_SWITCH` membership（锁住 22→23 的原因）；头注释精确到 ad85848/f404d38；运行 detail 由「22 码」改「23 码」；保留渲染端 `message.includes` 无分支断言。
+- `db-worker` W13：22→23 + `PLUGIN_KILL_SWITCH` membership；注释同步。
+- `test:` 独立提交（不并入 A2）。
+
+**验收**：`trace-id` 8/8；typecheck:node 0；`git diff --numstat` 仅这两个测试文件。`db-worker` 本机 W1 因便携 Node spawn 失败 0/22（既有环境问题），W13 结论由同一 `errors.ts` bundle（23 项）静态保证。
+
+**对抗审查（独立只读子代理）**：确认 23 属真、22 为 ad85848 历史值；指出「只改数字不够」→ 已补 `PLUGIN_KILL_SWITCH` membership、detail 文案、db-worker 同步与本节记录；「应冻结 23 码名快照」作为后续增强登记（当前计数 + membership 已能抓住新增码）。
