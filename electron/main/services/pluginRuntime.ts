@@ -60,6 +60,7 @@ import {
   inspectPluginPackage,
   installPlugin as installPluginPackage,
   isPluginBlockedByPolicy,
+  stripUnknownPluginConfig,
   validatePluginConfig,
   readInstallState,
   rollbackPlugin as rollbackInstalledPlugin,
@@ -602,7 +603,22 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       const id = String(payload?.id ?? '')
       const record = readInstallState(deps.dataDir()).plugins[id]
       if (!record) return { ok: false, error: { code: 'NOT_FOUND', message: '插件未安装：' + id } }
-      const checked = validatePluginConfig(record.configSchema, payload?.config ?? {})
+      let checked = validatePluginConfig(record.configSchema, payload?.config ?? {})
+      let cleaned = false
+      if (!checked.ok) {
+        // 兼容：插件升级删除字段后，UI 会把磁盘上的旧键整份回传；
+        // schema 明确 additionalProperties:false 时按 schema 丢弃未知旧键再校验，
+        // 否则用户会永久保存失败且无法在 UI 删除这些键。
+        const stripped = stripUnknownPluginConfig(record.configSchema, payload?.config)
+        if (stripped) {
+          const retried = validatePluginConfig(record.configSchema, stripped)
+          if (retried.ok) {
+            checked = retried
+            cleaned = true
+            deps.logger(`[plugin:${id}] 配置已按 schema 丢弃未声明字段后保存`)
+          }
+        }
+      }
       if (!checked.ok) return { ok: false, error: { code: 'VALIDATION_ERROR', message: checked.message } }
       try {
         mkdirSync(record.dataDir, { recursive: true })
@@ -631,12 +647,12 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
             : state
               ? `插件当前状态为 ${state}，配置已保存；自动重拉仍用旧配置，可点「启动」用新配置恢复`
               : '插件当前未运行，配置已保存；点「启动」后生效'
-        return { ok: true, data: { ...checked.value, restarted: false, ...(warning ? { warning } : {}) } }
+        return { ok: true, data: { ...checked.value, restarted: false, ...(cleaned ? { cleaned: true } : {}), ...(warning ? { warning } : {}) } }
       }
       try {
         await manager.stop(id)
         await startInstalledRecord(record)
-        return { ok: true, data: { ...checked.value, restarted: true } }
+        return { ok: true, data: { ...checked.value, restarted: true, ...(cleaned ? { cleaned: true } : {}) } }
       } catch (e) {
         // 配置已经落盘成功；重启失败只意味着「本次变更未生效」，不能把保存本身
         // 报成失败（否则 UI 显示保存失败，用户既不知道文件已写、也没有重试出口）。

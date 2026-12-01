@@ -244,8 +244,8 @@ interface PluginDbApiV1 {
 
 ## 七、配置与 configSchema
 
-- JSON Schema 子集：`type`（object/string/number/boolean/array）、`properties`、`required`、`default`、`enum`、`minimum/maximum`、`minLength/maxLength`、`items`。
-- 限制：深度 ≤ 8、字段数 ≤ 200、字符串长度 ≤ 8KB、正则仅白名单语法（禁回溯风险）；超限拒绝。
+- JSON Schema 子集：`type`（object/string/number/integer/boolean/array）、`properties`、`required`、`default`、`enum`、`minimum/maximum`、`minLength/maxLength`、`items`、`additionalProperties`（仅 `false` 生效）。`default` 仅作设置页渲染初值，宿主不自动填充。
+- 限制：总大小 ≤ 64KB、深度 ≤ 8、字段/元素总数 ≤ 200、单个字符串 ≤ 8KB；不支持 `pattern`/`$ref`/`oneOf`（出现即忽略）。超限/类型不符拒绝（`VALIDATION_ERROR`），拒绝时不落盘。
 - 设置页只渲染 schema，不执行任意 HTML/JS；label/description 经过转义。
 - `config.get/set/all/onChange` 全 async；变更先校验后写入，失败不落盘。
 - 设置页保存（宿主 `plugin:config:set`）后，正在运行的隔离子进程会被 stop→start 重建，让新的 `ctx.config` 快照立即生效；未运行时不自动拉起。重启失败只记日志并回 `warning`，配置本身仍已落盘。

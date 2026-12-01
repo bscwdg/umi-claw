@@ -371,29 +371,9 @@ export function isPluginBlockedByPolicy(dataDir: string, record: Pick<InstallRec
   return null
 }
 
-/** C6：host 侧按 configSchema 校验第三方配置（类型/枚举/required/大小/深度） */
-export function validatePluginConfig(
-  schema: Record<string, unknown> | undefined,
-  config: unknown
-): { ok: true; value: Record<string, unknown> } | { ok: false; message: string } {
-  if (!config || typeof config !== 'object' || Array.isArray(config)) return { ok: false, message: '配置必须是对象' }
-  const text = JSON.stringify(config)
-  if (text.length > 64 * 1024) return { ok: false, message: '配置超过 64KB' }
-  const depth = (v: unknown, d = 0): number =>
-    d > 6 ? d : v && typeof v === 'object' ? 1 + Math.max(0, ...Object.values(v as Record<string, unknown>).map((x) => depth(x, d + 1))) : d
-  if (depth(config) > 6) return { ok: false, message: '配置嵌套过深' }
-  const properties = (schema as { properties?: Record<string, { type?: string; enum?: unknown[] }> } | undefined)?.properties
-  if (!properties) return { ok: true, value: config as Record<string, unknown> }
-  for (const [key, prop] of Object.entries(properties)) {
-    const value = (config as Record<string, unknown>)[key]
-    if (value === undefined) continue
-    if (prop.type === 'number' && typeof value !== 'number') return { ok: false, message: `${key} 必须是数字` }
-    if (prop.type === 'boolean' && typeof value !== 'boolean') return { ok: false, message: `${key} 必须是布尔` }
-    if (prop.type === 'string' && typeof value !== 'string') return { ok: false, message: `${key} 必须是字符串` }
-    if (prop.enum && !prop.enum.includes(value)) return { ok: false, message: `${key} 不在枚举内` }
-  }
-  return { ok: true, value: config as Record<string, unknown> }
-}
+// C6 的 configSchema 校验已下沉到纯逻辑模块（不依赖 adm-zip/electron，验收可直接打真模块）；
+// 这里只 re-export，保持既有 import 路径（pluginRuntime 从本文件取 validatePluginConfig）不变。
+export { validatePluginConfig, stripUnknownPluginConfig } from './pluginConfigSchema'
 /**
  * 从 .umi-plugin 包里只读提取 permissions（不验签/不落盘，供安装页预览）。
  * 与安装器/内核共用同一套校验：非法声明返回 {ok:false}，而不是"静默丢弃后显示无权限"。
