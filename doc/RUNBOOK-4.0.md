@@ -142,7 +142,7 @@ npm run typecheck:node      # 主进程
 npm run typecheck:web       # 渲染端 .ts（.vue 由 typecheck:vue 检查）
 npm run typecheck:vue       # .vue 类型门禁（vue-tsc + ratchet 基线，只准降不准升）
 node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（74 项）
-npm run accept               # 全量验收（2026-12-01 release/5.0 实测：96 套 = ACCEPT 91 + e2e×4 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
+npm run accept               # 全量验收（2026-12-01 release/5.0 实测：97 套 = ACCEPT 92 + e2e×4 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
 node test/packaged.smoke.mjs# 打包态静态冒烟
 node test/one-day.e2e.mjs   # 「一天」端到端
 ```
@@ -176,7 +176,7 @@ node test/one-day.e2e.mjs   # 「一天」端到端
 ```powershell
 $env:TEMP='C:\Windows\Temp'; $env:TMP='C:\Windows\Temp'; $env:UMI_ALLOW_PACKAGE_SKIP='1'
 Remove-Item Env:UMI_ACCEPT_NODE -ErrorAction SilentlyContinue
-npm run accept   # ✅ 全部 96 套验收通过
+npm run accept   # ✅ 全部 97 套验收通过
 ```
 
 ## 9. QQ 语音条发送（QQBot）
@@ -339,7 +339,7 @@ npm run e2e:approval:deny
 - [x] `package.json`/`package-lock.json` = `5.0.0`
 - [x] `CHANGELOG.md` 有 `[5.0.0]` GA 段
 - [x] 三项 typecheck（node / web / vue）通过（`.vue` 走 vue-tsc + ratchet 基线）；`npm run build` 通过
-- [x] 全量 `npm run accept`：96 套（accept×91 + e2e×4 + smoke；0 失败；Recorder 项数见 `test/accept-result-*.json`，`obsidian-local-model` / `obsidian-local-embedding` 两套共 16 项未落 JSON）+ `node:test` 21
+- [x] 全量 `npm run accept`：96 套（2026-11-14 GA 时口径；accept×91 + e2e×4 + smoke；0 失败；Recorder 项数见 `test/accept-result-*.json`，`obsidian-local-model` / `obsidian-local-embedding` 两套共 16 项未落 JSON）+ `node:test` 21
 - [x] `npm run check:boundary`：pluginHostBoundary=0 / pluginHostTypeOnly=0 / managerElectron=0（扫描 2 个域目录）
 - [x] 插件边界：生产 NODE_OPTIONS + env 白名单；安装器保留 id/独立 plugin-data；TOFU 指纹持久化
 - [x] C1 自签/TOFU 包签名与 CLI；C2 安装/更新/回滚；C3 矩阵；C4 索引/吊销框架（官方/伙伴根密钥由发布流水线注入）；C6 schema/配置；C8 审计/诊断/kill switch；C5 安装→启动→更新→回滚 e2e

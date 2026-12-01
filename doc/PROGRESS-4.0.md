@@ -664,7 +664,7 @@ offline maintenance → `openclaw.json` 读取失败 → 网关启动失败。
 
 背景：4.0 插件化「结构成立、边界未硬化」——启停语义/构建期装配/DB 隔离是真的，但域代码仍住宿主目录、
 插件仍直接 import 宿主内部模块、同名能力有两份实现、仓库既无 lint 也无 CI 门禁。
-本日立 `doc/PLAN-4.1-DEBT.md`（欠账执行顺序）并完成 WP0。
+本日立 `doc/archive/PLAN-4.1-DEBT.md`（欠账执行顺序）并完成 WP0。
 
 ### 落点（4 个提交）
 
@@ -672,7 +672,7 @@ offline maintenance → `openclaw.json` 读取失败 → 网关启动失败。
 | --- | --- |
 | `8e7e2fa` fix(ui) | 控制台按钮文案按动作区分：`actionLoading` 布尔 → `pendingAction` 三态（start/stop/restart），每按钮只反映自己的动作；`actionLoading` 降为派生值仅用于禁用。ui.accept 新增 U23 锁住结构与三处复位 |
 | `1032d47` docs(video) | 品牌视频脚本/分镜/prompt 入库到 `doc/`（**不放 resources/**：extraResources 整目录带包，§18.5 已登记该风险）。已扫描无密钥 |
-| `354106d` docs(4.0) | 新增 `AGENTS.md`（统一 AI 规范）+ `doc/PLAN-4.1-DEBT.md`（WP0–WP4 执行计划） |
+| `354106d` docs(4.0) | 新增 `AGENTS.md`（统一 AI 规范）+ `doc/archive/PLAN-4.1-DEBT.md`（WP0–WP4 执行计划） |
 | `70216b4` ci | `release.yml` 新增 `verify` job（双 typecheck + build + 全量 accept），`build` 用 `needs` 依赖；补 PR 触发 |
 
 ### CI 顺序踩到的坑（已修）
@@ -1505,7 +1505,7 @@ index **1,777** ≤1,800；宿主 **26,373**（V4 差 373，登记 4.2）。
 
 ## 2026-11-03 · 4.2 施工记录（B4 / B3 / B2）
 
-> 基线：`v4.1.0`（`54e7484`）｜计划：`doc/PLAN-4.2.md`
+> 基线：`v4.1.0`（`54e7484`）｜计划：`doc/archive/PLAN-4.2.md`
 
 ### B4 · 插件 type-only 越界清零（`b7c5166`）
 
@@ -2054,8 +2054,8 @@ C2 ✗（措辞为「P1/P2/P3 全部采纳」，未用 `属实/前提不成立/�
 
 ### 4.5 复核补充（2026-11-10 复核与最终轮，只登记事实）
 
-- **仓库卫生清理**：删除 `test/hotscore.real-smoke.mjs`、`test/shooting.real-smoke.mjs`（均 0 字节，`doc/PLAN-4.1-DEBT.md` 已登记清理）、`test/find-locker.ps1`、`test/phase1-e2e.mjs`、`test/packaged-smoke.mjs`、`test/packaged-gateway.smoke.mjs`、`test/e2e-run.log`、`test/e2e-screenshots/` 19 张 JPEG（约 1.27 MB，共 26 个文件）。删前逐文件全仓 grep：以上均不在 `scripts/run-all-accept.mjs` / `package.json` / `.github` 引用；**历史文档仍保留旧路径/旧命令引用，已不可执行**（`PLAN-2.0.md:532,1099,1239` 的复现命令、`PLAN-4.1-DEBT.md:479,584` 对 real-smoke 的登记、`docs/ui-coverage-gap.md:7` 对 phase1-e2e 的引用）；`test/p0-sync-selftest.mjs`、`test/commit01-guard.test.mjs` **保留**（本文件与 `PLAN-2.0.md` 有历史引用）。
-- **遗留已处置**：`docs/phase1-e2e-report.md` 与 `docs/SELF-TEST.md` 仍以相对路径引用上述截图、`test/phase1-e2e.mjs` 与 `test/e2e-run.log`；已按 Lead 决策在两份 2.0 时代报告顶部各加一行注记（「已随 4.x 仓库卫生清理删除；留存记录见本文件 4.5 复核补充」），历史内容未改。
+- **仓库卫生清理**：删除 `test/hotscore.real-smoke.mjs`、`test/shooting.real-smoke.mjs`（均 0 字节，`doc/archive/PLAN-4.1-DEBT.md` 已登记清理）、`test/find-locker.ps1`、`test/phase1-e2e.mjs`、`test/packaged-smoke.mjs`、`test/packaged-gateway.smoke.mjs`、`test/e2e-run.log`、`test/e2e-screenshots/` 19 张 JPEG（约 1.27 MB，共 26 个文件）。删前逐文件全仓 grep：以上均不在 `scripts/run-all-accept.mjs` / `package.json` / `.github` 引用；**历史文档仍保留旧路径/旧命令引用，已不可执行**（`doc/archive/PLAN-2.0.md:532,1099,1239` 的复现命令、`doc/archive/PLAN-4.1-DEBT.md:479,584` 对 real-smoke 的登记、`doc/archive/docs-2.0/ui-coverage-gap.md:7` 对 phase1-e2e 的引用）；`test/p0-sync-selftest.mjs`、`test/commit01-guard.test.mjs` **保留**（本文件与 `doc/archive/PLAN-2.0.md` 有历史引用）。
+- **遗留已处置**：`doc/archive/docs-2.0/phase1-e2e-report.md` 与 `doc/archive/docs-2.0/SELF-TEST.md` 仍以相对路径引用上述截图、`test/phase1-e2e.mjs` 与 `test/e2e-run.log`；已按 Lead 决策在两份 2.0 时代报告顶部各加一行注记（「已随 4.x 仓库卫生清理删除；留存记录见本文件 4.5 复核补充」），历史内容未改。
 - **`ctx.kv` / `ctx.secrets`**：`test/plugin.accept.mjs` 的 **P56**（`:2866-2939`）覆盖 kv/secrets **注入 + 命名空间隔离 + 加密不可用拒绝**，**P57**（`:2940-2979`）另覆盖 **kv 并发写不丢键**（不含 secrets；P7/P8 是内核用例，与 kv/secrets 无关）；但生产 **0 消费方**（插件 `plugin.json` 均未 inject，全仓无 `ctx.services.kv/secrets` 调用）。契约可用，消费待真实需求。
 - **`contributes.settings` / `commands`**：`electron/main/kernel/manifest.ts` 只校验形状（字符串数组）；`contributes.routes` **有消费**（`src/views/PluginManager.vue:84`、`src/renderer/pluginAdmin.ts:29,39,77`），但 `settings`/`commands` **0 消费**（全仓 0 命中），补实现或移除校验仍待判断。
 - **`markSaved` 保存途中回填**：`CharacterSettings.markSaved()`（`src/character/CharacterSettings.vue:351`）在父组件 `refresh()` 之后无条件 `applySettings(props.settings)` 并复位 `dirty`；保存途中用户若继续编辑，回填会覆盖这批改动（窗口为一次 IPC 往返）。记为已知边界，本批不改。
@@ -3724,3 +3724,44 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
   属低概率残留，故正文措辞限定为「三段同时出现」（不宣称拦住所有回声变体）。
 
 **提交**：代码 + 断言一个 `fix(marketing)` 提交，施工记录一个 `docs(4.0)` 提交（AGENTS §8.2）。
+
+---
+
+### 5.x 增量 12 · 计划文档归档 + 全仓计划遗留审计（2026-12-01）
+
+**用户口径**：先「整理历史遗漏的计划，看看还有什么是写进计划里还没做的」；审计规模出来后追加「那么多啊，该归档的归档吧」→ ① 历史/已取代计划物理归档；② 给出仍未落地清单。
+
+**审计（4 个独立只读子代理，产物 `data/tmp/plan-audit/{A,B,C,D}-*.md`，gitignored 不入库）**
+
+| 范围 | 条目 | 未做 | 部分 | 已作废 | 已接受边界 | 已完成抽查 | 待确认 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A `PLAN-4.0`/`PLAN-4.2`/`PLAN-4.1-DEBT` | 31（另抽查 29） | 9 | 7 | 7 | 5 | 29 | 3 |
+| B `PROGRESS-4.0`（欠账/边界/5.x） | 61 | 23 | 9 | 3 | 15 | 8 | 3 |
+| C `PLAN-5.0-EXTENSIBILITY`/`PLUGIN-API` | 56 | 5 | 21 | 4 | 0 | 25 | 1 |
+| D `PLAN-FISH-CHARACTER`/`PLAN-VOICE`/2.0/3.0 | 68 | 17 | 11 | 7 | 7 | 22 | 4 |
+
+合并口径：**未做 54 / 部分 48 / 待确认 11 / 已作废 21 / 已接受为边界 27 / 已完成 84**（去重前）。核心真欠账：
+1. **正确性级**：① Obsidian 删除/移动不触发增量清理（`resources/obsidian/mcp-server.mjs:280` 删除场景 `!existsSync` 早退，同文件 `:357` 注释称「删除时 indexer 会清理」，自相矛盾）；② marketing 多步编排 `startRun`/`resumeRun` 生产 0 调用，且把调用方 state 全量写 `cursor_json` 无白名单/上限（`plugins/marketing/domain/contentRun.ts:317/353/340`）；③ 桌宠生产入口未接线（`electron/**` grep `petWindow:` = 0，`revealCharacter` 不传桌宠配置；`README:118` 已标暂下线）；④ qqbot/weixin 宿主自愈补丁锚点失效（`electron/main/claw/openclawJunctionPatch.ts:31` 只认 2026.11.13 已不存在的文件名，`runtime-debug.log` 实测 `scanned=0 patched=0`）。
+2. **计划承诺未落地**：类型化 IPC 生成（`defineIpc` 0 实现、preload 1,374 行手写）；`contributes.settings/commands` 只校验无消费；PLAN-5.0 C7 iframe spike 与 Phase 3 全未做；C8 kill switch 无生产入口、安全模式/崩溃计数/PII 保留期缺；C2 URL 侧载/安全模式/WAL checkpoint/快照校验/导出数据缺；C3 N/N-1 兼容与弃用告警缺；`http`/`dialog` 服务未进第三方公开面；安装态 `installing/broken` 与 `PluginStatus.runtimeKind/trustLevel/keyId` 未落地；C1 zip-bomb 防护缺、`resources/plugin-keys/` 资产缺。
+3. **发布闭环**：NSIS 真机 7 步从未执行、`release/` 产物缺席（`Test-Path release` = False）；J1 `index.ts ≤1,800` 回退到 **2,418 行**（4.4 收官曾 1,753）；备份有 `backup` 但 `restore` 0 命中、卸载默认只保留不归档；大肥鱼 §13.2-12「成本可见」未做、§13.5 三条验收断言缺；2.0/3.0 遗留（发票闭环 / docx-xlsx 生成 / 记录语义检索 / 行业 Tab）未被 4.0/5.0 接管。
+4. **文档口径**（本批已修一部分）：README/AGENTS 套数 96→97 已校准；PLAN-4.0 §十五「marketing 默认关」被代码反转为默认开且正文未回写；4.5 表 #6「J1 完成」失效；4.5 复核补充「`ctx.kv/secrets` 0 消费」「桌宠未接线」已被代码部分推翻（kv/secrets 已由 marketing 消费；桌宠代码在但入口摘除）。
+
+**归档动作（`git mv` + 现行文档引用同步）**
+
+| 原路径 | 新路径 | 原因 |
+| --- | --- | --- |
+| `PLAN-2.0.md` | `doc/archive/PLAN-2.0.md` | 2.0 规划，已被 3.0/4.0/5.0 取代 |
+| `PLAN-VOICE.md` | `doc/archive/PLAN-VOICE.md` | 语音早期草案，现行见 `doc/voice/OPENCLAW-VOICE-GUIDE.md` |
+| `doc/PLAN-4.1-DEBT.md` | `doc/archive/PLAN-4.1-DEBT.md` | 欠账执行历史（已完成） |
+| `doc/PLAN-4.2.md` | `doc/archive/PLAN-4.2.md` | 4.2 收尾历史（已完成） |
+| `doc/MERGE-INVENTORY.md` | `doc/archive/MERGE-INVENTORY.md` | 2.0→3.0 合并仲裁快照 |
+| `doc/FEASIBILITY-FISH.md` | `doc/archive/FEASIBILITY-FISH.md` | 可行性调研，结论已并入 `PLAN-FISH-CHARACTER.md` |
+| `docs/{FUNCTIONS,SELF-TEST,abort-server-verification,phase1-e2e-report,token-calibration,ui-coverage-gap}.md` | `doc/archive/docs-2.0/` | 2.0 时代功能/测试/标定记录 |
+
+保留现行：`PLAN-3.0.md`（§十三 硬规则仍沿用）、`PLAN-4.0.md`、`PLAN-FISH-CHARACTER.md`、`doc/PLAN-5.0-EXTENSIBILITY.md`、`doc/PROGRESS-4.0.md`、`doc/RUNBOOK-4.0.md`、`doc/PLUGIN-API.md`、`docs/ui-style-guide.md`、`doc/research/`、`CHANGELOG.md`。引用同步：`AGENTS.md` §0/§3.2/§4.1/§5.3/§7.1/§8.2/§10/§13、`PLAN-4.0.md` 抬头与 5 处正文、`doc/PLAN-5.0-EXTENSIBILITY.md` §十、本文件历史条目 6 处、`doc/大肥鱼-使用指南.md` §10、`README.md` 3 处数字 + 入站 STT 口径；`doc/archive/README.md` 索引重写（含「不归档」清单与路径映射说明）。
+
+**口径校准（实测）**：`scripts/run-all-accept.mjs` 按数组边界逐项计数 = `ACCEPT` **92** + `E2E` **4** + `SMOKE` **1** = **97 套**；`test/*.accept.mjs` 共 93 个，唯一未注册 `db-client.accept.mjs` 由 `db-worker` 子进程串跑（符合 AGENTS §7.1）。`AGENTS.md`/`README.md` 原「96 套 / ACCEPT 91」全部改 **97 / 92**；`src/` 行尾分号 `2,618/18,561 = 14.1%`（原 AGENTS 写 `2,597/12,849 ≈20%`）。
+
+**验证**：本批仅文档改动（无代码/断言/测试改动）；工作区里另有增量 10/11 的未提交代码与文档改动（`electron/main/character/*`、`fish/voice/core/manager.ts`、`test/{character.core,voice}.accept.mjs` 等），不在本提交内。移动后逐个检查现行文档中的 `doc/archive/...` 链接目标存在，首轮对抗审查发现 `doc/voice/*`、`doc/research/README.md` 3 处旧路径引用漏改，已同步修正（归档正文与历史日志按要求保留原文并加映射说明）。
+
+**提交**：按 AGENTS §12.1 经两轮独立只读子代理对抗审查后单独提交 `docs(4.0)`；首轮阻断项（3 处旧路径漏改、2 处自述失真、提交流程占位）属实并已修，二轮复核通过；工作区增量 10/11 的代码与文档改动不在本提交内。

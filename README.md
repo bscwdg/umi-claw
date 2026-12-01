@@ -105,7 +105,7 @@
 - **可信执行（beta）**：`resources/openclaw-plugins/umi-approval` + 常驻 WS 审批路由 + 待审批页；真实 agent `write` 工具 allow/deny e2e 已跑通，默认关闭、只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不是生产级隔离。
 - **可观测**：6 事件本地埋点（可关/轮转/汇总）+ 运行指标页；诊断包默认不含日志、脱敏 zip。
 - **工程证据**：`services/lab` FastAPI + Dockerfile 样例；`tools/approval-e2e` 真机审批 e2e。
-- 验收：96 套（accept×91 + e2e×4 + smoke），`npm run accept` 可本地复跑。
+- 验收：97 套（accept×92 + e2e×4 + smoke），`npm run accept` 可本地复跑。
 
 ## 大肥鱼角色（默认关闭）
 
@@ -123,7 +123,7 @@
 - **备份（4.4）**：角色页导出/导入单个 zip（manifest + 设置/状态/关系/解锁/桌宠状态 + 人格文件 + workspace 日记 + 表情包）；不含密钥/token、截图、日志和桌宠自定义形象；导入前自动备份、失败回滚，恢复后重载内存态。
 - **大肥鱼归档（5.0）**：角色页顶部「大肥鱼归档」把当前（含内置）人格 + 合并后主动消息语料 + Obsidian 知识 + 关系记忆/日记导出到任意文件夹；导入时先预览、按类勾选（人格/知识/主动消息/记忆），确认后自动整包备份到 `<dataDir>/backups`，备份失败即中止。格式见 [doc/大肥鱼-使用指南.md](doc/大肥鱼-使用指南.md) §5.3.2；格式示例在 `resources/character/samples/`；配套技能 `umi-feiyu-pack` 可把微信/QQ 聊天记录、Word/PDF、角色卡/世界书 JSON 整理成同格式包。
 - **记忆**：确认年龄后 23:00 自动写日记（workspace + Obsidian `大肥鱼/日记`），失败重试、密钥脱敏、frontmatter 白名单；tags 归一化确保 `大肥鱼/日记` 校验通过。
-- **语音**：TTS 出 16k PCM → SILK → QQ 语音条（失败降级文字，`silk-wasm` 已内置）；外部 TTS 支持 OpenAI 兼容 `/v1/audio/speech`，也支持 Voicebox 原生 `17493`（`/profiles` + `/generate/stream`，自动取 `preset_engine`，固定 WAV）；入站 STT 为预留注入接口，暂未接 QQ 入站（收到的语音不会转写）
+- **语音**：TTS 出 16k PCM → SILK → QQ 语音条（失败降级文字，`silk-wasm` 已内置）；外部 TTS 支持 OpenAI 兼容 `/v1/audio/speech`，也支持 Voicebox 原生 `17493`（`/profiles` + `/generate/stream`，自动取 `preset_engine`，固定 WAV）；入站 STT 未实现（4.4 起宿主侧 `stt.ts` 已移除），收到的语音不会转写
 - **多渠道聊天（4.3）**：角色页「聊天渠道」可勾选已配置的单账号外部渠道（QQ/飞书/企微/微信…），把该渠道内被策略放行的会话（含群聊）路由给大肥鱼（文本）；经官方 CLI 写 OpenClaw bindings，保存后需重启网关生效
 - **界面统一（4.4）**：保存按钮按 `--accent` 主题色统一；子组件不再因为 scoped 样式拿不到父页面 `.btn.primary` 而显示灰按钮
 - **安全隐私**：危机词直接转求助资源；AI 明示；未确认年龄不主动；导出不含密钥；删除分层且日记归档
@@ -173,10 +173,10 @@ umi-claw/
 │   └── database/ model-presets/ pdfjs/ obsidian/
 ├── tools/                    # 离线评测（eval）/ RAG A/B（rag-ab）/ 审批真机 e2e（approval-e2e）
 ├── services/lab/             # FastAPI + Docker 评测服务样例
-├── test/                     # 96 套验收（accept×91 + e2e×4 + smoke；零 npm 依赖）
+├── test/                     # 97 套验收（accept×92 + e2e×4 + smoke；零 npm 依赖）
 ├── scripts/                  # 构建 / 验收 / 生成 / 边界门禁
 ├── doc/                      # 计划、施工日志、运维、调研、归档（doc/archive）
-├── docs/                     # 现行样式规范（ui-style-guide.md）+ 2.0 历史归档（只读）
+├── docs/                     # 现行样式规范（ui-style-guide.md）；2.0 历史报告已归档到 doc/archive/docs-2.0/
 ├── templates/                # 插件模板
 ├── build/                    # 安装器钩子
 ├── AGENTS.md / PLAN-3.0.md / PLAN-4.0.md / CHANGELOG.md
@@ -236,7 +236,7 @@ npm run dev
 # 类型检查
 npm run typecheck
 
-# 一键跑全部验收（96 套：accept×91 + e2e×4 + smoke；另有 node:test 21 条）
+# 一键跑全部验收（97 套：accept×92 + e2e×4 + smoke；另有 node:test 21 条）
 npm run accept
 ```
 

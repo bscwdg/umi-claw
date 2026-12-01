@@ -4,9 +4,9 @@
 > v1.1：按 2026-11-01 评审增补 §十三（18 条契约/依赖/排序增补 + 上游接入），并修订 §〇 红线、§十 决策、§十一 M0
 > 已定边界（2026-11-01）：QQ 按普通功能处理（不做资质闸门）；**支持入站语音 STT**；上游开源素材可按许可入包 + 支持用户导入；**知识库只用既有 Obsidian，不新增知识库**
 > 目标分支：**4.0 主线（当前仓库 claw-desktop），随宿主版本发布，不单独发版**；1.0 不在本计划内（见 D1）
-> 上游依据：`doc/FEASIBILITY-FISH.md`（v2 虚拟角色版）+ 本轮代码/OpenClaw 审计
+> 上游依据：`doc/archive/FEASIBILITY-FISH.md`（v2 虚拟角色版）+ 本轮代码/OpenClaw 审计
 > 外部参考：`doc/research/README.md`、`doc/research/DAFEIYU-ECOSYSTEM.md`、`doc/research/KNOWLEDGE-AND-MEMORY-PATTERNS.md`、`doc/research/LIVE-STAGE-SPEC.md`、**`doc/research/upstream/README.md`（4 个上游仓库的原样知识库备份 + 许可矩阵）**
-> 关联：`PLAN-4.0.md`（宿主/插件边界，边界冲突以 PLAN-4.0 为准）、`PLAN-VOICE.md`（语音实现基线，仍复用）
+> 关联：`PLAN-4.0.md`（宿主/插件边界，边界冲突以 PLAN-4.0 为准）、`doc/archive/PLAN-VOICE.md`（语音早期草案；现行见 `doc/voice/OPENCLAW-VOICE-GUIDE.md`）
 
 ---
 
@@ -61,7 +61,7 @@ M0（手工验证 3–5d）
 - 公共平台（B 站/小红书等）任何自动行为。
 - 付费、抽卡、关系商业化。
 - 多角色/多 agent 管理界面。
-- 语音克隆的对外分发（沿用 PLAN-VOICE 的授权闸门，仅本人使用）。
+- 语音克隆的对外分发（沿用 `doc/archive/PLAN-VOICE.md` 的授权闸门，仅本人使用）。
 - **直播展示页（Live Stage）**：M3 模块，规格见 `doc/research/LIVE-STAGE-SPEC.md`，不阻塞 M1。
 
 ### 1.3 验收定义（什么算「养成成立」）
@@ -518,7 +518,7 @@ Live2D、内容库 100+、教她（主动学习）、多端（飞书）、memory
 | --- | --- | --- | --- |
 | 9 | **Obsidian 检索无目录隔离**：`search_notes` 无目录过滤、MCP 全 agent 共享 → 角色会读到工作知识库 | **仍用既有 Obsidian 知识库**（不新增 KB 服务/表/索引），只加目录/tag 白名单：角色 MCP 指向 `大肥鱼/` 子目录或只索引该 tag | 工作笔记内容不出现在角色回复 |
 | 10 | **QQ 凭据写入无校验**：一次保存可写坏在用通道 | 优先级「32 位 backup > clientSecretFile > clientSecret(仅 32 位)」，只读不写；长度校验、不覆盖可用凭据 | 填 16 位保存后配置不变且 UI 报错 |
-| 11 | **语音链缺一环**：仓库无 mp3 解码/ffmpeg，`VoiceSpeakInput` 无法指定 format | TTS 直出 **16k PCM** → 包 WAV → `silk-wasm`；`VoiceSpeakInput` 增 `format/sampleRate` 并回写 `PLAN-VOICE` §7.2 | mock 断言请求 `format=pcm`、输出 RIFF 16kHz |
+| 11 | **语音链缺一环**：仓库无 mp3 解码/ffmpeg，`VoiceSpeakInput` 无法指定 format | TTS 直出 **16k PCM** → 包 WAV → `silk-wasm`；`VoiceSpeakInput` 增 `format/sampleRate` 并回写 `doc/archive/PLAN-VOICE.md` §7.2 | mock 断言请求 `format=pcm`、输出 RIFF 16kHz |
 | 12 | **成本不可见**：`usage` 恒 0，估算器在 work 插件内 | 角色自建每日四类调用计数（聊天/记忆/信号/语音判定）+ token 估算 + 超限告警一次，落 `fish:v2:*` | 设置页显示计数、重启不清零 |
 | 13 | **30s tick 在 work 插件内**：角色不能依赖它 | 角色自建宿主级 tick + dispose，不依赖 work 插件 | 禁用 work 后静默期到点仍发 1 条 |
 | 14 | **语音条与表情混发**：TTS 会把 `[emotion:xx]` 念出来；分段回复逐泡重置语调 | 合成前剥离 `[A-Za-z一-鿿]{1,6}` 标记、纯表情段跳过；整条语义文本只合成一次，总时长 ≤20s | 语音里不含方括号标记；两段语调不一致不判失败 |
@@ -527,7 +527,7 @@ Live2D、内容库 100+、教她（主动学习）、多端（飞书）、memory
 
 - **C00b 3 → 4–5 人天**（78 条素材 + 盲测 + 无硬编码称呼验收）；**C03 3 → 4 人天**（行为仲裁/DIP clamp/命中掩码才是主复杂度，窗口物理不是 M1 目标）；**C08 2.5 → 3 人天**（入站 STT）。
 - **平台前置修复（13.2）单列 3–4 人天**，不计入 C 包。
-- **M1 合计**：30 → **37–44 人天**（含 buffer 39–46），与 `FEASIBILITY-FISH.md` 的 36–53 对齐口径。
+- **M1 合计**：30 → **37–44 人天**（含 buffer 39–46），与 `doc/archive/FEASIBILITY-FISH.md` 的 36–53 对齐口径。
 - **排序优化**：C06 不依赖 C03（气泡只需主窗）→ 与 C03 并行，省约 3 人天；AI 明示进 C00b + C02（不等 C09）；C07 紧跟 C05；打包冒烟前移到 C03 之后；C10 新内容一律加版本号文件（`topics.v2.json`），不改旧结构。
 
 ### 13.4 上游接入（P1，可按许可取用）

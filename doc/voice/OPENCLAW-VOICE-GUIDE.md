@@ -1,7 +1,7 @@
 # 让 OpenClaw 回复语音：配置与排查手册
 
 > 适用版本：3.0 / 4.0（语音页 `/voice` 与 OpenClaw `tts` 块为同一套宿主能力）
-> 关联：[PLAN-VOICE.md](../../PLAN-VOICE.md) §4 对话内语音、[VOICE-REFERENCE-v1.md](./VOICE-REFERENCE-v1.md) §1.5 开通前置
+> 关联：[PLAN-VOICE.md](../archive/PLAN-VOICE.md) §4 对话内语音、[VOICE-REFERENCE-v1.md](./VOICE-REFERENCE-v1.md) §1.5 开通前置
 > 结论先行：**精选音色用「本地桥接（Agent Plan Key）」；克隆音色只能用「标准接口（语音控制台 Key + seed-icl-2.0）」**。
 > 语音回复是 OpenClaw 的能力，应用只负责把 `tts` 块写进 `openclaw.json`、网关启动时注入密钥环境变量。
 

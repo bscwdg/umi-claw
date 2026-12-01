@@ -1,7 +1,7 @@
 # Umi Claw 语音接口与音色归档 v1
 
 > 归档日期：2026-10-28
-> 用途：作为 `PLAN-VOICE.md` 的接口核对记录和首批下拉音色来源
+> 用途：作为 `doc/archive/PLAN-VOICE.md` 的接口核对记录和首批下拉音色来源
 > 官方来源：
 > - 声音复刻 V3 API：https://docs.volcengine.com/docs/DoubaoVoice/SoundReplicaAPI-V3?lang=zh
 > - 在线音色列表：https://docs.volcengine.com/docs/DoubaoVoice/Tonelist-1?lang=zh

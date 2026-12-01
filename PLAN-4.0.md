@@ -3,8 +3,8 @@
 > 状态：v1.1 修订（2026-10-30）｜**v1.2 增补（2026-11-01）：见 §十八**（正文契约不改，只做状态校准、勘误与欠账登记）｜基线：**改为 `release/3.0`（`5f578e3`）合并 `release/2.0`（`4410888`）后的单体**，见 §〇.5；v1.0 的「以 1.0 为基线、分别迁 2.0/3.0」作废
 > 定位：以「合并后的单体」为宿主（Host），把 2.0 营销域、3.0 工作域做成**官方内置插件**，运行期启停，但**不开放第三方插件安装**。
 > 第三方方向：本文件 §〇 第2/3/9条对 4.x 继续有效；5.0 的受控第三方路线由 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md) 接管（修订指针见该文件 §10）。
-> 配套：冲突清单与仲裁依据 `doc/MERGE-INVENTORY.md`（历史快照）；v1.1 变更说明见 §十六
-> 关联：`PLAN-3.0.md`（现行）、`PLAN-2.0.md` / `PLAN-VOICE.md`（历史归档）
+> 配套：冲突清单与仲裁依据 `doc/archive/MERGE-INVENTORY.md`（历史快照）；v1.1 变更说明见 §十六
+> 关联：`PLAN-3.0.md`（现行）、`doc/archive/PLAN-2.0.md` / `doc/archive/PLAN-VOICE.md`（历史归档）
 
 ## 〇、已拍板结论
 
@@ -244,7 +244,7 @@ export interface UmiApi {
 
 ### 6.1 隔离（v1.1：每插件一套 schema，不是一套 schema 装所有域）
 
-实测事实（见 `doc/MERGE-INVENTORY.md` §四）：work 域 8 表、marketing 域 11 表，**只有 `app_meta` 重叠**；`knowledge` 与 `knowledge_items` 是同义改名。所以「宿主一套 schema + 插件各自加表」在这个仓库不成立。
+实测事实（见 `doc/archive/MERGE-INVENTORY.md` §四）：work 域 8 表、marketing 域 11 表，**只有 `app_meta` 重叠**；`knowledge` 与 `knowledge_items` 是同义改名。所以「宿主一套 schema + 插件各自加表」在这个仓库不成立。
 
 - 每插件独立 SQLite 文件 + **独立 schema + 独立 TABLES 白名单**；`db-worker` 参数化为 `--db <path> --schema <id>`。这是 Phase 0.5 的前置改造（R2），不是 Phase 1 的优化。
 - 独立 `plugin_migrations` 表与版本序列：不再共用 `user_version`（当前两代都把 v2 用在完全不同的 DDL 上，直接撞车）。
@@ -332,7 +332,7 @@ umi-claw/                       # 保持单个 package.json（延续 1.0/2.0/3.0
 
 目标：`merged/4.0-base` = 3.0 + 2.0，单体可跑、可发布。
 
-- 在 worktree 里 `merge release/2.0`（3.0 为 ours），按 `doc/MERGE-INVENTORY.md` 的仲裁规则处理 27 个冲突 / 168 个冲突块。
+- 在 worktree 里 `merge release/2.0`（3.0 为 ours），按 `doc/archive/MERGE-INVENTORY.md` 的仲裁规则处理 27 个冲突 / 168 个冲突块。
 - **先定规则再动手**（R1–R5，见清单 §二）；执行顺序按清单 §九：A 类 → B 数据库 → C 网关 → D 接线 → E 测试。
 - 两处必须在合并期一并解决的结构问题：① `db-worker` 参数化（每库一套 schema + 白名单，R2）；② `registerGatewayIpc` 参数化并保两套通道常量（否则后注册者静默覆盖前者）。
 - 三个真互斥点按清单 §七处理：voice 初始化块（并存会因 `fish:voice:*` 二次注册启动崩溃）、`Setup.vue` 的 `goToDashboard`（向导接续 + reload 各要一半）、`App.vue` 导航模型（二选一）。
@@ -431,7 +431,7 @@ umi-claw/                       # 保持单个 package.json（延续 1.0/2.0/3.0
 
 | 风险 | 等级 | 对策 |
 | --- | --- | --- |
-| 3.0←2.0 合并不收敛（同服务双实现的语义冲突） | 高 | Phase 0.5 设 5 人天判据；先定 4 条仲裁规则；依据 `doc/MERGE-INVENTORY.md` |
+| 3.0←2.0 合并不收敛（同服务双实现的语义冲突） | 高 | Phase 0.5 设 5 人天判据；先定 4 条仲裁规则；依据 `doc/archive/MERGE-INVENTORY.md` |
 | 合并期功能回退（voice / 提醒 / 外发等已在用链路） | 高 | 44 个 accept 脚本当回归网；先让 accept 绿再动 UI |
 | DB 依赖 `node:sqlite`（Electron 30 自带 Node 20 没有它） | 高 | 写进宿主依赖清单；启动自检 + 明确错误码；备选 `better-sqlite3` + rebuild |
 | 渲染端运行时动态加载 | — | **v1.1 已移除**（改构建期装配），风险关闭 |
@@ -456,7 +456,7 @@ umi-claw/                       # 保持单个 package.json（延续 1.0/2.0/3.0
 | 版本 | 日期 | 要点 |
 | --- | --- | --- |
 | v1.0 | 2026-10-29 | 插件化架构初稿；以 1.0 为基线 |
-| v1.1 | 2026-10-30 | ①**换基线**：3.0（`5f578e3`）+ merge 2.0（`4410888`），新增 §〇.5 与 Phase 0.5；②**渲染端改为构建期装配**（§5.2），移除 import map / `umi-plugin://` / Vue external，风险表对应项关闭；③**manifest 契约改 `capabilities` + `inject`**，去掉 `hostApi` semver 与 `permissions` 白名单（§4.1）；④**插件粒度按能力切**：db/gateway/knowledge/context/voice 先下沉，域插件只 inject；⑤**成本校准**：35–47 人天 / 1250–2500 万 token，口径见 §十二；⑥**开放问题 5 项全部定稿**；⑦继承 3.0 硬规则并新增 4.0 硬规则（§十七）；⑧配套 `doc/MERGE-INVENTORY.md`（27 文件 / 168 冲突块的归类与仲裁） |
+| v1.1 | 2026-10-30 | ①**换基线**：3.0（`5f578e3`）+ merge 2.0（`4410888`），新增 §〇.5 与 Phase 0.5；②**渲染端改为构建期装配**（§5.2），移除 import map / `umi-plugin://` / Vue external，风险表对应项关闭；③**manifest 契约改 `capabilities` + `inject`**，去掉 `hostApi` semver 与 `permissions` 白名单（§4.1）；④**插件粒度按能力切**：db/gateway/knowledge/context/voice 先下沉，域插件只 inject；⑤**成本校准**：35–47 人天 / 1250–2500 万 token，口径见 §十二；⑥**开放问题 5 项全部定稿**；⑦继承 3.0 硬规则并新增 4.0 硬规则（§十七）；⑧配套 `doc/archive/MERGE-INVENTORY.md`（27 文件 / 168 冲突块的归类与仲裁） |
 
 ## 十七、硬规则（v1.1 新增，违反任一条 → 停下来重新评估）
 
@@ -510,7 +510,7 @@ Phase 0.5 / 0 / 1 / 2 / 3 / 4 全部完成；此外有**三块计划外已落地
 ### 18.4 发布工程清单（打 tag 前必须完成）
 
 1. 版本元数据对齐：`package.json` / `package-lock.json` / `CHANGELOG.md`（本次已完成 4.0.0）。
-2. 未提交文件入库：`PLAN-FISH-CHARACTER.md`、`doc/FEASIBILITY-FISH.md`、`doc/research/`、`resources/character/`（本次已完成）。
+2. 未提交文件入库：`PLAN-FISH-CHARACTER.md`、`doc/archive/FEASIBILITY-FISH.md`、`doc/research/`、`resources/character/`（本次已完成）。
 3. 重新打包：`npm run build` → `electron-builder --win` 产出 **NSIS Setup**，并刷新 `release/win-unpacked`（否则 `packaged.smoke` S6 校验的是旧产物）。✅ 2026-11-10 已完成：`release/win-unpacked/Umi Claw.exe` FileVersion **4.2.0**、`release/Umi Claw Setup 4.2.0.exe` **95,190,135 B**、`release/latest.yml` `version: 4.2.0`。
 4. 四件套留档（结果必须晚于 HEAD）：双 typecheck / build / `npm run accept`（当前 **37 套** = accept×35 + e2e + smoke，Recorder **709 条**，node:test 21 条另计）/ `shooting` 复验。留档口径：**typecheck/build 以本轮终端输出为准**（没有带时间戳的落盘产物）；`npm run accept` 与 packaged smoke 有 json 留档（gitignore，会被后续轮覆盖）。2026-11-10 最终轮：37 套 / 709 条 / 0 失败、smoke 7/7。
 5. Windows NSIS 真机 7 步：干净目录安装、首启、启停插件、覆盖升级、卸载残留（`RUNBOOK-4.0.md` §6）。

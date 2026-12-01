@@ -14,11 +14,11 @@ cd D:\work2026\files\claw-desktop
 npm run dev            # 生成插件入口表 + 启动
 npm run typecheck:node; npm run typecheck:web    # 双 typecheck，必须 0 错
 npm run typecheck:vue                            # .vue 类型门禁（vue-tsc + ratchet 基线）
-npm run accept         # 96 套验收（ACCEPT 91 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-01 release/5.0 实测：ACCEPT 91 + e2e×4 全绿（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
+npm run accept         # 97 套验收（ACCEPT 92 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-01 release/5.0 实测：ACCEPT 92 + e2e×4 全绿（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
 npm run build          # 构建（含 plugin:gen）
 ```
 
-**开工前必读**：本文件 → `PLAN-4.0.md §〇`（已拍板结论）→ `doc/PROGRESS-4.0.md` 末尾（5.x 施工）→ `doc/PLAN-4.2.md`（4.2 历史，只读）。
+**开工前必读**：本文件 → `PLAN-4.0.md §〇`（已拍板结论）→ `doc/PROGRESS-4.0.md` 末尾（5.x 施工）→ `doc/archive/PLAN-4.2.md`（4.2 历史，只读）。
 
 ---
 
@@ -49,7 +49,7 @@ electron/main/
 ├── fish/voice/      # 语音服务
 ├── work/            # 已删除：work 域代码在 plugins/work/domain/
 ├── marketing/       # 已删除：marketing 域代码在 plugins/marketing/domain/
-├── claw/            # clawManager 拆出的纯模块（reclaim/doctor/migrations/gatewayRuntime/skills/probe/status/…；J2（clawManager 2543→1484）拆分产物，详见 PLAN-4.2 §四 #7）
+├── claw/            # clawManager 拆出的纯模块（reclaim/doctor/migrations/gatewayRuntime/skills/probe/status/…；J2（clawManager 2543→1484）拆分产物，详见 doc/archive/PLAN-4.2.md §四 #7）
 ├── clawManager.ts / configManager.ts / downloadManager.ts / channelManager.ts ...
 └── index.ts         # 只做组装；目标 ≤ 1,800 行（2026-12-01 实测 2,418 行 / 非空 2,296，已超目标，待拆）
 
@@ -100,7 +100,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 | 项 | 现状 | 新代码怎么写 |
 | --- | --- | --- |
-| 渲染端分号 | `src/` 约 20% 行尾有分号（2,597/12,849），文件间 27%–43% 不等 | **跟随所在文件的既有风格**；同一文件内不得混用。禁止为「统一」而全仓格式化（会造成 2,600 行噪声 diff） |
+| 渲染端分号 | `src/` 约 14% 行尾有分号（2,618/18,561 行，2026-12-01 实测，`src/**/*.ts` + `*.vue`） | **跟随所在文件的既有风格**；同一文件内不得混用。禁止为「统一」而全仓格式化（会造成 2,600 行噪声 diff） |
 | 渲染端引号 | `src/` 48 单 / 26 双 | 单引号 |
 | 文件头 | 66 个首行不是 `// electron/main/…` 规范头（**36 个**是 `// xxx —— …` 简写路径头，如 `gatewayClient.ts`、`kernel/index.ts`、`services/errors.ts`；**5 个**是其它注释头；**25 个**完全无注释头，如 `channelManager.ts`、`configManager.ts`、`downloadManager.ts`、`database/**` 多数）。`obsidianManager.ts`/`todayManager.ts` 等 WP3 搬家后的旧路径已不在 `electron/main`。`clawManager.ts` 已在 2026-11-10 拆分时补头 | **新文件必须带头**；老文件改动时顺手补，不单独提交格式化 |
 | 提交 message | 类型/范围混用：`feat(4.0)` / `fix(3.0)` / `fix` / `feat(2.0-03)` | 见 §9 |
@@ -115,7 +115,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 **规则**：`plugins/<id>/domain/**/*Manager.ts` 与 `contextEngine.ts` **禁止** `import ... from 'electron'`（WP3 起域代码住在 `plugins/<id>/domain/`；宿主 `electron/main/{work,marketing}` 已删除）。
 
-**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 96 套验收能在纯 Node 里跑真源码的前提。
+**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 97 套验收能在纯 Node 里跑真源码的前提。
 
 **写法**：工厂函数 + 显式 options，不 `new`、不单例、不从全局推。
 
@@ -215,7 +215,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 
 它需要 `petWindow`（透明置顶窗口）、`screen`（多屏定位）、`globalShortcut`（点击穿透逃生键）。而插件契约**刻意不给窗口控制**（`PLAN-4.0 §4.2` 只给 db/openclaw/notifications/voice/config）。
 
-**结论**：保留为宿主模块 `electron/main/character/`，但依赖仍走契约注入（历史依据：`doc/PLAN-4.1-DEBT.md` C4.3，已归档），不得在 `index.ts` 里堆裸函数。**不要把它"顺手装箱"——那会破掉 §4.2 这条边界。**
+**结论**：保留为宿主模块 `electron/main/character/`，但依赖仍走契约注入（历史依据：`doc/archive/PLAN-4.1-DEBT.md` C4.3，已归档），不得在 `index.ts` 里堆裸函数。**不要把它"顺手装箱"——那会破掉 §4.2 这条边界。**
 
 ### 5.4 随包 OpenClaw 原生 hook 插件（feiyu-guard）
 
@@ -263,7 +263,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 验收脚本**零 npm 依赖**，只用 `node:` 内置 + `test/_lib.mjs`
 - 断言打**真源码**：`bundleEntry(workSrc('todoManager.ts'), 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
 
-**现状证据**：92 个 `.accept.mjs`、run-all `ACCEPT` 91 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-01 release/5.0 实测：ACCEPT 91 + e2e×4 全绿（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
+**现状证据**：93 个 `.accept.mjs`、run-all `ACCEPT` 92 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-01 release/5.0 实测：ACCEPT 92 + e2e×4 全绿（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
 
 ### 7.2 `_lib.mjs` 提供的工具
 
@@ -326,7 +326,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 
 ### 8.2 一次提交只做一件事
 
-特别地：**搬家（只改路径）与改逻辑绝不混在一个提交**。这条纪律来自 `PLAN-4.1-DEBT` WP3（历史依据）；出问题时才能判断是"路径错了"还是"逻辑坏了"。
+特别地：**搬家（只改路径）与改逻辑绝不混在一个提交**。这条纪律来自 `doc/archive/PLAN-4.1-DEBT.md` WP3（历史依据）；出问题时才能判断是"路径错了"还是"逻辑坏了"。
 
 ### 8.3 提交信息里写可验收的事实
 
@@ -357,7 +357,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 npm run typecheck:node; npm run typecheck:web
 npm run typecheck:vue
 
-# ② 全量验收 96 套（ACCEPT 91 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
+# ② 全量验收 97 套（ACCEPT 92 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
 npm run accept
 
 # ③ 插件边界门禁（ratchet：只准降不准升；权威定义与基线见 scripts/check-boundaries.mjs 与 scripts/boundary-baseline.json）
@@ -457,11 +457,11 @@ Select-String doc\PROGRESS-4.0.md -Pattern '事实核对|对抗复核'
 
 - 架构契约：[PLAN-4.0.md](PLAN-4.0.md)
 - 扩展性/第三方路线：[doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)
-- 4.2 收尾（历史，只读）：[doc/PLAN-4.2.md](doc/PLAN-4.2.md)
-- 欠账历史（只读）：[doc/PLAN-4.1-DEBT.md](doc/PLAN-4.1-DEBT.md)
+- 4.2 收尾（历史，只读）：[doc/archive/PLAN-4.2.md](doc/archive/PLAN-4.2.md)
+- 欠账历史（只读）：[doc/archive/PLAN-4.1-DEBT.md](doc/archive/PLAN-4.1-DEBT.md)
 - 施工日志：[doc/PROGRESS-4.0.md](doc/PROGRESS-4.0.md)
 - 运维手册：[doc/RUNBOOK-4.0.md](doc/RUNBOOK-4.0.md)
-- 合并仲裁（历史快照）：[doc/MERGE-INVENTORY.md](doc/MERGE-INVENTORY.md)
+- 合并仲裁（历史快照）：[doc/archive/MERGE-INVENTORY.md](doc/archive/MERGE-INVENTORY.md)
 - 历史归档索引：[doc/archive/README.md](doc/archive/README.md)
 - 3.0 硬规则：[PLAN-3.0.md](PLAN-3.0.md)（§十三，4.0 继续沿用）
 - 角色计划：[PLAN-FISH-CHARACTER.md](PLAN-FISH-CHARACTER.md)

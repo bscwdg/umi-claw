@@ -33,7 +33,7 @@
 | [whiteball-shiro/blue-whale-agent](https://github.com/whiteball-shiro/blue-whale-agent) | Electron 桌宠挂件 + 本地 qwen 委派 | **MIT** | — | 桌宠透明窗口实现与「本地模型分流控成本」参考（见 `upstream/blue-whale-agent`） |
 | 36氪报道 | 「大肥鱼」传播链 | — | — | 人设背景引用 |
 
-> 结论：**代码可借鉴的只有 nekowhale（Apache）与 fat-whale（MIT）的部分设计；图片、表情数据、astrbot 代码都不可直接入库**。形象一律原创（见 `doc/FEASIBILITY-FISH.md` §1.1/§5.1）。
+> 结论：**代码可借鉴的只有 nekowhale（Apache）与 fat-whale（MIT）的部分设计；图片、表情数据、astrbot 代码都不可直接入库**。形象一律原创（见 `doc/archive/FEASIBILITY-FISH.md` §1.1/§5.1）。
 
 ## 对当前计划的采纳清单（已写进 PLAN-FISH-CHARACTER）
 
