@@ -20,6 +20,8 @@ import {
 import type { CharacterStore } from './store'
 import type { BootstrapReport } from './bootstrap'
 import {
+  appendStateHistory,
+  applyNoReplyDecay,
   applyRelationshipEvent,
   toDateKey,
   type RelationshipApplyResult,
@@ -439,11 +441,25 @@ export class CharacterManager {
       { ...event, at: event.at ?? now },
       { now, today: toDateKey(now), dedup }
     )
-    if (!result.applied) return result
+    // tick 的「真实互动但额度已满」也要落库刷新 lastInteractionAt；只有 duplicate/unknown 才提前返回
+    if (!result.applied && !result.touched) return result
     const next = result.state
     if (mood) next.mood = mood
+    if (result.applied && (result.delta.familiarity !== 0 || result.delta.intimacy !== 0)) {
+      next.history = appendStateHistory(
+        next.history,
+        {
+          at: now,
+          type: event.type,
+          source: 'event',
+          familiarity: result.delta.familiarity,
+          intimacy: result.delta.intimacy
+        },
+        now
+      )
+    }
     await this.store.writeState(next)
-    await this.store.writeDedup(result.dedup)
+    if (result.applied) await this.store.writeDedup(result.dedup)
     this.state = next
     // day 事件（记日记时当素材）：与 activeSent 等共用同一 day 键，必须在锁内合并
     const date = toDateKey(now)
@@ -473,6 +489,38 @@ export class CharacterManager {
     return result
   }
 
+  /** 未回消息衰减 tick（wiring 30s 调用；同一自然日最多一次，只扣亲密度） */
+  async runNoReplyDecay(): Promise<{ applied: boolean; amount: number }> {
+    return this.withMutation(() => this.runNoReplyDecayImpl())
+  }
+
+  private async runNoReplyDecayImpl(): Promise<{ applied: boolean; amount: number }> {
+    this.assertInitialized()
+    if (!this.isEnabled()) return { applied: false, amount: 0 }
+    const state = await this.getState()
+    const now = this.now()
+    const decay = applyNoReplyDecay(state, { now })
+    if (!decay.applied) return { applied: false, amount: 0 }
+    const next = {
+      ...decay.state,
+      history: appendStateHistory(
+        decay.state.history,
+        {
+          at: now,
+          type: 'no-reply.decay',
+          source: 'decay',
+          familiarity: 0,
+          intimacy: -decay.amount
+        },
+        now
+      )
+    }
+    await this.store.writeState(next)
+    this.state = next
+    this.emit({ type: 'state', payload: clone(next), at: now })
+    this.schedulePersonaSync()
+    return { applied: true, amount: decay.amount }
+  }
   async interact(input: CharacterInteractInput): Promise<CharacterState> {
     return this.withMutation(() => this.interactImpl(input))
   }
@@ -1064,7 +1112,7 @@ export class CharacterManager {
           date,
           address: settings.relationship.address,
           stage: state.stage,
-          stateDoc: renderStateDoc(state, settings),
+          stateDoc: renderStateDoc(state, settings, now),
           lifeDoc: life.doc,
           workspaceMemory: workspaceMemory ?? '',
           recentEvents: base.events ?? []

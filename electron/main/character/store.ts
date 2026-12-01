@@ -9,11 +9,14 @@ import {
   FISH_KEYS,
   createDefaultCharacterState,
   mergeCharacterSettings,
+  type CharacterDayGains,
+  type CharacterHistoryEntry,
   type CharacterKv,
   type CharacterMeta,
   type CharacterSettings,
   type CharacterState
 } from './types'
+import { pruneStateHistory } from './relationship'
 
 export interface CharacterStoreOptions {
   kv: CharacterKv
@@ -41,7 +44,7 @@ export class CharacterStore {
     const raw = await this.readJson<Partial<CharacterState>>(FISH_KEYS.state)
     const base = createDefaultCharacterState(this.now())
     if (!raw || typeof raw !== 'object') return base
-    return sanitizeState(raw, base)
+    return sanitizeState(raw, base, this.now())
   }
 
   async writeState(state: CharacterState): Promise<void> {
@@ -288,7 +291,7 @@ function isDateKey(value: string): boolean {
   return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d
 }
 
-function sanitizeState(raw: Partial<CharacterState>, base: CharacterState): CharacterState {
+function sanitizeState(raw: Partial<CharacterState>, base: CharacterState, now: number): CharacterState {
   const n = (v: unknown, fallback: number): number =>
     typeof v === 'number' && Number.isFinite(v) ? v : fallback
   const stage = n(raw.stage, base.stage)
@@ -298,7 +301,8 @@ function sanitizeState(raw: Partial<CharacterState>, base: CharacterState): Char
     familiarity: Math.min(100, Math.max(0, Math.round(n(raw.familiarity, 0)))),
     intimacy: Math.min(100, Math.max(0, Math.round(n(raw.intimacy, 0)))),
     streakDays: Math.max(0, Math.round(n(raw.streakDays, 0))),
-    lastInteractionAt: Math.max(0, n(raw.lastInteractionAt, 0)),
+    // 未来时间（时钟跳变/坏数据）夹到 now：否则未回衰减会被永久关闭
+    lastInteractionAt: Math.min(now, Math.max(0, n(raw.lastInteractionAt, 0))),
     addressForm: typeof raw.addressForm === 'string' && raw.addressForm.trim() ? raw.addressForm.trim().slice(0, 40) : base.addressForm,
     mood: typeof raw.mood === 'string' ? raw.mood.slice(0, 40) : base.mood,
     updatedAt: n(raw.updatedAt, base.updatedAt),
@@ -306,8 +310,45 @@ function sanitizeState(raw: Partial<CharacterState>, base: CharacterState): Char
       typeof raw.dayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.dayKey)
         ? raw.dayKey
         : base.dayKey,
-    dayCounters: sanitizeCounters(raw.dayCounters)
+    dayCounters: sanitizeCounters(raw.dayCounters),
+    dayGains: sanitizeDayGains(raw.dayGains),
+    lastDecayBucket:
+      typeof raw.lastDecayBucket === 'number' && Number.isFinite(raw.lastDecayBucket)
+        ? Math.max(0, Math.floor(raw.lastDecayBucket))
+        : undefined,
+    history: sanitizeHistory(raw.history, now)
   }
+}
+
+function sanitizeDayGains(value: unknown): CharacterDayGains | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const src = value as Record<string, unknown>
+  const pick = (v: unknown): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 0
+  return { familiarity: pick(src.familiarity), intimacy: pick(src.intimacy) }
+}
+
+function sanitizeHistory(value: unknown, now: number): CharacterHistoryEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const entries: CharacterHistoryEntry[] = []
+  // 顺序不可信：全部交给 pruneStateHistory 过滤 + 按时间升序 + 取最近 200 条
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const src = item as Record<string, unknown>
+    if (typeof src.at !== 'number' || !Number.isFinite(src.at)) continue
+    if (typeof src.type !== 'string' || !src.type) continue
+    const num = (v: unknown): number =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : 0
+    entries.push({
+      at: Math.trunc(src.at),
+      type: src.type.slice(0, 60),
+      source: src.source === 'decay' ? 'decay' : 'event',
+      familiarity: Math.max(-100, Math.min(100, num(src.familiarity))),
+      intimacy: Math.max(-100, Math.min(100, num(src.intimacy)))
+    })
+  }
+  const pruned = pruneStateHistory(entries, now)
+  return pruned.length > 0 ? pruned : undefined
 }
 
 function sanitizeCounters(value: unknown): Record<string, number> | undefined {

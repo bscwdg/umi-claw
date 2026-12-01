@@ -75,6 +75,8 @@ const {
 } = chatMod
 const {
   RELATIONSHIP_RULES,
+  FAMILIARITY_DAILY_CAP,
+  INTIMACY_DAILY_CAP,
   applyRelationshipEvent,
   stageForFamiliarity,
   pruneDedup,
@@ -301,15 +303,17 @@ await recorder.check('C4', '启用后互动累计、上限封顶、事件可订�
   assertEq(manager.getStatus().ready, true, '启用后 ready=true')
 
   const afterPat = await manager.interact({ kind: 'pat' })
-  assertEq(afterPat.familiarity, 1, '摸头 +1 熟悉度')
+  assertEq(afterPat.intimacy, 1, '摸头 +1 亲密度（D1 口径）')
+  assertEq(afterPat.familiarity, 0, '摸头不加熟悉度')
   const afterFeed = await manager.interact({ kind: 'feed' })
-  assertEq(afterFeed.intimacy, 1, '投喂 +1 亲密度')
+  assertEq(afterFeed.intimacy, 2, '投喂再 +1 亲密度')
   assertEq(afterFeed.lastInteractionAt > 0, true, '记下最近互动时间')
   assertEq(events.some((e) => e.type === 'state'), true, '状态变更事件已发')
 
   for (let i = 0; i < 120; i += 1) await manager.interact({ kind: 'pat' })
   const capped = await manager.getState()
-  assertEq(capped.familiarity, 10, '摸头按日上限封顶 10（C05 规则）')
+  assertEq(capped.intimacy, 10, '亲密度按日净增上限封顶 10（D1 口径）')
+  assertEq(capped.familiarity, 0, '摸头不涨熟悉度')
   return '启用 / 累计 / 上限 / 事件 正确'
 })
 
@@ -1031,7 +1035,8 @@ await recorder.check('C21', '并发互动不丢更新（50 次并发摸头命中
   await manager.updateSettings({ enabled: true })
   await Promise.all(Array.from({ length: 50 }, () => manager.interact({ kind: 'pat' })))
   const state = await manager.getState()
-  assertEq(state.familiarity, 10, '并发 50 次 → 精确命中每日上限 10')
+  assertEq(state.intimacy, 10, '并发 50 次 → 精确命中亲密度日上限 10')
+  assertEq(state.familiarity, 0, '摸头不涨熟悉度')
   return '并发串行化正确'
 })
 
@@ -1223,7 +1228,8 @@ await recorder.check('C31', '关系事件：增量、每日上限、超限不写
   }
   assertEq(applied, RELATIONSHIP_RULES['interact.pat'].dailyCap, '摸头按日上限生效')
   assertEq(capped, 2, '超限次数被拒绝')
-  assertEq(state.familiarity, RELATIONSHIP_RULES['interact.pat'].dailyCap, '熟悉度=上限×1')
+  assertEq(state.intimacy, INTIMACY_DAILY_CAP, '亲密度=日上限 10（摸头 +1）')
+  assertEq(state.familiarity, 0, '摸头不加熟悉度')
   return '每日上限正确'
 })
 
@@ -1307,7 +1313,8 @@ await recorder.check('C35', 'manager 集成：聊天记账幂等 + 互动走上�
 
   for (let i = 0; i < 12; i += 1) await manager.interact({ kind: 'pat' })
   const state = await manager.getState()
-  assertEq(state.familiarity, 1 + RELATIONSHIP_RULES['interact.pat'].dailyCap, '互动按上限累计')
+  assertEq(state.familiarity, 1, '聊天 +1 熟悉度')
+  assertEq(state.intimacy, INTIMACY_DAILY_CAP, '聊天+摸头合计亲密度封顶 10')
   assertEq(state.mood, '被摸头了', '互动更新心情')
 
   // 未启用时拒绝

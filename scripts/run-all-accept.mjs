@@ -99,6 +99,8 @@ const ACCEPT = [
   ['voice', 'test/voice.accept.mjs'],
   ['external-tts', 'test/external-tts.accept.mjs'],
   ['character', 'test/character.core.accept.mjs'],
+  // D1–D3：关系日上限 / 未回衰减 / 状态历史 + STATE.md（200 条 / 30 天）
+  ['character-state', 'test/character-state.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

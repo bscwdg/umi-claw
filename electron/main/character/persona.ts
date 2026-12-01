@@ -116,19 +116,53 @@ export function composePersonaFiles(inputs: PersonaInputs): Record<string, strin
 }
 
 /** STATE.md：宿主每次状态变更重写（固定键值行） */
-export function renderStateDoc(state: CharacterState, settings: CharacterSettings): string {
+export function renderStateDoc(state: CharacterState, settings: CharacterSettings, now = Date.now()): string {
   const stageLabels = ['初识', '眼熟', '熟客', '自己人', '搭子以上']
   const address = sanitizeLabel(settings.relationship.address) || '你'
-  return [
+  const lines = [
     '# 鱼的状态（宿主维护，勿改）',
     `- 阶段：${stageLabels[state.stage] ?? '初识'}（${state.stage}）`,
     `- 称呼：${address}`,
     `- 熟悉度：${state.familiarity} ｜ 亲密度：${state.intimacy} / 100`,
     `- 连续互动：${state.streakDays} 天`,
     `- 她的心情：${sanitizeLabel(state.mood, 20) || '平静'}`,
-    `- 关系模式：${settings.relationship.mode}`,
-    ''
-  ].join('\n')
+    `- 关系模式：${settings.relationship.mode}`
+  ]
+  // 状态历史：最近 5 条 + 今日净变化（没有历史的老数据保持原有输出形状）
+  const history = Array.isArray(state.history) ? state.history : []
+  if (history.length > 0) {
+    // 今日净变化必须按「当前本地日期」算：state.updatedAt 可能还是昨天（00:05 启动/设置同步）
+    const sorted = [...history].sort((a, b) => a.at - b.at)
+    const todayKey = localDateKey(now)
+    const today = sorted.filter((entry) => localDateKey(entry.at) === todayKey)
+    const netFamiliarity = today.reduce((sum, entry) => sum + entry.familiarity, 0)
+    const netIntimacy = today.reduce((sum, entry) => sum + entry.intimacy, 0)
+    lines.push(`- 今日净变化：熟悉度 ${signedDelta(netFamiliarity)} ｜ 亲密度 ${signedDelta(netIntimacy)}`)
+    lines.push('- 最近状态：')
+    for (const entry of sorted.slice(-5).reverse()) {
+      lines.push(
+        `  - ${localTime(entry.at)} ${entry.type} 熟悉 ${signedDelta(entry.familiarity)} / 亲密 ${signedDelta(entry.intimacy)}`
+      )
+    }
+  }
+  lines.push('')
+  return lines.join('\n')
+}
+
+function signedDelta(value: number): string {
+  return value > 0 ? `+${value}` : String(value)
+}
+
+function localDateKey(at: number): string {
+  const d = new Date(at)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function localTime(at: number): string {
+  return new Date(at).toTimeString().slice(0, 5)
 }
 
 export function sha256(text: string): string {

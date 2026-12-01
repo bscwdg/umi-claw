@@ -7,7 +7,7 @@
 //
 // 不依赖 electron / fs：输入状态快照 + 事件 + 上下文，输出新状态与结果。
 
-import type { CharacterState } from './types'
+import type { CharacterHistoryEntry, CharacterState } from './types'
 
 export type RelationshipEventType =
   | 'chat.message'
@@ -36,12 +36,23 @@ export const RELATIONSHIP_RULES: Record<RelationshipEventType, RelationshipRule>
   'chat.message': { familiarity: 1, intimacy: 1, dailyCap: 20 },
   'voice.listen': { familiarity: 1, intimacy: 0, dailyCap: 10 },
   'voice.request': { familiarity: 0, intimacy: 1, dailyCap: 3 },
-  'interact.pat': { familiarity: 1, intimacy: 0, dailyCap: 10 },
+  // 摸头是亲密度互动（用户 2026-12 口径：摸头亲密度 +1）；熟悉度靠聊天/连续互动
+  'interact.pat': { familiarity: 0, intimacy: 1, dailyCap: 10 },
   'interact.feed': { familiarity: 0, intimacy: 1, dailyCap: 5 },
   'day.streak': { familiarity: 1, intimacy: 0, dailyCap: 1 },
   milestone: { familiarity: 3, intimacy: 2, dailyCap: 3 },
   'teach.fact': { familiarity: 0, intimacy: 1, dailyCap: 5 }
 }
+
+/** 每日净增上限（所有事件合计）：熟悉度 +20 / 亲密度 +10（用户 2026-12 口径） */
+export const FAMILIARITY_DAILY_CAP = 20
+export const INTIMACY_DAILY_CAP = 10
+/** 未回消息衰减：12h 未回 → -1；连续第 1/2/3 天 -1/-2/-3，每天最多一次、最多 -3 */
+export const NO_REPLY_IDLE_MS = 12 * 3_600_000
+export const NO_REPLY_DECAY_MAX_PER_DAY = 3
+/** 状态历史：保留最近 200 条 / 30 天（写入 STATE.md 最近 5 条 + 今日净变化） */
+export const STATE_HISTORY_LIMIT = 200
+export const STATE_HISTORY_RETENTION_MS = 30 * 86_400_000
 
 /** 阶段阈值（按熟悉度，只升不降） */
 export const STAGE_THRESHOLDS: Array<{ stage: CharacterState['stage']; minFamiliarity: number }> = [
@@ -75,7 +86,9 @@ export interface RelationshipApplyResult {
   state: CharacterState
   dedup: Record<string, number>
   applied: boolean
-  reason?: 'duplicate' | 'daily-cap' | 'unknown-event'
+  /** 是否是一次真实互动（即使日上限已满：仍刷新 lastInteractionAt 并重置未回衰减） */
+  touched: boolean
+  reason?: 'duplicate' | 'daily-cap' | 'at-max' | 'unknown-event'
   delta: { familiarity: number; intimacy: number }
   stageChanged: boolean
   unlocked: string[]
@@ -97,6 +110,7 @@ export function applyRelationshipEvent(
     state: next,
     dedup,
     applied: false,
+    touched: false,
     delta: { familiarity: 0, intimacy: 0 },
     stageChanged: false,
     unlocked: []
@@ -112,29 +126,56 @@ export function applyRelationshipEvent(
     }
   }
 
-  // 跨天：重置日计数 + 连续天数
+  // 跨天：重置日计数/日净增 + 连续天数
   if (next.dayKey !== ctx.today) {
     next.dayKey = ctx.today
     next.dayCounters = {}
+    next.dayGains = { familiarity: 0, intimacy: 0 }
     const lastDay = next.lastInteractionAt > 0 ? toDateKey(next.lastInteractionAt) : ''
     const yesterday = toDateKey(ctx.now - 86_400_000)
     next.streakDays = lastDay === yesterday ? next.streakDays + 1 : 1
   } else if (next.lastInteractionAt === 0) {
     next.streakDays = Math.max(1, next.streakDays)
   }
+  const dayGains = next.dayGains ?? { familiarity: 0, intimacy: 0 }
 
-  // 每日上限
+  // 每日上限（按事件类型）
   const used = next.dayCounters?.[event.type] ?? 0
   if (rule.dailyCap >= 0 && used >= rule.dailyCap) {
-    return { ...base, reason: 'daily-cap' }
+    // 真实互动但已到事件上限：仍要刷新 lastInteractionAt（否则用户持续摸头仍会被判未回）
+    return { ...base, state: touchInteraction(next, ctx), touched: true, reason: 'daily-cap' }
+  }
+
+  // 每日上限（按轴合计，用户口径：熟悉度 +20/天、亲密度 +10/天）
+  const dFamiliarity = Math.min(
+    Math.max(0, rule.familiarity),
+    Math.max(0, FAMILIARITY_DAILY_CAP - dayGains.familiarity)
+  )
+  const dIntimacy = Math.min(
+    Math.max(0, rule.intimacy),
+    Math.max(0, INTIMACY_DAILY_CAP - dayGains.intimacy)
+  )
+  if (dFamiliarity === 0 && dIntimacy === 0) {
+    // 轴上限已满：不消耗事件次数，但仍是真实互动，必须刷新未回计时
+    return { ...base, state: touchInteraction(next, ctx), touched: true, reason: 'daily-cap' }
+  }
+  const nextFamiliarity = Math.min(FAMILIARITY_CAP, next.familiarity + dFamiliarity)
+  const nextIntimacy = Math.min(INTIMACY_CAP, next.intimacy + dIntimacy)
+  const actualFamiliarity = nextFamiliarity - next.familiarity
+  const actualIntimacy = nextIntimacy - next.intimacy
+  if (actualFamiliarity === 0 && actualIntimacy === 0) {
+    // 数值已满：算一次真实互动（刷新未回计时），但不消耗日额度、不记 delta
+    return { ...base, state: touchInteraction(next, ctx), touched: true, reason: 'at-max' }
   }
   next.dayCounters = { ...(next.dayCounters ?? {}), [event.type]: used + 1 }
-
-  const dFamiliarity = Math.max(0, rule.familiarity)
-  const dIntimacy = Math.max(0, rule.intimacy)
-  next.familiarity = Math.min(FAMILIARITY_CAP, next.familiarity + dFamiliarity)
-  next.intimacy = Math.min(INTIMACY_CAP, next.intimacy + dIntimacy)
+  next.dayGains = {
+    familiarity: dayGains.familiarity + actualFamiliarity,
+    intimacy: dayGains.intimacy + actualIntimacy
+  }
+  next.familiarity = nextFamiliarity
+  next.intimacy = nextIntimacy
   next.lastInteractionAt = ctx.now
+  next.lastDecayBucket = undefined
   next.updatedAt = ctx.now
 
   if (refKey) dedup[refKey] = ctx.now
@@ -155,9 +196,23 @@ export function applyRelationshipEvent(
     state: next,
     dedup: pruned,
     applied: true,
-    delta: { familiarity: dFamiliarity, intimacy: dIntimacy },
+    touched: true,
+    delta: { familiarity: actualFamiliarity, intimacy: actualIntimacy },
     stageChanged,
     unlocked
+  }
+}
+
+/**
+ * 真实互动但当日额度/数值已满：不涨数值，但必须刷新「最近互动」并重置未回衰减，
+ * 否则用户持续聊天/摸头仍会被判「未回」而扣亲密度。
+ */
+function touchInteraction(state: CharacterState, ctx: RelationshipApplyContext): CharacterState {
+  return {
+    ...state,
+    lastInteractionAt: ctx.now,
+    lastDecayBucket: undefined,
+    updatedAt: ctx.now
   }
 }
 
@@ -197,4 +252,64 @@ export function sanitizeRefId(refId: string): string {
     return `ref:${safe || 'empty'}`
   }
   return `ref:${safe}`
+}
+
+export interface NoReplyDecayResult {
+  state: CharacterState
+  applied: boolean
+  /** 本次实际扣减的亲密度（0..3，且不超过当前值） */
+  amount: number
+}
+
+/**
+ * 未回消息衰减（用户 2026-12 口径）：
+ * - 最后互动满 12h 才判定；以「未回时长 24h 一档」计：12~<24h 第 1 档 -1、24~<48h 第 2 档 -2、
+ *   48~<72h 第 3 档 -3，之后每档 -3；同一档最多扣一次（跨午夜不会重复扣，也不会跳过档位）；
+ * - 只扣亲密度，下限 0；任何真实互动都会刷新 lastInteractionAt 并清空 lastDecayBucket（重置）。
+ */
+export function applyNoReplyDecay(state: CharacterState, ctx: { now: number }): NoReplyDecayResult {
+  if (!(state.lastInteractionAt > 0)) return { state, applied: false, amount: 0 }
+  const idleMs = ctx.now - state.lastInteractionAt
+  if (idleMs < NO_REPLY_IDLE_MS) return { state, applied: false, amount: 0 }
+  const bucket = Math.floor(idleMs / 86_400_000)
+  if (state.lastDecayBucket === bucket) return { state, applied: false, amount: 0 }
+  if (state.intimacy <= 0) return { state, applied: false, amount: 0 }
+  const amount = Math.min(NO_REPLY_DECAY_MAX_PER_DAY, bucket + 1, state.intimacy)
+  const next: CharacterState = {
+    ...state,
+    intimacy: Math.max(0, state.intimacy - amount),
+    lastDecayBucket: bucket,
+    updatedAt: ctx.now
+  }
+  return { state: next, applied: amount > 0, amount }
+}
+
+/** 历史剪枝：先按时间过滤、升序排序，再保留最近 200 条（防乱序写入把最新记录截掉） */
+export function pruneStateHistory(
+  history: CharacterHistoryEntry[] | undefined,
+  now: number
+): CharacterHistoryEntry[] {
+  if (!Array.isArray(history)) return []
+  const cutoff = now - STATE_HISTORY_RETENTION_MS
+  const out = history
+    .filter(
+      (entry) =>
+        entry &&
+        typeof entry.at === 'number' &&
+        Number.isFinite(entry.at) &&
+        entry.at >= cutoff &&
+        entry.at <= now &&
+        typeof entry.type === 'string'
+    )
+    .sort((a, b) => a.at - b.at)
+  return out.slice(-STATE_HISTORY_LIMIT)
+}
+
+/** 追加一条状态历史并返回新数组（不改入参） */
+export function appendStateHistory(
+  history: CharacterHistoryEntry[] | undefined,
+  entry: CharacterHistoryEntry,
+  now: number
+): CharacterHistoryEntry[] {
+  return pruneStateHistory([...(history ?? []), entry], now)
 }

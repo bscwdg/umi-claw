@@ -3922,3 +3922,26 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（A5/A6）**：两轮独立只读子代理。首轮判「需修」（F1 手工热修判据双向错、F2 timeout 与已回退决定冲突、F3 barrel 永久 unsupported、F4 测试缺锁），逐条修复后二轮复核「可提交」（F1–F9 全闭合、5 个变异全红）；二轮新提 N1–N8 P3 亦顺手修（备份前缀对称、空 dataDir 零副作用、正则要求 `!==` 比较、删死字段、补 J23/J24、测试头注释）或登记（N5 已在增量 13 后记纠正、N7 single-flight 边界）。A6 仅文档，claim/数字均对照代码与 accept 输出核对。
 
 **A 阶段收口**：A1–A6 全部完成并提交；下一步进入 D（大肥鱼功能收尾：关系规则/未回降低/状态历史/按心情表情包/形象包/成本可见/§13.5 断言/STT 豆包单向流式/契约红队）。
+
+---
+
+### 5.x 增量 15 · D 阶段启动：关系规则 / 未回衰减 / 状态历史（D1–D3）（2026-12-02）
+
+**用户冻结口径**：每日净增 熟悉度 +20 / 亲密度 +10；摸头亲密度 +1；未回 12h → -1，连续第 1/2/3 天 -1/-2/-3，每天最多一次、最多 -3/天、只扣亲密度、下限 0、任何真实互动即重置；状态历史 200 条 / 30 天，STATE.md 写最近 5 条 + 今日净变化。
+
+**改动**
+- `relationship.ts`：`interact.pat` 改为亲密度 +1（熟悉度 0）；新增 `FAMILIARITY_DAILY_CAP=20` / `INTIMACY_DAILY_CAP=10`，事件先过事件日上限、再按轴日上限夹紧并记录实际增量（数值已满不虚记）；新增 `applyNoReplyDecay`：**以「未回时长 24h 一档」统一时钟**（12~<24h 第 1 档 -1、24~<48h 第 2 档 -2、48~<72h 第 3 档 -3，之后每档 -3；同一档只扣一次，跨午夜不重复也不跳档）；新增 `pruneStateHistory`/`appendStateHistory`（先过滤 30 天、**按 at 升序排序**再取最近 200 条）；`RelationshipApplyResult` 增 `touched`：日上限/数值已满的**真实互动仍刷新 lastInteractionAt 并清空衰减档位**。
+- `types.ts` / `store.ts`：`CharacterState` 增 `dayGains` / `lastDecayBucket` / `history`；`sanitizeState` 清洗新字段（坏历史丢弃、超限剪到 200、未来/超 30 天丢弃、**未来 lastInteractionAt 夹到 now**），旧数据兼容。
+- `manager.ts` / `wiring.ts`：事件应用后追加历史；新增 `runNoReplyDecay()`（withMutation + 写库 + 历史 + emit + persona 同步，未启用 no-op）；30s tick 调用，启用启动时补一次；`renderStateDoc` 传入当前 now。
+- `persona.ts`：STATE.md 增「今日净变化（按**当前本地日期**）/ 最近状态（按 at 排序取 5 条倒序）」；无历史时保持旧形状。
+- 测试：`character.core` 更新 C4/C21/C31/C35 期望（摸头改加亲密度、轴日上限）；新增 `test/character-state.accept.mjs`（S1 衰减档位/同档一次/下限/只扣亲密、S2 跨事件轴上限 + 摸头、S3 200/30 天与乱序、S4 STATE.md 跨天与排序、S5 store 清洗/未来夹紧/乱序保留最新、S6 manager 未启用 no-op/衰减/额度满互动重置/persona runner、S7 wiring tick 接线锁）并注册 run-all；AGENTS/README 计数更新为 101 套 / ACCEPT 96 / 97 个 `.accept.mjs`。
+
+**验收**：`character.core` 114/114；`character-state` 7/7；`character-content` 20/20、`character-pack` 24/24、`sticker` 12/12；typecheck:node 0；check:boundary 0/0/0。
+
+**变异**（全部转红）：12h→13h（S1）、历史 200→250（S5）、30d→60d（S3）、衰减也扣熟悉度（S6）、去掉熟悉度轴 clamp（S2）、日上限满不刷新 lastInteractionAt（S6）。
+
+**对抗审查（D1–D3 独立只读子代理）**：首轮判「需修」。
+- 属实→已修：① P1 衰减档位与「每天一次」用两套时钟（跨午夜重复扣/跳档）→ 统一为 24h 档位 + `lastDecayBucket`；② P1 轴满/事件满互动不刷新 `lastInteractionAt`，用户持续互动仍被判未回 → 增 `touched` 并落库（事件满/轴满/数值满三条路径）；③ P2 STATE.md 今日净变化按 `state.updatedAt` 而非当前日期 → `renderStateDoc(now)`；④ P2 历史先按数组位置截断导致乱序丢最新 → 先过滤、按 at 排序、取最近 200；⑤ P2 测试咬合不足（12h/200/今日净变化等变异存活）→ 全部改字面量断言并补 S2 跨事件、S4 跨天/非回文、S5 保留最新、S6 未启用 no-op + runner、S7 wiring tick；⑥ P2 PROGRESS 未登记 → 本条。
+- 前提不成立/登记：P3 数值满虚记（已按实际差值修）、未来时间（已夹紧）、README 口径（已注 db-client 嵌套）、wiring 缩进（已对齐）；DST/非东八区与真实 Electron tick 未实测（登记）。
+
+**后续 D 阶段**：D4 按心情表情包（每回复 ≤1 张、同图 10 分钟冷却、默认开）→ D5 形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）→ D6 成本可见 → D7 §13.5 断言 → D8 STT（豆包单向流式）→ D9 契约/红队。

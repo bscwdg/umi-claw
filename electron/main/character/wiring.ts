@@ -1120,6 +1120,10 @@ async function registerCharacterInternal(
         void manager.runProactiveTick().catch((error) => {
           logger(`[character] 主动性 tick 失败: ${(error as Error)?.message ?? String(error)}`)
         })
+        // 未回消息衰减（12h 起，每天最多一次；内部幂等）
+        void manager.runNoReplyDecay().catch((error) => {
+          logger(`[character] 未回衰减 tick 失败: ${(error as Error)?.message ?? String(error)}`)
+        })
         // 23:00 窗口内跑每日记忆（失败会按 5 分钟间隔重试，最多 3 次）
         void manager.maybeRunDailyMemory().catch((error) => {
           logger(`[character] 每日记忆 tick 失败: ${(error as Error)?.message ?? String(error)}`)
@@ -1133,6 +1137,7 @@ async function registerCharacterInternal(
         logger(`[character] 启动引导失败（不影响主流程）: ${(error as Error)?.message ?? String(error)}`)
       })
       void manager.ensureDailyLife().catch(() => undefined)
+        void manager.runNoReplyDecay().catch(() => undefined)
       startProactive()
       await syncPet()
     }
@@ -1153,6 +1158,7 @@ async function registerCharacterInternal(
         updateShortcut(Boolean(settings.enabled && settings.pet.clickThrough))
         startProactive()
         void manager.ensureDailyLife().catch(() => undefined)
+        void manager.runNoReplyDecay().catch(() => undefined)
       } catch (error) {
         logger(`[character] 桌宠状态同步失败: ${(error as Error)?.message ?? String(error)}`)
       }

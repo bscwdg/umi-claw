@@ -178,6 +178,21 @@ export type CharacterSettingsPatch = {
     : CharacterSettings[K]
 }
 
+export interface CharacterDayGains {
+  familiarity: number
+  intimacy: number
+}
+
+/** 关系状态历史（每次事件/未回衰减一条；保留 200 条 / 30 天） */
+export interface CharacterHistoryEntry {
+  at: number
+  /** 事件类型或 `no-reply.decay` */
+  type: string
+  source?: 'event' | 'decay'
+  familiarity: number
+  intimacy: number
+}
+
 export interface CharacterState {
   bornAt: number
   stage: CharacterStage
@@ -191,6 +206,12 @@ export interface CharacterState {
   /** 关系日计数：日期键 + 各事件当天已用次数（C05） */
   dayKey?: string
   dayCounters?: Record<string, number>
+  /** 当日三轴净增（跨轴日上限：熟悉度 +20 / 亲密度 +10） */
+  dayGains?: CharacterDayGains
+  /** 未回衰减：最后一次扣减所在的 24h 档位（floor(未回时长/24h)，同一档只扣一次） */
+  lastDecayBucket?: number
+  /** 状态历史（最近 200 条 / 30 天） */
+  history?: CharacterHistoryEntry[]
 }
 
 export interface CharacterMeta {
