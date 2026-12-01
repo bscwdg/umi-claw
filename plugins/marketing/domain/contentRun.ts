@@ -186,6 +186,75 @@ function stringifyJson(value: unknown, fallback: string): string {
   }
 }
 
+// ── 游标（cursor_json）边界 ──────────────────────────────────────────────────
+//
+// 为什么需要：多步编排把「可重放的最小游标」整份写进 content_run.cursor_json；
+// 若不设边界，调用方把业务 state 全量塞进来就会变成第二真源（且行体积无上限）。
+// 这里给硬上限，超限在**写库前**拒绝（startRun/resumeRun/步进），观测型记录则置空降级，
+// 保证「记录不影响生成」的既有契约（beginGeneration 全程 fail-safe）。
+
+/** 游标 JSON 字节上限（超出拒绝写入） */
+export const RUN_CURSOR_MAX_BYTES = 64 * 1024
+/** 游标嵌套深度上限 */
+export const RUN_CURSOR_MAX_DEPTH = 6
+/** 游标键/元素总数上限（防宽表式膨胀） */
+export const RUN_CURSOR_MAX_KEYS = 256
+/** 待确认数据（pending_json）字节上限：review 预览/选项可能较长，单独给更大上限 */
+export const RUN_PENDING_MAX_BYTES = 256 * 1024
+const RUN_CURSOR_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/**
+ * 校验游标状态：必须是普通对象、可 JSON 序列化、无循环/非法值、深度/键数/字节不超限。
+ * @returns 错误原因（中文，可直接给用户）；通过返回 null。
+ */
+export function validateRunCursorState(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'object' || Array.isArray(value)) return '游标必须是普通对象'
+  let units = 0
+  const stack = new Set<object>()
+  const walk = (node: unknown, depth: number): string | null => {
+    if (depth > RUN_CURSOR_MAX_DEPTH) return `游标嵌套超过 ${RUN_CURSOR_MAX_DEPTH} 层`
+    if (node === null || typeof node !== 'object') {
+      if (typeof node === 'function' || typeof node === 'symbol' || typeof node === 'bigint') {
+        return '游标只能包含可 JSON 序列化的值'
+      }
+      if (typeof node === 'number' && !Number.isFinite(node)) return '游标不能包含 NaN/Infinity'
+      return null
+    }
+    if (stack.has(node as object)) return '游标不能包含循环引用'
+    stack.add(node as object)
+    try {
+      if (Array.isArray(node)) {
+        units += node.length
+        if (units > RUN_CURSOR_MAX_KEYS) return `游标元素超过 ${RUN_CURSOR_MAX_KEYS} 个`
+        for (const item of node) {
+          const err = walk(item, depth + 1)
+          if (err) return err
+        }
+        return null
+      }
+      for (const [key, item] of Object.entries(node as Record<string, unknown>)) {
+        if (RUN_CURSOR_FORBIDDEN_KEYS.has(key)) return `游标包含非法键：${key}`
+        units += 1
+        if (units > RUN_CURSOR_MAX_KEYS) return `游标键数超过 ${RUN_CURSOR_MAX_KEYS}`
+        const err = walk(item, depth + 1)
+        if (err) return err
+      }
+      return null
+    } finally {
+      stack.delete(node as object)
+    }
+  }
+  const reason = walk(value, 1)
+  if (reason) return reason
+  const text = stringifyJson(value, '')
+  if (!text) return '游标无法序列化为 JSON'
+  if (Buffer.byteLength(text, 'utf8') > RUN_CURSOR_MAX_BYTES) {
+    return `游标超过 ${RUN_CURSOR_MAX_BYTES} 字节`
+  }
+  return null
+}
+
 function parseJsonObject(raw: string | null): Record<string, unknown> {
   if (!raw) return {}
   try {
@@ -196,6 +265,26 @@ function parseJsonObject(raw: string | null): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+/**
+ * 恢复用严格解析：非法 JSON / 顶层数组必须报错，不能像展示用 parseJsonObject 那样
+ * 静默降级成 {} 继续跑（空游标重放会产生重复副作用）。
+ */
+function parseCursorObjectStrict(
+  raw: string | null
+): { ok: true; value: Record<string, unknown> } | { ok: false; message: string } {
+  if (!raw) return { ok: false, message: '记录缺少游标（cursor_json 为空），无法恢复' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return { ok: false, message: '游标不是合法 JSON，无法恢复（记录可能已损坏）' }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, message: '游标不是对象，无法恢复（记录可能已损坏）' }
+  }
+  return { ok: true, value: parsed as Record<string, unknown> }
 }
 
 function parsePending(raw: string | null): RunPending | null {
@@ -326,6 +415,8 @@ export class ContentRunManager {
     if (!kind) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '缺少 kind', { field: 'kind' })
     const steps = Array.isArray(args.steps) ? args.steps : []
     if (!steps.length) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '至少需要一个步骤', { field: 'steps' })
+    // 写库前先拒超限游标：不让超大 state 进 content_run.cursor_json
+    this.assertCursorState(args.state, 'state')
 
     const runId = randomUUID()
     const startedAt = this.now()
@@ -374,7 +465,16 @@ export class ContentRunManager {
         actual: decision?.kind ?? null
       })
     }
-    const state = parseJsonObject(row.cursor_json) as State
+    const cursor = parseCursorObjectStrict(row.cursor_json)
+    if (!cursor.ok) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, cursor.message, {
+        runId: id,
+        reason: 'cursor-unreadable'
+      })
+    }
+    const state = cursor.value as State
+    // 老数据/被篡改的行可能超限：恢复前先校验，避免把脏游标继续放大
+    this.assertCursorState(state, 'cursor')
     const pendingSeq = (pending as { seq?: unknown }).seq
     // 优先用写入 pending 时记下的 seq：自定义步名会让「按 stage 名反查」失灵并回落到 0，
     // 从 0 重放会撞 content_run_step 复合主键（对抗审查 R1 实测）。
@@ -474,7 +574,7 @@ export class ContentRunManager {
           status: 'running',
           stage: args.stage,
           pending_json: null,
-          cursor_json: stringifyJson(args.cursor ?? {}, '{}'),
+          cursor_json: this.cursorTextOrEmpty(args.cursor),
           schema_version: CONTENT_RUN_SCHEMA_VERSION,
           error_code: null,
           created_at: this.now()
@@ -623,6 +723,33 @@ export class ContentRunManager {
     })
   }
 
+  /** 写库前的游标守卫：超限直接抛 VALIDATION_ERROR（不是静默截断，避免「看起来续上了」） */
+  private assertCursorState(state: unknown, field: string): void {
+    const reason = validateRunCursorState(state)
+    if (reason) throw new AppError(ERROR_CODES.VALIDATION_ERROR, reason, { field })
+  }
+
+  /** 观测型记录的游标：无效/超限置空并记日志，绝不影响生成主链路 */
+  private cursorTextOrEmpty(cursor: unknown): string {
+    if (cursor === undefined || cursor === null) return '{}'
+    const reason = validateRunCursorState(cursor)
+    if (!reason) return stringifyJson(cursor, '{}')
+    this.log(`[run] 观测游标超限，已置空: ${reason}`)
+    return '{}'
+  }
+
+  /** 待确认数据同样限体积：review.preview/options 可能很长，整行不能无上限 */
+  private assertPending(pending: unknown): void {
+    const text = stringifyJson(pending, '')
+    if (!text || Buffer.byteLength(text, 'utf8') > RUN_PENDING_MAX_BYTES) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        `待确认数据超过 ${RUN_PENDING_MAX_BYTES} 字节`,
+        { field: 'pending' }
+      )
+    }
+  }
+
   private async driveRun<State extends Record<string, unknown>>(
     runId: string,
     initialState: State,
@@ -663,13 +790,17 @@ export class ContentRunManager {
           }
         })
         if (result.patch) state = { ...state, ...result.patch }
+        // 每步 patch 可能把游标撑大：写库前统一校验（超限 → 该 run 失败并给出原因）
+        this.assertCursorState(state, 'cursor')
         if (result.pending) {
+          const pendingPayload = { ...result.pending, seq }
+          this.assertPending(pendingPayload)
           await this.db.request('content_run.update', {
             keys: { run_id: runId },
             data: {
               status: 'waiting',
               stage: result.name ?? step.name,
-              pending_json: stringifyJson({ ...result.pending, seq }, '{}'),
+              pending_json: stringifyJson(pendingPayload, '{}'),
               cursor_json: stringifyJson(state, '{}')
             }
           })

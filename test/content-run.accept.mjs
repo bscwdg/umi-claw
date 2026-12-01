@@ -59,7 +59,16 @@ const db = new DatabaseClient({
 })
 
 const runMod = await import(pathToFileURL(bundleEntry('plugins/marketing/domain/contentRun.ts', 'run-content-run.mjs')).href)
-const { createContentRunManager, RUN_INTERRUPTED_CODE, CONTENT_RUN_SCHEMA_VERSION } = runMod
+const {
+  createContentRunManager,
+  RUN_INTERRUPTED_CODE,
+  CONTENT_RUN_SCHEMA_VERSION,
+  validateRunCursorState,
+  RUN_CURSOR_MAX_BYTES,
+  RUN_CURSOR_MAX_DEPTH,
+  RUN_CURSOR_MAX_KEYS,
+  RUN_PENDING_MAX_BYTES
+} = runMod
 
 const r = new Recorder('content-run（F1：run/step 落库 + 续跑 + 重启收口，打真 contentRun.ts + 真 plugin schema）')
 let manager = null
@@ -303,6 +312,179 @@ try {
     assert(!/from\s+['"]electron['"]/.test(src), '域文件不得 import electron')
     assert(!/from\s+['"][^'"]*electron\/main\//.test(src), '域文件不得 import 宿主 main 模块（type-only 也不行）')
     return `count=${after.count}`
+  })
+
+  // ── R8：游标/待确认边界（写库前拒绝 + 损坏恢复 + 收口状态 + 观测降级） ──
+  await r.check('R8', 'cursor_json 边界：绝对上限/超限拒绝/损坏恢复/收口 failed/观测降级；pending 也有上限', async () => {
+    // 绝对上限（防止实现把常量改大后测试自洽变绿）
+    assertEq(RUN_CURSOR_MAX_BYTES, 65536, '游标字节上限固定 64KB')
+    assertEq(RUN_CURSOR_MAX_DEPTH, 6, '游标深度上限固定 6')
+    assertEq(RUN_CURSOR_MAX_KEYS, 256, '游标键数上限固定 256')
+    assertEq(RUN_PENDING_MAX_BYTES, 262144, '待确认数据上限固定 256KB')
+
+    assertEq(validateRunCursorState({ topic: 'AI 写真' }), null, '合法游标通过')
+    assertEq(validateRunCursorState(null), null, '空游标通过')
+    // DAG：同一个子对象被两个键共享是合法 JSON，不能误判循环
+    const shared = { a: 1 }
+    assertEq(validateRunCursorState({ left: shared, right: shared }), null, '共享子对象不误判循环')
+
+    const deep = {}
+    let cursorAt = deep
+    for (let i = 0; i < 7; i += 1) {
+      cursorAt.next = {}
+      cursorAt = cursorAt.next
+    }
+    assert(String(validateRunCursorState(deep)).includes('嵌套'), '超深（>6）被拒')
+
+    assert(
+      String(validateRunCursorState({ blob: 'x'.repeat(65536) })).includes('字节'),
+      '超字节（>=64KB 实值）被拒'
+    )
+    const wide = {}
+    for (let i = 0; i < 257; i += 1) wide['k' + i] = i
+    assert(String(validateRunCursorState(wide)).includes('键数'), '键数超 256 被拒')
+    assert(
+      String(validateRunCursorState(JSON.parse('{"__proto__":{"polluted":true}}'))).includes('非法键'),
+      '原型污染键被拒'
+    )
+    assertEq({}.polluted, undefined, '校验不污染 Object.prototype')
+    const cyclic = {}
+    cyclic.self = cyclic
+    assert(String(validateRunCursorState(cyclic)).includes('循环'), '循环引用被拒')
+    assert(String(validateRunCursorState({ n: NaN })).includes('NaN'), 'NaN 被拒')
+    assert(validateRunCursorState([1, 2]) !== null, '顶层数组被拒')
+
+    // startRun：超大 state 在写库前被拒，且不产生 run 行
+    const before = await db.request('content_run.count', {})
+    let code = null
+    try {
+      await manager.startRun({
+        projectId: 'p1',
+        kind: 'post',
+        state: { blob: 'x'.repeat(65536) },
+        steps: [{ name: 'x', async run() {} }]
+      })
+    } catch (e) {
+      code = e?.code ?? null
+    }
+    assertEq(code, 'VALIDATION_ERROR', '超大 state 在写库前被拒')
+    const afterReject = await db.request('content_run.count', {})
+    assertEq(afterReject.count, before.count, '被拒时不产生 run 行')
+
+    // 步进 patch 撑大游标 → run + step 都收口 failed，且库内不留超限游标
+    const runsBefore = await db.request('content_run.list', { limit: 200 })
+    const idsBefore = new Set((Array.isArray(runsBefore) ? runsBefore : []).map((row) => row.run_id))
+    let stepCode = null
+    try {
+      await manager.startRun({
+        projectId: 'p1',
+        kind: 'post',
+        state: {},
+        steps: [
+          {
+            name: 'seed',
+            async run() {
+              return { patch: { blob: 'y'.repeat(65536) } }
+            }
+          }
+        ]
+      })
+    } catch (e) {
+      stepCode = e?.code ?? null
+    }
+    assertEq(stepCode, 'VALIDATION_ERROR', '步进超限应失败并给出 VALIDATION_ERROR')
+    const runsAfter = await db.request('content_run.list', { limit: 200 })
+    const created = (Array.isArray(runsAfter) ? runsAfter : []).filter((row) => !idsBefore.has(row.run_id))
+    assertEq(created.length, 1, '超限 run 已建行（用于收口）')
+    const failedRun = created[0]
+    assertEq(failedRun.status, 'failed', '超限 run 必须收口为 failed')
+    assertEq(failedRun.error_code, 'VALIDATION_ERROR', '失败原因落 error_code')
+    const failedSteps = await db.request('content_run_step.list', { where: { run_id: [failedRun.run_id] }, limit: 10 })
+    assert(Array.isArray(failedSteps) && failedSteps.length >= 1, '步骤行存在')
+    assert(
+      failedSteps.every((step) => step.status === 'failed'),
+      '超限 run 的步骤也必须 failed（不能停在 ok/running）'
+    )
+    for (const row of Array.isArray(runsAfter) ? runsAfter : []) {
+      assert(
+        Buffer.byteLength(String(row.cursor_json ?? '{}'), 'utf8') <= 65536,
+        '库里不得留下超限 cursor_json'
+      )
+    }
+
+    // pending 超限：同样 failed 收口（并断言 pending 这条 run 自己的终态，而不是上一条）
+    const pendingIdsBefore = new Set(
+      ((await db.request('content_run.list', { limit: 200 })) ?? []).map((row) => row.run_id)
+    )
+    let pendingCode = null
+    try {
+      await manager.startRun({
+        projectId: 'p1',
+        kind: 'post',
+        state: {},
+        steps: [
+          {
+            name: 'review',
+            async run() {
+              return { pending: { kind: 'review', preview: 'p'.repeat(262144), revision: 1 } }
+            }
+          }
+        ]
+      })
+    } catch (e) {
+      pendingCode = e?.code ?? null
+    }
+    assertEq(pendingCode, 'VALIDATION_ERROR', 'pending 超限被拒')
+    const pendingRuns = ((await db.request('content_run.list', { limit: 200 })) ?? []).filter(
+      (row) => !pendingIdsBefore.has(row.run_id)
+    )
+    assertEq(pendingRuns.length, 1, 'pending 超限 run 已建行')
+    assertEq(pendingRuns[0].status, 'failed', 'pending 超限 run 必须收口为 failed')
+    assertEq(pendingRuns[0].error_code, 'VALIDATION_ERROR', 'pending 超限 error_code 可辨')
+    assertEq((await manager.getRun(failedRun.run_id)).status, 'failed', '前一条仍 failed')
+
+    // 损坏游标恢复：invalid-json / 顶层数组 / 超限都必须拒绝，不能静默用 {} 继续
+    const resumeSteps = [
+      { name: 'draft', async run() { return { patch: { draft: 'v1' } } } },
+      {
+        name: 'review',
+        async run(ctx) {
+          if (!ctx.decision) return { pending: { kind: 'review', preview: 'v1', revision: 1 } }
+          return { patch: { approved: true } }
+        }
+      }
+    ]
+    const waiting = await manager.startRun({ projectId: 'p1', kind: 'post', state: {}, steps: resumeSteps })
+    assertEq(waiting.status, 'waiting', '准备一条 waiting run')
+    const corruptions = [
+      ['not-json', '不是合法 JSON'],
+      ['[1,2]', '顶层数组'],
+      ['{"blob":"' + 'z'.repeat(65536) + '"}', '超限']
+    ]
+    for (const [raw, label] of corruptions) {
+      await db.request('content_run.update', { keys: { run_id: waiting.run_id }, data: { cursor_json: raw } })
+      let resumeCode = null
+      try {
+        await manager.resumeRun(waiting.run_id, { kind: 'review', action: 'approve' }, resumeSteps)
+      } catch (e) {
+        resumeCode = e?.code ?? null
+      }
+      assertEq(resumeCode, 'VALIDATION_ERROR', `损坏游标（${label}）恢复必须拒绝`)
+      const row = await db.request('content_run.get', { keys: { run_id: waiting.run_id } })
+      assertEq(row.status, 'waiting', `拒绝后 run 保持 waiting（${label}）`)
+    }
+
+    // 观测型记录：超限不抛，游标置空
+    const ledgerId = await manager.beginGeneration({
+      projectId: 'p1',
+      kind: 'post',
+      stage: 'generate',
+      cursor: { blob: 'z'.repeat(65536) }
+    })
+    assert(typeof ledgerId === 'string' && ledgerId.length > 0, '观测记录仍成功建立（不影响生成）')
+    const ledgerRow = await db.request('content_run.get', { keys: { run_id: ledgerId } })
+    assertEq(ledgerRow.cursor_json, '{}', '观测记录超限置空')
+    return '边界/收口/损坏恢复/降级 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)
