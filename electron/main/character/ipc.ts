@@ -83,6 +83,8 @@ export interface CharacterIpcDeps {
     update: (payload: unknown) => Promise<unknown>
     delete: (id: string) => Promise<unknown>
     send: (target: unknown) => Promise<unknown>
+    /** 聊天回复按心情挑一张（宿主侧已判 settings.stickers.enabled 与 10 分钟冷却）；无合适图返回 null */
+    pickForMood: (mood: string) => Promise<unknown>
   }
   /** 单文件备份（4.4）：不传路径时由 IPC 层弹保存/选择框 */
   backup?: {
@@ -496,6 +498,14 @@ export function registerCharacterIpc(
     return requireStickers().delete(id)
   })
   handle(CHARACTER_STICKER_CHANNELS.send, (payload) => requireStickers().send(payload ?? {}))
+  handle(CHARACTER_STICKER_CHANNELS.mood, async (payload) => {
+    const mood = String((payload as { mood?: unknown } | null)?.mood ?? '')
+    const target = (await requireStickers().pickForMood(mood)) as
+      | { filePath: string; name?: string; format?: string; size?: number }
+      | null
+    if (!target) return null
+    return { ...buildStickerPreview(target), name: target.name ?? '' }
+  })
 
   // ── 用户主动消息语料库：内置只读 + 用户语料查看/导入/删除 ──
   const requireContent = () => {

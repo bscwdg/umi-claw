@@ -35,7 +35,9 @@ export const CHARACTER_STICKER_CHANNELS = {
   pickImport: 'character:stickers:pickImport',
   update: 'character:stickers:update',
   delete: 'character:stickers:delete',
-  send: 'character:stickers:send'
+  send: 'character:stickers:send',
+  /** 聊天回复按心情自动挑一张（命中冷却/停用则返回 null，不阻塞回复） */
+  mood: 'character:stickers:mood'
 } as const
 
 export const STICKER_DIR = 'stickers'
@@ -43,6 +45,8 @@ export const STICKER_META_FILE = 'stickers.json'
 export const STICKER_ARCHIVE_DIR = 'stickers-archive'
 export const STICKER_MAX_COUNT = 200
 export const STICKER_MAX_BYTES = 10 * 1024 * 1024
+/** 同一张表情包的发图冷却：10 分钟内不重复发（用户 2026-12 口径） */
+export const STICKER_COOLDOWN_MS = 10 * 60_000
 /** 一次 IPC 最多带多少条（渲染端多选/路径数组）：只是防呆，不是业务上限 */
 export const STICKER_MAX_IMPORT_BATCH = 500
 export const STICKER_NAME_MAX = 40
@@ -577,8 +581,34 @@ export function createStickerStore(options: StickerStoreOptions): StickerStore {
         if (!record) return
         record.use += 1
         record.lastUsedAt = typeof at === 'number' && Number.isFinite(at) ? Math.floor(at) : now()
+        // 冷却必须落盘：否则 pickByEmotion 的 cooldownUntil 过滤形同虚设（同图会连续发）
+        record.cooldownUntil = record.lastUsedAt + STICKER_COOLDOWN_MS
         writeAllSync(list)
       })
     }
   }
+}
+
+/**
+ * 心情/情绪文本 → 表情包情绪词（关键词轻量规则，不调模型）。
+ * 命中不到返回 ''：宁可不发，也不随机发一张不合时宜的图。
+ */
+export function mapMoodToEmotion(mood: unknown): string {
+  const text = String(mood ?? '').toLowerCase()
+  if (!text) return ''
+  // 否定优先：「不开心/不喜欢/不好笑」不能命中 happy；「困难」不能命中 sleepy
+  if (/不开心|不高兴|不舒服|不好笑|不喜欢|不想|别开心|没意思/.test(text)) return 'sad'
+  const rules: Array<[string, RegExp]> = [
+    ['shy', /害羞|脸红|不好意思|撒娇/],
+    ['angry', /生气|气死|恼火|烦死|讨厌|哼[!！~～\s]*$/],
+    ['sad', /难过|伤心|失落|哭|低落|沮丧|委屈/],
+    ['surprised', /惊讶|吃惊|震惊|意外|哇[!！~～\s]*$/],
+    ['miss', /想念|想你|思念|等你/],
+    ['sleepy', /好困|犯困|困(?!难)|想睡|睡了|晚安|疲惫|好累|累了|哈欠/],
+    ['happy', /开心|高兴|笑(?!话)|愉快|满足|得意|兴奋|被摸头|吃饱|喜欢/]
+  ]
+  for (const [emotion, pattern] of rules) {
+    if (pattern.test(text)) return emotion
+  }
+  return ''
 }

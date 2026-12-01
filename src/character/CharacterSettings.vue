@@ -196,6 +196,15 @@
       </div>
 
       <div class="group">
+        <h4>表情包</h4>
+        <label class="check-row">
+          <input v-model="draft.stickers.enabled" type="checkbox" />
+          <span>聊天回复按心情自动配 1 张表情包（默认开；同一张 10 分钟内不重复发）</span>
+        </label>
+        <p class="hint">只有已导入且启用、并标了对应情绪的图才会被选中；没有合适的图就不发。</p>
+      </div>
+
+      <div class="group">
         <h4>桌宠</h4>
         <p class="hint">桌宠暂时下线（形象重做后再放出），下面选项先保留，恢复后生效。</p>
         <label class="check-row disabled">
@@ -297,6 +306,7 @@ interface DraftSettings {
     extraPrompt: string
   }
   memory: { autoEnabled: boolean; confirmImportant: boolean }
+  stickers: { enabled: boolean }
   pet: { visible: boolean; size: 'small' | 'medium' | 'large'; clickThrough: boolean }
   relationship: { mode: 'companion' | 'sister' | 'lover'; userName: string; address: string }
 }
@@ -340,6 +350,7 @@ function emptyDraft(): DraftSettings {
       extraPrompt: ''
     },
     memory: { autoEnabled: true, confirmImportant: true },
+    stickers: { enabled: true },
     pet: { visible: true, size: 'medium', clickThrough: false },
     relationship: { mode: 'companion', userName: '', address: '你' }
   }
@@ -408,6 +419,7 @@ function applySettings(next: CharacterSettings | null): void {
     base.voice = { ...next.voice }
     base.group = normalizeGroupDraft(next.group)
     base.memory = { ...next.memory }
+    base.stickers = { enabled: next.stickers?.enabled !== false }
     base.pet = { ...next.pet }
     base.relationship = {
       mode: next.relationship.mode,
@@ -469,6 +481,7 @@ function save(): void {
       extraPrompt: draft.group.extraPrompt.trim()
     },
     memory: { autoEnabled: draft.memory.autoEnabled },
+    stickers: { enabled: draft.stickers.enabled },
     relationship: {
       mode: draft.relationship.mode,
       userName: draft.relationship.userName,

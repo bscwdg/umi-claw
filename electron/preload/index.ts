@@ -1165,7 +1165,13 @@ const api = {
           id?: string
           name?: string
           messageId?: string
-        }>('character:stickers:send', target)
+        }>('character:stickers:send', target),
+      /** 聊天回复按心情自动配图：宿主按 settings.stickers.enabled 与 10 分钟冷却挑选，无合适图返回 null */
+      mood: (mood: string) =>
+        call<{ dataUrl: string | null; thumbnail: boolean; name: string } | null>(
+          'character:stickers:mood',
+          { mood }
+        )
     },
     // 用户主动消息语料库：内置只读 + 用户语料查看/导入/删除
     content: {

@@ -284,6 +284,7 @@
       <div class="chat-log">
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
           <span class="who">{{ m.role === 'user' ? '你' : '她' }}</span>
+          <img v-if="m.sticker" class="chat-sticker" :src="m.sticker" alt="表情包" />
           <span class="text">{{ m.streaming && !m.text ? '正在想…' : m.text }}<span v-if="m.streaming" class="cursor">▍</span></span>
         </div>
         <p v-if="!messages.length" class="hint">还没聊过。说句话试试。</p>
@@ -971,6 +972,8 @@ interface ChatBubble {
   role: 'user' | 'assistant'
   text: string
   streaming?: boolean
+  /** 聊天回复自动配的表情包（dataUrl；每轮最多 1 张） */
+  sticker?: string
 }
 
 const status = ref({
@@ -2431,13 +2434,30 @@ function onStreamEvent(event: CharacterChatStreamEvent): void {
       last.streaming = false
       if (!last.text) last.text = '……'
     }
+    const finishedText = last && last.role === 'assistant' ? last.text : ''
     runId.value = ''
+    // D4：回复完成后按本轮心情补 1 张表情包（宿主判默认开关/10 分钟冷却；失败静默）。
+    // 危机求助、被中止、空回复不配图；优先用 event.emotion（本轮标记），避免拿到页面上的旧 mood。
+    if (finishedText && finishedText !== '……' && !event.aborted && !event.blocked) {
+      void attachMoodSticker(event.emotion || state.value.mood)
+    }
     return
   }
   clearSlowTimer()
   if (last && last.role === 'assistant') last.streaming = false
   error.value = event.error || '聊天出错了'
   runId.value = ''
+}
+
+/** D4：聊天回复按心情自动配 1 张表情包（每轮最多一张；无合适图/冷却中/未开启则什么都不做） */
+async function attachMoodSticker(mood: string): Promise<void> {
+  try {
+    const picked = await window.api.character.stickers.mood(mood)
+    if (!picked?.dataUrl) return
+    messages.value.push({ role: 'assistant', text: '', sticker: picked.dataUrl })
+  } catch {
+    // 配图失败不影响聊天主链路
+  }
 }
 
 async function sendMessage(): Promise<void> {
@@ -3246,5 +3266,12 @@ h3 + .hint {
 }
 .sticker-name {
   max-width: 220px;
+}
+.chat-sticker {
+  display: block;
+  max-width: 140px;
+  max-height: 140px;
+  margin: 4px 0;
+  border-radius: var(--radius-sm);
 }
 </style>

@@ -39,7 +39,7 @@ import {
 } from './petAppearance'
 import { PetWindowController, type PetMenuAction } from './petWindow'
 import { CharacterChatService, type CharacterChatFn } from './chat'
-import { createStickerStore, type StickerImportInput, type StickerUpdatePatch } from './stickerStore'
+import { createStickerStore, mapMoodToEmotion, type StickerImportInput, type StickerUpdatePatch } from './stickerStore'
 import { createContentStore } from './contentStore'
 import { createContentLibrary } from './contentLibrary'
 import { sendSticker } from './stickerSender'
@@ -393,8 +393,14 @@ async function registerCharacterInternal(
           if (message.channel === 'app') return false
           return proactiveSender.send(message.text, message.conversationId)
         }),
-      // 文字送达后偶尔补一张表情包（仅 QQ 外部渠道；无匹配/无凭据返回 false，不重试）
+      // 文字送达后偶尔补一张表情包（仅 QQ 外部渠道；无匹配/无凭据/用户关了表情包返回 false，不重试）
       sendProactiveSticker: async ({ emotion }) => {
+        try {
+          const settings = await manager.getSettings()
+          if (!settings.stickers?.enabled) return false
+        } catch {
+          return false
+        }
         const record = await stickerStore.pickByEmotion(emotion)
         if (!record) return false
         const result = await sendSticker({
@@ -953,6 +959,23 @@ async function registerCharacterInternal(
           })
           if (result.ok) await stickerStore.markUsed(record.id)
           return { ...result, id: record.id, name: record.name }
+        },
+        // 聊天回复自动配图：默认开（settings.stickers.enabled），命中冷却/无合适图返回 null，不阻塞回复
+        pickForMood: async (mood: string) => {
+          try {
+            const settings = await manager.getSettings()
+            if (!settings.stickers?.enabled) return null
+            const emotion = mapMoodToEmotion(mood)
+            if (!emotion) return null
+            const record = await stickerStore.pickByEmotion(emotion)
+            if (!record || !record.enabled) return null
+            const target = await stickerStore.previewTarget(record.id)
+            if (!target) return null
+            await stickerStore.markUsed(record.id)
+            return target
+          } catch {
+            return null
+          }
         }
       },
       // 用户主动消息语料库：查看/导入/删除（内置只读，用户语料独立落盘）

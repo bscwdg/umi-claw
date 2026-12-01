@@ -46,6 +46,8 @@ export interface CharacterChatStreamEvent {
   emotion?: string
   error?: string
   aborted?: boolean
+  /** 安全闸门拦截后的固定求助回复：渲染端不得给它配表情包 */
+  blocked?: boolean
 }
 
 export interface CharacterChatServiceOptions {
@@ -219,7 +221,7 @@ export class CharacterChatService {
       const reply = screened.reply ?? '这个话题我不接，先照顾好自己。'
       queueMicrotask(() => {
         this.safeEmit(emit, { runId, gen: this.gen, kind: 'chunk', text: reply })
-        this.safeEmit(emit, { runId, gen: this.gen, kind: 'done', text: reply })
+        this.safeEmit(emit, { runId, gen: this.gen, kind: 'done', text: reply, blocked: true })
       })
       return { runId, conversationKey, gen: this.gen }
     }

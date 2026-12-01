@@ -3945,3 +3945,28 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 前提不成立/登记：P3 数值满虚记（已按实际差值修）、未来时间（已夹紧）、README 口径（已注 db-client 嵌套）、wiring 缩进（已对齐）；DST/非东八区与真实 Electron tick 未实测（登记）。
 
 **后续 D 阶段**：D4 按心情表情包（每回复 ≤1 张、同图 10 分钟冷却、默认开）→ D5 形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）→ D6 成本可见 → D7 §13.5 断言 → D8 STT（豆包单向流式）→ D9 契约/红队。
+
+---
+
+### 5.x 增量 16 · D4 按心情表情包（默认开 / 每回复 ≤1 张 / 同图 10 分钟冷却）（2026-12-02）
+
+**用户口径**：大肥鱼根据心情发送不同状态表情包；每次回复最多 1 张；同一张图 10 分钟冷却；默认开。
+
+**改动**
+- `stickerStore.ts`：`markUsed` 写入 `cooldownUntil = lastUsedAt + STICKER_COOLDOWN_MS(10min)`（原字段从未写入，`pickByEmotion` 的冷却过滤形同虚设）；新增 `CHARACTER_STICKER_CHANNELS.mood` 与 `mapMoodToEmotion(mood)`（**否定优先**（不开心/不喜欢/不好笑→sad）、`困(?!难)` 防「困难」误判、`哼`/`哇` 需句尾、无命中返回空 → 宁可不发）。
+- `types.ts`：`CharacterSettings.stickers.enabled` 默认 `true`；`mergeCharacterSettings` 只接受 boolean（坏类型不覆盖默认）。
+- `ipc.ts` / `wiring.ts` / `preload`：新增 `character:stickers:mood`；宿主判 `settings.stickers.enabled` → 心情映射 → `pickByEmotion`（enabled + 冷却）→ 缩略预览 → `markUsed`；异常返回 null，不阻塞聊天、不泄漏本地路径。主动消息补图路径同样受开关控制。
+- `chat.ts`：安全闸门固定求助回复的 `done` 事件加 `blocked: true`。
+- `CharacterSettings.vue`：「表情包」开关（默认开可关，draft 类型/默认/回填/save patch 同步）。
+- `CharacterPage.vue`：`ChatBubble.sticker` + 气泡内图片（`var(--radius-sm)`）；`done` 后调用 `attachMoodSticker(event.emotion || state.mood)` **仅一次**；危机（blocked）/中止（aborted）/空回复/错误不配图。
+- 测试：`sticker.accept` S5 改为「冷却中挑不到 → 到期再挑」；新增 S13（冷却字面量/落盘/重启后仍生效）、S14（mood 映射含否定与歧义、默认开、可关、坏类型、通道/IPC/宿主开关/冷却标记/preload/UI 锁）、S15（危机/中止不配图、attach 仅一次、IPC 不直接返路径、主动侧同开关、设置保存包含 stickers）；共 15/15。
+
+**验收**：`sticker` 15/15；`style-tokens` 10/10；`character.core` 114/114；`character-state` 7/7；`character-content` 20/20；`character-pack` 24/24；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异**（全部转红）：去掉 `markUsed` 冷却写入（S13）、冷却改 5 分钟（S13）、默认改 false（S14）、去掉宿主开关判断（S14）。
+
+**对抗审查（D4 独立只读子代理，早期阻断项）**：首轮反馈 6 条，逐条处置：
+- 属实→已修：① `CharacterPage` 新增 `.chat-sticker{border-radius:8px}` 触发 style-tokens T5/T8 裸 px 门禁 → 改 `var(--radius-sm)`，style-tokens 10/10；② `done` 用页面旧 `state.mood`（首轮配不上、之后配上一轮）→ 优先 `event.emotion || state.mood`；③ 危机求助/中止/空回复也会配图 → `chat.ts` 危机 done 加 `blocked:true`，页面加 `!event.blocked && !event.aborted && 非空文本` 守卫；④ 关键词无否定/歧义误判（不开心→happy、困难→sleepy、哼歌→angry）→ 否定优先 + `困(?!难)` + 句尾限定，S14 锁；⑤ 关闭开关只影响聊天、主动消息仍发 → `sendProactiveSticker` 同读 `settings.stickers.enabled`；⑥ 测试缺口（UI save 漏 patch、done 调两次、IPC 返 filePath 三变异全绿）→ 新增 S15 静态锁。
+- 登记：完整报告（详细变异矩阵）未在提交前返回；已覆盖其早期列出的全部阻断项与测试缺口，若后续报告有新项另开修复提交。
+
+**后续 D 阶段**：D5 形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）→ D6 成本可见 → D7 §13.5 断言 → D8 STT（豆包单向流式）→ D9 契约/红队。

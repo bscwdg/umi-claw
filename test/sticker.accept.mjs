@@ -19,6 +19,7 @@ import {
   assertEq,
   bundleEntry,
   printResult,
+  repoRoot,
   tmpDir,
   writeJson
 } from './_lib.mjs'
@@ -47,7 +48,9 @@ const {
   sha256Bytes,
   stickerPaths,
   STICKER_MAX_BYTES,
-  STICKER_MAX_COUNT
+  STICKER_MAX_COUNT,
+  STICKER_COOLDOWN_MS,
+  mapMoodToEmotion
 } = storeMod
 const { sendSticker, isPassiveReply, normalizeMsgSeq, QQ_STICKER_MSG_TYPE, QQ_STICKER_FILE_TYPE } =
   senderMod
@@ -340,7 +343,10 @@ await suite.check('S5', '删除归档到 stickers-archive；pickByEmotion 跳过
   assertEq(picked.id, second.id, '优先用得少的那张')
   await store.update(second.id, { enabled: false })
   picked = await store.pickByEmotion('happy')
-  assertEq(picked.id, first.id, '未启用的不参与挑选')
+  assertEq(picked, null, '第一张仍在 10 分钟冷却内 → 挑不到（不是继续发同一张）')
+  const storeLater = createStickerStore({ dataDir, now: () => 1760000000001 + STICKER_COOLDOWN_MS })
+  picked = await storeLater.pickByEmotion('happy')
+  assertEq(picked.id, first.id, '冷却到期后可再挑到（未启用的仍不参与）')
 
   const removed = await store.remove(second.id)
   assert(existsSync(removed.archivedTo), '归档目录已创建')
@@ -692,6 +698,97 @@ await suite.check('S12', '恢复中途失败 → 已恢复的 kv/人格/日记�
   return '失败回滚正确'
 })
 
+// ── S13 冷却：markUsed 写 10 分钟冷却，期间不再挑中同一张 ────────────────────
+await suite.check('S13', '同图 10 分钟冷却：markUsed 落盘 cooldownUntil，期间 pick 跳过', async () => {
+  const root = mkRoot('cooldown')
+  const dataDir = join(root, 'data')
+  const src = writeTempFile(join(root, 'src'), 'c.png', pngBytes(31))
+  let now = 1760000000000
+  const store = createStickerStore({ dataDir, now: () => now })
+  const imported = await store.import({ paths: [src] })
+  const record = imported.imported[0]
+  await store.update(record.id, { emotion: 'happy' })
+  assertEq(record.cooldownUntil, 0, '未使用时无冷却')
+  await store.markUsed(record.id, now)
+  const used = await store.get(record.id)
+  assertEq(used.use, 1, 'use +1')
+  assertEq(used.cooldownUntil, now + 600_000, '冷却 = 使用时间 + 10 分钟（字面量）')
+
+  now += 9 * 60_000
+  assertEq(await store.pickByEmotion('happy'), null, '9 分钟内挑不到（同图不重复发）')
+  now += 2 * 60_000
+  const picked = await store.pickByEmotion('happy')
+  assertEq(picked.id, record.id, '超过 10 分钟可再次挑到')
+  return '冷却 ✓'
+})
+
+// ── S14 心情映射 / 设置默认开 / 聊天自动配图接线锁 ───────────────────────────
+await suite.check('S14', 'mood→emotion 映射、stickers.enabled 默认开、聊天回复自动配图接线', async () => {
+  assertEq(mapMoodToEmotion('被摸头了'), 'happy', '摸头 → happy')
+  assertEq(mapMoodToEmotion('有点想你'), 'miss', '想 → miss')
+  assertEq(mapMoodToEmotion('困得不行'), 'sleepy', '困 → sleepy')
+  assertEq(mapMoodToEmotion('害羞了'), 'shy', '害羞 → shy')
+  assertEq(mapMoodToEmotion('不开心'), 'sad', '否定：不开心不得命中 happy')
+  assertEq(mapMoodToEmotion('不喜欢你'), 'sad', '否定：不喜欢不得命中 happy')
+  assertEq(mapMoodToEmotion('困难'), '', '「困难」不得命中 sleepy')
+  assertEq(mapMoodToEmotion('哼歌'), '', '「哼歌」不得命中 angry')
+  assertEq(mapMoodToEmotion('气死了'), 'angry', '气死 → angry')
+  assertEq(mapMoodToEmotion('平静'), '', '无关键词 → 不发（宁可不发不乱发）')
+  assertEq(mapMoodToEmotion(''), '', '空文本不映射')
+
+  const typesMod = await import(
+    pathToFileURL(bundleEntry('electron/main/character/types.ts', 'sticker-types.mjs'))
+  )
+  assertEq(typesMod.DEFAULT_CHARACTER_SETTINGS.stickers.enabled, true, '表情包默认开')
+  const merged = typesMod.mergeCharacterSettings(typesMod.DEFAULT_CHARACTER_SETTINGS, {
+    stickers: { enabled: false }
+  })
+  assertEq(merged.stickers.enabled, false, '设置补丁可关闭')
+  const bad = typesMod.mergeCharacterSettings(typesMod.DEFAULT_CHARACTER_SETTINGS, {
+    stickers: { enabled: 'no' }
+  })
+  assertEq(bad.stickers.enabled, true, '坏类型不覆盖默认值')
+
+  assertEq(storeMod.CHARACTER_STICKER_CHANNELS.mood, 'character:stickers:mood', 'IPC 通道已登记')
+  const ipcSrc = readFileSync(join(repoRoot, 'electron/main/character/ipc.ts'), 'utf8')
+  assert(ipcSrc.includes('CHARACTER_STICKER_CHANNELS.mood'), 'IPC 处理 mood 通道')
+  const wiringSrc = readFileSync(join(repoRoot, 'electron/main/character/wiring.ts'), 'utf8')
+  assert(/pickForMood:[\s\S]{0,900}settings\.stickers\?\.enabled/.test(wiringSrc), '宿主侧判默认开关')
+  assert(/pickForMood:[\s\S]{0,1200}markUsed/.test(wiringSrc), '挑中后标记冷却')
+  const preloadSrc = readFileSync(join(repoRoot, 'electron/preload/index.ts'), 'utf8')
+  assert(preloadSrc.includes("'character:stickers:mood'"), 'preload 暴露 mood 通道')
+  const pageSrc = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
+  assert(pageSrc.includes('attachMoodSticker'), '聊天回复后自动配图')
+  assert(pageSrc.includes('chat-sticker'), '聊天气泡渲染表情包')
+  return '心情映射/设置/接线 ✓'
+})
+// ── S15 配图安全/接线锁：危机与中止不配图、只调一次、无路径泄漏、主动侧同开关 ──
+await suite.check('S15', '配图安全：危机/中止不配图、每轮一次、IPC 不返路径、主动侧同开关', async () => {
+  const page = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
+  assert(page.includes('!event.aborted && !event.blocked'), '危机/中止回复不配图')
+  assert(page.includes('event.emotion || state.value.mood'), '优先用本轮 emotion')
+  assertEq((page.match(/attachMoodSticker\(/g) ?? []).length, 2, 'attach 只有定义 + 单次调用（每轮最多 1 张）')
+
+  const chatSrc = readFileSync(join(repoRoot, 'electron/main/character/chat.ts'), 'utf8')
+  assert(chatSrc.includes('blocked: true'), '安全闸门 done 带 blocked 标记')
+
+  const ipcSrc = readFileSync(join(repoRoot, 'electron/main/character/ipc.ts'), 'utf8')
+  const moodStart = ipcSrc.indexOf('CHARACTER_STICKER_CHANNELS.mood')
+  const moodEnd = ipcSrc.indexOf('})', moodStart)
+  const moodBlock = ipcSrc.slice(moodStart, moodEnd)
+  assert(moodBlock.includes('buildStickerPreview(target)'), 'IPC 只用缩略预览构造响应')
+  assert(!/return[^\\n]*filePath/.test(moodBlock), 'IPC 响应不直接返回本地路径')
+
+  const wiringSrc = readFileSync(join(repoRoot, 'electron/main/character/wiring.ts'), 'utf8')
+  const proactiveStart = wiringSrc.indexOf('sendProactiveSticker')
+  const proactiveBlock = wiringSrc.slice(proactiveStart, proactiveStart + 1200)
+  assert(proactiveBlock.includes('settings.stickers?.enabled'), '主动消息表情包同样受开关控制')
+
+  const settingsSrc = readFileSync(join(repoRoot, 'src/character/CharacterSettings.vue'), 'utf8')
+  assert(settingsSrc.includes('stickers: { enabled: draft.stickers.enabled }'), '设置保存包含 stickers 开关')
+  assert(settingsSrc.includes('draft.stickers.enabled'), '设置页渲染开关')
+  return '配图安全/接线 ✓'
+})
 const result = suite.toJSON()
 const ok = printResult(result)
 writeJson(join(__dirname, 'accept-result-sticker.json'), result)

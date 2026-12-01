@@ -161,6 +161,8 @@ export interface CharacterSettings {
    */
   group: GroupSettings
   memory: { autoEnabled: boolean; confirmImportant: boolean }
+  /** 表情包：聊天回复按心情自动配 1 张（默认开；同图 10 分钟冷却由 stickerStore 管） */
+  stickers: { enabled: boolean }
   pet: { visible: boolean; size: 'small' | 'medium' | 'large'; clickThrough: boolean }
   safety: { aiDisclosure: boolean; crisisRedirect: boolean; ageConfirmed: boolean }
   relationship: {
@@ -319,6 +321,7 @@ export const DEFAULT_CHARACTER_SETTINGS: CharacterSettings = {
   voice: { enabled: true, requestAllowed: true, dailyCap: 10, sttEnabled: true },
   group: createDefaultGroupSettings(),
   memory: { autoEnabled: true, confirmImportant: true },
+  stickers: { enabled: true },
   pet: { visible: true, size: 'medium', clickThrough: false },
   safety: { aiDisclosure: true, crisisRedirect: true, ageConfirmed: false },
   relationship: { mode: 'companion', userName: '', address: '你', taboo: [] }
@@ -429,6 +432,11 @@ export function mergeCharacterSettings(
   if (memory && typeof memory === 'object') {
     if (typeof memory.autoEnabled === 'boolean') out.memory.autoEnabled = memory.autoEnabled
     if (typeof memory.confirmImportant === 'boolean') out.memory.confirmImportant = memory.confirmImportant
+  }
+
+  const stickers = src.stickers as Record<string, unknown> | undefined
+  if (stickers && typeof stickers === 'object') {
+    if (typeof stickers.enabled === 'boolean') out.stickers.enabled = stickers.enabled
   }
 
   const pet = src.pet as Record<string, unknown> | undefined
