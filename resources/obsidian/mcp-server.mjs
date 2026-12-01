@@ -7,12 +7,13 @@
 //       embedding 凭据走环境变量（OpenClaw 启动时注入 env）
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, watch, realpathSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { openDb, cosine, norm, searchTopK } from './db.mjs'
 import { parseFrontMatter, extractWikilinks } from './markdown.mjs'
 import { embedOne } from './embeddings.mjs'
+import { createIndexerTrigger, isIgnoredNotePath, planWatchEvent } from './indexer-trigger.mjs'
 
 function parseArgs() {
   const args = {}
@@ -206,6 +207,8 @@ async function searchNotes({ query, limit = 5, tag }) {
   } catch (e) {
     return '检索失败：' + e.message
   }
+  // 隐藏目录（`.trash` 回收站 / `.obsidian`）不该进检索结果；DB 里可能残留旧索引
+  scored = scored.filter((hit) => !isIgnoredNotePath(hit.file_path))
 
   // 多样性：每篇笔记最多 2 个 chunk，避免一篇长笔记占满 top-K
   const diverse = []
@@ -238,6 +241,8 @@ function listNotes({ folder, tag }) {
   const d = ensureDb()
   let rows = d.prepare('SELECT path FROM files').all().map((r) => r.path)
   rows = rows.filter((p) => !String(p).replace(/\\/g, '/').startsWith(CHARACTER_ARCHIVE_PREFIX))
+  // 隐藏目录（`.trash` 回收站 / `.obsidian`）不对外列出
+  rows = rows.filter((p) => !isIgnoredNotePath(p))
   if (folder) {
     const f = folder.replace(/\\/g, '/').replace(/\/$/, '')
     rows = rows.filter((p) => p.startsWith(f + '/') || p === f)
@@ -266,24 +271,13 @@ function listNotes({ folder, tag }) {
   return rows.length ? rows.join('\n') : '无笔记（或尚未索引）'
 }
 
-// ── 增量索引（修复 #3：写后不索引）──
+// ── 增量索引（修复 #3：写后不索引 + 删除不清理）──
 //
-// create_note / update_note 写入后，调用 triggerIncrementalIndex(absolutePath)，
-// 去抖后由 indexer.mjs 子进程重建该文件。watcher 负责 vault 内外部修改。
-// 设计点：
-//   - 去抖 1.5s 避免重复触发
-//   - indexer 是独立子进程，不动 db.mjs 的 prepared statement cache
-//   - indexer 遇到 embedding 错误不会中断，原始错误已 collect 到 embedErrors
-
-const _indexerTimers = new Map()  // absPath -> Timeout
-function triggerIncrementalIndex(absPath, debounceMs = 1500) {
-  if (!existsSync(absPath)) return  // 删除场景走 watcher 路径
-  if (_indexerTimers.has(absPath)) clearTimeout(_indexerTimers.get(absPath))
-  _indexerTimers.set(absPath, setTimeout(() => {
-    _indexerTimers.delete(absPath)
-    _runIndexer([absPath])
-  }, debounceMs))
-}
+// create_note / update_note 写入后、watcher 检测到外部修改/删除/改名后，都调用
+// triggerIncrementalIndex(absolutePath)，去抖后由 indexer.mjs 子进程重建或清理该文件。
+// 关键：**不按文件是否存在过滤**——删除/改名时文件已不存在，但正是这个场景要把旧 chunk
+// 从库里清掉（indexer.mjs 的「已删除 → deleteFile」分支）；过滤掉就永远清不掉。
+// 调度逻辑抽到 indexer-trigger.mjs（纯逻辑、可单测，见 test/obsidian-index-sync.accept.mjs）。
 
 /** 运行 indexer 子进程；paths 为绝对路径数组，传 --files 让 indexer 只处理变动文件 */
 function _runIndexer(paths) {
@@ -299,7 +293,7 @@ function _runIndexer(paths) {
     OBS_EMBEDDING_MODEL: process.env.OBS_EMBEDDING_MODEL,
     OBS_EMBEDDING_ADAPTER: process.env.OBS_EMBEDDING_ADAPTER || 'openai'
   }
-  const child = spawn(process.execPath, [indexerScript, '--vault', vaultPath, '--db', dbPath, '--files', paths.join(',')], {
+  const child = spawn(process.execPath, [indexerScript, '--vault', realVaultPath, '--db', dbPath, '--files', paths.join(',')], {
     env,
     stdio: ['ignore', 'pipe', 'pipe']
   })
@@ -313,6 +307,49 @@ function _runIndexer(paths) {
   })
 }
 
+// 增删改统一走同一个批次去抖触发器；不判断文件存在性（删除也要清索引）。
+// 传 realVaultPath 而非原始 vaultPath：watcher 产出的 abs 基于 realpath，
+// indexer 用原始路径算相对路径会在 junction/短名下切错（删除清错行）。
+const { trigger: triggerIncrementalIndex } = createIndexerTrigger({
+  runIndexer: (paths) => _runIndexer(paths),
+  onError: (error) => {
+    process.stderr.write('[mcp] 增量索引触发失败: ' + (error?.message ?? String(error)) + '\n')
+  }
+})
+
+/**
+ * 写入后触发增量索引。
+ * 为什么必须 realpath：indexer 收到 `--vault realVaultPath` 并按字符串前缀算相对路径；
+ * create_note 在 junction/短名 vault 下拿到的是非 real 的 abs（父目录还不存在时的分支），
+ * 直接传会切出空路径/重复行（复核实测 DB 出现 `""` 孤儿）。
+ * 隐藏目录只按**vault 相对路径**判断：绝对路径里的祖先目录可能合法地以 `.` 开头，
+ * 用绝对路径判会静默丢索引（复核实测）。watcher 侧已由 planWatchEvent 过滤。
+ */
+/** 归一化 vault 相对路径（去掉 `.` / `..` 段）：隐藏判断必须基于真实相对路径 */
+function normalizeVaultRelPath(relPath) {
+  const normalized = posix.normalize(String(relPath ?? '').replace(/\\/g, '/'))
+  return normalized === '.' ? '' : normalized.replace(/^\/+/, '')
+}
+
+function indexAfterWrite(abs, relPath) {
+  const rel = normalizeVaultRelPath(relPath)
+  // `.`/`..` 段（如 `./x.md`）不是隐藏目录，归一化后再判，避免写后索引被误跳过
+  if (!rel || isIgnoredNotePath(rel)) return
+  let realAbs = abs
+  try {
+    realAbs = realpathSync(abs)
+  } catch {
+    // 极少数写入后立刻被删：沿用原路径，让 indexer 自己判存在性（删除分支仍要走到）
+  }
+  triggerIncrementalIndex(realAbs)
+}
+
+function writeIndexNotice(path) {
+  return isIgnoredNotePath(normalizeVaultRelPath(path))
+    ? '\n（隐藏目录不参与检索索引）'
+    : '\n（1.5s 后自动增量索引）'
+}
+
 function createNote({ path, content, tags }) {
   if (content && content.length > 1_000_000) throw new Error('内容超过 1MB 上限')
   const abs = resolveVaultPath(path)
@@ -321,8 +358,8 @@ function createNote({ path, content, tags }) {
   const fm = tags && tags.length ? `---\ntags: [${tags.join(', ')}]\n---\n\n` : ''
   writeFileSync(abs, fm + content, 'utf-8')
   // 修复 #3：写后自动增量索引
-  triggerIncrementalIndex(abs)
-  return '已创建：' + path + '\n（1.5s 后自动增量索引）'
+  indexAfterWrite(abs, path)
+  return '已创建：' + path + writeIndexNotice(path)
 }
 
 function updateNote({ path, content }) {
@@ -334,31 +371,24 @@ function updateNote({ path, content }) {
   const fm = m ? m[0] : ''
   writeFileSync(abs, fm + content, 'utf-8')
   // 修复 #3：写后自动增量索引
-  triggerIncrementalIndex(abs)
-  return '已更新：' + path + '\n（1.5s 后自动增量索引）'
+  indexAfterWrite(abs, path)
+  return '已更新：' + path + writeIndexNotice(path)
 }
 
 // ── 文件 watcher（修复 #3：外部编辑也能自动索引）──
 //
 // 启动 fs.watch 监听 vault 根目录，递归覆盖所有 .md 变化。
-// Windows 上 fs.watch 偶尔会重复触发，依赖 _indexerTimers 去抖。
+// Windows 上 fs.watch 偶尔会重复触发，依赖 indexer-trigger 的去抖 + 同路径覆盖。
 let _watcher = null
 function startWatcher() {
   if (_watcher) return
   try {
     _watcher = watch(realVaultPath, { recursive: true }, (eventType, filename) => {
-      if (!filename) return
-      const lower = filename.toLowerCase()
-      // 只关注 .md，过滤 .obsidian 等隐藏目录
-      if (!lower.endsWith('.md')) return
-      if (lower.includes('.obsidian' + sep) || lower.startsWith('.obsidian' + sep)) return
-      const abs = resolve(realVaultPath, filename)
-      if (eventType === 'rename') {
-        // 新增/删除都走 indexer 增量（删除时 indexer 会从 db 清理）
-        triggerIncrementalIndex(abs, 2000)
-      } else {
-        triggerIncrementalIndex(abs, 1500)
-      }
+      // 过滤逻辑统一在 planWatchEvent：只认 .md、跳过隐藏目录（.obsidian / .trash）、
+      // rename 去抖更长（新增/删除/改名都可能触发多次）。
+      const plan = planWatchEvent({ eventType, filename })
+      if (!plan) return
+      triggerIncrementalIndex(resolve(realVaultPath, plan.relPath), plan.debounceMs)
     })
     _watcher.on('error', (e) => {
       process.stderr.write('[mcp] watcher 错误: ' + e.message + '（已停止，请检查 vault 路径）\n')

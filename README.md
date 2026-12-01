@@ -578,7 +578,7 @@ openclaw pairing approve feishu <配对码>  # 审批通过
   - **本地模型（需下载）**：无需注册/API Key，点「下载并安装」后从官方/国内镜像下载
     bge-small-zh-v1.5（512 维，模型+运行时约 54MB）到数据目录，离线推理；也支持从离线 zip 导入。
     **模型不随安装包**，随包只有两份清单（`resources/embedding-models/`）。
-- **增量索引**：全量重建支持 mtime+hash 跳过未变文件；MCP server 常驻 watcher 监听 vault 变更，笔记新增/修改约 1.5–2s 内自动增量索引（删除/移动的笔记需「重建索引」后才会从检索结果中移除）
+- **增量索引**：全量重建支持 mtime+hash 跳过未变文件；MCP server 常驻 watcher 监听 vault 变更，笔记新增/修改约 1.5–2s 内自动增量索引（**文件级删除/改名会自动清索引**；目录整体移动或实现在 Obsidian 外的手工移动建议「重建索引」；`.obsidian` / `.trash` 等隐藏目录不索引）
 
 ### 使用步骤
 

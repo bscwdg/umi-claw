@@ -149,6 +149,8 @@ const ACCEPT = [
   // 本地向量模型：安装器（下载/校验/镜像回退/取消/卸载/离线导入）+ 分词与知识体检
   ['obsidian-local-model', 'test/obsidian-local-model.accept.mjs'],
   ['obsidian-local-embedding', 'test/obsidian-local-embedding.accept.mjs'],
+  // A1：Obsidian 删除/改名必须触发 indexer 清索引（旧实现按文件是否存在早退，删除分支不可达）
+  ['obsidian-index-sync', 'test/obsidian-index-sync.accept.mjs'],
   // 5.x P1：golden set 评测 harness（mock 不调模型；验证打分/报告/阈值/坏数据）
   ['eval', 'test/eval.accept.mjs'],
   ['ui', 'test/ui.accept.mjs']
