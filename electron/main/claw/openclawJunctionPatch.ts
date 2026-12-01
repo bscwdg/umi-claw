@@ -1,20 +1,27 @@
 // electron/main/claw/openclawJunctionPatch.ts —— 启动前幂等热修 OpenClaw 插件依赖 junction 自检
 //
-// 为什么需要：OpenClaw 2026.11.x 的插件抓取代码（dist/plugin-generation-artifact-*.mjs）
-// 在 Windows 上先 fs.symlinkSync(target, link, 'junction')，再用
-// `lstatSync(link).isSymbolicLink()` + 非 native `realpathSync` 做自检。
-// 但 Node >=24.16 / >=26 在 Windows 创建的 junction 目标写成 `\??\Global\...`：
-// lstat 把它当普通目录、非 native realpathSync 返回链接自身，自检必然失败，
-// 网关启动时所有带运行期依赖的插件（微信/QQ 等渠道）都会报
+// 为什么需要：OpenClaw 2026.11.x 的插件抓取代码（dist/plugin-generation-*.mjs、
+// dist/plugins/plugin-generation-preparation.worker.js）在 Windows 上先
+// fs.symlinkSync(target, link, 'junction')，再用 `lstatSync(link).isSymbolicLink()` +
+// 非 native `realpathSync` 做自检。但 Node >=24.16 / >=26 在 Windows 创建的 junction
+// 目标写成 `\??\Global\...`：lstat 把它当普通目录、非 native realpathSync 返回链接自身，
+// 自检必然失败，网关启动时所有带运行期依赖的插件（微信/QQ 等渠道）都会报
 // PluginDependencyLinkError 而拒绝加载（2026-11-15 本机 2026.11.1/2026.11.3 实测）。
 // 更新链路（update repair / doctor）与首次启动都可能先于网关跑这些 CLI，所以
 // downloadManager / clawManager 在相应命令前也会调用本模块（失败均不阻断）。
+//
+// 覆盖的目标（2026-12-02 扩到上游 2026.11.13 改版后的抓取产物与 worker）：
+//   - dist/plugin-generation-artifact-*.mjs          旧版抓取产物（空格可读锚点）
+//   - dist/plugin-generation-file-capture-*.mjs      新版抓取产物（minified，fs./e/t）
+//   - dist/plugins/plugin-generation-preparation.worker.js  worker（minified，q./Y.；整目录扫描）
+//   - 手工热修过（平台原生 realpath 分支）的文件识别为 already-patched，不重复改写
 //
 // 为什么备份放在 dist 外：OpenClaw 用 dist/postinstall-content-inventory.json 记录
 // dist 内每个文件的 sha256/size 并在 update/triage/daemon 路径校验。若把 .umi-orig
 // 留在 dist，校验会把“多出来的备份文件”当损坏；因此备份统一放
 // data/openclaw/.umi-patch-backups/，同时补丁后同步更新 inventory 里该文件中
-// 的 sha256/size，让核心包对自身内容保持自洽（inventory 文件本身不在清单内）。
+// 的 sha256/size（相对路径含 `dist/` 前缀；dist/plugins 子目录同样按相对路径匹配），
+// 让核心包对自身内容保持自洽（inventory 文件本身不在清单内）。
 //
 // 安全边界：只有锚点精确命中 1 次（旧=1/新=0）才写；上游改代码、锚点重复、
 // 新旧标记并存（部分补丁）一律 unsupported 保持原文件不动；任何失败都不阻断
@@ -23,12 +30,11 @@
 
 import { createHash } from 'crypto'
 import { promises as fs } from 'fs'
-import { basename, join } from 'path'
+import { basename, dirname, join, relative } from 'path'
 import { openClawPaths } from '../openClawPaths'
 import type { ClawLogger } from './deps'
 
 const CORE_DIST_REL = join('node_modules', 'openclaw', 'dist')
-const ARTIFACT_FILE_RE = /^plugin-generation-artifact-[^/\\]+\.mjs$/
 const CONTENT_INVENTORY_NAME = 'postinstall-content-inventory.json'
 const BACKUP_DIR_NAME = '.umi-patch-backups'
 
@@ -42,6 +48,73 @@ const ORIGINAL_VERIFY =
 const PATCHED_VERIFY =
   'if (process.platform === "win32" ? (fs.realpathSync.native(link) !== fs.realpathSync.native(target)) : (!fs.lstatSync(link).isSymbolicLink() || fs.realpathSync(link) !== fs.realpathSync(target))) throw new Error(`Dependency link does not resolve to its captured target: ${link}`);'
 
+// 2026.11.x 上游 dist 的真实锚点（从 data/openclaw/.umi-patch-backups 的 pre-repair
+// 原始文件提取；file-capture/worker 是压缩后的 minified 版本，与 artifact 的旧锚点不同）。
+// 补丁后统一包一层 Windows 原生 realpath 分支，避免 \??\Global\ junction 自检失败。
+const FC_ORIGINAL = 'if(!fs.lstatSync(e).isSymbolicLink()||(n?normalize(path.resolve(path.dirname(e),fs.readlinkSync(e)))!==normalize(path.resolve(t))||normalize(fs.realpathSync(n))!==normalize(n):fs.realpathSync(e)!==fs.realpathSync(t)))throw new Error(`Dependency link does not resolve to its captured target: ${e}`);'
+const FC_PATCHED = 'if(process.platform=="win32"?(fs.realpathSync.native(e)!==fs.realpathSync.native(t)):(!fs.lstatSync(e).isSymbolicLink()||(n?normalize(path.resolve(path.dirname(e),fs.readlinkSync(e)))!==normalize(path.resolve(t))||normalize(fs.realpathSync(n))!==normalize(n):fs.realpathSync(e)!==fs.realpathSync(t))))throw new Error(`Dependency link does not resolve to its captured target: ${e}`);'
+const PW_ORIGINAL = 'if(!q.lstatSync(e).isSymbolicLink()||(n?normalize(Y.resolve(Y.dirname(e),q.readlinkSync(e)))!==normalize(Y.resolve(t))||normalize(q.realpathSync(n))!==normalize(n):q.realpathSync(e)!==q.realpathSync(t)))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
+const PW_PATCHED = 'if(process.platform=="win32"?(q.realpathSync.native(e)!==q.realpathSync.native(t)):(!q.lstatSync(e).isSymbolicLink()||(n?normalize(Y.resolve(Y.dirname(e),q.readlinkSync(e)))!==normalize(Y.resolve(t))||normalize(q.realpathSync(n))!==normalize(n):q.realpathSync(e)!==q.realpathSync(t))))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
+
+interface PatchRule {
+  id: string
+  /** 相对 dist 的路径（/ 分隔）是否命中本规则 */
+  match: (relPath: string) => boolean
+  original: string
+  patched: string
+  /** 用于把 nativeMarker 限定在「依赖链接自检」上下文里，避免文件其它位置误判 */
+  contextAnchor?: string
+}
+
+const RULES: PatchRule[] = [
+  {
+    id: 'artifact-legacy',
+    match: (relPath) => /^plugin-generation-artifact-[^/\\]+\.mjs$/.test(relPath),
+    original: ORIGINAL_VERIFY,
+    patched: PATCHED_VERIFY,
+    contextAnchor: 'Dependency link does not resolve'
+  },
+  {
+    id: 'file-capture',
+    match: (relPath) => /^plugin-generation-file-capture-[^/\\]+\.mjs$/.test(relPath),
+    original: FC_ORIGINAL,
+    patched: FC_PATCHED,
+    contextAnchor: 'Dependency link does not resolve'
+  },
+  {
+    id: 'preparation-worker',
+    match: (relPath) => relPath === 'plugins/plugin-generation-preparation.worker.js',
+    original: PW_ORIGINAL,
+    patched: PW_PATCHED,
+    contextAnchor: 'Dependency link does not resolve'
+  },
+]
+
+function matchRule(relPath: string): PatchRule | null {
+  const normalized = relPath.replace(/\\/g, '/')
+  return RULES.find((rule) => rule.match(normalized)) ?? null
+}
+
+// 手工热修形态 = `process.platform==="win32" ? <native realpath 比较> : <原判据>`
+// 必须要求「平台分支里含 native realpath **比较**」（`...native(a)!==...`）：真机 worker 有
+// 12 个 native 调用，只看第一个会把 236KB 的手工补丁误判 unsupported；反过来只看"附近有
+// native"会把 18:35 的坏变体（win32 ? lstatSync(e).isDirectory()）或只调用不比较的形态误判。
+const NATIVE_BRANCH_RE =
+  /process\.platform\s*===\s*(?:'win32'|"win32"|`win32`)\s*\?[^:]{0,260}?realpathSync\.native\([^)]*\)\s*!==/g
+
+/** 是否已被「手工热修」成平台原生分支（无法用固定 patched 锚点精确匹配） */
+function looksManuallyPatched(source: string, rule: PatchRule): boolean {
+  if (!rule.contextAnchor) return false
+  const contextIdx = source.indexOf(rule.contextAnchor)
+  if (contextIdx < 0) return false
+  NATIVE_BRANCH_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = NATIVE_BRANCH_RE.exec(source)) !== null) {
+    // 取离「依赖链接自检」锚点最近的分支；窗口防别的函数里合法 native 调用误判
+    if (Math.abs(match.index - contextIdx) <= 2000) return true
+  }
+  return false
+}
 const BACKUP_SUFFIX = '.umi-orig'
 
 export type OpenClawJunctionPatchStatus = 'patched' | 'already-patched' | 'unsupported' | 'error'
@@ -50,6 +123,8 @@ export interface OpenClawJunctionPatchResult {
   file: string
   status: OpenClawJunctionPatchStatus
   detail?: string
+  /** 命中的补丁规则 id（诊断用；未命中为 undefined） */
+  rule?: string
 }
 
 export interface OpenClawJunctionPatchSummary {
@@ -120,7 +195,7 @@ async function syncInventoryEntry(
       mode?: unknown
     }>
     if (!Array.isArray(entries)) return 'error'
-    const relativePath = `dist/${basename(file)}`
+    const relativePath = 'dist/' + relative(distDir, file).replace(/\\/g, '/')
     const entry = entries.find((item) => item.path === relativePath)
     if (!entry) return 'skipped'
 
@@ -147,45 +222,61 @@ async function syncInventoryEntry(
   }
 }
 
-/** 旧版本把 .umi-orig 留在 dist 里，会让 inventory 多出一项；启动时挪到备份目录。 */
+/** 备份文件名：根文件用 basename；子目录文件用 plugins__<name>，与 moveLegacyBackups 的命名一致 */
+function backupNameFor(file: string, distDir: string): string {
+  const rel = relative(distDir, file).replace(/\\/g, '/')
+  return rel.includes('/') ? rel.replace(/\//g, '__') : rel
+}
+
+/** 旧版本把 .umi-orig 留在 dist 里（含 dist/plugins），会让 inventory 多出一项；启动时挪到备份目录。 */
 async function moveLegacyBackups(distDir: string, targetBackupDir: string): Promise<void> {
-  let names: string[] = []
-  try {
-    names = await fs.readdir(distDir)
-  } catch {
-    return
+  const legacy: Array<{ dir: string; name: string; prefix: string }> = []
+  for (const [dir, prefix] of [
+    [distDir, ''],
+    [join(distDir, 'plugins'), 'plugins__']
+  ] as const) {
+    let names: string[] = []
+    try {
+      names = await fs.readdir(dir)
+    } catch {
+      continue
+    }
+    for (const name of names) {
+      if (
+        name.endsWith(BACKUP_SUFFIX) ||
+        (name.includes(BACKUP_SUFFIX + '-') && !name.includes('.umi-patch-tmp-'))
+      ) {
+        legacy.push({ dir, name, prefix })
+      }
+    }
   }
-  const legacy = names.filter(
-    (name) =>
-      name.endsWith(BACKUP_SUFFIX) ||
-      (name.includes(BACKUP_SUFFIX + '-') && !name.includes('.umi-patch-tmp-'))
-  )
+  // 空 dataDir / 核心未安装时零副作用：没有 legacy 备份就不创建备份目录
   if (legacy.length === 0) return
   await fs.mkdir(targetBackupDir, { recursive: true }).catch(() => undefined)
-  for (const name of legacy) {
-    const source = join(distDir, name)
-    const target = join(targetBackupDir, name)
+  for (const item of legacy) {
     try {
-      await fs.rename(source, target)
+      await fs.rename(join(item.dir, item.name), join(targetBackupDir, item.prefix + item.name))
     } catch {
       // 目标已存在/跨卷/占用都只是备份搬家失败，不影响本次补丁主体。
     }
   }
 }
-
 /** 清理上一轮进程崩溃/被杀留下的 tmp 文件，避免 dist 目录堆积。 */
 async function cleanStaleTmp(distDir: string): Promise<void> {
-  let names: string[] = []
-  try {
-    names = await fs.readdir(distDir)
-  } catch {
-    return
+  // dist 根与 dist/plugins 都要清：preparation worker 的临时文件写在子目录里
+  for (const dir of [distDir, join(distDir, 'plugins')]) {
+    let names: string[] = []
+    try {
+      names = await fs.readdir(dir)
+    } catch {
+      continue
+    }
+    await Promise.all(
+      names
+        .filter((name) => name.includes('.umi-patch-tmp-'))
+        .map((name) => fs.unlink(join(dir, name)).catch(() => undefined))
+    )
   }
-  await Promise.all(
-    names
-      .filter((name) => name.includes('.umi-patch-tmp-'))
-      .map((name) => fs.unlink(join(distDir, name)).catch(() => undefined))
-  )
 }
 
 async function patchOne(
@@ -193,17 +284,25 @@ async function patchOne(
   distDir: string,
   targetBackupDir: string
 ): Promise<OpenClawJunctionPatchResult> {
+  const relPath = relative(distDir, file).replace(/\\/g, '/')
+  const rule = matchRule(relPath)
+  if (!rule) {
+    return { file, status: 'unsupported', detail: `未识别的 dist 文件（${relPath}），跳过` }
+  }
   const original = await fs.readFile(file, 'utf-8')
-  const anchorCount = countOccurrences(original, ORIGINAL_VERIFY)
-  const patchedCount = countOccurrences(original, PATCHED_VERIFY)
+  const anchorCount = countOccurrences(original, rule.original)
+  const patchedCount = countOccurrences(original, rule.patched)
+  // 已补丁有两种形态：本模块写的固定 patched 锚点，或历史上手工热修的平台原生分支
+  const alreadyPatched = patchedCount === 1 || looksManuallyPatched(original, rule)
 
-  if (anchorCount === 0 && patchedCount === 1) {
+  if (anchorCount === 0 && alreadyPatched) {
     // 已补丁但备份可能缺失（手工热修/旧版本补丁）：补丁本体已生效，只提示不可回退，
     // 不在这里写“备份”，否则会把补丁后内容当成原始文件，回退时反而写坏。
-    const backupExists = await isFile(join(targetBackupDir, basename(file) + BACKUP_SUFFIX))
+    const backupExists = await isFile(join(targetBackupDir, backupNameFor(file, distDir) + BACKUP_SUFFIX))
     return {
       file,
       status: 'already-patched',
+      rule: rule.id,
       detail: backupExists ? undefined : '已补丁但未找到 .umi-orig 回退备份'
     }
   }
@@ -214,28 +313,29 @@ async function patchOne(
     return {
       file,
       status: 'unsupported',
-      detail: `锚点命中异常（旧=${anchorCount}, 新=${patchedCount}，预期 1/0），疑似上游已改代码或文件被部分补丁，保持原文件不动`
+      rule: rule.id,
+      detail: `锚点命中异常（rule=${rule.id}, 旧=${anchorCount}, 新=${patchedCount}，预期 1/0），疑似上游已改代码或文件被部分补丁，保持原文件不动`
     }
   }
 
-  const patched = original.replace(ORIGINAL_VERIFY, PATCHED_VERIFY)
+  const patched = original.replace(rule.original, rule.patched)
 
   // 写盘前自检：确实改动、旧锚点消失、标记只出现 1 次、行尾风格不变。
-  if (patched === original || countOccurrences(patched, PATCHED_VERIFY) !== 1) {
-    return { file, status: 'error', detail: '补丁自检失败（替换后内容不符合预期）' }
+  if (patched === original || countOccurrences(patched, rule.patched) !== 1) {
+    return { file, status: 'error', rule: rule.id, detail: '补丁自检失败（替换后内容不符合预期）' }
   }
-  if (countOccurrences(patched, ORIGINAL_VERIFY) !== 0) {
-    return { file, status: 'error', detail: '补丁后仍残留旧锚点' }
+  if (countOccurrences(patched, rule.original) !== 0) {
+    return { file, status: 'error', rule: rule.id, detail: '补丁后仍残留旧锚点' }
   }
   if (patched.includes('\r\n') !== original.includes('\r\n')) {
-    return { file, status: 'error', detail: '补丁会改变行尾风格，拒绝写入' }
+    return { file, status: 'error', rule: rule.id, detail: '补丁会改变行尾风格，拒绝写入' }
   }
 
   // 备份只留第一份原始文件：已存在且是普通文件说明此前备份过（含手工热修），绝不覆盖；
   // 若同名被目录等非文件占用（损坏环境），换时间戳文件名，保证总有回退底。
   // 备份放 dist 外（见文件头），避免污染 OpenClaw 的 dist 内容清单。
   await fs.mkdir(targetBackupDir, { recursive: true })
-  let backupFile = join(targetBackupDir, basename(file) + BACKUP_SUFFIX)
+  let backupFile = join(targetBackupDir, backupNameFor(file, distDir) + BACKUP_SUFFIX)
   try {
     const backupStat = await fs.stat(backupFile)
     if (!backupStat.isFile()) {
@@ -251,7 +351,7 @@ async function patchOne(
   // 只用 pid 会互相覆盖/rename ENOENT。
   const tmpPrefix = basename(file) + '.umi-patch-tmp-'
   const tmpFile = join(
-    distDir,
+    dirname(file),
     `${tmpPrefix}${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
   )
   try {
@@ -262,29 +362,62 @@ async function patchOne(
     throw err
   }
 
-  return { file, status: 'patched' }
+  return { file, status: 'patched', rule: rule.id }
 }
 
 async function listArtifactFiles(dataDir: string): Promise<string[]> {
   const distDir = coreDistDir(dataDir)
-  let names: string[] = []
-  try {
-    names = await fs.readdir(distDir)
-  } catch (err) {
-    // 核心还没装/已被更新流程挪走是正常状态（ENOENT），其余（EACCES/ENOTDIR…）
-    // 必须上抛给调用方记 error，否则补丁静默不生效、渠道失败时也没有诊断。
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw err
+  const files: string[] = []
+  const collect = async (dir: string, prefix: string): Promise<boolean> => {
+    let entries: import('fs').Dirent[]
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch (err) {
+      // 核心还没装/已被更新流程挪走是正常状态（ENOENT），其余（EACCES/ENOTDIR…）
+      // 必须上抛给调用方记 error，否则补丁静默不生效、渠道失败时也没有诊断。
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw err
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const relPath = `${prefix}${entry.name}`
+      if (matchRule(relPath)) files.push(join(dir, entry.name))
+    }
+    return true
   }
-  return names.filter((name) => ARTIFACT_FILE_RE.test(name)).map((name) => join(distDir, name))
+  if (!(await collect(distDir, ''))) return []
+  // 2026.11.13 起 preparation worker 在 dist/plugins 子目录；整目录按相对路径匹配，
+  // 上游再挪位置/加新文件只需要规则表跟上，不必改扫描逻辑。
+  await collect(join(distDir, 'plugins'), 'plugins/')
+  return files
 }
-
 /**
  * 网关启动 / update repair / doctor 前调用：扫描 openclaw 核心 dist 里的插件抓取
  * 产物并幂等补丁。整体 fail-open——扫描/单文件失败都计入 summary，由调用方写日志，
  * 不向外抛。
  */
+const inflightRuns = new Map<string, Promise<OpenClawJunctionPatchSummary>>()
+
 export async function ensureOpenClawJunctionPatch(
+  deps: { log: ClawLogger },
+  dataDir: string
+): Promise<OpenClawJunctionPatchSummary> {
+  // single-flight：clawManager / downloadManager / doctor 可能并发触发；inventory 是 3.4MB
+  // 的 read-modify-write，并发会丢更新；也避免两路 cleanStaleTmp 互删对方的 tmp 文件。
+  const existing = inflightRuns.get(dataDir)
+  if (existing) return existing
+  const run = (async () => {
+    try {
+      return await ensureOpenClawJunctionPatchInner(deps, dataDir)
+    } finally {
+      inflightRuns.delete(dataDir)
+    }
+  })()
+  inflightRuns.set(dataDir, run)
+  return run
+}
+
+async function ensureOpenClawJunctionPatchInner(
   deps: { log: ClawLogger },
   dataDir: string
 ): Promise<OpenClawJunctionPatchSummary> {
