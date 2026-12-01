@@ -630,9 +630,14 @@ async function goToDashboard() {
     try {
       const s = await window.api.work.wizard.status()
       if (!s.completed) {
-        // 向导已改为弹窗（北 2026-09-24）：不跳路由，开弹窗即可
-        openWizard()
-        return
+        // 向导会写 work 数据（画像/资料库/待办），必须先过「工作须知」；
+        // 未同意时不开向导，交给工作区遮罩在用户同意后接续。
+        const notice = await window.api.work.notice.status().catch(() => null)
+        if (notice?.agreed) {
+          // 向导已改为弹窗（北 2026-09-24）：不跳路由，开弹窗即可
+          openWizard()
+          return
+        }
       }
     } catch {
       // 读取失败不阻断：按原流程进控制台（绝不阻塞启动）

@@ -3,19 +3,22 @@
     <div v-if="visible" class="modal-overlay agreement-overlay" @click.self="onOverlayClick">
       <div class="modal-card modal-md agreement-card">
         <div class="agreement-head">
-          <h2>{{ reviewMode ? '用户协议' : '开始前，先说清楚资料怎么用' }}</h2>
+          <div>
+            <h2>用户协议</h2>
+            <p v-if="!reviewMode" class="agreement-lead">开始前，先说清楚资料怎么用。</p>
+          </div>
           <button v-if="!blocking" class="btn btn-icon btn-sm" title="关闭" @click="close">✕</button>
         </div>
 
         <div class="notice">
           <p>
-            资料默认仅保存在本地；当你主动执行需要 AI 处理的操作时，被选中的上下文内容
-            可能随请求发送至你所选的模型服务商。
+            资料默认仅保存在本地；当你主动发起需要 AI 处理的操作，或已开启的自动任务/插件功能
+            触发时，被选中的上下文可能随请求发送至你所选的模型服务商。
           </p>
           <ul class="notice-list">
-            <li>不点 AI 动作，就不会有任何内容外发</li>
-            <li>外发范围只有你本次操作选中的上下文，不是整库</li>
+            <li>不主动发起 AI 处理时，上下文只会在已开启或默认开启的自动任务触发后才可能外发</li>
             <li>模型服务商在「模型配置」里选，随时可改</li>
+            <li>同意后才能使用本应用；可在「关于」页复核或撤销</li>
           </ul>
         </div>
 
@@ -26,7 +29,7 @@
 
         <label class="agree">
           <input type="checkbox" :checked="checked" @change="onToggle(($event.target as HTMLInputElement).checked)" />
-          <span>我已阅读并同意上述说明</span>
+          <span>我已阅读并同意本用户协议</span>
         </label>
 
         <p v-if="error" class="agree-error">{{ error }}</p>
@@ -153,6 +156,11 @@ async function submit(): Promise<void> {
 .agreement-head h2 {
   margin: 0 0 var(--space-4);
   font-size: var(--text-xl);
+}
+.agreement-lead {
+  margin: calc(-1 * var(--space-2)) 0 var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 /* 关闭钮吃全局 .btn.btn-icon.btn-sm，不再自定义 */
 .notice {

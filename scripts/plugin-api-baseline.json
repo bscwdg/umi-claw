@@ -3,6 +3,6 @@
   "pluginHostTypeOnly": 0,
   "pluginUiHostImport": 4,
   "pluginUiHostTypeOnly": 2,
-  "hostBridgeConsumers": 14,
-  "_note": "2026-11-13 A3b UI: official UI migrated to SDK official-*/client-official; host import 0/0; UI host import 4 (+2 type, ConfirmDialog .vue exception); hostBridge 13 accepted (useWorkStream moved into plugin and must go through hostBridge per P32) | 2026-11-30 raised by --note: hostBridgeConsumers 13->14 = PromptCenter（61a3b28 新增提示词设置页）经 hostBridge 访问宿主 API，属 §5.1「插件 UI 唯一入口」的页面新增计数，非技术债；pluginUiHostImport 保持 4 —— 该页曾 import 宿主 ConfirmDialog 顶到 5，已按 PROGRESS-4.0:3080 的显式例外改回插件内 ModalShell，ratchet 不放宽"
+  "hostBridgeConsumers": 15,
+  "_note": "2026-11-13 A3b UI: official UI migrated to SDK official-*/client-official; host import 0/0; UI host import 4 (+2 type, ConfirmDialog .vue exception); hostBridge 13 accepted (useWorkStream moved into plugin and must go through hostBridge per P32) | 2026-11-30 raised by --note: hostBridgeConsumers 13->14 = PromptCenter（61a3b28 新增提示词设置页）经 hostBridge 访问宿主 API，属 §5.1「插件 UI 唯一入口」的页面新增计数，非技术债；pluginUiHostImport 保持 4 —— 该页曾 import 宿主 ConfirmDialog 顶到 5，已按 PROGRESS-4.0:3080 的显式例外改回插件内 ModalShell，ratchet 不放宽 | 2026-12-01 raised by --note: 工作须知门禁需在插件 UI 内经 hostBridge 调 work:notice 三通道（SDK 尚无 notice 命名空间）；新增 useWorkNoticeGate.ts 一个消费者，待 A3b hostBridge 收窄时随整体迁移"
 }

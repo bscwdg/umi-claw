@@ -4,6 +4,7 @@
 // 停用插件时由宿主 `pluginUi` 统一摘除（路由 / 导航 / 插槽）。
 
 import type { PluginUiModule } from '../../src/renderer/pluginUi'
+import WorkNoticeGate from './ui/components/WorkNoticeGate.vue'
 
 const mod: PluginUiModule = {
   routes: [
@@ -32,7 +33,11 @@ const mod: PluginUiModule = {
       { to: '/work/settings', icon: '⚙️', label: '工作设置' }
     ]
   },
-  slot: {},
+  // 工作须知门禁：挂在宿主内容区插槽（App.vue `content.overlay`），只覆盖 /work/*；
+  // 停用插件时随本模块一起撤掉（不残留在宿主壳里）
+  slot: {
+    'content.overlay': WorkNoticeGate
+  },
   setup() {
     return () => undefined
   }

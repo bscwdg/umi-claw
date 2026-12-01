@@ -34,6 +34,7 @@ import type { QaManager } from '../../domain/qaManager'
 import type { ToolManager } from '../../domain/toolManager'
 import type { KnowledgeManager } from '../../domain/knowledgeManager'
 import type { WizardManager } from '../../domain/wizardManager'
+import type { WorkNoticeManager } from '../../domain/noticeManager'
 import type { ReminderManager, ReminderId, PushChannel } from '../../domain/reminderManager'
 import type { OpenClawSummaryManager } from '../../domain/openclawSummaryManager'
 import { forwardGatewayStream } from '../../../../plugin-sdk/src/official-gateway'
@@ -135,12 +136,15 @@ export const WORK_KNOWLEDGE_CHANNELS = {
 /** Commit 09：冷启动向导 + 本地提醒（§八 / §14；无渲染端新增读通道之外的东西） */
 export const WORK_WIZARD_CHANNELS = {
   status: 'work:wizard:status',
-  grantConsent: 'work:wizard:grantConsent',
-  revokeConsent: 'work:wizard:revokeConsent',
-  ensureConsent: 'work:wizard:ensureConsent',
   complete: 'work:wizard:complete',
   decide: 'work:wizard:decide',
   readMapping: 'work:wizard:readMapping'
+} as const
+/** 工作须知（插件自有闸门；与应用「用户协议」的 consent 通道分开） */
+export const WORK_NOTICE_CHANNELS = {
+  status: 'work:notice:status',
+  grant: 'work:notice:grant',
+  revoke: 'work:notice:revoke'
 } as const
 export const WORK_REMINDER_CHANNELS = {
   isEnabled: 'work:reminder:isEnabled',
@@ -237,13 +241,14 @@ export interface WorkIpcDeps {
   tools: ToolManager
   knowledge: KnowledgeManager
   wizard: WizardManager
+  notice: WorkNoticeManager
   reminder: ReminderManager
   openclawSummary: OpenClawSummaryManager
 }
 
 /** 注册 work 域 IPC（Commit 02：profile / matters / todos） */
 export function registerWorkIpc(deps: WorkIpcDeps): void {
-  const { profile, matters, todos, records, context, today, router, reports, qa, tools, knowledge, wizard, reminder, openclawSummary } = deps
+  const { profile, matters, todos, records, context, today, router, reports, qa, tools, knowledge, wizard, notice, reminder, openclawSummary } = deps
 
   // ── profile ──
   handle(WORK_PROFILE_CHANNELS.get, () => wrap(() => profile.get()))
@@ -422,13 +427,17 @@ export function registerWorkIpc(deps: WorkIpcDeps): void {
   })
 
   // ── wizard（Commit 09：冷启动状态 + 旧库三分支）──
+  // 应用协议只由宿主 consent:* / 宿主导出弹窗负责：插件侧不再暴露 grant/revoke/ensureConsent
+  // 写通道（4.1.1 单源原则；旧通道已删，避免绕过宿主弹窗写应用协议）。
   handle(WORK_WIZARD_CHANNELS.status, () => wrap(() => wizard.status()))
-  handle(WORK_WIZARD_CHANNELS.grantConsent, () => wrap(() => wizard.grantConsent()))
   handle(WORK_WIZARD_CHANNELS.complete, () => wrap(() => wizard.complete()))
   handle(WORK_WIZARD_CHANNELS.decide, (decision: string) => wrap(() => wizard.decide(decision as never)))
   handle(WORK_WIZARD_CHANNELS.readMapping, () => wrap(() => wizard.readMapping()))
-  handle(WORK_WIZARD_CHANNELS.ensureConsent, () => wrap(() => wizard.ensureConsent()))
-  handle(WORK_WIZARD_CHANNELS.revokeConsent, () => wrap(() => wizard.revokeConsent()))
+
+  // ── notice（工作须知：插件自有状态，只门禁工作区）──
+  handle(WORK_NOTICE_CHANNELS.status, () => wrap(() => notice.status()))
+  handle(WORK_NOTICE_CHANNELS.grant, () => wrap(() => notice.grant()))
+  handle(WORK_NOTICE_CHANNELS.revoke, () => wrap(() => notice.revoke()))
 
   // ── reminder（Commit 09：两个固定通知开关 + 手动检查）──
   handle(WORK_REMINDER_CHANNELS.isEnabled, (id: ReminderId) => wrap(() => reminder.isEnabled(id)))

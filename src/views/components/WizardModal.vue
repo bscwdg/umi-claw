@@ -15,31 +15,8 @@
           </div>
         </div>
 
-        <!-- ① 隐私告知（兜底：正常已由用户协议弹窗先过） -->
-        <div v-if="current.id === 'consent'" class="step-body">
-          <h2>开始前，先说清楚资料怎么用</h2>
-          <div class="notice">
-            <p>
-              资料默认仅保存在本地；当你主动执行需要 AI 处理的操作时，被选中的上下文内容
-              可能随请求发送至你所选的模型服务商。
-            </p>
-            <ul class="notice-list">
-              <li>不点 AI 动作，就不会有任何内容外发</li>
-              <li>外发范围只有你本次操作选中的上下文，不是整库</li>
-              <li>模型服务商在「模型配置」里选，随时可改</li>
-            </ul>
-          </div>
-          <label class="agree">
-            <input type="checkbox" v-model="consented" />
-            <span>我已阅读并同意上述说明</span>
-          </label>
-          <div class="actions">
-            <button class="btn btn-primary" :disabled="!consented" @click="onConsent">同意并继续</button>
-          </div>
-        </div>
-
-        <!-- ② 旧库三分支 -->
-        <div v-else-if="current.id === 'olddb'" class="step-body">
+        <!-- ① 旧库三分支（协议/须知已由各自的闸门处理，向导不再重复展示） -->
+        <div v-if="current.id === 'olddb'" class="step-body">
           <h2>检测到旧版本的数据</h2>
           <p class="hint">
             发现旧库（{{ status?.oldDb?.version }}）。旧数据始终由旧版本自己拥有，
@@ -75,7 +52,7 @@
           </div>
         </div>
 
-        <!-- ③ 画像 -->
+        <!-- ② 画像 -->
         <div v-else-if="current.id === 'profile'" class="step-body">
           <h2>让 AI 认识你（可跳过，之后随时补）</h2>
           <div class="form-grid">
@@ -110,7 +87,7 @@
           </div>
         </div>
 
-        <!-- ④ 导入工作资料库（可跳过） -->
+        <!-- ③ 导入工作资料库（可跳过） -->
         <div v-else-if="current.id === 'knowledge'" class="step-body">
           <h2>导入工作资料库（可跳过）</h2>
           <p class="hint">把你常用的资料放进本地工作资料库，AI 处理时才能引用到。</p>
@@ -126,7 +103,7 @@
           </div>
         </div>
 
-        <!-- ⑤ 第一条待办 -->
+        <!-- ④ 第一条待办 -->
         <div v-else-if="current.id === 'todo'" class="step-body">
           <h2>加第一条待办</h2>
           <p class="hint">明天早上 9:00 会把今日待办推给你；18:30 提醒生成日报。</p>
@@ -200,7 +177,6 @@ const { toast, showToast } = useToast()
 
 const status = ref<{ consent: boolean; completed: boolean; oldDb: { version: string } | null; oldDbDecision: string | null } | null>(null)
 const stepIndex = ref(0)
-const consented = ref(false)
 const error = ref('')
 
 // 旧库
@@ -223,14 +199,14 @@ const branches = [
 ] as const
 
 // 步骤序列：有旧库才插入「旧库」步
+// 协议/工作须知已由各自闸门处理（应用首启弹窗 + 工作区遮罩），向导只负责画像类引导
 const visibleSteps = computed(() => {
   const base = [
-    { id: 'consent', label: '隐私说明' },
     { id: 'profile', label: '工作画像' },
     { id: 'knowledge', label: '工作资料库' },
     { id: 'todo', label: '第一条待办' }
   ]
-  if (status.value?.oldDb) base.splice(1, 0, { id: 'olddb', label: '旧数据' })
+  if (status.value?.oldDb) base.unshift({ id: 'olddb', label: '旧数据' })
   return base
 })
 
@@ -252,17 +228,6 @@ function next(): void {
   error.value = ''
   if (stepIndex.value < visibleSteps.value.length - 1) stepIndex.value += 1
   else void finish()
-}
-
-async function onConsent(): Promise<void> {
-  try {
-    // 同意写**宿主库**（唯一权威）：work 停用时也能落，且与启动闸门同源
-    await window.api.consent.grant()
-    consented.value = true
-    next()
-  } catch (e: any) {
-    error.value = `记录同意状态失败：${e.message}`
-  }
 }
 
 async function decideOldDb(): Promise<void> {
@@ -340,10 +305,12 @@ function typeFromName(name: string): 'docx' | 'xlsx' | 'pdf' | 'text' | 'markdow
 async function finish(): Promise<void> {
   error.value = ''
   try {
+    // 先完成向导（manager 会校验应用协议），再写第一条待办：
+    // 反过来的话，应用协议未同意时可能在 complete 失败前先落一条 work 数据。
+    await window.api.work.wizard.complete()
     if (firstTodo.value.trim()) {
       await window.api.work.todos.create({ title: firstTodo.value.trim() })
     }
-    await window.api.work.wizard.complete()
     stepIndex.value = visibleSteps.value.length // 进完成态
   } catch (e: any) {
     error.value = `完成向导失败：${e.message}`
@@ -359,18 +326,15 @@ function close(): void {
 /**
  * 读状态并定位到起点。
  *
- * 同意只在用户协议弹窗里出现一次（北 2026-09-24）：已同意就跳过「隐私说明」步，
- * 直接从画像开始；未同意则回到第 0 步兜底。
+ * 协议/工作须知已由各自闸门处理（应用首启弹窗、工作区遮罩），向导不再展示同意页，
+ * 固定从第 0 步（旧数据或工作画像）开始。
  */
 async function initState(): Promise<void> {
   error.value = ''
   try {
     status.value = await window.api.work.wizard.status()
-    // 同意状态以宿主为准（宿主单源）；读取失败则回落向导返回值
-    const consent = await window.api.consent.status().catch(() => null)
-    consented.value = consent ? consent.consent : status.value.consent
     if (status.value.oldDbDecision) oldDbChoice.value = status.value.oldDbDecision as any
-    stepIndex.value = status.value.consent ? 1 : 0
+    stepIndex.value = 0
   } catch (e: any) {
     error.value = `读取向导状态失败：${e.message}`
   }
@@ -428,14 +392,6 @@ watch(
 
 .step-body { display: flex; flex-direction: column; gap: var(--space-4); }
 .hint { font-size: var(--text-sm); color: var(--text-secondary); line-height: var(--leading-relaxed); }
-
-.notice {
-  background: var(--bg-base); border: 1px solid var(--border);
-  border-left: 3px solid var(--accent); border-radius: var(--radius-sm);
-  padding: var(--space-4); font-size: var(--text-sm); line-height: var(--leading-relaxed);
-}
-.notice-list { margin: var(--space-3) 0 0 var(--space-4); color: var(--text-secondary); display: flex; flex-direction: column; gap: var(--space-1); }
-.agree { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); cursor: pointer; }
 
 .branch-list { display: flex; flex-direction: column; gap: var(--space-2); }
 .branch {

@@ -250,29 +250,22 @@
       </p>
     </section>
 
-    <!-- 用户协议（勾选状态与弹窗联动：同意后此处自动打勾） -->
+    <!-- 工作须知（插件自有闸门：未同意时整个工作区被遮罩挡住；应用「用户协议」另在宿主弹窗） -->
     <section class="card">
       <div class="s-head">
-        <h2>用户协议</h2>
+        <h2>工作须知</h2>
+        <button class="btn btn-sm" @click="openNoticeReview">查看全文</button>
       </div>
-      <label class="agree-row">
-        <input type="checkbox" :checked="consentGranted" disabled />
-        <span>
-          是否同意
-          <button class="link-btn" @click="openAgreement">用户协议</button>
-          <template v-if="consentAtLabel">（已于 {{ consentAtLabel }} 同意）</template>
-        </span>
-      </label>
-      <p v-if="!consentGranted" class="text-sm push-warn">
-        ⚠️ 未同意用户协议，OpenClaw 无法启动。点「用户协议」完成同意。
+      <p v-if="noticeAgreed" class="text-sm">
+        ✅ 你已于 {{ noticeAtLabel }} 同意《工作须知》。
       </p>
-      <p v-else class="text-sm text-muted">
-        点「用户协议」可重新查看，并会反显你之前的同意记录。
+      <p v-else class="text-sm push-warn">
+        ⚠️ 尚未同意工作须知，工作区无法使用；进入任意工作页面即可同意。
       </p>
       <div class="agreement-actions">
-        <button class="btn btn-sm" @click="openWizard">开始向导</button>
+        <button class="btn btn-sm" @click="startWizard">开始向导</button>
         <button
-          v-if="consentGranted"
+          v-if="noticeAgreed"
           class="btn btn-sm btn-danger"
           :disabled="revoking"
           @click="openRevokeConfirm"
@@ -283,16 +276,16 @@
       <p class="text-sm text-muted agreement-hint">
         「开始向导」随时可重跑（画像 / 工作资料库 / 第一条待办，均可跳过）。
       </p>
-      <p v-if="consentGranted" class="text-sm text-muted agreement-hint">
-        撤销后 OpenClaw 将无法启动，工作问答 / 日报等能力随即停用；随时重新同意即可恢复。
+      <p v-if="noticeAgreed" class="text-sm text-muted agreement-hint">
+        撤销后工作区将立即不可用；本地数据不会被删除，随时可以重新同意恢复。
       </p>
     </section>
 
     <ConfirmDialog
       v-model:visible="revokeConfirmVisible"
       icon="⚠️"
-      title="撤销用户协议？"
-      message="撤销后 OpenClaw 将无法启动，工作问答 / 日报等能力停用；你的本地数据不会被删除，随时可以重新同意恢复。"
+      title="撤销工作须知？"
+      message="撤销后工作区界面立即不可用：不再调用模型、不再外发渠道，到点提醒只在本机通知；OpenClaw 启动不受影响，本地数据不会被删除，随时可以重新同意恢复。"
       confirm-text="撤销同意"
       danger
       @confirm="confirmRevokeConsent"
@@ -336,18 +329,23 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { workApi, clawApi, consentApi } from '../../../shared/hostBridge'
+import { workApi, clawApi } from '../../../shared/hostBridge'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '../../../../plugin-sdk/src/client-official'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import {
   consentGranted,
-  consentAt,
   openAgreementReview,
-  syncConsent
+  openWizard
 } from '../../../../plugin-sdk/src/client-official'
-import { openWizard } from '../../../../plugin-sdk/src/client-official'
-
+import {
+  formatNoticeAt,
+  noticeAgreed,
+  noticeAt,
+  openNoticeReview,
+  refreshWorkNotice,
+  revokeWorkNotice
+} from '../composables/useWorkNoticeGate'
 const router = useRouter()
 const route = useRoute()
 const { toast, showToast } = useToast()
@@ -438,14 +436,8 @@ const wizard = ref<{ oldDb: { version: string } | null; oldDbDecision: string | 
   oldDb: null, oldDbDecision: null
 })
 
-// 用户协议：同意状态在 useAgreementGate 里与弹窗共享（北：这个要和那个弹窗关联）
-const consentAtLabel = computed(() => {
-  const t = consentAt.value
-  if (!t) return ''
-  const d = new Date(t)
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-})
+// 工作须知：同意状态在插件内模块级单例里与工作区遮罩共享（应用「用户协议」另在宿主）
+const noticeAtLabel = computed(() => formatNoticeAt(noticeAt.value))
 /** 推送测试前置：OpenClaw 未运行 */
 const needStartClaw = ref(false)
 
@@ -709,7 +701,6 @@ async function loadWizard(): Promise<void> {
   try {
     const s = await workApi().wizard.status()
     wizard.value = { oldDb: s.oldDb, oldDbDecision: s.oldDbDecision }
-    syncConsent(s.consent, s.consentAt ?? null)
   } catch (e: any) {
     showToast(`读取旧库状态失败：${e.message}`, 'error')
   }
@@ -726,7 +717,7 @@ async function reenter(decision: 'keep' | 'fresh' | 'later'): Promise<void> {
 }
 
 onMounted(async () => {
-  await Promise.all([loadProfile(), loadReminders(), loadWizard(), loadOpenClawSummary()])
+  await Promise.all([loadProfile(), loadReminders(), loadWizard(), loadOpenClawSummary(), refreshWorkNotice()])
   // 从今日页「去配置」带 #push 跳来：滚动定位到外发段落
   if (route.hash === '#push') {
     await nextTick()
@@ -734,19 +725,28 @@ onMounted(async () => {
   }
 })
 
-/** 复核用户协议：弹窗会反显之前填的（已同意则默认打勾）。弹窗实例在 App.vue。 */
-function openAgreement(): void {
-  openAgreementReview()
+/** 开始向导：向导完成需要应用「用户协议」已同意；未同意先弹协议，别让用户走到最后一步才被拒 */
+function startWizard(): void {
+  if (!consentGranted.value) {
+    showToast('请先同意用户协议，再开始向导', 'warning')
+    openAgreementReview()
+    return
+  }
+  // 向导会写 work 数据：必须先过工作须知（未同意时工作区本身也被遮罩挡着，这里兜底）
+  if (!noticeAgreed.value) {
+    openNoticeReview()
+    return
+  }
+  openWizard()
 }
 
-/** 撤销同意：走宿主 consent:revoke 单源通道，二次确认在模板的 ConfirmDialog 里完成。 */
+/** 撤销工作须知：插件自有通道，撤销后工作区立即被遮罩挡住（不碰应用协议/网关） */
 async function confirmRevokeConsent(): Promise<void> {
   revokeConfirmVisible.value = false
   revoking.value = true
   try {
-    await consentApi().revoke()
-    syncConsent(false, null)
-    showToast('已撤销用户协议，OpenClaw 相关能力已停用', 'warning')
+    await revokeWorkNotice()
+    showToast('已撤销工作须知：工作区已停用，自动生成与外发已停止', 'warning')
   } catch (e: any) {
     showToast(`撤销失败：${e?.message ?? '未知错误'}`, 'error')
   } finally {

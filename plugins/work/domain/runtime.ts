@@ -27,6 +27,7 @@ import {
   type WizardManager
 } from './wizardManager'
 import { createReminderManager, type ReminderManager } from './reminderManager'
+import { createWorkNoticeManager, type WorkNoticeManager } from './noticeManager'
 import {
   createOpenClawSummaryManager,
   type OpenClawSummaryManager
@@ -93,6 +94,8 @@ export interface WorkRuntime {
   tools: ToolManager
   knowledge: KnowledgeManager
   wizard: WizardManager
+  /** 工作须知状态（插件自有；仅门禁工作区，不碰宿主 consent） */
+  notice: WorkNoticeManager
   reminder: ReminderManager
   openclawSummary: OpenClawSummaryManager
 }
@@ -169,6 +172,18 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
     logger: log
   })
 
+  // 工作须知（插件自有状态；与应用「用户协议」的宿主 consent 完全分开）
+  const notice = createWorkNoticeManager({ database })
+
+  /** 工作须知是否已同意：读失败按未同意（宁严勿松） */
+  const noticeAgreed = async (): Promise<boolean> => {
+    try {
+      return (await notice.status()).agreed
+    } catch {
+      return false
+    }
+  }
+
   const reminder = createReminderManager({
     database,
     notifier: deps.notifier,
@@ -179,7 +194,13 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
       return { count: relevant.length, titles: relevant.map((t) => t.title) }
     },
     // 方案 A（v0.9 拍板）：按配置外发**短提示**（不含正文），正文仍需人工确认
-    pusher: deps.pusher,
+    // 工作须知门禁：撤销后不得再向渠道外发（本地通知不受影响）
+    pusher: async (id, payload, dest) => {
+      if (!(await noticeAgreed())) {
+        return { ok: false, message: '工作须知未同意，已跳过外发' }
+      }
+      return deps.pusher(id, payload, dest)
+    },
     listPushChannels: deps.listPushChannels,
     listPushTargets: (channel) => deps.listPushTargets(channel) as never,
     listDueTodoReminders: async () =>
@@ -191,7 +212,11 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
       })),
     markTodoReminded: (id, ts) => todos.markReminded(id, ts),
     // 本地闭环（硬规则 22 重评估后拍板）：到点先自动生成日报草稿，再发通知。
+    // 工作须知门禁：未同意时不调用模型（撤销后「界面不可用」必须名副其实）
     generateDailyDraft: async () => {
+      if (!(await noticeAgreed())) {
+        return { status: 'error', message: '工作须知未同意，已跳过自动生成' }
+      }
       try {
         const handle = await reports.generate({ type: 'daily' })
         const result = await handle.stream.result
@@ -204,7 +229,13 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
       }
     },
     // v0.18：日报时刻前 30 分钟桥接 OpenClaw 总结当天工作
-    summarizeDaily: () => openclawSummary.runScheduled(),
+    // 工作须知门禁：未同意时不调用模型
+    summarizeDaily: async () => {
+      if (!(await noticeAgreed())) {
+        return { status: 'skipped', reason: 'disabled', date: new Date().toISOString().slice(0, 10) }
+      }
+      return openclawSummary.runScheduled()
+    },
     logger: log
   })
 
@@ -222,6 +253,7 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
     tools,
     knowledge,
     wizard,
+    notice,
     reminder,
     openclawSummary
   }

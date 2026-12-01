@@ -61,7 +61,7 @@
     </div>
 
     <div class="card consent-card">
-      <h3 style="margin-bottom:14px">📜 用户协议与隐私</h3>
+      <h3 style="margin-bottom:14px">📜 用户协议</h3>
       <p class="consent-status">
         <template v-if="consentGranted">
           ✅ 你已于 {{ consentAtLabel }} 同意用户协议
@@ -87,7 +87,7 @@
         v-model:visible="revokeConfirmVisible"
         icon="⚠️"
         title="撤销用户协议？"
-        message="撤销后 OpenClaw 将无法启动，AI 相关能力停用；你的本地数据不会被删除，随时可以重新同意恢复。"
+        message="撤销后将无法启动 OpenClaw，AI 相关能力在重启后停用；已在运行的 OpenClaw 不会立即停止；你的本地数据不会被删除，随时可以重新同意恢复。"
         confirm-text="撤销同意"
         danger
         @confirm="confirmRevokeConsent"
@@ -142,7 +142,7 @@ async function confirmRevokeConsent(): Promise<void> {
   try {
     await window.api.consent.revoke()
     syncConsent(false, null)
-    showToast('已撤销用户协议，OpenClaw 相关能力已停用', 'warning')
+    showToast('已撤销用户协议：下次启动 OpenClaw 将被拦截', 'warning')
   } catch (e: any) {
     showToast(`撤销失败：${e?.message ?? '未知错误'}`, 'error')
   } finally {

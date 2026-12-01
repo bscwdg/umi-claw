@@ -903,12 +903,16 @@ const api = {
 
     wizard: {
       status: () => call('work:wizard:status'),
-      grantConsent: () => call('work:wizard:grantConsent'),
-      revokeConsent: () => call('work:wizard:revokeConsent'),
-      ensureConsent: () => call('work:wizard:ensureConsent'),
       complete: () => call('work:wizard:complete'),
       decide: (decision: string) => call('work:wizard:decide', decision),
       readMapping: () => call('work:wizard:readMapping')
+    },
+
+    // 工作须知（插件自有状态；与应用 consent:* 分开，撤销只挡工作区）
+    notice: {
+      status: () => call<{ agreed: boolean; agreedAt: number | null }>('work:notice:status'),
+      grant: () => call<{ agreed: true; agreedAt: number }>('work:notice:grant'),
+      revoke: () => call<{ agreed: false }>('work:notice:revoke')
     },
 
     reminder: {

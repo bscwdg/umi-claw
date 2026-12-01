@@ -87,6 +87,13 @@
             <component :is="Component" />
           </transition>
         </router-view>
+        <!-- 内容区插件插槽：工作须知遮罩（work 插件贡献；停用即随插件撤掉） -->
+        <template
+          v-for="slotComp in pluginSlots['content.overlay'] ?? []"
+          :key="'content-overlay-' + (slotComp?.name || slotComp?.__name || 'work')"
+        >
+          <component :is="slotComp" />
+        </template>
       </main>
     </div>
 
@@ -477,12 +484,7 @@ async function ensureFirstRunWizard(): Promise<void> {
     // 向导属于 work 插件：未启用/未激活时不查询（否则同样是 No handler registered）。
     // 4.2 复核补修：不读共享 ref（plugins.list 是独立 IIFE，首启可能还没回来），
     // 直接查一次状态，避免首启竞态导致向导要等下次启动。
-    if (!(await isWorkPluginActive())) return
-    const wizard = await api.work.wizard.status()
-    if (!wizard.completed) {
-      // 向导改为弹窗（北 2026-09-24）：不再跳路由，只开弹窗
-      wizardVisible.value = true
-    }
+    await continueOnboardingIfAllowed()
   } catch {
     // 读取失败不阻断：按原流程进控制台
   }
@@ -496,6 +498,27 @@ async function isWorkPluginActive(): Promise<boolean> {
   } catch {
     // 插件子系统异常时退回共享状态（有 v-if 挂载兜底，不会盲调）
     return isPluginEnabled('work')
+  }
+}
+
+/**
+ * 首启向导入口（首启自检 / 同意应用协议后共用）。
+ *
+ * 向导会直接写 work 数据（画像 / 工作资料库导入 / 第一条待办），所以必须先过「工作须知」：
+ * 未同意时**不开向导**，等用户进工作区、在工作须知遮罩上同意后，由遮罩接续打开。
+ * 读取失败按「不弹」处理：宁可下次进工作区再补，也不在未告知前写工作数据。
+ */
+async function continueOnboardingIfAllowed(): Promise<void> {
+  if (!(await isWorkPluginActive())) return
+  try {
+    const wizard = await api.work.wizard.status()
+    if (wizard.completed) return
+    const notice = await api.work.notice.status()
+    if (!notice?.agreed) return
+    // 向导改为弹窗（北 2026-09-24）：不再跳路由，只开弹窗
+    wizardVisible.value = true
+  } catch {
+    // 读取失败不弹：不阻塞，也不在须知未同意时写工作数据
   }
 }
 
@@ -514,9 +537,7 @@ async function onAgreementAgreed(): Promise<void> {
     syncConsent(true, res?.consentAt ?? Date.now())
     agreementVisible.value = false
     // 同意后继续走完向导其余步骤（弹窗，不跳路由）；work 未启用则只落协议
-    if (!(await isWorkPluginActive())) return
-    const status = await api.work.wizard.status()
-    if (!status.completed) wizardVisible.value = true
+    await continueOnboardingIfAllowed()
   } catch {
     // 保存失败：弹窗保持打开，用户可重试
   } finally {
