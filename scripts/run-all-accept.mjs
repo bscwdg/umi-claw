@@ -111,6 +111,8 @@ const ACCEPT = [
   ['character.voice', 'test/character.voice.accept.mjs'],
   // D9：契约 + 红队（C09/C10 收口；≥20 条红队表驱动）
   ['character.redteam', 'test/character.redteam.accept.mjs'],
+  // C7：第三方 UI iframe/sandbox spike（Phase 3 收缩结论）
+  ['plugin-ui-sandbox', 'test/plugin-ui-sandbox.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

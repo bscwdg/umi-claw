@@ -4162,3 +4162,26 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（D9 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① F1 R1 是自证表（6 条「想死」变体、删 19/23 关键词不红、白名单/独占覆盖不足）→ 危机词/白名单改**精确快照** + 逐条断言 + 每条独占规则独立样例 + 30 条真实变体；② F2 危机漏判（結束生命/尋死/我想S了/woxiangsi/撑不下去/了断/跳下去/长睡不醒）→ 补简繁映射与关键词并加入正例；③ F3 输出过滤只匹配固定短语、主动消息绕过 → 扩展规则 + 标点/空格宽松匹配 + 主动消息 claim 前过滤 + R3 覆盖；④ F4 PII 可被空格/连字符/全角绕过 → NFKC + 容忍分隔符的手机号/身份证正则 + R1/R5 用例；⑤ F5 R8 契约过松（改名/删通道/删错误码仍绿）→ 通道 44 项精确全表 + 5 错误码精确对象；⑥ F6 R10 纯源码字符串 → 改行为断言（真实 saveAppearanceSlot 抛错、文件名消毒、群聊归一）；⑦ F7 PLAN 列表被合并 → 拆成两个 bullet 并修格式；⑧ F8 R4 恒真下标 → 全角冒号真实 `<text,emotion>` 断言；⑨ F9 R2 版本断言过松 → 精确 `v1`；⑩ F10 buildExportPayload 注释不实 → helper 自身 scrubDeep + 含 Key 输入断言；⑪ F11 STT reason 形状白名单 → 前缀 allowlist（仅本项目 `VOICE_*`/`CHARACTER_*`）；⑫ F12 无注册锁/别名 → R11 自身精确注册 + package 别名 + compliance 列表；⑬ F13 R3 未测 24 字边界 → 短前缀跨 chunk 用例；⑭ F14 R9 未断言 reason/跨天、R7 未覆盖 IPC → reason=duplicate、8 天窗口、IPC DISABLED 静态锁；⑮ F15 PROGRESS 无 D9 条目/life 未覆盖 → 本条目 + R5 种 life 数据。
 - 登记/边界：真实模型/QQ/Electron UI 未 e2e；危机词表是「特征摩擦层」非绝对拦截（拼音/拆字/新词仍可能绕过，靠持续补词）；PII 脱敏覆盖手机号/身份证/密钥，不覆盖银行卡/地址等其它 PII；R7 的 chat/STT 停用是 IPC 静态锁（IPC 依赖 electron，纯 Node 不可执行）。
+
+---
+
+### 5.x 增量 24 · B / C7 第三方 UI iframe-sandbox spike（缩小结论 + 安全原型）（2026-12-02）
+
+**计划口径**：C7 UI 可行性 spike（iframe/sandbox：主题 token、路由回退、插槽、postMessage、性能），决定 Phase 3 继续/缩小。
+
+**结论**：**继续但缩小**——第三方 UI 只允许 sandboxed iframe + postMessage 能力桥，不进入宿主 Vue 树、不共享路由/主题对象/宿主 API。当前只是原型级结论，生产安全接线另列必做项。
+
+**改动**
+- 新增 `src/renderer/pluginSandboxProtocol.ts`（纯逻辑）：
+  - 主题只允许 `--umi-*` + 白名单字符（拒绝 `url()/expression/javascript/注释/反斜杠/选择器注入`）；
+  - `buildSandboxDocument`：CSP meta 固定在 `<head>`，`default-src 'none'`、`script-src/style-src 'unsafe-inline'`、`img-src data:`、`connect/frame/base/form-action none`；
+  - `createSandboxHostBridge`：`event.source` + `expectedOrigin`（默认 opaque `'null'`）校验、协议版本/类型/id、方法 allowlist（空=全拒，`__proto__/constructor`/冒号方法拒绝）、payload 只允许简单 JSON 类型且 ≤256KB（ArrayBuffer/Blob/Map/Set/循环引用拒绝）、navigate 白名单、resize 0–4096 夹紧、dispose 后抑制在途回包、回调异常不冒泡。
+- 新增 `src/views/components/PluginSandboxFrame.vue`：sandbox **仅** `allow-scripts`、`no-referrer`、srcdoc、height 绑定；文档 `load` 重建协议桥；**init 只在插件文档发来 ready 后发送**（自导航到远程页收不到主题/语言泄漏）；卸载 dispose。
+- 新增 `test/plugin-ui-sandbox.accept.mjs`（S1–S6）并注册 run-all：S1 主题白名单（含 `\75 rl` 转义）、S2 CSP head/完整指令集、S3 来源/origin/方法 allowlist/payload 类型/路由/resize/dispose 在途回包、S4 `@vue/compiler-dom` AST 检查唯一 sandbox 属性（注释诱饵无效）/no-referrer/srcdoc/生命周期、S5 10k 协议解析基准、S6 决策记录边界（自导航未阻断/OS 级隔离缺失/插槽与路由回退未评估/性能仅 Node 基准）。
+- `doc/PLAN-5.0-EXTENSIBILITY.md` §六 增加 C7 结论（已验证 / 未验证·正式接线必做）；AGENTS/README 计数 107 套 / ACCEPT 102 / 103 个 `.accept.mjs`。
+
+**验收**：`plugin-ui-sandbox` 6/6；`ui` 42/42；`plugin` 74/74；`plugin-contract` 3/3；`plugin-package` 7/7；`plugin-package-format` 5/5；`plugin-installer` 13/13；`plugin-permissions` 14/14；`plugin-service-bridge` 18/18；`plugin-isolation` 18/18；`plugin-isolation-manager` 5/5；`style-tokens` 10/10；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**对抗审查（C7 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① P1 自导航绕过「无网络」并向远程页泄漏 init → **init 改只在插件文档 ready 后发送**；PLAN 改为「文档内 fetch/XHR 被 CSP 阻断，自导航未阻断」并把主进程 `will-frame-navigate`/MessageChannel/nonce 列为正式接线必做；② P1 能力桥无方法授权（pluginId 未用、任意方法可达 invoke）→ bridge 增 `pluginId` + `allowedMethods` + 保留键/冒号/长度校验，未知方法回 `method-not-allowed`；③ P1/P2 payload 上限可被 ArrayBuffer/Blob/Map 绕过 → 改简单 JSON 类型白名单 + 深度限制，补类型用例；④ P2 CSP 测试假绿（body meta/https/img-src *）→ S2 断言 meta 在 `</head>` 前、完整指令集与精确值；⑤ P2 S4 文本扫描被注释诱饵骗 → 改 `@vue/compiler-dom` AST 检查唯一 sandbox 属性，并修复组件字面 `` `n`` 属性污染；⑥ P2 主题 `\75 rl()` 转义绕过 → 值改白名单字符集 + 拒绝反斜杠/注释；⑦ P2 S6 只查字符串、结论可反转 → 断言「自导航未阻断/CSP/OS 级/插槽/路由回退/Node 基准」结构化边界；⑧ P2 dispose/NaN/expectedOrigin 无测试 → S3 补在途 invoke dispose、NaN resize、expectedOrigin 用例；⑨ P2 组件生命周期（reload/主题）→ 文档 load 重建桥、init 受 ready 门控；主题热更新列正式版必做（当前 srcdoc reload 边界登记）；⑩ P3 组件目录 → 移到 `src/views/components/`；⑪ P3 性能表述 → 改为「Node 协议解析基准」并在 PLAN 写明。
+- 登记/边界：Electron 真实浏览器探针只覆盖本机 Electron 30.5.1；iframe ≠ OS 级隔离（无进程/CPU/内存配额）；插槽/路由回退未评估；主题热更新/导航拦截/权限求交/MessageChannel nonce 属正式接线，不在本 spike。

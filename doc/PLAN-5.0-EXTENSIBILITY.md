@@ -380,6 +380,27 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 - D3：`umi plugin dev` CLI、dev-only HMR。
 - D4：OS 级隔离研究（网络/文件），不进入 5.0 承诺。
 
+### C7 spike 结论（2026-12-02）
+
+**结论：Phase 3 UI 继续但缩小范围**——第三方 UI 只允许 **sandboxed iframe + postMessage 能力桥**，不进入宿主 Vue 树、不共享路由/主题对象/宿主 API。方向成立，但当前只是原型级结论，不是生产安全证明。
+
+**已验证（spike 原型 + 单测/Electron 探针）**：
+- sandbox 仅 `allow-scripts`（无 `allow-same-origin`）：iframe origin 为 opaque `null`；`parent.document`/`top.location` 抛 `SecurityError`；`window.open` 为 null；文档内 `fetch/XHR`、`<img src=http>`、嵌套 iframe 分别被 CSP `connect-src/img-src/frame-src` 阻断。
+- postMessage 校验：`event.source === contentWindow` + `event.origin === 'null'`（可配 expectedOrigin）、协议版本/类型/id 正则、方法 allowlist、payload 仅简单 JSON 类型且 ≤256KB、navigate 白名单、resize 0–4096 夹紧、dispose 后迟到回包抑制。
+- 主题只注入 `--umi-*` 白名单值（拒绝 `url()/expression/javascript/注释/反斜杠`）；CSP meta 固定在 `<head>`，`script-src/style-src` 仅 `'unsafe-inline'`、`img-src data:`、`connect/frame/base/form-action none`。
+- 组件生命周期：文档 `load` 重建协议桥；init 只在插件文档发来 `ready` 后发送（自导航到远程页不会收到 init 泄漏）。
+
+**未验证/明确不做（正式接线前必须）**：
+- **自导航未阻断**：iframe 可 `location.href`/meta refresh 导航到 http(s)（CSP 不跨导航）；需主进程 `will-frame-navigate`/webRequest 拦截 + MessageChannel/一次性 nonce。当前只保证“文档内 fetch/XHR 被 CSP 阻断”，**不是 iframe 内无网络**。
+- `script-src 'unsafe-inline'` 仅为 spike 简化；正式版需 nonce + 签名构建产物；`unsafe-eval` 仍禁止。
+- **插槽与路由回退未评估**：iframe 无法参与宿主 Vue 插槽；路由回退由宿主接管（只允许白名单跳转），插槽能力后置/不做。
+- **iframe ≠ OS 级隔离**：renderer 仍 `sandbox:false`，iframe 无独立进程/CPU/内存配额；OS 级隔离与 DoS 防护不在本 spike 结论内。
+- 方法授权最终由宿主按插件 id + 权限 broker 求交（本原型只有 allowlist 占位），未接权限模型。
+- 性能只有 **Node 协议解析基准**（10k 消息 <1s），浏览器渲染/内存/真实 IPC 未测。
+- 主题变更会触发 srcdoc reload（插件状态丢失），正式版改走 init 热更新。
+
+证据与原型：`src/renderer/pluginSandboxProtocol.ts`、`src/views/components/PluginSandboxFrame.vue`、`test/plugin-ui-sandbox.accept.mjs`（S1–S6）。正式接线前还需：导航拦截、MessageChannel/nonce、权限求交、payload 类型白名单（已做静态校验，服务桥层仍需）、组件挂载/真实浏览器测试。
+
 > 开始条件：Phase 2 稳定 ≥1 个版本 + 明确的第三方 UI 需求 + C7 spike 结论。
 
 ---
