@@ -155,6 +155,8 @@ export class VoiceManager {
   private readonly onSettingsChanged: () => void
   private readonly inflight = new Map<string, Promise<VoiceSpeakResult>>()
   private readonly controllers = new Map<string, AbortController>()
+  /** 热更文件写/清队列；同进程不能并发碰同一 target/tmp（原因见 enqueueHotSettingsFile）。 */
+  private hotSettingsQueue: Promise<void> = Promise.resolve()
   private cloneGate:
     | ((speaker: string) => Promise<{ ok: boolean; message?: string }>)
     | null = null
@@ -488,11 +490,37 @@ export class VoiceManager {
   }
 
   /**
+   * 热更文件写/清都排进同一条 FIFO。
+   *
+   * 读设置路径里的刷新是 fire-and-forget（loadSettings → refreshOpenClawTtsSnapshot），
+   * 网关启动的 buildOpenClawTtsEnv 又会再 await 写同一份文件；同进程共用
+   * `${target}.tmp-${pid}`，先完成的一方 rename/unlink 后，另一方再 rename 就是
+   * ENOENT（启动日志里的「写…热更设置失败」）。串行化后同一 target/tmp 不再并发碰。
+   * 队列自身永不拒绝：单次写失败已在各操作内部记日志兜底，不能卡死后续热更。
+   *
+   * 边界：FIFO 只保证「入队顺序」；入队前的 await（secrets/实例读取）可能让较晚发起的
+   * 刷新先入队，跨刷新的最终值仍以最后入队者为准（env 快照同理，属既有残留，见 PROGRESS）。
+   */
+  private enqueueHotSettingsFile<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.hotSettingsQueue.then(() => task())
+    this.hotSettingsQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  /**
    * 写「bridge 热更设置」文件：音色 / 资源 ID 每次合成时由 volc-tts.mjs 重新读取，
    * 因此改音色无需重启网关（密钥仍只走网关进程环境变量；Key 变更仍需重启）。
    * 失败只记日志，不影响语音本身（bridge 会回退到环境变量）。
    */
-  private async writeBridgeSettingsFile(settings: VoiceSettings): Promise<void> {
+  private writeBridgeSettingsFile(settings: VoiceSettings): Promise<void> {
+    return this.enqueueHotSettingsFile(() => this.writeBridgeSettingsFileNow(settings))
+  }
+
+  /** 真正落盘：只经队列入口调用，避免与其它热更文件操作并发。 */
+  private async writeBridgeSettingsFileNow(settings: VoiceSettings): Promise<void> {
     const target = this.bridgeSettingsPath
     if (!target) return
     const tmp = `${target}.tmp-${process.pid}`
@@ -519,7 +547,12 @@ export class VoiceManager {
   }
 
   /** 当前不走 bridge：清掉热更文件，避免 volc-tts.mjs 读到过期音色 */
-  private async clearBridgeSettingsFile(): Promise<void> {
+  private clearBridgeSettingsFile(): Promise<void> {
+    return this.enqueueHotSettingsFile(() => this.clearBridgeSettingsFileNow())
+  }
+
+  /** 清盘同样排队：同一次刷新内「写当前通道、清另一通道」的顺序不被并发操作打乱。 */
+  private async clearBridgeSettingsFileNow(): Promise<void> {
     const target = this.bridgeSettingsPath
     if (!target) return
     try {
@@ -535,7 +568,14 @@ export class VoiceManager {
    * 换实例或改 Key 必须重启，否则旧 Key 会被发往新主机（Key 绝不进这个文件）。
    * 失败只记日志；网关启动路径 buildOpenClawTtsEnv 会再写一次兜底。
    */
-  private async writeLocalBridgeSettingsFile(
+  private writeLocalBridgeSettingsFile(
+    service: ExternalTtsService | null
+  ): Promise<void> {
+    return this.enqueueHotSettingsFile(() => this.writeLocalBridgeSettingsFileNow(service))
+  }
+
+  /** 真正落盘：只经队列入口调用，避免与其它热更文件操作并发。 */
+  private async writeLocalBridgeSettingsFileNow(
     service: ExternalTtsService | null
   ): Promise<void> {
     const target = this.localBridgeSettingsPath
@@ -566,7 +606,12 @@ export class VoiceManager {
   }
 
   /** 当前不走本地实例：清掉热更文件，避免 local-tts-bridge.mjs 读到过期实例 */
-  private async clearLocalBridgeSettingsFile(): Promise<void> {
+  private clearLocalBridgeSettingsFile(): Promise<void> {
+    return this.enqueueHotSettingsFile(() => this.clearLocalBridgeSettingsFileNow())
+  }
+
+  /** 清盘同样排队：同一次刷新内「写当前通道、清另一通道」的顺序不被并发操作打乱。 */
+  private async clearLocalBridgeSettingsFileNow(): Promise<void> {
     const target = this.localBridgeSettingsPath
     if (!target) return
     try {

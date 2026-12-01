@@ -7,7 +7,7 @@
 //
 // 用法：node test/voice.accept.mjs（npm run accept:voice）
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
@@ -1186,6 +1186,44 @@ await recorder.check('hot-speaker', 'bridge 热更：环境变量带设置文件
   assert(/readFileSync/.test(bridgeSrc), 'volc-tts.mjs 每次合成重新读取')
   return 'env 路径/原子写/保存即更新/脚本读取 均正确'
 })
+
+// 并发写竞态回归：读设置里的热更刷新是 fire-and-forget（loadSettings → refreshOpenClawTtsSnapshot），
+// 网关启动的 buildOpenClawTtsEnv 又会再 await 写同一份文件；同进程共用 `${target}.tmp-${pid}`，
+// 串行化缺失时先完成的一方 rename/unlink 后，另一方再 rename 就是 ENOENT（启动日志的写失败即此）。
+await recorder.check(
+  'hot-race-bridge',
+  'bridge 热更并发刷新：0 写失败、文件可解析且字段正确',
+  async () => {
+    const logs = []
+    const raceDir = join(runDir, 'hot-race-bridge')
+    const settingsFile = join(raceDir, 'tts-bridge.json')
+    const manager = createVoiceManager({
+      storage: memoryStore(),
+      secrets: secretStore({ tts: 'tts-key-12345678', clone: 'clone-key-12345678' }),
+      cacheDir: join(raceDir, 'audio'),
+      bridgeScriptPath: 'volc-tts.mjs',
+      bridgeSettingsPath: settingsFile,
+      now: () => FIXED_NOW,
+      logger: (message) => logs.push(message)
+    })
+    await manager.updateSettings({
+      conversationTts: 'always',
+      conversationChannel: 'bridge',
+      defaultSpeaker: 'zh_male_sunwukong_uranus_bigtts'
+    })
+    await Promise.all(Array.from({ length: 12 }, () => manager.buildOpenClawTtsEnv()))
+    const failures = logs.filter((m) => /写 bridge 热更设置失败|写本地实例热更设置失败/.test(m))
+    assertEq(failures.length, 0, `并发刷新不应出现写失败日志：${failures.join(' / ')}`)
+    const hot = JSON.parse(readFileSync(settingsFile, 'utf-8'))
+    assertEq(hot.version, 1, '热更文件版本号')
+    assertEq(hot.speaker, 'zh_male_sunwukong_uranus_bigtts', '热更文件音色为最后一次设置')
+    assertEq(hot.resourceId, 'seed-tts-2.0', '预设音色对应 seed-tts 资源')
+    const leftovers = readdirSync(raceDir).filter((name) => name.includes('.tmp-'))
+    assertEq(leftovers.length, 0, `并发刷新后不应遗留临时文件：${leftovers.join(', ')}`)
+    return '12 并发刷新：0 写失败，文件字段正确，无残留 tmp'
+  }
+)
+
 await recorder.check('V7', '角色语音条：format/sampleRate 覆盖为 pcm/16k（QQ 语音条前置）', async () => {
   const calls = []
   const manager = makeManager({
@@ -1442,6 +1480,73 @@ await recorder.check('V21', 'Manager 本地实例通道：auto 优先本地、�
   assertEq(scriptless.buildOpenClawTtsConfigSync(), null, '下线路径不产出残缺 tts 块')
   return 'auto 选路/热更文件/保底开关/缺实例下线/老配置回归 均正确'
 })
+
+// local-external 与 bridge 共用同一条串行化口径：并发刷新时 0 写失败、文件正确、不留临时文件
+await recorder.check(
+  'hot-race-local',
+  'local-external 热更并发刷新：0 写失败、内容正确、无残留 tmp',
+  async () => {
+    const logs = []
+    const raceDir = join(runDir, 'hot-race-local')
+    const settingsFile = join(raceDir, 'local-tts-bridge.json')
+    const localService = {
+      id: 'ext:22222222-2222-4222-8222-222222222222',
+      kind: 'openai-speech',
+      label: '并发测试实例',
+      baseUrl: 'http://127.0.0.1:17493/v1',
+      model: 'tts-2',
+      voice: 'voice-race-0001',
+      responseFormat: 'wav'
+    }
+    const externalServices = {
+      async get(id) {
+        return id === localService.id ? localService : null
+      },
+      async list() {
+        return [localService]
+      }
+    }
+    const externalSecrets = {
+      async get(id) {
+        return id === localService.id ? 'local-key-12345678' : null
+      },
+      async status(id) {
+        const has = id === localService.id
+        return { hasKey: has, tail: has ? '****5678' : null }
+      }
+    }
+    const manager = createVoiceManager({
+      storage: memoryStore(),
+      secrets: secretStore({ tts: 'tts-key-12345678', clone: 'clone-key-12345678' }),
+      cacheDir: join(raceDir, 'audio'),
+      externalServices,
+      externalSecrets,
+      bridgeScriptPath: 'volc-tts.mjs',
+      bridgeSettingsPath: join(raceDir, 'tts-bridge.json'),
+      localBridgeScriptPath: 'local-tts-bridge.mjs',
+      localBridgeSettingsPath: settingsFile,
+      now: () => FIXED_NOW,
+      logger: (message) => logs.push(message)
+    })
+    await manager.updateSettings({
+      conversationTts: 'always',
+      conversationChannel: 'local-external',
+      externalProviderId: localService.id
+    })
+    await Promise.all(Array.from({ length: 12 }, () => manager.buildOpenClawTtsEnv()))
+    const failures = logs.filter((m) => /写 bridge 热更设置失败|写本地实例热更设置失败/.test(m))
+    assertEq(failures.length, 0, `并发刷新不应出现写失败日志：${failures.join(' / ')}`)
+    const hot = JSON.parse(readFileSync(settingsFile, 'utf-8'))
+    assertEq(hot.baseUrl, localService.baseUrl, '热更文件地址跟随实例')
+    assertEq(hot.voice, localService.voice, '热更文件音色跟随实例')
+    assertEq(hot.model, localService.model, '热更文件模型跟随实例')
+    assertEq(hot.responseFormat, 'wav', '热更文件响应格式跟随实例')
+    assertEq(existsSync(join(raceDir, 'tts-bridge.json')), false, '本地通道清理 bridge 热更文件')
+    const leftovers = readdirSync(raceDir).filter((name) => name.includes('.tmp-'))
+    assertEq(leftovers.length, 0, `并发刷新后不应遗留临时文件：${leftovers.join(', ')}`)
+    return '12 并发刷新：0 写失败、内容正确、无残留 tmp'
+  }
+)
 
 const voiceResult = recorder.toJSON({
   cacheDir,
