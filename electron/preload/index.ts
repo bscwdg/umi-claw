@@ -720,6 +720,17 @@ const api = {
         }
       }>('plugin:inspect-package', { packageFile }),
     diagnostics: () => call<{ installed: number; backups: number; auditLines: number }>('plugin:diagnostics'),
+    // C8：第三方插件总开关（kill switch）。开启后拒绝第三方安装/启动，并停掉运行中的隔离进程。
+    killSwitch: () =>
+      call<{
+        state: { enabled: boolean; enabledAt?: string; reason?: string }
+        isolated: Array<{ pluginId: string; state: string }>
+      }>('plugin:kill-switch:get'),
+    setKillSwitch: (enabled: boolean, reason?: string) =>
+      call<{
+        state: { enabled: boolean; enabledAt?: string; reason?: string }
+        isolated: Array<{ pluginId: string; state: string }>
+      }>('plugin:kill-switch:set', { enabled, reason }),
     indexEntries: () => call<Array<{ id: string; version: string; url: string; sha256: string }>>('plugin:index'),
     getConfig: (id: string) => call<Record<string, unknown>>('plugin:config:get', { id }),
     setConfig: (id: string, config: Record<string, unknown>) => call<Record<string, unknown>>('plugin:config:set', { id, config }),

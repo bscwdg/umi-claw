@@ -56,10 +56,13 @@ import { createPluginServiceBridge, type PluginServiceBridge } from './pluginSer
 import { ERROR_CODES, errorCodeOf } from './errors'
 import { traceIpcCall } from './trace'
 import {
+  appendPluginAudit,
   collectPluginDiagnostics,
   inspectPluginPackage,
   installPlugin as installPluginPackage,
   isPluginBlockedByPolicy,
+  readPluginKillSwitch,
+  setPluginKillSwitch,
   stripUnknownPluginConfig,
   validatePluginConfig,
   readInstallState,
@@ -391,6 +394,45 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     deps.ipc.removeHandler('plugin:permissions:list')
     deps.ipc.handle('plugin:permissions:list', () => ({ ok: true, data: permissionGrants() }))
 
+    // C8：第三方插件总开关（kill switch）——出事故时一键止血。
+    // 读：给管理页回显状态；写：落盘 + 审计 + 立即停掉正在运行的隔离进程。
+    deps.ipc.removeHandler('plugin:kill-switch:get')
+    deps.ipc.handle('plugin:kill-switch:get', () => ({
+      ok: true,
+      data: { state: readPluginKillSwitch(deps.dataDir()), isolated: isolationManager?.statuses() ?? [] }
+    }))
+
+    deps.ipc.removeHandler('plugin:kill-switch:set')
+    deps.ipc.handle(
+      'plugin:kill-switch:set',
+      async (_e, payload: { enabled?: unknown; reason?: unknown }) => {
+        const enabled = Boolean(payload?.enabled)
+        const reason =
+          typeof payload?.reason === 'string' ? payload.reason.slice(0, 200) : ''
+        try {
+          const state = setPluginKillSwitch(deps.dataDir(), enabled, reason)
+          appendPluginAudit(deps.dataDir(), {
+            action: 'kill-switch',
+            id: '*',
+            ok: true,
+            version: enabled ? 'enabled' : 'disabled'
+          })
+          // 开启时立即停掉已在运行的第三方进程（只靠启动闸门挡不住已经在跑的）
+          if (enabled) await isolationManager?.stopAll()
+          broadcastStatus()
+          return { ok: true, data: { state, isolated: isolationManager?.statuses() ?? [] } }
+        } catch (e) {
+          return {
+            ok: false,
+            error: {
+              code: ERROR_CODES.PLUGIN_OPERATION_FAILED,
+              message: (e as Error)?.message ?? '切换第三方插件总开关失败'
+            }
+          }
+        }
+      }
+    )
+
     deps.ipc.removeHandler('plugin:dev-mode')
     deps.ipc.handle('plugin:dev-mode', () => ({
       ok: true,
@@ -507,7 +549,24 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     })
     deps.ipc.removeHandler('plugin:rollback')
     deps.ipc.handle('plugin:rollback', async (_e, payload: { id?: string }) => {
-      const result = await (async () => { await isolationManager?.stop(String(payload?.id ?? '')); const r = rollbackInstalledPlugin(deps.dataDir(), String(payload?.id ?? '')); if (r.ok) { try { await startInstalledRecord(r.record) } catch (e) { deps.logger(`[plugin:${payload?.id}] 回滚后启动失败：${(e as Error)?.message ?? e}`) } } return r })()
+      const rollbackId = String(payload?.id ?? '')
+      // 总开关语义是「拒绝第三方安装/更新/回滚/启动」：回滚会换版本，等同于一次安装变更，
+      // 开启期间必须拒绝（而不是换完版本再让启动失败、IPC 还回 ok）。
+      const targetRecord = readInstallState(deps.dataDir()).plugins[rollbackId]
+      const blocked = targetRecord ? isPluginBlockedByPolicy(deps.dataDir(), targetRecord) : null
+      if (blocked) {
+        return {
+          ok: false,
+          error: {
+            code: blocked,
+            message:
+              blocked === 'PLUGIN_KILL_SWITCH'
+                ? '总开关开启中，拒绝回滚；先关闭总开关再重试'
+                : '插件已被策略阻止回滚'
+          }
+        }
+      }
+      const result = await (async () => { await isolationManager?.stop(rollbackId); const r = rollbackInstalledPlugin(deps.dataDir(), rollbackId); if (r.ok) { try { await startInstalledRecord(r.record) } catch (e) { deps.logger(`[plugin:${rollbackId}] 回滚后启动失败：${(e as Error)?.message ?? e}`) } } return r })()
       return result.ok
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '回滚失败' } }
@@ -732,7 +791,19 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
 }
   async function startInstalledRecord(record: InstallRecord): Promise<void> {
     const blocked = isPluginBlockedByPolicy(deps.dataDir(), record)
-    if (blocked) throw new Error(blocked)
+    if (blocked) {
+      // 必须带 code 上抛：IPC 层用 errorCodeOf(e) 翻译信封，裸 message 会显示成
+      // 「PLUGIN_OPERATION_FAILED：PLUGIN_KILL_SWITCH」，渲染端无法按 code 分支。
+      const message =
+        blocked === 'PLUGIN_KILL_SWITCH'
+          ? '第三方插件已被总开关停用（安全模式）；关闭总开关后再启动'
+          : blocked === 'PLUGIN_REVOKED'
+            ? '插件签名已被吊销，拒绝启动'
+            : blocked
+      const error = new Error(message) as Error & { code?: string }
+      error.code = blocked
+      throw error
+    }
     if (!isolationManager || record.enabled === false) return
     await isolationManager.start({
       pluginId: record.id,
@@ -741,7 +812,9 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
       entry: record.entry,
       mainPath: join(record.packageDir, 'main.js'),
       packageDir: record.packageDir,
-      dataDir: record.dataDir,
+      // 老安装态/手工写状态可能缺 dataDir：走与 init 自动启动一致的兜底，
+      // 否则 buildPluginPermissionEnv 收到 undefined 会报「无法检查 reparse point」。
+      dataDir: record.dataDir ?? join(deps.dataDir(), 'plugin-data', record.id),
       services: record.permissions?.services ?? [],
       permissions: record.permissions,
       config: readInstalledConfig(record)

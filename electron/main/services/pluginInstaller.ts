@@ -5,7 +5,7 @@
 
 import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
 import type { PluginPermissions } from '../kernel/manifest'
@@ -266,7 +266,7 @@ function stageChild(options: InstallOptions): string {
 export function appendPluginAudit(
   dataDir: string,
   event: {
-    action: 'install' | 'update' | 'rollback' | 'uninstall'
+    action: 'install' | 'update' | 'rollback' | 'uninstall' | 'kill-switch'
     id: string
     version?: string
     ok: boolean
@@ -357,7 +357,7 @@ function isSubsetPermissions(next: PluginPermissions | undefined, previous: Plug
 
 /** 启动/安装前策略检查：kill switch 与吊销对已安装插件同样生效 */
 export function isPluginBlockedByPolicy(dataDir: string, record: Pick<InstallRecord, 'keyId'>): string | null {
-  if (existsSync(join(dataDir, 'plugin-kill-switch.json'))) return 'PLUGIN_KILL_SWITCH'
+  if (isPluginKillSwitchEnabled(dataDir)) return 'PLUGIN_KILL_SWITCH'
   if (record.keyId) {
     try {
       const raw = JSON.parse(readFileSync(join(dataDir, 'plugin-revocations.json'), 'utf8')) as {
@@ -473,15 +473,59 @@ export function inspectPluginPackage(options: {
     return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: (e as Error).message }
   }
 }
-/** C8：kill switch（存在即拒绝所有第三方安装/更新） */
-export function setPluginKillSwitch(dataDir: string, enabled: boolean, reason = ''): void {
+/** C8：kill switch 状态（文件存在即拒绝第三方安装/启动；坏文件按开启处理，安全优先） */
+export interface PluginKillSwitchState {
+  enabled: boolean
+  enabledAt?: string
+  reason?: string
+}
+
+export function readPluginKillSwitch(dataDir: string): PluginKillSwitchState {
   const file = join(dataDir, 'plugin-kill-switch.json')
-  if (enabled) {
-    mkdirSync(dataDir, { recursive: true })
-    writeFileSync(file, JSON.stringify({ enabledAt: new Date().toISOString(), reason }, null, 2), 'utf8')
-  } else {
-    rmSync(file, { force: true })
+  if (!existsSync(file)) return { enabled: false }
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as { enabledAt?: unknown; reason?: unknown }
+    return {
+      enabled: true,
+      enabledAt: typeof raw.enabledAt === 'string' ? raw.enabledAt : undefined,
+      reason: typeof raw.reason === 'string' ? raw.reason : undefined
+    }
+  } catch {
+    return { enabled: true }
   }
+}
+
+export function isPluginKillSwitchEnabled(dataDir: string): boolean {
+  return existsSync(join(dataDir, 'plugin-kill-switch.json'))
+}
+
+/**
+ * C8：kill switch（存在即拒绝所有第三方安装/更新/启动）。
+ * 原子写：临时文件 + rename；关闭时删文件。返回写入后的状态供 UI 回显。
+ */
+export function setPluginKillSwitch(
+  dataDir: string,
+  enabled: boolean,
+  reason = ''
+): PluginKillSwitchState {
+  const file = join(dataDir, 'plugin-kill-switch.json')
+  if (!enabled) {
+    rmSync(file, { force: true })
+    return { enabled: false }
+  }
+  mkdirSync(dataDir, { recursive: true })
+  const state = { enabledAt: new Date().toISOString(), reason }
+  const tmp = `${file}.tmp-${process.pid}`
+  // fsync 后再 rename：掉电时不留下半截 JSON（rename 只保证不读到中间态）
+  const fd = openSync(tmp, 'w')
+  try {
+    writeSync(fd, JSON.stringify(state, null, 2))
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  renameSync(tmp, file)
+  return { enabled: true, ...state }
 }
 
 export function installPlugin(options: InstallOptions): InstallResult {
@@ -498,7 +542,7 @@ export function installPlugin(options: InstallOptions): InstallResult {
 }
 
 function installPluginImpl(options: InstallOptions): InstallResult {
-  if (existsSync(join(options.dataDir, 'plugin-kill-switch.json'))) {
+  if (isPluginKillSwitchEnabled(options.dataDir)) {
     return { ok: false, code: 'PLUGIN_KILL_SWITCH', message: '第三方插件安装已停用（kill switch）' }
   }
   // TOCTOU：安装页先 inspect（用户看到的是那一刻的包），安装前必须确认文件没被换掉

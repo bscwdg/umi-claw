@@ -153,6 +153,8 @@ const ACCEPT = [
   ['obsidian-index-sync', 'test/obsidian-index-sync.accept.mjs'],
   // A3：第三方 configSchema 校验契约（type/properties/required/enum/边界 + 上限）
   ['plugin-config-schema', 'test/plugin-config-schema.accept.mjs'],
+  // A4：第三方插件总开关（kill switch）状态/策略/审计/生产入口
+  ['plugin-kill-switch', 'test/plugin-kill-switch.accept.mjs'],
   // 5.x P1：golden set 评测 harness（mock 不调模型；验证打分/报告/阈值/坏数据）
   ['eval', 'test/eval.accept.mjs'],
   ['ui', 'test/ui.accept.mjs']

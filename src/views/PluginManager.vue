@@ -23,6 +23,24 @@
       </p>
     </section>
 
+    <!-- C8：第三方插件总开关（安全模式）。开启后宿主拒绝第三方安装/更新/启动，并停掉运行中的隔离进程。 -->
+    <section class="plugin-card">
+      <h2 class="section-title">第三方插件总开关（安全模式）</h2>
+      <p class="meta">
+        出事故时一键止血：开启后拒绝<strong>安装/更新/启动</strong>所有第三方插件，并停止正在运行的隔离进程；官方内置插件不受影响。
+      </p>
+      <p v-if="killSwitch.enabled" class="meta kill-switch-on">
+        已开启（{{ killSwitch.enabledAt || '时间未知' }}）<span v-if="killSwitch.reason">· 原因：{{ killSwitch.reason }}</span>
+      </p>
+      <p v-if="killSwitchError" class="meta kill-switch-error">{{ killSwitchError }}</p>
+      <p v-if="killSwitchNotice" class="meta">{{ killSwitchNotice }}</p>
+      <div class="actions">
+        <button class="btn" :disabled="killSwitchBusy" @click="toggleKillSwitch">
+          {{ killSwitch.enabled ? '关闭总开关（恢复第三方插件）' : '开启总开关（停用第三方插件）' }}
+        </button>
+      </div>
+    </section>
+
     <section class="plugin-card">
       <h2 class="section-title">第三方插件（.umi-plugin）</h2>
       <p class="meta">安装包需通过 Ed25519 验签；自签包需你明确确认首次安装（TOFU）。</p>
@@ -245,6 +263,21 @@
       @cancel="cancelDisableCharacter"
     >
       <p class="modal-message">停用后主动消息、日记会自动停止；关系与日记数据保留。确定停用大肥鱼？</p>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      v-model:visible="killSwitchConfirmVisible"
+      icon="⚠️"
+      title="开启第三方插件总开关"
+      confirm-text="开启总开关"
+      cancel-text="取消"
+      danger
+      @confirm="confirmEnableKillSwitch"
+      @cancel="killSwitchConfirmVisible = false"
+    >
+      <p class="modal-message">
+        开启后会立即停止正在运行的第三方插件，并拒绝其安装/更新/启动；官方内置插件不受影响。确定开启？
+      </p>
     </ConfirmDialog>
   </div>
 </template>
@@ -494,6 +527,57 @@ async function applyCharacterToggle(next: boolean): Promise<void> {
   }
 }
 
+// ── C8：第三方插件总开关（kill switch） ──────────────────────────────────────
+const killSwitch = ref<{ enabled: boolean; enabledAt?: string; reason?: string }>({ enabled: false })
+const killSwitchBusy = ref(false)
+const killSwitchError = ref('')
+const killSwitchNotice = ref('')
+const killSwitchConfirmVisible = ref(false)
+
+async function loadKillSwitch(): Promise<void> {
+  try {
+    const data = await window.api.plugins.killSwitch()
+    killSwitch.value = data.state
+  } catch (e) {
+    killSwitchError.value = `读取总开关失败：${e instanceof Error ? e.message : String(e)}`
+  }
+}
+
+async function toggleKillSwitch(): Promise<void> {
+  if (killSwitchBusy.value) return
+  if (!killSwitch.value.enabled) {
+    // 开启会立即停掉运行中的第三方插件：破坏性操作走 ConfirmDialog
+    killSwitchConfirmVisible.value = true
+    return
+  }
+  await applyKillSwitch(false)
+}
+
+async function confirmEnableKillSwitch(): Promise<void> {
+  killSwitchConfirmVisible.value = false
+  await applyKillSwitch(true, '插件管理页手动开启')
+}
+
+async function applyKillSwitch(enabled: boolean, reason?: string): Promise<void> {
+  if (killSwitchBusy.value) return
+  killSwitchBusy.value = true
+  killSwitchError.value = ''
+  killSwitchNotice.value = ''
+  try {
+    const data = await window.api.plugins.setKillSwitch(enabled, reason)
+    killSwitch.value = data.state
+    await reload()
+    killSwitchNotice.value = enabled
+      ? '已开启：第三方插件已停用，安装/启动会被拒绝'
+      : '已关闭：第三方插件可重新启用'
+  } catch (e) {
+    killSwitchError.value = `操作失败：${e instanceof Error ? e.message : String(e)}`
+  } finally {
+    killSwitchBusy.value = false
+  }
+}
+
+
 /** 打开角色页：懒加载失败要反馈，不能静默「启用成功但没页面」 */
 function openCharacterPage(): void {
   void router.push('/character').catch((e: unknown) => {
@@ -606,6 +690,8 @@ async function reload(): Promise<void> {
   if (!loadError.value && plugins.value.some(failedRetryable)) {
     await retryFailedPlugins()
   }
+  // 「刷新」同时重载隔离插件状态：总开关切换后进程会被停，不能只刷新内置插件列表
+  await loadIsolated()
   // 「刷新」同时重载角色状态：初始化慢/刚失败时卡片不能变成永久「状态未知」死路
   await loadCharacter()
 }
@@ -815,8 +901,8 @@ onMounted(async () => {
   await reload()
   await loadPermissions()
   await loadDevMode()
-  await loadIsolated()
   await loadInstalled()
+  await loadKillSwitch()
   diagnostics.value = await window.api.plugins.diagnostics().catch(() => null)
 })
 
@@ -871,6 +957,14 @@ onUnmounted(() => {
 /* 重试加载提示用正文色：失败仍在时用户要能注意到（不像普通 meta 那样淡化） */
 .retry-notice {
   color: var(--text-primary);
+}
+/* C8 总开关：开启中是「异常状态」，用 danger 色提示；操作失败同样显式提示 */
+.kill-switch-on {
+  color: var(--danger);
+  font-weight: 600;
+}
+.kill-switch-error {
+  color: var(--danger);
 }
 /* 状态徽标与全局 .badge 同构；保留 state-* 动态类名（取值来自插件生命周期），色值吃语义 token */
 .state {
