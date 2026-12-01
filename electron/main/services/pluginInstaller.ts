@@ -339,15 +339,17 @@ function isRevoked(dataDir: string, keyId: string, fingerprint: string): boolean
 function isSubsetPermissions(next: PluginPermissions | undefined, previous: PluginPermissions | undefined): boolean {
   const n = next ?? {}
   const p = previous ?? {}
-  const normalized = (value: unknown, kind: 'fs' | 'network' | 'services'): string[] => normalizePermissionList(kind, value)
-  const dims: Array<'services' | 'fs.read' | 'fs.write' | 'network'> = ['services', 'fs.read', 'fs.write', 'network']
+  const normalized = (value: unknown, kind: 'fs' | 'network' | 'http' | 'services'): string[] => normalizePermissionList(kind, value)
+  const dims: Array<'services' | 'fs.read' | 'fs.write' | 'network' | 'http'> = ['services', 'fs.read', 'fs.write', 'network', 'http']
   for (const dim of dims) {
     const pick = (source: PluginPermissions): unknown => {
       if (dim === 'services') return source.services
       if (dim === 'network') return source.network
+      if (dim === 'http') return source.http
       return dim === 'fs.read' ? source.fs?.read : source.fs?.write
     }
-    const kind = dim === 'network' ? 'network' : dim === 'services' ? 'services' : 'fs'
+    const kind =
+      dim === 'network' ? 'network' : dim === 'http' ? 'http' : dim === 'services' ? 'services' : 'fs'
     const previousValues = normalized(pick(p), kind)
     const nextValues = normalized(pick(n), kind)
     if (nextValues.some((value) => !previousValues.includes(value))) return false

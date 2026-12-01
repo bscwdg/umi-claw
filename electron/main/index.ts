@@ -496,6 +496,14 @@ async function initPlugins(): Promise<void> {
       })
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
+    pickFile: async (options) => {
+      const result = await dialog.showOpenDialog({
+        ...(options?.title ? { title: options.title } : {}),
+        ...(options?.filters ? { filters: options.filters } : {}),
+        properties: ['openFile']
+      })
+      return { canceled: result.canceled, filePaths: result.filePaths }
+    },
     subscribeResume: (callback) => {
       powerMonitor.on('resume', callback)
       return () => powerMonitor.removeListener('resume', callback)

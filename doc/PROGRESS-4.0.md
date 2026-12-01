@@ -4185,3 +4185,35 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（C7 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① P1 自导航绕过「无网络」并向远程页泄漏 init → **init 改只在插件文档 ready 后发送**；PLAN 改为「文档内 fetch/XHR 被 CSP 阻断，自导航未阻断」并把主进程 `will-frame-navigate`/MessageChannel/nonce 列为正式接线必做；② P1 能力桥无方法授权（pluginId 未用、任意方法可达 invoke）→ bridge 增 `pluginId` + `allowedMethods` + 保留键/冒号/长度校验，未知方法回 `method-not-allowed`；③ P1/P2 payload 上限可被 ArrayBuffer/Blob/Map 绕过 → 改简单 JSON 类型白名单 + 深度限制，补类型用例；④ P2 CSP 测试假绿（body meta/https/img-src *）→ S2 断言 meta 在 `</head>` 前、完整指令集与精确值；⑤ P2 S4 文本扫描被注释诱饵骗 → 改 `@vue/compiler-dom` AST 检查唯一 sandbox 属性，并修复组件字面 `` `n`` 属性污染；⑥ P2 主题 `\75 rl()` 转义绕过 → 值改白名单字符集 + 拒绝反斜杠/注释；⑦ P2 S6 只查字符串、结论可反转 → 断言「自导航未阻断/CSP/OS 级/插槽/路由回退/Node 基准」结构化边界；⑧ P2 dispose/NaN/expectedOrigin 无测试 → S3 补在途 invoke dispose、NaN resize、expectedOrigin 用例；⑨ P2 组件生命周期（reload/主题）→ 文档 load 重建桥、init 受 ready 门控；主题热更新列正式版必做（当前 srcdoc reload 边界登记）；⑩ P3 组件目录 → 移到 `src/views/components/`；⑪ P3 性能表述 → 改为「Node 协议解析基准」并在 PLAN 写明。
 - 登记/边界：Electron 真实浏览器探针只覆盖本机 Electron 30.5.1；iframe ≠ OS 级隔离（无进程/CPU/内存配额）；插槽/路由回退未评估；主题热更新/导航拦截/权限求交/MessageChannel nonce 属正式接线，不在本 spike。
+
+---
+
+### 5.x 增量 25 · B3 补口：第三方 http / dialog 服务桥（2026-12-02）
+
+**计划口径**：B3 服务桥接清单含 `http（域名白名单）`、`dialog.pickFile`；P0 契约要求第三方拿不到宿主路径/密钥/渠道，网络出口经宿主代理。
+
+**改动**
+- 新增 `electron/main/services/pluginHttpService.ts`（http 宿主代理）：
+  - 仅 https、URL 禁凭据、`url.host`（含显式端口）参与 allowlist 匹配（避免同域任意端口）；
+  - 每次请求过权限 broker `{type:'http',host}`（**只认显式 `permissions.http`，不回退 network**）；
+  - 方法 GET/POST/PUT/PATCH/DELETE/HEAD；请求头过滤 Host/Cookie/Content-Length/Transfer-Encoding 等；请求体 ≤1MB；
+  - `redirect:'manual'` 不跟随 3xx；15s AbortController 超时；
+  - 响应体按流截断 ≤1MB；响应头只回 content-type/content-length/etag/last-modified；错误不带响应内容。
+- 新增 `electron/main/services/pluginDialogService.ts`：只开放 `pickFile`；标题/过滤器/扩展名/返回路径裁剪；无注入明确 `PLUGIN_OPERATION_FAILED`。
+- `kernel/services.ts`：`SERVICE_NAMES`/`PluginServiceBag`/`ServiceFactories` 增 `http`/`dialog`，新增 `PluginHttpApi`/`PluginDialogApi` 并从 `kernel/index.ts` 导出。
+- `kernel/manifest.ts`：公开服务 allowlist 增 http/dialog；`permissions.http` 域名校验 + **安全默认**：拒绝本机/内网/IP 字面量（localhost/127.x/169.254.x/[::1]/十进制 IP）与单段通配（`*.com`/`*.local`）。
+- `services/pluginPermissions.ts`：`PermissionAction` 增 `{type:'http';host}`；broker http 分支（只认显式 http）；grant 校验 http 数组；**升级求交纳入 http**；审计 target 处理。
+- `services/pluginPermissionText.ts`：权限人话映射/差异/风险纳入 http（服务文案补 http/dialog）。
+- `services/pluginRuntime.ts`：工厂 `http`（broker + 可注入 fetch）、`dialog`（模块 + `deps.pickFile`）；**启动（含更新/回滚/自启）前用新 manifest 对已有 grant 调 `applyPermissionUpdate` 收窄**；options 增 `pickFile`/`httpFetch`。
+- `electron/main/index.ts`：`pickFile` 用 `dialog.showOpenDialog` 注入。
+- 新增 `test/plugin-http-dialog.accept.mjs`（H1–H8）并注册 run-all：manifest 校验/broker 精确·通配·裸域·不回退/代理行为（https、方法、头、body、体积、超时、302、截断）/dialog 裁剪与 caps/接线静态锁（含 broker check 精确断言）/权限求交（含 `applyPermissionUpdate` 收窄）/服务桥端到端/UI 权限文案差异。
+- `test/plugin-installer.accept.mjs`：C2-8 原「非公开服务」用例用 `http`（B3 后已公开）→ 改用仍属内部的 `consent`；新增 http 新增域名扩权必须 `PLUGIN_PERMISSION_ESCALATION`。
+- `doc/PLUGIN-API.md` 权限结构、公开服务 allowlist、C6 旧口径更新；AGENTS/README 计数 108 套 / ACCEPT 103 / 104 个 `.accept.mjs`。
+
+**验收**：`plugin-http-dialog` 8/8；`plugin-service-bridge` 18/18；`plugin-permissions` 14/14；`plugin-permission-ui` 5/5；`plugin-contract` 3/3；`plugin` 74/74；`plugin-installer` 13/13；`plugin-isolation` 18/18；`plugin-isolation-manager` 5/5；`plugin-package-format` 5/5；`plugin-config-schema` 16/16；`capabilities` 27/27；`ui` 42/42；`style-tokens` 10/10；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（转红）**：去 https-only、去域名判定、跟随重定向、去请求体上限、去响应头过滤、删 manifest http 校验、broker http 恒允许、runtime 去 http 工厂、去 http 求交、network 回退、dialog 扩展名/返回值裁剪 → 转红；dialog caps/header caps 已补断言。
+
+**对抗审查（B3 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① P1 更新/回滚不收敛 http grant（已移除域名仍放行）→ `startInstalledRecord` 在启动前用新 manifest 对已有 grant `applyPermissionUpdate` 收窄（更新/回滚/自启统一入口），H6 增加 `applyPermissionUpdate` 收窄断言；② P2 安装器扩权闸漏 http → `isSubsetPermissions` 加 `http` 维度，C2-8 新增「新增 http 域名 → PLUGIN_PERMISSION_ESCALATION」用例；③ P2 测试未锁 runtime broker 连接/body 转发 → H5 增 `check: (action) => permissionBroker!.check(...)` 精确断言、H3 增 body/头 caps；④ P2 H6 只测辅助函数 → 补 `applyPermissionUpdate` 真实入口；⑤ P2 plugin-permission-ui 无 http 用例 → H8 锁 http 文案/差异；⑥ P3 doc 旧口径（§15）与 §2.2 断言过松 → 删除旧口径、H5 精确断言 allowlist 行；⑦ P3 network 回退口径 → http 只认显式 `permissions.http`；⑧ P3 SDK/kernel 类型独立声明 → kernel index 导出、H5 静态锁；⑨ P3 dialog caps/header caps 无测试 → H3/H4 补上限断言；⑩ P3 错误文案可能带 URL → http 错误统一固定文案 + 原始信息不进对外 message（本地注入 fetch 仍可能带内部信息，登记）。
+- 前提不成立/登记：① loopback/private/IP 显式声明是否允许——按「安全默认拒绝」处理（B3 审查 P2 建议），manifest 直接拒绝，不再提供显式高风险授权通道；② 每插件并发/速率、dialog single-flight、审计节流为 P3，登记为后续运营小批（当前每次请求 1MB/15s，审计 appendFileSync）；③ 真实 >1MB 响应截断/真实 Electron 弹窗/utilityProcess structured clone 未 e2e，登记；④ 官方 builtin 不受 broker 限制（可信内置），http/dialog 只对第三方 isolated 生效由 `inject` 决定。

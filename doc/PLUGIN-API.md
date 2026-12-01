@@ -74,7 +74,8 @@ export interface PluginModule {
   "permissions": {
     "fs": { "read": ["docs"], "write": ["cache"] },
     "network": ["api.example.com"],
-    "services": ["db", "kv"]
+    "http": ["api.example.com"],
+    "services": ["db", "kv", "http", "dialog"]
   },
   "configSchema": { "type": "object", "properties": {} },
   "defaultEnabled": false
@@ -85,10 +86,11 @@ export interface PluginModule {
 
 - `id`：`^[a-z][a-z0-9-]*$`；保留字 `host`/`plugin`/`system`/`app`/`umi` 及后续登记项禁止。
 - `apiVersion` 必须为 >=1 的整数（**缺省 1**）；`engines.host` 若声明必须可解析（缺省不限制）；声明了但宿主不满足 → 注册期拒绝（`MANIFEST_INVALID`，field=apiVersion/engines.host）。
-- `permissions` 形状固定为 `{fs:{read?,write?}, network?, services?}`：
+- `permissions` 形状固定为 `{fs:{read?,write?}, network?, http?, services?}`：
   - `fs` 只允许插件目录/数据目录内的相对路径，禁绝对路径、`..`、盘符、空白/控制字符；未知键 fail-closed。
   - `network` 为域名 allowlist；`*.` 只匹配子域，不匹配裸域。
-  - `services` 只允许公开服务清单（`db/openclaw/notifications/config/kv/secrets/voice`；http/dialog 在 C6 实现后追加）。
+  - `http` 为 `ctx.services.http.fetch` 的域名 allowlist（同样支持 `*.` 子域）；**只认显式 http，不回退 network**。
+  - `services` 只允许公开服务清单（`db/openclaw/notifications/config/kv/secrets/voice/http/dialog`）。
   - 未知键/未知服务 **fail-closed**，不做静默忽略。
 - `configSchema` 仅 JSON Schema 子集（见 §七）；超限拒绝。
 - 官方插件可省略 `permissions`（可信默认），第三方必须显式声明。
@@ -375,7 +377,7 @@ export default definePlugin({
 | 2 | 包格式 | `.umi-plugin` zip：`plugin.json` + `main.js` + `SIGNATURE`；可选 `migrations/`、`icon.png`、`README.md`；禁 node_modules/.git/链接 |
 | 3 | 签名 | `SIGNATURE` 为 Ed25519；覆盖排序文件哈希；keyId/指纹/等级由宿主 keyring 校验 |
 | 4 | 信任 | official / partner / self(TOFU)；未签名包仅 dev；指纹变更需二次确认 |
-| 5 | 权限 | 首批只允许 db/openclaw/notifications/config/kv/secrets/voice；http/dialog 由 C6 实现后追加；升级只收窄，新增权限重新授权 |
+| 5 | 权限 | 公开服务 db/openclaw/notifications/config/kv/secrets/voice/http/dialog；升级只收窄（http 域名同样求交），新增权限重新授权；本机/内网/IP 字面量不在 http allowlist |
 | 6 | 路径 | 包 `<dataDir>/plugin-packages/<id>/<version>/`；数据官方 `<dataDir>/plugins/<id>/`、第三方 `<dataDir>/plugin-data/<id>/`；快照 `<dataDir>/plugin-backups/<id>/<timestamp>/` |
 | 7 | 状态 | 进程六态不变；安装态 `installing/broken` 由 C2 引入 |
 | 8 | configSchema | 设置页只渲染白名单子集（类型/默认/label/枚举）；禁 HTML/脚本 |

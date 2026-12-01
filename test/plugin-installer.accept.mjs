@@ -219,10 +219,11 @@ await r.check('C2-8', 'P0 安装器：保留 id / 非公开服务拒绝', async 
     const p1 = await pack(root, workSrc, '1.0.0')
     const reserved = mod.installPlugin({ dataDir: join(root, 'd1'), packageFile: p1.out, allowSelfSigned: true })
     assertEq(reserved.code, 'PLUGIN_ID_RESERVED', '保留 id')
-    const httpSrc = make('http-src', { id: 'demo-http', version: '1.0.0', name: 'H', permissions: { services: ['http'] } })
-    const p2 = await pack(root, httpSrc, '1.0.0')
+    // B3 后 http/dialog 已是公开服务；这里改用仍属内部能力的 consent 验证 fail-closed
+    const internalSrc = make('internal-src', { id: 'demo-internal', version: '1.0.0', name: 'I', permissions: { services: ['consent'] } })
+    const p2 = await pack(root, internalSrc, '1.0.0')
     const denied = mod.installPlugin({ dataDir: join(root, 'd2'), packageFile: p2.out, allowSelfSigned: true })
-    assertEq(denied.code, 'PLUGIN_PERMISSION_DENIED', '非公开服务')
+    assertEq(denied.code, 'PLUGIN_PERMISSION_DENIED', '非公开服务（consent）')
     return '安装器校验 ✓'
   } finally {
     rmSync(root, { recursive: true, force: true })

@@ -25,6 +25,8 @@ export interface PluginContributes {
 export interface PluginPermissions {
   fs?: { read?: string[]; write?: string[] }
   network?: string[]
+  /** http 服务域名 allowlist（PLUGIN-API §2.2）：只认显式声明，不回退 network */
+  http?: string[]
   services?: string[]
 }
 
@@ -223,7 +225,9 @@ export const PUBLIC_SERVICE_NAMES = [
   'config',
   'kv',
   'secrets',
-  'voice'
+  'voice',
+  'http',
+  'dialog'
 ] as const
 
 function parsePermissions(raw: unknown, pluginId: string): PluginPermissions | undefined {
@@ -232,7 +236,7 @@ function parsePermissions(raw: unknown, pluginId: string): PluginPermissions | u
     fail('permissions 必须是对象', 'permissions', pluginId)
   }
   const obj = raw as Record<string, unknown>
-  const allowedTop = new Set(['fs', 'network', 'services'])
+  const allowedTop = new Set(['fs', 'network', 'services', 'http'])
   for (const key of Object.keys(obj)) {
     if (!allowedTop.has(key)) fail(`permissions 未知键：${key}`, `permissions.${key}`, pluginId)
   }
@@ -265,6 +269,32 @@ function parsePermissions(raw: unknown, pluginId: string): PluginPermissions | u
       }
     }
     if (network.length) out.network = network.map((h) => h.toLowerCase())
+  }
+
+  if (obj.http !== undefined) {
+    const hosts = asStringArray(obj.http, 'permissions.http', pluginId)
+    for (const host of hosts) {
+      if (!/^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i.test(host)) {
+        fail(`permissions.http 非法域名：${JSON.stringify(host)}`, 'permissions.http', pluginId)
+      }
+      // SSRF 面收窄：第三方 http 代理不默认允许本机/内网/IP 字面量；
+      // 通配必须至少两段（拒绝 *.com / *.local 这类过宽声明）。
+      const bare = host.replace(/:\d{1,5}$/, '').replace(/^\*\./, '')
+      if (
+        /^\d{1,3}(\.\d{1,3}){3}$/.test(bare) ||
+        /^\[?[0-9a-f:]+\]?$/i.test(bare) && bare.includes(':') ||
+        /^\d+$/.test(bare) ||
+        bare === 'localhost' ||
+        bare.endsWith('.local') ||
+        bare.endsWith('.internal')
+      ) {
+        fail(`permissions.http 不允许本机/内网/IP 字面量：${JSON.stringify(host)}`, 'permissions.http', pluginId)
+      }
+      if (host.startsWith('*.') && !bare.includes('.')) {
+        fail(`permissions.http 通配至少两段：${JSON.stringify(host)}`, 'permissions.http', pluginId)
+      }
+    }
+    if (hosts.length) out.http = hosts.map((h) => h.toLowerCase())
   }
 
   if (obj.services !== undefined) {

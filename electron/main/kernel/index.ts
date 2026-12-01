@@ -76,6 +76,8 @@ export {
   type OpenClawStatus,
   type OpenClawStreamHandle,
   type PluginDbApi,
+  type PluginHttpApi,
+  type PluginDialogApi,
   type PluginAbortApi,
   type PluginKvApi,
   type PluginConsentApi,

@@ -20,7 +20,9 @@ export const SERVICE_NAMES = [
   'consent',
   'abort',
   'hostOps',
-  'legacyDb'
+  'legacyDb',
+  'http',
+  'dialog'
 ] as const
 export type ServiceName = (typeof SERVICE_NAMES)[number]
 
@@ -247,6 +249,8 @@ export interface PluginServiceBag {
   abort?: PluginAbortApi
   hostOps?: HostOpsApi
   legacyDb?: LegacyDbApi
+  http?: PluginHttpApi
+  dialog?: PluginDialogApi
 }
 
 /** 宿主实际提供的服务名（由 ServiceFactories 的键推导，避免两处写死） */
@@ -262,10 +266,30 @@ export interface ServiceFactories {
   abort?: (info: ServiceInfo) => PluginAbortApi
   hostOps?: (info: ServiceInfo) => HostOpsApi
   legacyDb?: (info: ServiceInfo) => LegacyDbApi
+  http?: (info: ServiceInfo) => PluginHttpApi
+  dialog?: (info: ServiceInfo) => PluginDialogApi
 }
 
 /** 服务名清单：注册期校验与实际解析用**同一份**（审查 R12） */
 export function availableServices(factories: ServiceFactories): string[] {
   const ids = SERVICE_NAMES.filter((name) => typeof factories[name] === 'function')
   return ['host', ...ids]
+}
+
+/** 第三方 http 代理（PLAN-5.0 B3）：只允许 https + manifest 域名 allowlist */
+export interface PluginHttpApi {
+  fetch(input: {
+    url: string
+    method?: string
+    headers?: Record<string, string>
+    body?: string
+  }): Promise<{ status: number; headers: Record<string, string>; body: string }>
+}
+
+/** 第三方 dialog：只给 pickFile，不暴露窗口对象 */
+export interface PluginDialogApi {
+  pickFile(options?: {
+    title?: string
+    filters?: Array<{ name: string; extensions: string[] }>
+  }): Promise<{ canceled: boolean; filePaths: string[] }>
 }

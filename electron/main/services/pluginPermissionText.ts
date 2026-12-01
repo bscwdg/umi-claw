@@ -10,7 +10,7 @@
 import type { PluginPermissions } from '../kernel/manifest'
 
 export interface PermissionItem {
-  key: 'fs.read' | 'fs.write' | 'network' | 'services'
+  key: 'fs.read' | 'fs.write' | 'network' | 'http' | 'services'
   label: string
   detail: string
   risk: 'medium' | 'high'
@@ -31,7 +31,9 @@ const SERVICE_LABELS: Record<string, string> = {
   config: '读写本插件配置',
   kv: '读写本插件键值存储',
   secrets: '读取/写入/清除本插件保存的密钥',
-  voice: '使用语音合成'
+  voice: '使用语音合成',
+  http: '经宿主代理访问声明的 https 域名',
+  dialog: '选择本地文件（仅文件选择器）'
 }
 
 const HIGH_RISK_SERVICES = new Set(['secrets', 'db', 'openclaw'])
@@ -41,14 +43,14 @@ function list(value: unknown): string[] {
 }
 
 /** 比较用的归一化：fs 去尾斜杠/反斜杠，network 小写，services 原样 */
-export function normalizePermissionValue(kind: 'fs' | 'network' | 'services', value: string): string {
+export function normalizePermissionValue(kind: 'fs' | 'network' | 'http' | 'services', value: string): string {
   const text = String(value ?? '').trim()
-  if (kind === 'network') return text.toLowerCase()
+  if (kind === 'network' || kind === 'http') return text.toLowerCase()
   if (kind === 'fs') return text.replace(/\\/g, '/').replace(/\/+$/, '')
   return text
 }
 
-export function normalizePermissionList(kind: 'fs' | 'network' | 'services', value: unknown): string[] {
+export function normalizePermissionList(kind: 'fs' | 'network' | 'http' | 'services', value: unknown): string[] {
   return list(value).map((item) => normalizePermissionValue(kind, item)).filter(Boolean)
 }
 
@@ -58,6 +60,7 @@ export function describePermissions(permissions?: PluginPermissions): Permission
   const fsRead = list(permissions?.fs?.read)
   const fsWrite = list(permissions?.fs?.write)
   const network = list(permissions?.network)
+  const http = list(permissions?.http)
   const services = list(permissions?.services)
 
   if (fsRead.length) {
@@ -84,6 +87,14 @@ export function describePermissions(permissions?: PluginPermissions): Permission
       risk: 'high'
     })
   }
+  if (http.length) {
+    items.push({
+      key: 'http',
+      label: '经宿主代理访问网站',
+      detail: `${http.join('、')}（仅 https，经宿主代理与域名 allowlist）`,
+      risk: 'high'
+    })
+  }
   if (services.length) {
     const labels = services.map((name) => SERVICE_LABELS[name] ?? name)
     items.push({
@@ -102,7 +113,7 @@ export function describePermissions(permissions?: PluginPermissions): Permission
   return {
     items,
     riskLevel,
-    hasNetwork: network.length > 0,
+    hasNetwork: network.length > 0 || http.length > 0,
     hasWrite: fsWrite.length > 0
   }
 }
@@ -117,7 +128,7 @@ export function diffPermissions(previous: PluginPermissions | undefined, next: P
     key: PermissionItem['key'],
     label: string,
     risk: PermissionItem['risk'],
-    kind: 'fs' | 'network' | 'services',
+    kind: 'fs' | 'network' | 'http' | 'services',
     beforeRaw: string[],
     afterRaw: string[]
   ): { added?: PermissionItem; removed?: PermissionItem } => {
@@ -134,6 +145,7 @@ export function diffPermissions(previous: PluginPermissions | undefined, next: P
     'fs.read': list(permissions?.fs?.read),
     'fs.write': list(permissions?.fs?.write),
     network: list(permissions?.network),
+    http: list(permissions?.http),
     services: list(permissions?.services)
   })
   const before = collect(previous)
@@ -142,6 +154,7 @@ export function diffPermissions(previous: PluginPermissions | undefined, next: P
     dimension('fs.read', '读取插件目录内文件', 'medium', 'fs', before['fs.read'], after['fs.read']),
     dimension('fs.write', '写入插件目录内文件', 'high', 'fs', before['fs.write'], after['fs.write']),
     dimension('network', '声明联网域名', 'high', 'network', before.network, after.network),
+    dimension('http', '经宿主代理访问网站', 'high', 'http', before.http, after.http),
     dimension('services', '宿主能力', 'high', 'services', before.services, after.services)
   ]
   const added = comparisons.map((item) => item.added).filter((item): item is PermissionItem => Boolean(item))

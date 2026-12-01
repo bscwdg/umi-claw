@@ -37,6 +37,8 @@ import { PLUGIN_MAIN_ENTRIES } from '../kernel/plugins.main.generated'
 import { createPluginDbService, type PluginDbService } from './pluginDb'
 import { createPluginKvService } from './pluginKv'
 import { createOpenClawService } from './pluginServiceAdapters'
+import { createPluginHttpService } from './pluginHttpService'
+import { createPluginDialogService } from './pluginDialogService'
 import { PluginSecretStore } from './pluginSecrets'
 import { hostOpsForPlugin } from './pluginHostOps'
 import { registerConversationKeyResolver } from './conversationKeyRegistry'
@@ -139,6 +141,13 @@ export interface PluginRuntimeDeps {
   pluginChildEntry?: () => string
   /** Phase 2 C6：选择 .umi-plugin 安装包（主进程 dialog；runtime 不 import electron） */
   pickPackage?: () => Promise<string | null>
+  /** B3：第三方 ctx.services.dialog.pickFile（主进程 dialog；runtime 不 import electron） */
+  pickFile?: (options?: {
+    title?: string
+    filters?: Array<{ name: string; extensions: string[] }>
+  }) => Promise<{ canceled: boolean; filePaths: string[] }>
+  /** B3：http 代理的 fetch 实现（测试可注入；默认 globalThis.fetch） */
+  httpFetch?: (input: string, init?: Record<string, unknown>) => Promise<Response>
   subscribeResume: (callback: () => void) => () => void
   broadcast: (channel: string, payload: unknown) => void
   /** 埋点（可选）：只落 action/id/version/trust/ok/code，不落路径 */
@@ -303,6 +312,19 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         }
       },
       notifications: () => deps.notifications(),
+      // B3：http 走宿主代理（https + manifest 域名 allowlist + 体积/超时/重定向约束）
+      http: (info) =>
+        createPluginHttpService({
+          pluginId: info.id,
+          check: (action) => permissionBroker!.check(info.id, action),
+          ...(deps.httpFetch ? { fetchImpl: deps.httpFetch } : {})
+        }),
+      // B3：dialog 只开放 pickFile；窗口对象/IPC 不暴露
+      dialog: (info) =>
+        createPluginDialogService({
+          pluginId: info.id,
+          ...(deps.pickFile ? { pickFile: deps.pickFile } : {})
+        }),
       openclaw: (info) => {
         const isolated = Boolean(readInstallState(deps.dataDir()).plugins[info.id])
         return createOpenClawService(() => deps.openclaw(), info.id, isolated) as any
@@ -805,6 +827,15 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
       throw error
     }
     if (!isolationManager || record.enabled === false) return
+    // P1（B3 审查）：更新/回滚后的 manifest 权限可能已收窄；grant 必须在启动前同步求交，
+    // 否则用户看到“已移除域名”但 broker 仍按旧 grant 放行。只处理已有 grant（用户已授权），
+    // 未授权插件不会被这里隐式授权。
+    if (permissionStore) {
+      const existingGrant = permissionStore.get(record.id)
+      if (existingGrant) {
+        applyPermissionUpdate(permissionStore, record.id, existingGrant.permissions, record.permissions ?? {})
+      }
+    }
     await isolationManager.start({
       pluginId: record.id,
       name: record.name,

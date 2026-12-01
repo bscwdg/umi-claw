@@ -49,6 +49,7 @@ export function createPermissionStore(filePath: string): PluginPermissionStore {
       if (f.write !== undefined && !isStringArray(f.write)) return null
     }
     if (perms.network !== undefined && !isStringArray(perms.network)) return null
+    if (perms.http !== undefined && !isStringArray(perms.http)) return null
     if (perms.services !== undefined && !isStringArray(perms.services)) return null
     return {
       pluginId: g.pluginId,
@@ -117,6 +118,7 @@ export type PermissionAction =
   | { type: 'fs.read'; path: string }
   | { type: 'fs.write'; path: string }
   | { type: 'network'; host: string }
+  | { type: 'http'; host: string }
   | { type: 'service'; name: string }
 
 export interface PermissionDecision {
@@ -140,7 +142,7 @@ export function createPermissionAudit(filePath: string): PermissionAudit {
             pluginId,
             action: action.type,
             target:
-              action.type === 'network'
+              action.type === 'network' || action.type === 'http'
                 ? action.host
                 : action.type === 'service'
                   ? action.name
@@ -225,6 +227,18 @@ export function createPermissionBroker(options: {
           return dir !== null && isUnderReal(dir, action.path)
         })
         decision = allowed ? { allowed: true, reason: 'fs.write allowlist' } : { allowed: false, reason: 'fs.write 不在 allowlist' }
+      } else if (action.type === 'http') {
+        // http 只认显式 permissions.http：network 是「声明/静态审核」面，不能当代理 allowlist 用
+        const host = action.host.toLowerCase()
+        const list = grant.permissions.http ?? []
+        const allowed = list.some((pattern) => {
+          if (pattern.startsWith('*.')) {
+            const suffix = pattern.slice(2)
+            return host.endsWith(`.${suffix}`) && host !== suffix
+          }
+          return host === pattern
+        })
+        decision = allowed ? { allowed: true, reason: 'http allowlist' } : { allowed: false, reason: 'http 不在 allowlist' }
       } else if (action.type === 'network') {
         const host = action.host.toLowerCase()
         const allowed = (grant.permissions.network ?? []).some((pattern) => {
@@ -325,6 +339,8 @@ export function intersectPermissions(
   if (read.length || write.length) out.fs = { ...(read.length ? { read } : {}), ...(write.length ? { write } : {}) }
   const network = intersect(oldPermissions.network, nextPermissions.network)
   if (network.length) out.network = network
+  const http = intersect(oldPermissions.http, nextPermissions.http)
+  if (http.length) out.http = http
   const services = intersect(oldPermissions.services, nextPermissions.services)
   if (services.length) out.services = services
   return out
