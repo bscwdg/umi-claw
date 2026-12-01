@@ -4,7 +4,7 @@
       <div>
         <h1>知识库</h1>
         <p class="text-muted text-sm" style="margin-top: 4px">
-          接入 Obsidian 笔记库：语义检索 + MCP 工具，按需喂片段，省 token
+          把 Obsidian 笔记变成 AI 的长期知识：相关时先查你的笔记，命中片段带路径可回到原文核对；本地向量索引，可选离线本地模型（仅 Windows x64）。
         </p>
       </div>
       <button class="btn btn-primary" @click="save" :disabled="saving">
