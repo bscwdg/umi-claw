@@ -432,8 +432,8 @@ window.api.work.knowledge.search(query, limit?)                 // 工作资料�
 window.api.work.knowledge.import(input)                        // 解析文档入库
 window.api.work.knowledge.pickFile(expectedType?)              // 系统对话框选文件
 window.api.work.wizard.status()                                // 首启向导状态
-window.api.work.wizard.grantConsent() / .revokeConsent() / .ensureConsent()
 window.api.work.wizard.complete() / .decide(decision) / .readMapping()
+window.api.work.notice.status() / .grant() / .revoke()         // 工作须知（只门禁工作区）
 window.api.work.reminder.isEnabled('morning'|'report')         // 提醒开关
 window.api.work.reminder.setEnabled(id, enabled)
 window.api.work.reminder.getTimes() / .setTime(id, hour, minute)

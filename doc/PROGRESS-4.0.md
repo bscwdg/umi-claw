@@ -3636,3 +3636,29 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
   - 属实→已修：角色隔离文案（MCP 工具层共享全 vault，改「宿主预检索只回 `大肥鱼/`；MCP 工具层仍可检索整个 vault，属已知限制」）；改名时间口径（「自 4.x / 5.0 起」→「自 5.0 起，4.x 仍为旧名」）；Node 验收下限（22.5+ → 22.13+，同步 CI 注释）；AGENTS `claw/` 42→54、文件头 41 简写拆为 36 简写 + 5 其它注释头；`KnowledgePage.vue` 内联 `margin-top` 改 `mt-1`；增量索引「1.5s」→「约 1.5–2s」；补 `!includes('【工作知识库】')` 反向断言；master 2.0 冻结段保留原名并补 5.x 本地向量模型。
   - 不成立（附证据）：work 改名无漏改（代码/测试 0 残留）；PROGRESS 去重无内容丢失（逐行比对仅 2 行旧版本差异）；测试断言无放松；96/74/14/AGENTS 各数字均可复现。
   - 登记未做：`PLAN-3.0.md:162` 历史命名注记、work UI 文案锁、`resources/obsidian/mcp-server.mjs:357` 注释矛盾、CHANGELOG 5.x 条目、AGENTS §3.2 渲染端分号旧数字。
+
+### 5.x 增量 8 · 应用「用户协议」与工作域「工作须知」分工（2026-12-01）
+
+**用户口径**：① 应用端保留「用户协议」，不同意整个应用不能用；② 工作域改为独立「工作须知」，只门禁工作区；③ 工作区未同意时整个工作区不能用，侧栏仍可离开，再进任意工作页会再弹；④ 老用户升级后第一次进工作区弹一次（不做默认同意/迁移）；⑤ 工作须知含风险提示（勿传内部/保密资料、服务商可能留存、到官网看服务商协议、AI 输出人工核对）；⑥ 撤销须知只停工作区，不影响应用协议与网关。
+
+**改动**
+- 应用端：`UserAgreementModal.vue` 标题固定「用户协议」（首启保留引导句），正文只留应用级承诺（「不点 AI 动作」「不是整库」两句移入工作须知按实际写）；`About.vue` 卡改名「用户协议」，撤销确认/toast 如实描述（撤销不会停已在运行的 OpenClaw）。
+- 工作须知（插件自有）：新增 `domain/noticeManager.ts`（键 `work_notice_agreed_at`，绝不复用应用协议迁移源 `wizard_consent`）；`work:notice:status|grant|revoke` 三通道 + preload `work.notice.*`；`renderer.ts` 贡献 `content.overlay`，`App.vue` 内容区渲染插槽；新增 `WorkNoticeGate.vue`（fixed 盖内容区、侧栏可离开、状态未读先挡、加载态可离开、inert/aria-modal、风险提示、同意后接续向导、离开设置页/卸载收口复核态）与 `useWorkNoticeGate.ts`（模块级单例）；`SettingsPage.vue` 卡改「工作须知」（查看/撤销/开始向导）。
+- 自动任务门禁：新增 `domain/noticeGate.ts::createNoticeGatedAutoTasks`（只依赖类型，可行为验收），`runtime.ts` 把该门禁件注入 pusher / 日报自动生成 / 当日总结；未同意（含读状态抛错）时不调模型、不外发渠道；本地通知保留（文案如实）。
+- 向导入口门禁：`App.vue` 新增 `continueOnboardingIfAllowed()`（先判 work 激活 + 工作须知同意），首启与同意应用协议两处共用；`Setup.vue` 进入控制台、`SettingsPage.startWizard` 同样先判；`WizardModal.finish` 改为先 `complete`（manager 校验应用协议）再写第一条待办；向导删除协议页（不再重复展示，也不再读写宿主 consent）。
+- 清理：删除插件侧应用协议写通道 `work:wizard:grantConsent/revokeConsent/ensureConsent`（work.ts + preload；应用协议写入只留宿主 `consent:*`/弹窗）；README work API 行同步；`work/main.ts` 注释澄清实际库路径。
+- 测试契约变更：U8（向导从工作画像/旧数据第 0 步开始，无协议页；补旧库第 0 步断言）；U26（工作设置撤销改走 `work:notice:revoke`，并断言不碰 `consent:revoke`）；U1 17 个 work 命名空间；U6/U15 补 notice mock；新增 U42（遮罩阻断/同意/离开/加载态）；新增 `work-notice.accept` 9 项并注册 run-all；wizard M4 通道清单删三条；consent C10 改为断言 `continueOnboardingIfAllowed` 守卫（原断言「App 两处直接调 isWorkPluginActive」因收敛到守卫而变）；plugin-api baseline `hostBridgeConsumers` 14→15（`--allow-raise --note` 已记：插件 UI 只能经 hostBridge 调 notice，待 A3b 收窄）。
+
+**验收（实测，2026-12-01，最终文件上重跑）**：全量 `npm run accept` **97 套全绿（accept×92 + e2e×4 + smoke）**；`typecheck:node/web` 0 错、`typecheck:vue` 49 < 基线 52；`npm run build` 通过；`work-notice` 9/9、`ui` 42/42、`consent` 10/10、`wizard` 17/17、`plugin` 74/74、`plugin-api` 4/4、`boundary` 9/9、`style-tokens` 10/10。环境前提：DB 套件与 wizard 需短 `TEMP/TMP`（`D:\t`）+ 便携 Node；smoke 需 `UMI_ALLOW_PACKAGE_SKIP=1`。
+
+**对抗审查（独立子代理，runId `af61c13a-1044-47be-8a4c-be4aa5c2b1dd`，只读）**：结论「有阻断项」，逐条处置：
+- 属实→已修（阻断）：A1/D1 向导可绕工作须知写 work 数据（含资料库导入）→ 向导入口统一门禁（App 守卫 + Setup + SettingsPage），同意须知后才由遮罩接续打开；G1 撤销后 reminder 仍调模型/外发 → runtime 三处门禁 + 文案如实。
+- 属实→已修（中/低）：A4 键盘/读屏穿透 → inert + role/aria + 聚焦；A3 布局 token 存在性；B4 复核态跨工作页不收口；C3 W2 假 DB 断言（改为 NULL 值语义）；D3 旧库第 0 步无 UI 断言；E2/E3 测试覆盖（U42 加载态、U8 旧库步、W9 自动任务门禁）；I1 插件侧应用协议写通道已删；G2「默认开启」口径；G4「不含日报/记录正文」；H2 注释失真。
+- 前提不成立→不改：A2 首帧阻断（当前实现已挡）、A3 定位机制本身、A5 桌宠/快捷键/多窗口、B2 读失败按未同意、B3 插件停用、C2 迁移复活、D2 完成向导绕过应用协议、E4 漏注册、E5 通道覆盖、F1 hostBridge raise、F2 边界、F3 样式、F4 通道/信封、H1 plugin.json、H3 回滚。
+- 登记未做：B1 跨组件共享模块无独立集成用例（单 Vite 图同一实例，U26/U42 分别覆盖，接受）；I2 `wizard.status` 仍回 consent 字段（保留既有契约，UI 类型未收窄）；I4 AGENTS 套件数陈旧（外部文件，未改）。
+- 修复后 delta 复核（独立只读子代理 `f3988b5c`）：明确 **1 阻断 + 1 高危**，均已处置：
+  - **阻断：inert 在真实路由切换路径上无效**（`transition mode=out-in`：旧节点先离场、新页面节点在 afterLeave 后才插入，visible watcher 与 nextTick 都早于新节点 → 新页面从未被设 inert；键盘 Shift+Tab 可回到页面操作，读屏亦然）→ `App.vue` 内容区改为稳定包裹层 `.content-view`，遮罩只对这一层设 inert（覆盖整棵子树，换页不丢）；W6 断言作用点改为 `.content-view`。Node 对象树验证环境无 DOM 时仍安全 no-op。
+  - **高危：W9 纯静态正则挡不住「先外发后判」**（复核实测把调用放到判据前仍全部匹配）→ 抽出 `domain/noticeGate.ts::createNoticeGatedAutoTasks` 供验收行为执行（只依赖类型，避免把 mammoth/pdfjs 拖进测试 bundle）；W9 改为行为断言（未同意/读失败三处依赖零调用，同意后各恰好一次）+ 静态锁 runtime 注入点。
+  - 属实→已修（中）：Setup / 遮罩接续向导时只判须知、未判应用协议，撤销应用协议后可能先写画像/资料库再在 `complete()` 报错 → `App.continueOnboardingIfAllowed` 增加 `consent.status` 前置、`Setup.goToDashboard` 增加 consent 判定、遮罩接续向导前要求 `consentGranted`。
+  - 登记未做（复核确认非阻断）：① `ReportsPage.vue` 的 `target=report` 进页即生成属死路径（全仓无生产者）；② 撤销后 report 本机通知文案指向被遮罩的报告页（文案不自洽，后续可调）；③ 升级用户须知默认未同意 → 自动日报/总结/外发在首次进工作区同意前静默停止（产品决策，显式登记）；④ `wizardManager` 的 grant/revoke/ensureConsent 域方法成为死代码（仅 `wizard.accept` 直调，生产 0 调用）；⑤ 首轮登记的 B1（跨组件共享模块无独立集成用例）、I2（wizard.status 保留 consent 字段）、I4（AGENTS 套件数陈旧，外部文件未改）维持。
+- 证据时效：首轮全量验收后 gate 仍有编辑；delta 修复后已重跑 `work-notice` 9/9、`ui` 42/42、`consent` 10/10、`wizard` 17/17、`typecheck:node/web` 0 错、`typecheck:vue` 49<52、`build` 通过，并在**最终文件**上重跑全量 `npm run accept`（97 套全绿）。
