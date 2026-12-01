@@ -20,20 +20,20 @@
         只改单项时用下方对应卡片（人格 / 知识 / 主动消息语料 / 备份）。
       </p>
       <div class="row actions-row">
-        <button class="btn btn-primary" :disabled="busy || packBusy" @click="openArchivePreview('zip')">
+        <button class="btn btn-primary" :disabled="busy || packBusy || !status.enabled" @click="openArchivePreview('zip')">
           导入归档（zip）
         </button>
-        <button class="btn btn-outline" :disabled="busy || packBusy" @click="openArchivePreview('folder')">
+        <button class="btn btn-outline" :disabled="busy || packBusy || !status.enabled" @click="openArchivePreview('folder')">
           导入归档（文件夹）
         </button>
-        <button class="btn btn-outline" :disabled="busy || packBusy" @click="openArchivePreview('zip', true)">
+        <button class="btn btn-outline" :disabled="busy || packBusy || !status.enabled" @click="openArchivePreview('zip', true)">
           只导入知识
         </button>
         <button class="btn" :disabled="busy || packBusy" @click="exportPack">导出归档</button>
       </div>
       <p v-if="packHint" class="hint">{{ packHint }}</p>
       <div v-if="packNeedsIndex" class="row">
-        <button class="btn btn-outline" :disabled="busy" @click="rebuildKnowledgeIndex">重建索引</button>
+        <button class="btn btn-outline" :disabled="busy || !status.enabled" @click="rebuildKnowledgeIndex">重建索引</button>
         <span class="hint">导入知识后重建索引，她才能检索到。</span>
       </div>
     </CollapsibleCard>
@@ -121,8 +121,8 @@
           <option value="角色卡">角色卡</option>
           <option value="关系/约定">关系 / 约定</option>
         </select>
-        <button class="btn" :disabled="busy" @click="pickKnowledgeFiles">选择文件并导入</button>
-        <button class="btn btn-outline" :disabled="busy" @click="rebuildKnowledgeIndex">重建索引</button>
+        <button class="btn" :disabled="busy || !status.enabled" @click="pickKnowledgeFiles">选择文件并导入</button>
+        <button class="btn btn-outline" :disabled="busy || !status.enabled" @click="rebuildKnowledgeIndex">重建索引</button>
         <button
           class="btn btn-outline"
           :disabled="busy || !knowledgeHealth?.vaultExists"

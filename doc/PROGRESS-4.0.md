@@ -4044,3 +4044,37 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（D6 独立只读子代理，首轮判「需修 P1×2」）**：
 - 属实→已修：① P1 `ui.accept:U28` 的 19 断言被字面 `\n` 写进注释（假绿）→ 恢复为真实独立断言，U28 返回文案改 19，并作为契约变更登记；② P1 `store.reset('all')` 不清 `fish:v2:usage` → 全量重置清 usage，manager 重置前排空 usageQueue + bump 代际，在途记录放弃写回，U9 锁；③ P2 三处 `void recordUsage` 无 catch → 全部补 `.catch(logger)`；④ P2 voice 纯规则却记 reply token 导致双计 → voice 只计次数 token=0，注释说明；⑤ P2 失败/中止调用不记 → chat 新增 onFailure（error/cancelled），主动改写/日记失败补记输入侧次数；⑥ P2 chat 未计注入上下文 → `promptText` 含【本鱼状态】+记忆检索，wiring 用其估算；⑦ P2 变异存活（去 queue/重复记/只估 userText/emoji）→ 新增 U8 并发、U9 重置、U7 出现次数与表达式锁、U1 emoji 口径；⑧ P3 U6 未走真实调用点 → 以 U7 记账点计数 + U6 manager 集成覆盖，真实注入点（主动 tick/日记）在无网关环境下不可 e2e，登记边界；⑨ P3 未 assertInitialized → recordUsage/getUsage 补 guard；⑩ P3 UI 硬编码 100k/复用贴纸样式 → 阈值动态渲染、新增专用样式；⑪ P3 备份不含 usage → 定位本机遥测，登记边界。
 - 登记/边界：仅统计宿主角色页聊天/每日记忆/主动改写/语音判定；QQ/群渠道经网关的 agent 调用暂不计入（UI 明示）；中文 token 按 /4 粗估偏低（非账单口径，UI 明示）；usage 不进入整包备份（本机遥测语义）；KV 全量同步写在 74KB/66 键下约 1.7ms/次，随 kv.json 增长需后续降频/合并。
+
+---
+
+### 5.x 增量 20 · D7 §13.5 合规与边界断言（打包无 NC 素材 / 停用不产新索引）（2026-12-02）
+
+**计划口径**（PLAN-FISH-CHARACTER §13.5）：
+- 素材与导入：开源素材按许可入包并署名（NOTICE）；CC BY-NC-SA 素材只支持用户导入；**打包冒烟断言安装包内无 NC 素材**；
+- 知识库边界：不新增 KB 服务/表/索引；角色只有既有 Obsidian 白名单；**验收断言「停用角色后工作知识库无新增索引」**；
+- 5 个角色 accept 脚本注册进 run-all 与 package.json；默认关 + dogfood。
+
+**改动（final）**
+- 新增 `resources/character/NOTICE.md`：随包素材均项目原创、无第三方美术/字体/表情包；NC 素材只允许用户导入到 `<dataDir>/character/**` 且不进安装包；停用后自动主动消息/每日记忆不运行、手动知识/归档导入被宿主拒绝；删除全部数据时对 vault 的归档移动属用户显式删除操作。
+- 新增 `test/character-compliance.accept.mjs`（C1–C9）并注册 run-all / package.json 别名：
+  - C1 NOTICE 声明原创/无第三方/NC 仅用户导入/停用边界/手动导入被拒；
+  - C2 扫描随包来源**所有文件**（含二进制按 utf8 ASCII 串），无 NC 标记（`CC BY-NC / NonCommercial / NC-SA / 非商业 / 禁止商用 / BY-NC`）；NOTICE 仅剔除政策说明行（追加独立 NC 行仍会红）；
+  - C3 逐 URL 校验文本/脚本/样式外链（支持协议相对 `//`、`url()`、`xlink:href`；允许 W3C/CC 命名空间与 `data:image`；拒绝 `data:text/html`）；
+  - C4 六态固定、动作 id `fish/*`、state 合法；立绘为 `FishState.vue` 内联 SVG（idle 默认分支，其余显式分支），`emotions.note` 说明内联且禁止第三方、无外链；
+  - C5 `extraResources` 含 `resources→resources`（NOTICE 随包）、用户导入目录不随包、`build.files` 不含任何 `resources` 前缀（防重复打包）；
+  - C6 角色模块**去注释压平**后扫描：`from`/副作用 `import`/动态 `import()`/`require()` 指向 `services/knowledge|plugins/work|database`、`work.db` 一律红；
+  - C7 插件 SQL + **宿主 `electron/main/database` 源码**均无 `CREATE TABLE/INDEX ... character|fish_`；
+  - C8 行为：`enabled=false` 时自动/手动记忆都 `disabled` 且不调模型/不写 workspace/Obsidian，proactive `send=false reason=disabled`；静态锁 `knowledge.import`/`importPackPlan` 的 `manager.isEnabled()` 门与 UI 知识导入/重建索引按钮 `!status.enabled`；默认 `enabled=false`；
+  - C9 解析 run-all ACCEPT 数组（去注释）按**精确数组项**校验 8 个角色相关套件，并校验 package.json 8 个别名。
+- `test/packaged.smoke.mjs` S7 增加**真实安装包内** `resources/resources/character/**` NC 扫描（含二进制 ASCII 串，NOTICE 政策行除外），与 C2 源码扫描互补。
+- `wiring.ts`：`knowledge.import` 与 `importPackPlan` 增加 `manager.isEnabled()` 门（停用态手动导入也拒绝，避免「停用后仍新增索引」）。
+- `CharacterPage.vue`：停用态禁用归档导入（3 个）、知识导入、重建索引；`NOTICE`/`emotions.note` 澄清内联 SVG 与停用语义。
+- AGENTS/README 计数更新为 104 套 / ACCEPT 99 / 100 个 `.accept.mjs`；修正 README 旧「97 套」文案。
+
+**验收**：`character-compliance` 9/9；`character-usage` 9/9；`ui` 42/42；`character.core` 114/114；`character-state` 7/7；`character-content` 20/20；`character-pack` 24/24；`sticker` 17/17；`character-appearance` 10/10；`style-tokens` 10/10；`packaged.smoke` 7/7（UMI_ALLOW_PACKAGE_SKIP=1）；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（全部转红）**：删 NOTICE（C1/C5）、core.md 加 `CC BY-NC`（C2）、PNG 二进制内 NC（C2）、中文「非商业」（C2）、NOTICE 内独立 NC 行（C2）、立绘 Vue 加 NC（C2）、emotions.note 允许第三方（C4）、去 extraResources（C5）、`build.files` 加 `resources/**`（C5）、角色 import knowledge/副作用 import/require database（C6）、新增 `character_probe` 表迁移（C7）、宿主 database 建 character 表（C7）、去 memoryJob 停用 gate（C8）、去 knowledge.import/UI 停用门（C8）、注释/删除 run-all 注册（C9）。
+
+**对抗审查（D7 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① F1 停用 gate 只覆盖 manager，手动知识/归档导入/UI 仍可写 vault → `knowledge.import` 与 `importPackPlan` 加 `manager.isEnabled()` 门、UI 5 个写 vault 按钮停用态禁用，C8 行为+静态锁；`deleteData` 归档属用户显式删除，NOTICE 收窄表述并登记；② F2 C2 只是源码文本扫描、二进制/中文/BY-NC 可漏，S7 不扫包 → C2 改为全文件（含二进制 ASCII）扫描并补模式，NOTICE 仅剔政策行；S7 增加真实安装包 character 目录 NC 扫描；③ F3 C6 可被换行/块注释/副作用 import/require 绕过 → 去注释压平 + 多模式（副作用 import、动态 import/require、database）；④ F4 C4 立绘 `art/*.svg` 文件不存在 → emotions.note 说明内联 SVG、C4 校验 `FishState.vue` 实际状态分支（idle 默认分支）；⑤ C3 漏 .md/协议相对/data:/整行豁免 → 逐 URL 校验并覆盖所有文本/脚本/样式；⑥ C5 `files` 断言过窄 → 任何 `resources` 前缀都红；⑦ C7 宿主 database 盲区 → 纳入扫描并匹配 `character|fish_`；⑧ C9 字符串可骗/package 无别名 → 去注释解析 ACCEPT 精确项 + 补 8 个 package 别名；⑨ README 陈旧 97 套 → 修为 104/99。
+- 登记/边界：C2 是随包来源扫描，真实安装包扫描在 S7（需 build；本次未 build，仅以 UMI_ALLOW_PACKAGE_SKIP=1 验证脚本结构）；图片内容不做 OCR/哈希核对；`deleteData` 的 vault 归档属显式删除；根 NOTICE 未在 build.files/extraResources（登记）；§13.5 入站 STT 两条用例属 D8，不在本增量。

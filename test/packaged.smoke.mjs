@@ -12,7 +12,7 @@
 //
 // 用法：node test/packaged.smoke.mjs（npm run smoke）；前置 npm run build
 
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   Recorder, __dirname, assert, printResult, writeJson
@@ -162,7 +162,34 @@ try {
     assert(notice.includes('silk-wasm'), 'NOTICE 列 silk-wasm')
     assert(notice.includes('YunYueSama'), 'NOTICE 保留上游署名')
     assert(notice.includes('CC BY-NC-SA'), 'NOTICE 标注非商业素材边界')
-    return '角色资源/桌宠 preload/NOTICE ✓'
+    // §13.5 打包冒烟：安装包内 character 目录不得含 NC 素材（NOTICE 政策说明行除外；
+    // 二进制文件按 ASCII 串扫，能抓住被塞进 png/woff2 的许可标记）
+    const ncPattern = /CC[ -]?BY[ -]?NC|NonCommercial|NC[ -]?SA|非商业|禁止商用|BY-NC/i
+    const walkFiles = (dir, out = []) => {
+      for (const name of readdirSync(dir)) {
+        const abs = join(dir, name)
+        if (statSync(abs).isDirectory()) walkFiles(abs, out)
+        else out.push(abs)
+      }
+      return out
+    }
+    const ncHits = []
+    for (const abs of walkFiles(character)) {
+      let text = readFileSync(abs, 'utf8')
+      if (abs === join(character, 'NOTICE.md')) {
+        text = text
+          .split('\n')
+          .filter((line) => !/(用户|不进安装包|只允许|政策|安装包来源|禁止商用（NC）)/.test(line))
+          .join('\n')
+      }
+      if (ncPattern.test(text)) ncHits.push(abs)
+    }
+    assert(!ncHits.some((abs) => abs === join(character, 'NOTICE.md')), '包内 NOTICE 仅政策说明')
+    assert(
+      ncHits.filter((abs) => abs !== join(character, 'NOTICE.md')).length === 0,
+      `包内角色素材不得含 NC 标记（命中：${ncHits.join(' | ')}）`
+    )
+    return '角色资源/桌宠 preload/NOTICE/无 NC 素材 ✓'
   })
 } catch (e) {
   // 统一短语：scripts/run-all-accept.mjs 靠它把「套件自身异常」判红（否则 catch 吞掉后 exit 0 假绿）

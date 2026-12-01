@@ -1,0 +1,296 @@
+// test/character-compliance.accept.mjs —— D7 / PLAN-FISH-CHARACTER §13.5 合规与边界断言
+//
+// 覆盖：
+// 1) 素材许可：随包来源（resources/character + src/character/art）无 NC 标记/外部素材引用，NOTICE 存在且声明清晰；
+// 2) 内容包自洽：六态/动作 id/立绘为项目内联 SVG，emotions.v1.json 明确禁止第三方素材；
+// 3) 打包来源：electron-builder extraResources 包含 resources 整目录（NOTICE 随包），用户导入目录不随包；
+// 4) 知识库边界：角色代码不 import work 知识库/数据库，migrations/宿主 schema 无 character/fish 表；
+// 5) 停用行为：自动记忆/proactive gate 为 disabled；手动知识导入/归档包导入/UI 按钮也被宿主拦住；
+// 6) 5 个角色 accept 脚本已按精确数组项注册进 run-all，package.json 提供别名。
+//
+// 说明：本脚本是「随包来源扫描」，真实安装包内扫描在 test/packaged.smoke.mjs S7（需要先 build）。
+//
+// 用法：node test/character-compliance.accept.mjs
+
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { extname, join, relative } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
+
+const r = new Recorder('character-compliance')
+
+const CHARACTER_RES = join(repoRoot, 'resources', 'character')
+const CHARACTER_ART = join(repoRoot, 'src', 'character', 'art')
+
+// 所有文本/脚本/样式都算：立绘是内联 SVG（.vue），注释/README 也可能带许可声明
+const TEXT_EXT = new Set([
+  '.md', '.json', '.txt', '.svg', '.tpl', '.yml', '.yaml',
+  '.vue', '.ts', '.js', '.mjs', '.css', '.html'
+])
+const NC_PATTERN = /CC[ -]?BY[ -]?NC|NonCommercial|NC[ -]?SA|非商业|禁止商用|BY-NC/i
+const ALLOWED_URL_HOSTS = ['www.w3.org', 'creativecommons.org']
+
+function walk(dir, out = []) {
+  if (!existsSync(dir)) return out
+  for (const name of readdirSync(dir)) {
+    const abs = join(dir, name)
+    if (statSync(abs).isDirectory()) walk(abs, out)
+    else out.push(abs)
+  }
+  return out
+}
+
+/** 读取为 utf8；NOTICE 中的“政策说明行”不是素材，先剔除再扫 */
+function readForScan(abs) {
+  const text = readFileSync(abs, 'utf8')
+  if (abs !== join(CHARACTER_RES, 'NOTICE.md')) return text
+  return text
+    .split('\n')
+    .filter((line) => !/(用户|不进安装包|只允许|政策|安装包来源|禁止商用（NC）)/.test(line))
+    .join('\n')
+}
+
+/** 去注释 + 压平空白：用于静态 import 扫描（避免换行/块注释绕过） */
+function stripComments(text) {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:])\/\/[^\n]*/g, '$1 ')
+    .replace(/\s+/g, ' ')
+}
+
+const packagedFiles = [...walk(CHARACTER_RES), ...walk(CHARACTER_ART)]
+
+await r.check('C1', 'NOTICE 存在：随包素材原创署名 + NC 素材仅用户导入 + 不进安装包 + 停用边界', () => {
+  const noticePath = join(CHARACTER_RES, 'NOTICE.md')
+  assert(existsSync(noticePath), 'resources/character/NOTICE.md 存在')
+  const notice = readFileSync(noticePath, 'utf8')
+  assert(notice.includes('本项目原创'), '声明随包素材为项目原创')
+  assert(notice.includes('不含任何第三方美术'), '声明无第三方随包素材')
+  assert(notice.includes('只允许用户自行导入') || notice.includes('只允许用户导入'), 'NC 素材仅用户导入')
+  assert(notice.includes('不进安装包'), '用户导入素材不进安装包')
+  assert(notice.includes('停用角色'), '声明停用后的知识库边界')
+  assert(notice.includes('手动知识导入') || notice.includes('手动导入'), '声明停用态手动导入被拒绝')
+  return 'NOTICE ✓'
+})
+
+await r.check('C2', '随包来源无 NC 标记（含二进制文件里的 ASCII 许可串；NOTICE 政策行除外）', () => {
+  const hits = []
+  for (const abs of packagedFiles) {
+    const text = readForScan(abs)
+    if (NC_PATTERN.test(text)) hits.push(relative(repoRoot, abs))
+  }
+  assertEq(hits.length, 0, `随包来源不得出现 NC 许可标记（命中：${hits.join(', ')}）`)
+  return '无 NC 素材 ✓'
+})
+
+await r.check('C3', '随包素材无外部引用：文本/脚本/样式逐 URL 校验（允许 W3C/CC 命名空间与 data:image）', () => {
+  const hits = []
+  const urlPattern = /(?:https?:)?\/\/([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g
+  for (const abs of packagedFiles) {
+    if (!TEXT_EXT.has(extname(abs).toLowerCase())) continue
+    const text = readFileSync(abs, 'utf8')
+    if (/data:text\/html/i.test(text)) hits.push(`${relative(repoRoot, abs)}: data:text/html`)
+    let match
+    urlPattern.lastIndex = 0
+    while ((match = urlPattern.exec(text))) {
+      const host = match[1].toLowerCase()
+      if (ALLOWED_URL_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) continue
+      hits.push(`${relative(repoRoot, abs)}: ${match[0]}`)
+    }
+  }
+  assertEq(hits.length, 0, `随包素材不得引用外部资源（命中：${hits.join(' | ')}）`)
+  return '无外链素材 ✓'
+})
+
+await r.check('C4', '内容包自洽：六态固定、动作 state 合法、立绘为 FishState.vue 内联 SVG、emotions 禁第三方', () => {
+  const emotions = JSON.parse(readFileSync(join(CHARACTER_RES, 'emotions.v1.json'), 'utf8'))
+  assert(emotions.note.includes('本项目原创'), 'emotions.note 声明原创')
+  assert(emotions.note.includes('禁止填入第三方素材'), 'emotions.note 明确禁止第三方素材')
+  assert(emotions.note.includes('内联 SVG') || emotions.note.includes('inline'), 'emotions.note 说明立绘是内联 SVG')
+  assertEq(Object.keys(emotions.states).join(','), 'idle,happy,sleepy,sulk,eat,caught', '六态固定')
+  const fishArtPath = join(CHARACTER_ART, 'FishState.vue')
+  assert(existsSync(fishArtPath), '内联立绘 FishState.vue 存在')
+  const fishArt = readFileSync(fishArtPath, 'utf8')
+  for (const [state, meta] of Object.entries(emotions.states)) {
+    assert(/^art\/fish-[a-z]+\.svg$/.test(meta.file), `${state} 立绘逻辑索引为 art/*.svg`)
+    // idle 是默认分支（v-else），其余态必须有显式分支
+    if (state === 'idle') assert(fishArt.includes('state ===') || fishArt.includes(':state='), 'idle 用默认/显式状态渲染')
+    else assert(fishArt.includes(`state === '${state}'`), `${state} 内联 SVG 有对应分支`)
+  }
+  assert(Array.isArray(emotions.actions) && emotions.actions.length > 0, '动作列表非空')
+  for (const action of emotions.actions) {
+    assert(/^fish\//.test(action.id), `动作 id 以 fish/ 开头：${action.id}`)
+    assert(emotions.states[action.state], `动作 state 是六态之一：${action.id}`)
+    assert(typeof action.emotion === 'string' && action.emotion.length > 0, `动作带情绪：${action.id}`)
+  }
+  assert(!/https?:\/\//.test(readFileSync(join(CHARACTER_RES, 'emotions.v1.json'), 'utf8')), 'emotions 无外链')
+  return '内容包自洽 ✓'
+})
+
+await r.check('C5', '打包来源：extraResources 含 resources 整目录（NOTICE 随包），build.files 不重复打包 resources', () => {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
+  const extra = pkg.build?.extraResources ?? []
+  const entries = Array.isArray(extra) ? extra : [extra]
+  assert(
+    entries.some((entry) => entry && entry.from === 'resources' && entry.to === 'resources'),
+    'extraResources 包含 resources → resources'
+  )
+  assert(existsSync(join(CHARACTER_RES, 'NOTICE.md')), 'NOTICE 在随包目录内')
+  for (const userDir of ['stickers', 'pet-appearance', 'petAppearance']) {
+    assert(!existsSync(join(CHARACTER_RES, userDir)), `用户导入目录不得随包：${userDir}`)
+  }
+  const buildFiles = Array.isArray(pkg.build?.files) ? pkg.build.files : []
+  const overlaps = buildFiles.filter((entry) => /^resources(\/|$)/.test(entry))
+  assertEq(overlaps.length, 0, `build.files 不得重复打包 resources（命中：${overlaps.join(', ')}）`)
+  return '打包来源 ✓'
+})
+
+await r.check('C6', '知识库边界（静态）：去注释压平后扫描 import/require，角色不接 work 知识库/数据库', () => {
+  const files = walk(join(repoRoot, 'electron', 'main', 'character')).filter(
+    (f) => f.endsWith('.ts') || f.endsWith('.mjs')
+  )
+  const hits = []
+  const patterns = [
+    /from\s*['"][^'"]*(?:services\/knowledge|services\/knowledgeBase|plugins\/work|\.\.\/database|electron\/main\/database)[^'"]*['"]/,
+    /import\s*['"][^'"]*(?:services\/knowledge|plugins\/work|database)[^'"]*['"]/,
+    /(?:import|require)\(\s*['"][^'"]*(?:knowledge|work|database)[^'"]*['"]/,
+    /work\.db|WORK_DB|knowledge\/(?:index|chunk)/
+  ]
+  for (const abs of files) {
+    const flat = stripComments(readFileSync(abs, 'utf8'))
+    for (const pattern of patterns) {
+      const match = flat.match(pattern)
+      if (match) hits.push(`${relative(repoRoot, abs)}: ${match[0].slice(0, 120)}`)
+    }
+  }
+  assertEq(hits.length, 0, `角色模块不得接 work 知识库/数据库（命中：${hits.join(' | ')}）`)
+  return '知识库边界静态 ✓'
+})
+
+await r.check('C7', '知识库边界（表）：插件 SQL 与宿主 database 源码都不新增 character/fish 表/索引', () => {
+  const sqlFiles = [join(repoRoot, 'plugins'), join(repoRoot, 'resources', 'plugins')]
+    .flatMap((dir) => walk(dir))
+    .filter((f) => f.endsWith('.sql'))
+  assert(sqlFiles.length > 0, '找到迁移文件（扫描非空）')
+  const hostDbFiles = walk(join(repoRoot, 'electron', 'main', 'database')).filter((f) => f.endsWith('.ts'))
+  assert(hostDbFiles.length > 0, '找到宿主 database 源码（扫描非空）')
+  const tablePattern = /create\s+(?:table|index)[^;]*(?:character|fish_)/i
+  const hits = [...sqlFiles, ...hostDbFiles].filter((f) => tablePattern.test(readFileSync(f, 'utf8')))
+  assertEq(hits.length, 0, `不得建 character/fish 表/索引（命中：${hits.map((f) => relative(repoRoot, f)).join(', ')}）`)
+  return '无 character/fish 表 ✓'
+})
+
+await r.check('C8', '停用角色：自动记忆/主动消息 gate + 手动知识/归档导入被宿主拒绝 + UI 禁用写 vault 按钮', async () => {
+  const typesMod = await import(pathToFileURL(bundleEntry('electron/main/character/types.ts', 'compliance-types.mjs')).href)
+  const storeMod = await import(pathToFileURL(bundleEntry('electron/main/character/store.ts', 'compliance-store.mjs')).href)
+  const managerMod = await import(pathToFileURL(bundleEntry('electron/main/character/manager.ts', 'compliance-manager.mjs')).href)
+
+  const kv = new Map()
+  const memoryKv = {
+    async get(key) {
+      return kv.has(key) ? kv.get(key) : null
+    },
+    async set(key, value) {
+      if (value === null) kv.delete(key)
+      else kv.set(key, value)
+    }
+  }
+  const now = new Date(2026, 10, 1, 23, 30, 0).getTime()
+  const writes = []
+  let diaryCalls = 0
+  const manager = new managerMod.CharacterManager({
+    store: new storeMod.CharacterStore({ kv: memoryKv, now: () => now }),
+    now: () => now,
+    generateDiary: async () => {
+      diaryCalls += 1
+      return '# 不应被调用'
+    },
+    writeWorkspaceMemory: async () => {
+      writes.push('workspace')
+    },
+    writeObsidianDiary: async () => {
+      writes.push('obsidian')
+    }
+  })
+  await manager.init()
+  // 年龄已确认、自动记忆开、主动消息开 —— 只关总开关 enabled
+  await manager.updateSettings({
+    enabled: false,
+    safety: { ageConfirmed: true },
+    memory: { autoEnabled: true },
+    proactive: { enabled: true }
+  })
+
+  const autoMemory = await manager.maybeRunDailyMemory(now, false)
+  assertEq(autoMemory.ran, false, '停用后自动记忆不运行')
+  assertEq(autoMemory.reason, 'disabled', '自动记忆 reason=disabled')
+  const manualMemory = await manager.maybeRunDailyMemory(now, true)
+  assertEq(manualMemory.ran, false, '停用后手动补写也不运行')
+  assertEq(manualMemory.reason, 'disabled', '手动补写 reason=disabled')
+  assertEq(diaryCalls, 0, '停用后不调用模型生成日记')
+  assertEq(writes.length, 0, '停用后不写 workspace/Obsidian')
+
+  const proactive = await manager.runProactiveTick(now)
+  assertEq(proactive.decision.send, false, '停用后不主动发消息')
+  assertEq(proactive.decision.reason, 'disabled', '主动消息 reason=disabled')
+  assertEq(typesMod.DEFAULT_CHARACTER_SETTINGS.enabled, false, '角色默认关闭')
+
+  // 手动路径：宿主侧必须拒绝，UI 写 vault 的按钮必须禁用
+  const wiringSrc = readFileSync(join(repoRoot, 'electron/main/character/wiring.ts'), 'utf8')
+  const knowledgeImport = wiringSrc.slice(
+    wiringSrc.indexOf('knowledge: {'),
+    wiringSrc.indexOf('knowledge: {') + 900
+  )
+  assert(knowledgeImport.includes('manager.isEnabled()'), 'knowledge.import 有 enabled 门')
+  assert(/importPackPlan[\s\S]{0,500}manager\.isEnabled\(\)/.test(wiringSrc), '归档包导入有 enabled 门')
+  const pageSrc = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
+  assert(/[^\n]*!status\.enabled[^\n]*pickKnowledgeFiles/.test(pageSrc), '知识导入按钮停用时禁用')
+  assert(/[^\n]*!status\.enabled[^\n]*rebuildKnowledgeIndex/.test(pageSrc), '重建索引按钮停用时禁用')
+  return '停用 gate ✓'
+})
+
+await r.check('C9', '角色 accept 已注册：run-all ACCEPT 数组精确项（忽略注释）+ package.json 别名', () => {
+  const runAll = readFileSync(join(repoRoot, 'scripts', 'run-all-accept.mjs'), 'utf8')
+  const start = runAll.indexOf('const ACCEPT = [')
+  const end = runAll.indexOf('const E2E = [')
+  assert(start >= 0 && end > start, '能定位 run-all ACCEPT 数组')
+  const block = runAll
+    .slice(start, end)
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n')
+  const required = [
+    ['character', 'test/character.core.accept.mjs'],
+    ['character-content', 'test/character-content.accept.mjs'],
+    ['character-pack', 'test/character-pack.accept.mjs'],
+    ['character-state', 'test/character-state.accept.mjs'],
+    ['sticker', 'test/sticker.accept.mjs'],
+    ['character-appearance', 'test/character-appearance.accept.mjs'],
+    ['character-usage', 'test/character-usage.accept.mjs'],
+    ['character-compliance', 'test/character-compliance.accept.mjs']
+  ]
+  for (const [name, file] of required) {
+    const re = new RegExp(`^\\s*\\['${name}', '${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'\\],?\\s*$`, 'm')
+    assert(re.test(block), `run-all ACCEPT 精确注册 ${name}`)
+  }
+  const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
+  const scripts = pkg.scripts ?? {}
+  for (const name of [
+    'accept:character',
+    'accept:sticker',
+    'accept:character-content',
+    'accept:character-state',
+    'accept:character-pack',
+    'accept:character-appearance',
+    'accept:character-usage',
+    'accept:character-compliance'
+  ]) {
+    assert(typeof scripts[name] === 'string' && scripts[name].includes('.accept.mjs'), `package.json 有别名 ${name}`)
+  }
+  return '套件注册 ✓'
+})
+
+const result = r.toJSON()
+writeJson(`${process.cwd()}/test/accept-result-character-compliance.json`, result)
+const ok = printResult(result)
+process.exit(ok ? 0 : 1)

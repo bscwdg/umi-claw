@@ -656,6 +656,13 @@ async function registerCharacterInternal(
       }
     }
     const importPackPlan = async (plan: CharacterPackPlan, targets?: readonly CharacterPackTarget[]) => {
+      // 停用角色后不向 workspace/vault 写任何东西（含归档包导入）：先启用再导入
+      if (!manager.isEnabled()) {
+        throw new CharacterError(
+          CHARACTER_ERROR_CODES.NOT_READY,
+          '角色未启用：先在「详细设置」启用，再导入归档'
+        )
+      }
       const backupPath = await packPreImportBackup()
       const result = await importPack({
         workspaceDir,
@@ -969,6 +976,13 @@ async function registerCharacterInternal(
       knowledge: {
         ...(deps.knowledgeStatus ? { status: () => deps.knowledgeStatus!() } : {}),
         import: async (payload) => {
+          // 停用角色后不写 Obsidian/知识（手动导入也不例外，避免「停用后仍新增索引」）
+          if (!manager.isEnabled()) {
+            throw new CharacterError(
+              CHARACTER_ERROR_CODES.NOT_READY,
+              '角色未启用：先在「详细设置」启用，再导入知识'
+            )
+          }
           const vault = deps.obsidianVaultPath?.()?.trim()
           if (!vault) {
             throw new CharacterError(

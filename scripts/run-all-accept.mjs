@@ -105,6 +105,8 @@ const ACCEPT = [
   ['character-appearance', 'test/character-appearance.accept.mjs'],
   // D6：每日四类模型调用计数 + token 估算（成本可见）
   ['character-usage', 'test/character-usage.accept.mjs'],
+  // D7：§13.5 合规与边界（素材许可/打包来源/知识库边界/停用 gate/套件注册）
+  ['character-compliance', 'test/character-compliance.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],
