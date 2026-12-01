@@ -630,10 +630,11 @@ async function goToDashboard() {
     try {
       const s = await window.api.work.wizard.status()
       if (!s.completed) {
-        // 向导会写 work 数据（画像/资料库/待办），必须先过「工作须知」；
-        // 未同意时不开向导，交给工作区遮罩在用户同意后接续。
+        // 向导会写 work 数据（画像/资料库/待办），必须先过「工作须知」；应用协议也必须已同意
+        // （删除向导协议页后向导不再自保，入口要一次判全，避免撤销应用协议后向导先写数据再报错）。
         const notice = await window.api.work.notice.status().catch(() => null)
-        if (notice?.agreed) {
+        const consent = await window.api.consent.status().catch(() => null)
+        if (notice?.agreed && consent?.consent) {
           // 向导已改为弹窗（北 2026-09-24）：不跳路由，开弹窗即可
           openWizard()
           return

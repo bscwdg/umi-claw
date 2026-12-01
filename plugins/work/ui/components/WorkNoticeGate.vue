@@ -81,7 +81,7 @@
 //   4. 遮罩出现时给内容区其它节点加 inert（键盘/读屏也不能穿透），同意后接续首启向导。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { openWizard } from '../../../../plugin-sdk/src/client-official'
+import { consentGranted, openWizard } from '../../../../plugin-sdk/src/client-official'
 import {
   agreeWorkNotice,
   closeNoticeReview,
@@ -113,21 +113,20 @@ const visible = computed(() => {
 })
 
 /**
- * 遮罩出现时把内容区其它节点设为 inert：视觉遮挡之外，键盘 Tab / 读屏也不能操作底层页面。
- * 遮罩本身是 .content 的子节点，跳过它自己；Node 侧测试环境无 document 时安全 no-op。
+ * 遮罩出现时把内容包裹层设为 inert：视觉遮挡之外，键盘 Tab / 读屏也不能操作底层页面。
+ *
+ * 必须作用在 App.vue 的稳定包裹层 `.content-view` 上：路由切换时 router-view 用
+ * transition(mode=out-in) 先离场再挂新节点，对旧节点/新节点单独设 inert 都会漏；
+ * 包裹层不变，inert 覆盖其整棵子树（含后续换入的页面）。Node 测试环境无 DOM 时 no-op。
  */
 function applyInert(on: boolean): void {
   if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return
-  const content = document.querySelector('.content')
-  if (!content) return
-  for (const child of Array.from(content.children)) {
-    const el = child as HTMLElement
-    if (overlayEl.value && el.contains(overlayEl.value)) continue
-    try {
-      el.inert = on
-    } catch {
-      /* 老环境不支持 inert：视觉遮挡仍在 */
-    }
+  const view = document.querySelector('.content-view')
+  if (!view) return
+  try {
+    ;(view as HTMLElement).inert = on
+  } catch {
+    /* 老环境不支持 inert：视觉遮挡仍在 */
   }
 }
 
@@ -166,8 +165,6 @@ watch(
       // 复核态只在设置页有意义：离开设置页即收口，避免只读遮罩跟着走
       if (review.value && !path.startsWith('/work/settings')) closeNoticeReview()
       void refreshWorkNotice(true)
-      // 路由切换会换掉 router-view 的根节点：新节点没有 inert，等它渲染完重新施加
-      void nextTick(() => applyInert(visible.value))
     } else if (review.value) {
       // 离开工作区时收口复核态，否则遮罩会跟到别的页面
       closeNoticeReview()
@@ -181,8 +178,8 @@ async function agree(): Promise<void> {
   error.value = ''
   try {
     await agreeWorkNotice()
-    // 首启向导会写 work 数据，必须等须知同意后才接续打开（由本遮罩负责收口）
-    if (!(await isOnboardingCompleted())) openWizard()
+    // 首启向导会写 work 数据：必须等须知同意、且应用协议仍同意时才接续打开
+    if (consentGranted.value && !(await isOnboardingCompleted())) openWizard()
   } catch (e: any) {
     error.value = e?.message ?? '保存失败，请重试'
   } finally {

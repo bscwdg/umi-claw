@@ -28,6 +28,7 @@ import {
 } from './wizardManager'
 import { createReminderManager, type ReminderManager } from './reminderManager'
 import { createWorkNoticeManager, type WorkNoticeManager } from './noticeManager'
+import { createNoticeGatedAutoTasks } from './noticeGate'
 import {
   createOpenClawSummaryManager,
   type OpenClawSummaryManager
@@ -175,48 +176,10 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
   // 工作须知（插件自有状态；与应用「用户协议」的宿主 consent 完全分开）
   const notice = createWorkNoticeManager({ database })
 
-  /** 工作须知是否已同意：读失败按未同意（宁严勿松） */
-  const noticeAgreed = async (): Promise<boolean> => {
-    try {
-      return (await notice.status()).agreed
-    } catch {
-      return false
-    }
-  }
-
-  const reminder = createReminderManager({
-    database,
-    notifier: deps.notifier,
-    getMorningSummary: async () => {
-      const list = await todos.list({ state: 'confirmed' })
-      const todayStr = new Date().toISOString().slice(0, 10)
-      const relevant = list.filter((t) => t.due_date === null || String(t.due_date) <= todayStr)
-      return { count: relevant.length, titles: relevant.map((t) => t.title) }
-    },
-    // 方案 A（v0.9 拍板）：按配置外发**短提示**（不含正文），正文仍需人工确认
-    // 工作须知门禁：撤销后不得再向渠道外发（本地通知不受影响）
-    pusher: async (id, payload, dest) => {
-      if (!(await noticeAgreed())) {
-        return { ok: false, message: '工作须知未同意，已跳过外发' }
-      }
-      return deps.pusher(id, payload, dest)
-    },
-    listPushChannels: deps.listPushChannels,
-    listPushTargets: (channel) => deps.listPushTargets(channel) as never,
-    listDueTodoReminders: async () =>
-      (await todos.listDueReminders()).map((t) => ({
-        id: t.id,
-        title: t.title,
-        dueDate: t.due_date,
-        dueAt: t.due_at
-      })),
-    markTodoReminded: (id, ts) => todos.markReminded(id, ts),
-    // 本地闭环（硬规则 22 重评估后拍板）：到点先自动生成日报草稿，再发通知。
-    // 工作须知门禁：未同意时不调用模型（撤销后「界面不可用」必须名副其实）
+  // 自动任务门禁（pusher/日报自动生成/当日总结）：未同意工作须知时不调模型、不外发
+  const autoTasks = createNoticeGatedAutoTasks(notice, {
+    pusher: deps.pusher,
     generateDailyDraft: async () => {
-      if (!(await noticeAgreed())) {
-        return { status: 'error', message: '工作须知未同意，已跳过自动生成' }
-      }
       try {
         const handle = await reports.generate({ type: 'daily' })
         const result = await handle.stream.result
@@ -229,13 +192,33 @@ export function createWorkRuntime(deps: WorkRuntimeDeps): WorkRuntime {
       }
     },
     // v0.18：日报时刻前 30 分钟桥接 OpenClaw 总结当天工作
-    // 工作须知门禁：未同意时不调用模型
-    summarizeDaily: async () => {
-      if (!(await noticeAgreed())) {
-        return { status: 'skipped', reason: 'disabled', date: new Date().toISOString().slice(0, 10) }
-      }
-      return openclawSummary.runScheduled()
+    summarizeDaily: () => openclawSummary.runScheduled()
+  })
+
+  const reminder = createReminderManager({
+    database,
+    notifier: deps.notifier,
+    getMorningSummary: async () => {
+      const list = await todos.list({ state: 'confirmed' })
+      const todayStr = new Date().toISOString().slice(0, 10)
+      const relevant = list.filter((t) => t.due_date === null || String(t.due_date) <= todayStr)
+      return { count: relevant.length, titles: relevant.map((t) => t.title) }
     },
+    // 方案 A（v0.9 拍板）：按配置外发**短提示**（不含正文），正文仍需人工确认
+    pusher: autoTasks.pusher,
+    listPushChannels: deps.listPushChannels,
+    listPushTargets: (channel) => deps.listPushTargets(channel) as never,
+    listDueTodoReminders: async () =>
+      (await todos.listDueReminders()).map((t) => ({
+        id: t.id,
+        title: t.title,
+        dueDate: t.due_date,
+        dueAt: t.due_at
+      })),
+    markTodoReminded: (id, ts) => todos.markReminded(id, ts),
+    // 本地闭环（硬规则 22 重评估后拍板）：到点先自动生成日报草稿，再发通知。
+    generateDailyDraft: autoTasks.generateDailyDraft,
+    summarizeDaily: autoTasks.summarizeDaily,
     logger: log
   })
 

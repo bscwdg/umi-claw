@@ -82,11 +82,14 @@
 
       <!-- 内容区 -->
       <main class="content">
-        <router-view v-slot="{ Component }">
-          <transition name="fade" mode="out-in">
-            <component :is="Component" />
-          </transition>
-        </router-view>
+        <!-- 稳定包裹层：工作须知遮罩对**这一层**设 inert（路由切换只换内部节点，inert 不丢） -->
+        <div class="content-view">
+          <router-view v-slot="{ Component }">
+            <transition name="fade" mode="out-in">
+              <component :is="Component" />
+            </transition>
+          </router-view>
+        </div>
         <!-- 内容区插件插槽：工作须知遮罩（work 插件贡献；停用即随插件撤掉） -->
         <template
           v-for="slotComp in pluginSlots['content.overlay'] ?? []"
@@ -511,6 +514,9 @@ async function isWorkPluginActive(): Promise<boolean> {
 async function continueOnboardingIfAllowed(): Promise<void> {
   if (!(await isWorkPluginActive())) return
   try {
+    // 应用协议是产品级前置：撤销后不再打开向导（向导会写 work 数据）
+    const consent = await api.consent.status()
+    if (!consent.consent) return
     const wizard = await api.work.wizard.status()
     if (wizard.completed) return
     const notice = await api.work.notice.status()
