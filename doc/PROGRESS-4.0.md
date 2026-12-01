@@ -3611,3 +3611,28 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **提交**：与增量 5 按 AGENTS §8.2 拆分提交（热点雷达 v1.34+v1.35 / 提示词编辑锁二次确认 / 施工记录），
 提交信息写清本审查 runId 与「属实→已修 / 前提不成立→不改」处置。
+
+### 5.x 增量 7 · 知识库价值口径 + 工作资料库改名 + 文档补齐（2026-12-01）
+
+**用户口径**：① 知识库（Obsidian）的「省 token」卖点改掉，讲清作用 / 重要性 / 特点；② work 侧「工作知识库」像「商家资料库」一样改名「工作资料库」并对齐文案；③ 对照最近功能更新查漏补缺既有文档；④ master 分支文档同步。
+
+**改动**
+- 知识库（Obsidian）：README 章节与页面副标题改为「可检索、可引用的长期知识」价值口径——回答有据（命中片段带路径 / 标题 / 相似度，可回原文核对）、长期积累、索引留在本机（本地模型仅 win32-x64 且首次需下载；云端 embedding 的分块与检索词会发往服务商）、复用既有 vault 且同一索引为大肥鱼记忆 / 世界书底座、MCP 工具可查可维护；删除「省 token / 整库塞进上下文」表述。
+- work 改名「工作资料库」：导航、页面标题 / 副标题 / 空态 / 检索占位、AI 的世界预算与分组、首启向导、插件 description（源 + resources 副本一致）、prompt 段名【工作资料库】、schema 注释、知识 / Context 套件断言同步；DB 表 `knowledge`、路由 `/work/knowledge`、IPC 通道与数据路径不变。
+- 文档补齐（release/5.0）：README 验收 96 套（accept×91 + e2e×4 + smoke）、marketing 5.x 能力清单、Node 22.5+ 验收前提、目录 / 行数、approvals / telemetry / diagnostics API；AGENTS 现状证据按 2026-12-01 实测刷新；RUNBOOK / PLUGIN-API / 大肥鱼指南 / PLAN-5.0 按独立审计清单补齐；PROGRESS 删除整份重复的前半（3318 行，原文件两份、前份更旧，保留含 5.x 增量 4/5/6 的后份）。
+- master：README 知识库价值口径、工作资料库 / 商家资料库命名对齐、96 套数字、5.x 与营销插件能力、页面日期更新（单独提交）。
+
+**已知缺陷登记（本轮不修，文案已收窄）**
+- Obsidian watcher 删除 / 移动不触发增量清理：`resources/obsidian/mcp-server.mjs:280` 在 `!existsSync` 早退，`indexer.mjs` 删除分支不可达；删 / 移走的笔记旧 chunk 留到「重建索引」才清（README 已注明「删除 / 移动需重建索引」）。待单独 fix + 补 indexer/mcp-server 验收。
+- 历史二进制交付物 `doc/Umi_Claw_使用文档.docx`（3.0 交付、README 未收录）仍含旧「按需取片段」表述；重制时同步。
+- CHANGELOG 5.x 段未收录 12-01 三批（按「历史发布记录不回改」约定不改；下次发版补）。
+
+**验收（实测，2026-12-01）**：typecheck:node / web 0 错、typecheck:vue 52 = 基线 52；`npm run build` 通过；`check:boundary` 0/0/0（扫描 2 个域目录）；`ui.accept` 41/41；`context.work` 14/14、`knowledge.work` 10/10（DB 套件需短 TEMP；本会话 TEMP 默认指向项目 `data/tmp` 时 DB Worker ping 失败，改用 `TEMP=D:\t` 或 `UMI_ACCEPT_NODE` 指便携 Node 的 Medium 副本即通过，属已知环境前提，非代码问题）。
+
+**对抗审查与处置**
+- 知识库文案轮（独立子代理，runId `1190089d`）：A1「增删改」删除不生效（属实→文案收窄 + 缺陷登记）、A2「检索片段或整篇」混工具（属实→改「片段，需要时再读取整篇」）、A3「引用原文」无契约（属实→改「可回原文核对」）、A4 本地模型仅 win32-x64 且首次下载（属实→补限定）、A5 检索词也外发（属实→补「分块与检索词」）、C1 重复（属实→精简 / 去重）、C3 双行副标题（属实→并为一行）、E2 漏大肥鱼底座（属实→补）、E4 残留效率框架（属实→删 quote）、D3 缺 build（属实→已补跑）；B1 docx 残留（属实→登记不改）、B2/B3/B4/B5/B6 不成立（附证据）；G2/G3 建议（未采纳：文案改动不补断言 / 索引巡检另开缺陷）。
+- 文档审计（独立子代理，runId `43f7d487`）：P0×6 / P1×8 / P2×10 清单；本轮处置 P0 全部 + P1-1~P1-8 + P2-1/3/4/5/6/7/9/10；P0-6 PROGRESS 去重已做（删除前确认两份仅 2 行差异、保留后份为超集）；P2-2 已补 approvals / telemetry / diagnostics。
+- 收尾对抗复核（两轮独立子代理，runId `a160281d` / `748b1267`）：
+  - 属实→已修：角色隔离文案（MCP 工具层共享全 vault，改「宿主预检索只回 `大肥鱼/`；MCP 工具层仍可检索整个 vault，属已知限制」）；改名时间口径（「自 4.x / 5.0 起」→「自 5.0 起，4.x 仍为旧名」）；Node 验收下限（22.5+ → 22.13+，同步 CI 注释）；AGENTS `claw/` 42→54、文件头 41 简写拆为 36 简写 + 5 其它注释头；`KnowledgePage.vue` 内联 `margin-top` 改 `mt-1`；增量索引「1.5s」→「约 1.5–2s」；补 `!includes('【工作知识库】')` 反向断言；master 2.0 冻结段保留原名并补 5.x 本地向量模型。
+  - 不成立（附证据）：work 改名无漏改（代码/测试 0 残留）；PROGRESS 去重无内容丢失（逐行比对仅 2 行旧版本差异）；测试断言无放松；96/74/14/AGENTS 各数字均可复现。
+  - 登记未做：`PLAN-3.0.md:162` 历史命名注记、work UI 文案锁、`resources/obsidian/mcp-server.mjs:357` 注释矛盾、CHANGELOG 5.x 条目、AGENTS §3.2 渲染端分号旧数字。
