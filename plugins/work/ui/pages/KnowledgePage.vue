@@ -1,7 +1,12 @@
 <template>
   <div class="knowledge-page">
     <header class="k-header">
-      <h1>📚 工作知识库</h1>
+      <div>
+        <h1>📚 工作资料库</h1>
+        <p class="text-sm text-muted mt-1">
+          本地工作资料（制度 / 项目资料 / FAQ 等，供日报 / 周报 / 工作问答引用）
+        </p>
+      </div>
       <div class="header-actions">
         <button class="btn" @click="startCreate('text')">＋ 文本</button>
         <button class="btn" @click="startCreate('faq')">＋ FAQ</button>
@@ -11,7 +16,7 @@
 
     <!-- 检索 -->
     <div class="card search-bar">
-      <input v-model="query" class="form-input" placeholder="检索知识库（标题/正文）…" @keydown.enter="onSearch" />
+      <input v-model="query" class="form-input" placeholder="检索工作资料库（标题/正文）…" @keydown.enter="onSearch" />
       <button class="btn" @click="onSearch">检索</button>
       <button v-if="searching" class="btn" @click="clearSearch">清除</button>
     </div>
@@ -37,7 +42,7 @@
         </li>
       </ul>
       <div v-if="!rows.length" class="empty">
-        {{ searching ? '没有匹配资料' : '知识库还是空的，导入或新建一条吧' }}
+        {{ searching ? '没有匹配资料' : '工作资料库还是空的，导入或新建一条吧' }}
       </div>
     </section>
 

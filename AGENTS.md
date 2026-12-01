@@ -30,7 +30,7 @@ npm run build          # 构建（含 plugin:gen）
 | --- | --- | --- |
 | 宿主 | 窗口 / 导航 / 设置 / OpenClaw 管理 / 渠道 / 终端 / Obsidian / 技能 / 更新 / 语音 | `electron/main/*`（kernel + services + 壳能力） |
 | `marketing` | 商家大脑 / 商家资料库 / AI 顾问 / 内容中心 / 热点雷达 | 官方内置插件 |
-| `work` | 新的一天 / 工作记录 / 日报周报 / 工作问答 / 工具箱 / 知识库 / 到点提醒 | 官方内置插件 |
+| `work` | 新的一天 / 工作记录 / 日报周报 / 工作问答 / 工具箱 / 工作资料库 / 到点提醒 | 官方内置插件 |
 | `character` | 大肥鱼：桌宠 / 聊天 / 关系 / 生活 / 日记 / 语音 | **宿主模块**（不是插件，见 §5.3） |
 
 **4.x 只做官方内置插件**：插件代码随宿主构建进安装包，`resources/plugins/` 只放 `plugin.json` + `migrations/`。4.x 不提供第三方安装；5.0 受控第三方方向见 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)。

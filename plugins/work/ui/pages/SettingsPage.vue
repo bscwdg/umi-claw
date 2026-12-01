@@ -281,7 +281,7 @@
         </button>
       </div>
       <p class="text-sm text-muted agreement-hint">
-        「开始向导」随时可重跑（画像 / 知识库 / 第一条待办，均可跳过）。
+        「开始向导」随时可重跑（画像 / 工作资料库 / 第一条待办，均可跳过）。
       </p>
       <p v-if="consentGranted" class="text-sm text-muted agreement-hint">
         撤销后 OpenClaw 将无法启动，工作问答 / 日报等能力随即停用；随时重新同意即可恢复。

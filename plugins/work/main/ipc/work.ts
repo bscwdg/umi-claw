@@ -120,7 +120,7 @@ export const WORK_TOOLS_CHANNELS = {
   abortRun: 'work:tools:abortRun'
 } as const
 
-/** Commit 08：工作知识库（§14 knowledge） */
+/** Commit 08：工作资料库（§14 knowledge） */
 export const WORK_KNOWLEDGE_CHANNELS = {
   list: 'work:knowledge:list',
   get: 'work:knowledge:get',

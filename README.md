@@ -27,7 +27,7 @@
 - 📊 **日报 / 周报** — 事实确定性聚合 → AI 表达 → 编辑确认；生成快照不可变、可溯源
 - 💬 **工作问答** — 基于工作记忆作答，答不出说明缺什么，每条回答可展开「依据」
 - 🧰 **AI 工具箱** — 会议纪要（含待办提取）、邮件起草，以及润色 / 翻译 / 摘要 / 邮件润色
-- 📚 **工作知识库** — 本地文档解析入库，预算内全量注入工作记忆
+- 📚 **工作资料库** — 本地文档解析入库，预算内全量注入工作记忆（供日报 / 周报 / 工作问答引用）
 - ⏰ **到点提醒** — 待办到点本机通知必达；可选外发「草稿已就绪」短提示到渠道
 - 🔍 **AI 的世界** — 查看 AI 看到的工作记忆组成，以及被裁剪的内容与原因
 
@@ -127,11 +127,13 @@
 
 3.0 在 OpenClaw 管理能力之上，新增面向日常办公的「AI 工作记忆 + 每日工作闭环」。
 
-- **工作记忆（Context Pack）**：把工作画像、事项、今日待办、近期已确认记录、工作知识库、历史对话按固定优先级组装成上下文；超预算时从后往前裁剪，被裁剪内容在「AI 的世界」留痕可见。
+- **工作记忆（Context Pack）**：把工作画像、事项、今日待办、近期已确认记录、工作资料库、历史对话按固定优先级组装成上下文；超预算时从后往前裁剪，被裁剪内容在「AI 的世界」留痕可见。
 - **事实与表达分离**：工作记录只有在用户确认后才成为事实；日报由确定性规则聚合事实，再交给 AI 组织表达。日报错了改表达，事实错了改记录。
 - **每日闭环**：早上在「新的一天」看待办 → 随手记工作记录 / 用工具箱处理纪要邮件 → 候选一键确认 → 傍晚生成日报、复制发出。
 - **可追溯快照**：每次生成日报都把当时的输入与工作记忆作为不可变副本存下；删除记录后，历史报告仍完整，而新的记忆不再包含它。
 - **隐私默认本地**：资料默认存本机；仅在主动发起 AI 操作时，相关上下文才会发送给所选模型服务商。首启需同意用户协议。
+
+> work 侧「知识库」自 5.0 起统一改名「工作资料库」（4.x 仍为旧名；DB 表 `knowledge` 与路由 `/work/knowledge` 不变）；与宿主「知识库」（Obsidian）区分。
 
 ## 目录结构
 
@@ -139,7 +141,7 @@
 umi-claw/
 ├── electron/
 │   ├── main/                 # 宿主主进程（只做组装；目标 ≤ 1800 行）
-│   │   ├── index.ts          # 入口 / 窗口 / 托盘 / IPC 组装（2026-11-28 实测 2,258 行，已超 1,800 目标，待拆）
+│   │   ├── index.ts          # 入口 / 窗口 / 托盘 / IPC 组装（2026-12-01 实测 2,418 行 / 非空 2,296，已超 1,800 目标，待拆）
 │   │   ├── kernel/           # 插件内核（manifest / registry / lifecycle / plugin）
 │   │   ├── services/         # 宿主能力（pluginDb / pluginRuntime / gateway / approvalRoute / approvalNotifier …）
 │   │   ├── database/         # schema / migration / db-worker 封装
@@ -418,7 +420,7 @@ window.api.work.tools.list()                                   // 工具箱能�
 window.api.work.tools.run({ toolId, text, conversationKey?, instruction? })
 window.api.work.tools.abortRun(runId)
 window.api.work.knowledge.list(params) / .get(id) / .create / .update / .delete
-window.api.work.knowledge.search(query, limit?)                 // 工作知识库检索
+window.api.work.knowledge.search(query, limit?)                 // 工作资料库检索
 window.api.work.knowledge.import(input)                        // 解析文档入库
 window.api.work.knowledge.pickFile(expectedType?)              // 系统对话框选文件
 window.api.work.wizard.status()                                // 首启向导状态

@@ -94,7 +94,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     UNIQUE(type, period)                     -- 同一周期只一份（重生成=追加 generation，非新增行）
 )`,
-  // ── 工作知识库（复用 2.0 解析管线；去 project 维度）─────────────────────────
+  // ── 工作资料库（复用 2.0 解析管线；去 project 维度）─────────────────────────
   `CREATE TABLE knowledge (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,

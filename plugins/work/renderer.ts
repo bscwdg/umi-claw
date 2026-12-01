@@ -27,7 +27,7 @@ const mod: PluginUiModule = {
       { to: '/work/qa', icon: '💬', label: '工作问答' },
       { to: '/work/reports', icon: '📊', label: '报告' },
       { to: '/work/tools', icon: '🧰', label: '工具箱' },
-      { to: '/work/knowledge', icon: '📚', label: '工作知识库' },
+      { to: '/work/knowledge', icon: '📚', label: '工作资料库' },
       { to: '/work/context', icon: '🔍', label: 'AI的世界' },
       { to: '/work/settings', icon: '⚙️', label: '工作设置' }
     ]

@@ -13,7 +13,7 @@
 //
 // 关键事实（沿用 2.0 已验证结论）：
 //   - **预算内全量优先（§6.3）**：「客户嫌贵怎么回」与文档标题「价目表」无字面重合，
-//     LIKE 会漏；工作知识库比商家资料库更小，全量更划算。超预算才退化 LIKE 裁剪并标注。
+//     LIKE 会漏；工作资料库比商家资料库更小，全量更划算。超预算才退化 LIKE 裁剪并标注。
 //   - **token 一律本地估算**（Gateway usage 实测恒 0）；估算器偏保守（宁可少塞）。
 //   - **不静默丢**：未进包条目在 `dropped[]` 留痕（含原因），被截条目标 `truncated:true`。
 //   - **记录进 Pack 永远是 confirmed（§6.2）**：candidate 不进第 5 段事实段；
@@ -630,9 +630,9 @@ export function renderContextPackText(pack: ContextPack): string {
   const included = pack.knowledge.length
   const suffix = pack.budget.mode === 'full' ? '全量注入' : `超上下文预算，已裁剪 ${included}/${total} 条`
   parts.push('')
-  parts.push(`【工作知识库】（${included}/${total} 条，${suffix}）`)
+  parts.push(`【工作资料库】（${included}/${total} 条，${suffix}）`)
   if (!included) {
-    parts.push(total > 0 ? '（预算不足，本次未注入资料）' : '（知识库为空）')
+    parts.push(total > 0 ? '（预算不足，本次未注入资料）' : '（工作资料库为空，请先导入资料）')
   } else {
     pack.knowledge.forEach((k, i) => {
       parts.push(`〈${i + 1}. ${k.title}〉`)

@@ -36,7 +36,7 @@
         <div class="bar"><div class="bar-fill" :style="{ width: budgetPercent + '%' }"></div></div>
         <div class="text-sm text-muted">
           已用 {{ view.memory_snapshot.budget.usedTokens }} / {{ view.memory_snapshot.budget.budgetTokens }} tokens
-          · 知识库纳入 {{ view.memory_snapshot.budget.knowledgeIncluded }}/{{ view.memory_snapshot.budget.knowledgeTotal }}
+          · 工作资料库纳入 {{ view.memory_snapshot.budget.knowledgeIncluded }}/{{ view.memory_snapshot.budget.knowledgeTotal }}
           · 检索模式 {{ view.memory_snapshot.retrievalMode }}
         </div>
       </section>
@@ -81,7 +81,7 @@
         </div>
 
         <div class="group">
-          <div class="group-title">知识库 <span class="count">{{ view.memory_snapshot.knowledge.length }}</span></div>
+          <div class="group-title">工作资料库 <span class="count">{{ view.memory_snapshot.knowledge.length }}</span></div>
           <ul v-if="view.memory_snapshot.knowledge.length" class="mini-list">
             <li v-for="k in view.memory_snapshot.knowledge" :key="k.id">
               <span class="badge">{{ k.type }}</span> {{ k.title }}
@@ -160,7 +160,7 @@ function fmtTime(ts: number): string {
 }
 function dropReason(r: string): string {
   return {
-    'over-budget': '超预算', 'knowledge-limit': '知识库上限', 'not-ready': '未就绪',
+    'over-budget': '超预算', 'knowledge-limit': '工作资料库上限', 'not-ready': '未就绪',
     'filtered': '被过滤', 'truncated': '已截断'
   }[r] ?? r
 }

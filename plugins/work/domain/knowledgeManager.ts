@@ -1,4 +1,4 @@
-// work/knowledgeManager.ts —— 工作知识库（PLAN-3.0.md §十 / §6.3 / §14 knowledge）
+// work/knowledgeManager.ts —— 工作资料库（PLAN-3.0.md §十 / §6.3 / §14 knowledge）
 //
 // 复用 2.0 的解析管线（documentParsers / urlParser），数据源换成全局 `knowledge` 表
 // （3.0 无 project 维度：去掉 project_id）。

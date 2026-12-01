@@ -110,10 +110,10 @@
           </div>
         </div>
 
-        <!-- ④ 导入知识库（可跳过） -->
+        <!-- ④ 导入工作资料库（可跳过） -->
         <div v-else-if="current.id === 'knowledge'" class="step-body">
-          <h2>导入工作知识库（可跳过）</h2>
-          <p class="hint">把你常用的资料放进本地知识库，AI 处理时才能引用到。</p>
+          <h2>导入工作资料库（可跳过）</h2>
+          <p class="hint">把你常用的资料放进本地工作资料库，AI 处理时才能引用到。</p>
           <div class="kb-actions">
             <button class="btn" @click="importNow('url')">从网址导入</button>
             <button class="btn" @click="importNow('file')">从文件导入</button>
@@ -212,7 +212,7 @@ const profileForm = ref({
   callName: '', position: '', department: '', company: '', reportTo: '', tone: ''
 })
 
-// 知识库 / 待办
+// 工作资料库 / 待办
 const kbImported = ref(0)
 const firstTodo = ref('')
 
@@ -227,7 +227,7 @@ const visibleSteps = computed(() => {
   const base = [
     { id: 'consent', label: '隐私说明' },
     { id: 'profile', label: '工作画像' },
-    { id: 'knowledge', label: '知识库' },
+    { id: 'knowledge', label: '工作资料库' },
     { id: 'todo', label: '第一条待办' }
   ]
   if (status.value?.oldDb) base.splice(1, 0, { id: 'olddb', label: '旧数据' })
