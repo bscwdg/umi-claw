@@ -3725,6 +3725,108 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **提交**：代码 + 断言一个 `fix(marketing)` 提交，施工记录一个 `docs(4.0)` 提交（AGENTS §8.2）。
 
+### 5.x 增量 10 · 启动日志三问：voice 热更并发写竞态 / bootstrap 失败步定位+跳过 CLI / qqbot&weixin 插件加载失败排查（2026-12-01）
+
+**用户口径**：启动控制台里 `[voice] 写本地实例热更设置失败: ENOENT …` 与 `[character] bootstrap 完成：4/5 步通过` 是否有问题；① 修 voice 并发写；② bootstrap 失败步骤日志 + 已配置跳过 CLI；③ 只读排查 openclaw-qqbot / openclaw-weixin 每次启动加载失败。
+
+**根因（实测/静态）**
+- voice：`buildOpenClawTtsEnv()` 先 `await loadSettings()`（其中 `refreshOpenClawTtsSnapshot` 会 `void` 写一次热更文件），随后又 `await` 写同一文件；两次共用 `${target}.tmp-${pid}`，先完成的一方 rename/unlink 后另一方 rename 报 ENOENT。修复前实跑新断言：`hot-race-bridge` / `hot-race-local` 各捕获 12 条 ENOENT（并发时序不同，变异版 burst 5/5 轮失败、pair 2/20 轮失败）。
+- bootstrap：5 步里失败的是 agent 步（`openclaw config patch`）。磁盘证据：workspace/persona 文件 19:41:00-01 落盘、vault `大肥鱼/` 存在、deps 步恒 ok → 只剩 agent。该步每次启动无条件 spawn CLI（`agentPatchRunner.ts:48` 60s 超时），与 `clawManager.start()` 的 config sync 同时改 `openclaw.json`；日志只打「X/Y 步通过」看不出哪步。feiyu 条目已存在故角色功能无损。
+- qqbot/weixin（只排查，未改代码）：**不是** qrcode-terminal 未装、不是宿主清理 capture、不是更新未完全收敛。根因是 OpenClaw 2026.11.13 的插件依赖 junction 自检缺陷：运行副本 `data/openclaw/node_modules/openclaw/dist/plugins/plugin-generation-preparation.worker.js:2` 仍用 `lstatSync().isSymbolicLink()` + 非 native `realpathSync()`；Node 26.13.0 上 Windows junction 这两条恒不成立 → 每次新建依赖 junction 必抛 `PluginDependencyLinkError: Cannot prepare dependency qrcode-terminal`。18:35 手工热修补的是另一份拷贝 `dist/plugin-generation-file-capture-*.mjs`，加载实际执行的 worker 未补，故每次启动必败（13:24/13:45/15:02/18:31/19:02/19:46）；且热更未同步 `dist/postinstall-content-inventory.json`（清单 sha/size 与磁盘不一致，属附带风险）。宿主自动补丁 `electron/main/claw/openclawJunctionPatch.ts:31` 只匹配旧文件名 `plugin-generation-artifact-*.mjs`（2026.11.13 已不存在）→ `runtime-debug.log` 实测 `scanned=0 patched=0`，自愈失效。影响：QQ/微信渠道当前完全不可用（插件未注册；出站实证 `Outbound not configured for channel: openclaw-weixin`）。
+
+**改动**
+- `electron/main/fish/voice/core/manager.ts`：新增私有 FIFO `hotSettingsQueue` + `enqueueHotSettingsFile()`；4 个热更文件操作拆成「入队包装（原名不变）+ `*Now` 实际落盘」，同 target/tmp 不再并发；注释写明 FIFO 只保证入队顺序、跨刷新以后入队者为准（env 快照滞后属既有残留）。
+- `electron/main/character/bootstrap.ts`：第 3 步先 `agentConfiguredStrict`（可选；未传回退 `agentConfigured`），严格命中才跳过 CLI，否则仍跑 CLI 自愈；失败汇总日志追加 `；失败：<id>（<detail>）`（前缀不变）。
+- `electron/main/character/wiring.ts`：新增严格判据 `isAgentConfiguredStrict`（readAgentEntry → `isAgentWorkspaceStrict`），传入 runBootstrap；宽松 `isAgentConfigured` 仍只供 agentReady 展示。
+- `electron/main/character/agentConfig.ts`：新增纯函数 `isAgentWorkspaceStrict(entryWorkspace, expectedWorkspace, platform)`——空/相对路径 false（不按 cwd 猜）、`resolve` 归一、win32 大小写不敏感、其它平台敏感。
+- `test/voice.accept.mjs`：新增 `hot-race-bridge` / `hot-race-local`（各 12 并发 `buildOpenClawTtsEnv`，断言 0 写失败、内容正确、无 `.tmp-` 残留；修复前必红）。
+- `test/character.core.accept.mjs`：C12 改可变 `agentConfigured`/`agentConfiguredStrict`（原断言 `ensured===1` 保留，补「二跑跳过」；**原断言错在旧实现无条件跑 CLI，新契约是已配置跳过**）；新增 C12b（失败步可定位）、C12c（宽松 true/strict false 旧盘路径必须跑 CLI 自愈）、C12d（严格判据 12 条路径矩阵 + wiring 静态接线锁）。数字：character 110→113，voice 23→25。
+
+**验收（实测，最终树，2026-12-01）**
+- `accept:voice` **25/25**、`accept:character` **114/114**（新增 C12e 后）；`typecheck:node` 0 错；`check:boundary` `pluginHostBoundary=0 / pluginHostTypeOnly=0 / managerElectron=0`（扫描 2 域目录，非假绿）；`git diff --check` 0。
+- 变异/红→绿（不是推断，C12e 加入前口径）：voice 两 check 修复前各 12 条 ENOENT；C12c 把跳过条件回退旧逻辑 → 111/112 红、恢复后 112/112；C12d 变异 A（wiring 回退 endsWith）/ 变异 B（删 `agentConfiguredStrict` 传参）均 112/113 红、还原后 113/113；C12e 锁「CLI ok 但 strict 仍 false」。
+- 全量 `npm run accept`：F1 前一轮 97 套全绿（accept×92 + e2e×4 + smoke）；F1 后一轮 97 套全绿；P2 后最终树再跑一轮 **97 套全绿**（`data/tmp/accept-final.log` 末行 `✅ 全部 97 套验收通过（accept×92 + e2e×4 + smoke）`）。提交前又加了 C12e（character 114/114）与 bootstrap strict 复核，最后再跑一轮记录在 `data/tmp/accept-final2.log`。
+
+**对抗审查（独立只读子代理，两轮）与处置**
+- 第一轮结论「需修」：F1（中·属实，**本次引入的回归**：跳过判据沿用宽松 endsWith，迁移/复制 data 目录后旧路径命中→不自愈）→ 已修（strict 判据 + C12c）。F2（中·属实，非本次引入：`buildOpenClawTtsEnv` 与 `updateSettings` 跨刷新时 env/热更文件可能停在旧值）→ 未改代码，仅把注释的过强承诺改为「只保证同一次 refresh 内顺序」，登记为后续单独修（建议 build 在异步 await 后按最新 settings 产 env，或 generation 守卫）。F3–F10 处置：F3 `safe` 吞 agentConfigured 异常（触发面为零：readAgentEntry 全 catch）→ 登记；F4 失败 detail 进日志只含路径、无 CLI stderr/凭据 → 接受；F5 手动「一键引导」在路径一致时也跳过 CLI → 与 F1 一并接受（detail 可见「跳过」）；F6 队列无超时 → 接受（本地盘可忽略）；F7 队列永不拒绝无测试 → 接受（四个 `*Now` 全部自捕获；唯一逃逸是 logger 抛错）；F8 队列 per-instance → 接受（生产单实例 `index.ts:2056`；如将来出现同路径第二实例把串行化提到模块级）；F9 bootstrap CLI 仍绕过 `openClawConfigWriter` 串行队列 → 登记（首次启用/路径漂移时仍可能与 config sync 撞锁，属缓解非根治）；F10 断言提交纪律（§9.10）→ 未提交，理由已写入本条目与断言注释；提交时不要 `git add -A`（工作区有 Word 锁文件 `doc/~$i_Claw_使用文档.docx`）。
+- 第二轮复核对 F1：行为面已闭合（实机 `openclaw.json` 证明 CLI 原样落盘、路径矩阵 12/12 符合预期），但指出 P2 测试盲区（C12c 用测试自造 strict，wiring 真实现零断言；变异 wiring 回退仍全绿）与 P3（相对路径 `resolve` 依赖 cwd；strict 可选导致漏传无感）→ 已修 P2 + 相对路径：抽 `isAgentWorkspaceStrict` 纯函数 + C12d 矩阵/接线锁，变异 A/B 均红。
+
+**qqbot/weixin 后续（未动，需用户确认再执行）**
+- 先确认上游 2026.11.13 之后版本是否已修该 junction 自检；否则修运行副本（worker + `.mjs` 两份都改，**win32 只依赖 `realpathSync.native` 比较**——`lstat().isDirectory()` 在 26.13/26.14 创建的 junction 上结论相反，不能作为跨版本判据），同步 `postinstall-content-inventory.json`，再重启网关。
+- 宿主 `openclawJunctionPatch.ts` 需扩白名单/锚点（`plugin-generation-file-capture-*.mjs` + `plugins/plugin-generation-preparation.worker.js` 新形状），否则每次升级复发。
+- `openclaw update repair` + `doctor --fix` 只清收敛残留，不修此缺陷；当前 `update_runs` 已全部 succeeded。
+- 附带风险：18:35 手工热改后 inventory 已不一致，建议先按备份 `.bak.junctionfix.20261201-183516` 回滚再统一补。
+
+**提交**：拆 3 个提交（`fix(voice)` / `fix(startup)` / `docs(4.0)`）；commit body 写对抗审查结论、C12 断言改动理由与未修登记项；数字用 114/114、25/25。
+
+### 5.x 增量 11 · Windows 插件依赖 junction 自检热修（qqbot/weixin 渠道恢复）+ 上游 issue #210026（2026-12-01）
+
+**用户口径**：启动日志里 `openclaw-qqbot` / `openclaw-weixin` 每次加载失败；先只读排查，随后要求「确认 Node 26.14 有没有修 → 提上游 issue → 执行本地热修 → 把避坑写进文档」。
+
+**上游状态（2026-12-01 核实）**
+- 已提 issue **#210026**（https://github.com/openclaw/openclaw/issues/210026）。
+- **Node 差异在创建侧（2026-12-02 复核修正）**：本机实测 `fs.symlinkSync(target,link,'junction')` 由 **26.13** 创建的是非标准 reparse（`isSymbolicLink()=false`、`isDirectory()=true`、`readlink` EINVAL、非 native `realpath` 返回链接自身 → 老判据必失败）；由 **26.14** 创建的是标准 junction（`isSymbolicLink()=true`、realpath 解析到目标 → 老判据 PASS）。所以「升级便携 Node 到 26.14」是候选根治方向（本次未做，app 运行时仍 26.13），当前用 dist 补丁兜底。
+- OpenClaw 稳定版 2026.11.13（npm `latest`，已装）与 beta 2026.12.1-beta.4 的 `dist/plugins/plugin-generation-preparation.worker.js` **仍是旧判据**（`!lstatSync(e).isSymbolicLink() || … realpathSync(e)!==realpathSync(t)`；beta 只加了路径 normalize）→ **OpenClaw 侧没有升级即修路径**；Node 创建侧差异见下一条。
+
+**现场问题（比首次排查更细）**
+- 18:35 的手工热修只改了 `dist/plugin-generation-file-capture-DERhwnUk.mjs`（6824B），判定逻辑是 `win32 ? lstatSync(e).isDirectory() : isSymbolicLink()`——它只在 26.13 创建的非标准 junction 上能过、在 26.14 创建的标准 junction 上反而过不了，跨版本不可靠；并且实际加载走 `dist/plugins/plugin-generation-preparation.worker.js`（236852B），`.mjs` 改了也不生效。
+- `.mjs` 改完没同步 `postinstall-content-inventory.json`（清单记原始 6751B/`21279b0b…`，磁盘 6824B/`6aa0d0d1…`）→ 核心包内容清单不一致。
+- dist 内还留了 `.bak.junctionfix.20261201-183516`（dist 是内容清单审计范围，多余文件有被判损坏的风险）。
+
+**本次改动（只动运行副本与文档，无仓库代码改动）**
+- 备份：`data/openclaw/.umi-patch-backups/pre-repair-2026-12-01T13-35-20-806Z/`（worker/`.mjs` 修复前副本、`.mjs.orig` 原始 6751B、`repair-summary.json` 前后 sha256/size）。
+- 恢复 `.mjs` 原始内容后，与 worker **两份副本统一打同一口径补丁**（只改「Dependency link does not resolve to its captured target」那处条件，不动同函数的 “became a real entry” 检查）：
+  - `win32`：`realpathSync.native(link) !== realpathSync.native(target)` 才 throw；
+  - 非 win32：保持上游原判据。
+- 写盘用同目录 tmp + rename（原子）+ 锚点自检（旧命中=1→替换后旧=0/新=1，否则拒绝写）。
+- 同步 `dist/postinstall-content-inventory.json` 两条目（共 18445 条，其余 18443 条未动）：
+  - worker：236852B/`37e62835…` → 236935B/`dbac1a6d…`
+  - `.mjs`：6751B/`21279b0b…` → 6836B/`1f46f313…`
+- 把 dist 里的 `.bak.junctionfix…` 移出到备份目录（dist 不再有额外 `.bak`）。
+
+**验证（实测）**
+- 用数据目录便携 Node 跑 `openclaw plugins inspect openclaw-qqbot --runtime`：**CLI status: loaded**（修复前 `error` + `Failure phase: load`），耗时 60s；`openclaw-weixin` 同样 **loaded**（67.6s）。
+- `Gateway status: unloaded` 属预期：查询走独立 CLI 进程，当前运行中的网关仍缓存旧模块；**重启应用/网关后渠道才注册**，重启后待复验 `channels status --probe` + 实收发。
+- inventory 一致性复验：两条目 disk sha/size 与清单逐字节一致；dist 无残留 `.bak`。
+
+**重启后复验（用户 21:40 重启）与第二个坑**
+- **openclaw-weixin 已恢复**：网关日志 `loadFailedCount=0`，`http server listening (19 plugins: … openclaw-weixin …)`，且 `weixin monitor started` / provider 正常启动。
+- **openclaw-qqbot 首次重启仍失败**，但错误已经从 `PluginDependencyLinkError` 变成 `AggregateError: Plugin preparation and cleanup failed`（说明依赖链接判据已过，卡在后续 capture 准备/清理）。`CLI cleanup failed: … Plugin preparation workers failed to close | Worker resource cleanup failed …`。
+- 根因（实测定位）：qqbot 的 capture 里残留一条**悬空 junction**——
+  `…\plugin-captures\39385f61-…\captures\plugin-preparation-NjEWZz\openclaw-plugin-build-tkAJ8z\package-3\node_modules\@tencent-connect\qqbot-nodejs\node_modules\silk-wasm`
+  指向**不存在的** `…\package-4\node_modules\silk-wasm`（该 package-4 目录根本没生成）。这是之前多次启动失败累积的脏 capture，不是本次补丁逻辑问题。
+- 处置：把该 `plugin-preparation-NjEWZz` 目录移出 `tmp/plugin-captures`（备份到 `data/openclaw/.umi-patch-backups/stale-capture-20261201-215108/`，保留原目录结构），重跑 `openclaw plugins inspect openclaw-qqbot --runtime` → **`CLI status: loaded`**（38.2s）。随后全量扫描 captures 的 reparse point：11 条，**dangling=0**。
+- 但用户 21:53 再重启后（21:55:23）网关**仍失败**，仍是 `AggregateError`（loadMs=66557.6 / modulePreparationMs=60688.2），说明还有第三段问题。
+
+**第三段（修正：冷启动首次失败与重试恢复，超时补丁非必需）**
+- 用户 21:53 再重启后（21:55:23）网关仍报 `AggregateError: Plugin preparation and cleanup failed`（loadMs=66557.6 / modulePreparationMs=60688.2）。
+- 曾怀疑 30s 准备超时（`dist/plugin-generation-worker-*.mjs` 的 `timeoutMs:3e4`），把 `3e4` 改成 `18e4` 后 `plugins reload` 成功（41.7s，generation 4），当时误判为根因。
+- **2026-12-02 因果实验推翻该结论**：把补丁**回退到原始 30s** 再 `plugins reload`，同样成功（CLI 墙钟 273.9s，generation 5）；随后重打补丁再 reload 也成功（154.5s，generation 6）。=> 超时不是必需修复，**补丁已回退**，`plugin-generation-worker-C-6GHz8i.mjs` 已还原原始 25849B/`791c9735…`（inventory 同步）。
+- 更符合证据的解释：qqbot 冷准备很慢（数十秒~数分钟），首次准备/清理可能失败，**重试 `plugins reload` 能恢复**（实测成功耗时 154–274s 不等）；首次失败的精确触发条件上游仍未定位（AggregateError 成员被吞，可补充到 issue #210026 评论）。
+- 最终状态：**weixin + qqbot 均 loaded**（qqbot generation 6，WebSocket connected / gateway READY）。运维口径：冷启动后若 qqbot 未加载，直接重试 `plugins reload openclaw-qqbot`，不要改 dist 超时。
+
+**避坑（已写入 `doc/RUNBOOK-4.0.md` §13）**
+- 两份副本必须都补（只补 `.mjs` 白改）；补完必须同步 inventory；`.bak` 不要留 dist。
+- OpenClaw 每次升级会覆盖 dist → **必须重打**；宿主 `electron/main/claw/openclawJunctionPatch.ts:31` 白名单只认旧文件名 `plugin-generation-artifact-*.mjs`（2026.11.13 已不存在）→ 实测 `scanned=0 patched=0`，**自愈失效（已知债务，待扩锚点）**。
+- `openclaw update repair` / `doctor --fix` 只清收敛残留，不修这段自检。
+- **Node 升级**：26.13 创建的 junction 是非标准 reparse（老判据必失败），26.14 创建的是标准 junction（老判据 PASS）→「升级便携 Node 到 26.14」是候选根治方向（本机未升级，app 运行时仍 26.13）。
+- **第二个坑：脏 capture**。补丁后若报 `AggregateError: Plugin preparation and cleanup failed`，先 `cmd /c dir /s /b /al <data>/config/.openclaw/tmp/plugin-captures` 找悬空 junction（`Test-Path` 逐条验证），把该插件对应的 `plugin-preparation-*` 目录移出 captures 再重跑 inspect；不要动其它插件正在用的 capture。
+- **第三个坑：冷启动首次失败**。不要改 dist 超时（实测原始 30s 版本 reload 也能成功，超时补丁已回退）；直接重试 `plugins reload openclaw-qqbot`（可能 1–5 分钟）。
+- **dist 热修共 2 处**（worker 依赖链接、`.mjs` 依赖链接），OpenClaw 升级覆盖后**都要重打 + 同步 inventory**；回滚备份在 `pre-repair-2026-12-01T13-35-20-806Z/`；超时补丁只是一次试验、已回退（`timeout-fix-20261201/` 留档）。
+- 回滚：用备份目录的 `*.pre-repair` / `*.orig` 覆盖回原位，按 `repair-summary.json` 把 inventory 条目改回，再重启。
+
+**提交前最终审查（2026-12-02）**
+- 快速静态复核子代理（runId `e50a62af-c8e4-44f2-bc4d-465e27e7b2fa`）：1 项中危属实→已修——RUNBOOK 恢复命令 `node openclaw.mjs` 路径不存在（实测 `data/openclaw/openclaw.mjs` 不存在），全部改成 `node node_modules/openclaw/openclaw.mjs`（4 处）；其余无阻塞。
+- 独立对抗审查子代理（runId `c51e030f-926f-4ab4-8cb8-87c9c2e446b8`）「需修 4 项」逐条处置：
+  - ① RUNBOOK 命令路径（属实）→ 已修（同上）。
+  - ② PROGRESS/RUNBOOK 对 Node 26.13/26.14 junction 行为的「实测」描述错误（属实）→ 已订正：26.13 创建非标准、26.14 创建标准（本机复核数据见本条「Node 差异在创建侧」）。
+  - ③ voice FIFO 跨通道 `write+clear` 非原子（快速切通道可让两个热更文件都消失，属实）→ **未修，登记为后续 `fix(voice)`**：属既有语义缺口、非本次引入；修法=把「写当前通道+清另一通道」合成单一入队任务并补可控时序断言。
+  - ④ character strict 只校验 workspace、会永久跳过旧条目的 skills/memory lean 补丁（属实）→ **未修，登记为后续 `fix(startup)`**：建议把 `skills:[]`/`memory.search.enabled:false` 纳入 strict（或加配置版本标记），并补「workspace 相同、字段缺失仍跑 CLI」用例。
+  - 4b（CLI ok 但 strict 仍 false 时 step 记 ok）→ **已修**：CLI 后用严格判据复核，新增 C12e 锁住。
+  - 低危已处置：hot-race-bridge 补 `.tmp` 残留断言；回滚路径改指 `.mjs.orig`；时间口径注明 CLI 墙钟 vs 网关 RPC 计时；启动次数写「6 条采样」；stale capture 路径措辞。C12d 的斜杠平台覆盖、hot-race-local 文件存在性空断言登记为后续测试加强。
+
+**提交**：未提交代码（仅运行副本热修 + 文档改动）。后续若做宿主自愈补丁扩展，需按 AGENTS §7 配套 `openclaw-junction-patch.accept.mjs` 断言（新文件名/新锚点命中、拒绝未知锚点、inventory 同步）并走对抗审查。
+
 ---
 
 ### 5.x 增量 12 · 计划文档归档 + 全仓计划遗留审计（2026-12-01）

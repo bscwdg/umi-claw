@@ -334,6 +334,117 @@ npm run e2e:approval:deny
   - 注意：写进 `openclaw.json` 的 `auditPath` 是**启用时数据目录的绝对路径**；更换/搬移数据目录后建议重新启用一次闸门，并手动确认旧目录下的 `approval-audit.jsonl` 是否残留。
 - **安全边界**：公开固定 token + loopback，不防本机恶意进程；只拦文件写/删；不要把“审批闸门”说成生产级沙箱。
 
+## 13. Windows 插件依赖 junction 自检失败（qqbot/weixin 渠道不可用）——热修与避坑
+
+**症状**：Windows 上 qqbot / weixin 等「带运行期依赖的渠道插件」每次启动都加载失败；网关 `http server listening (…)` 的插件列表里没有它们，QQ/微信渠道完全不可用。日志形如：
+
+```
+[plugins] openclaw-qqbot failed during load from …: PluginDependencyLinkError:
+Cannot prepare dependency qrcode-terminal for plugin …; check filesystem permissions and retry.
+```
+
+**根因（一句话）**：OpenClaw 2026.11.13 的插件依赖链接自检用 `lstatSync(link).isSymbolicLink()` + 非 native `realpathSync()`；
+而 **Node 26.13 创建的 Windows junction 是非标准 reparse**（`isSymbolicLink()=false`、`isDirectory()=true`、`readlink` 返回 EINVAL、非 native `realpath` 返回链接自身），
+老判据必 throw。两张副本都要补：
+`node_modules/openclaw/dist/plugins/plugin-generation-preparation.worker.js`（实际加载走它）与
+`dist/plugin-generation-file-capture-*.mjs`（主线程/doctor 走它）。
+
+**上游状态（2026-12-01 核实）**：已提 issue **#210026**（https://github.com/openclaw/openclaw/issues/210026）。
+OpenClaw 稳定版 2026.11.13 与 beta 2026.12.1-beta.4 的 worker 仍是旧判据（beta 只加了路径 normalize），所以 **OpenClaw 侧没有升级即修路径**。
+关于 Node：**创建侧有版本差异**——本机实测 26.13 建出的 junction 老判据必失败，26.14 建出的是标准 junction（老判据 PASS），
+所以「升级便携 Node 到 26.14」是候选根治方向（本次未做：app 便携运行时仍 26.13，升级链路需单独评估），当前用 dist 补丁兜底。
+**在宿主 `openclawJunctionPatch.ts` 白名单更新前，每次 OpenClaw 升级覆盖 dist 后都会复发，必须重打。**
+
+### 13.1 修复步骤（可回滚）
+
+1. **备份**：把当前 worker / `.mjs` 复制到 `data/openclaw/.umi-patch-backups/pre-repair-<时间戳>/`，并把 `.mjs` 旁边的 `.bak.*` 原始文件一起留档（`repair-summary.json` 记录前后 sha256/size）。
+2. **恢复 `.mjs` 原始内容**：若之前有人手工热改过（常见错误：改成 `lstatSync().isDirectory()` 判据——它在 Node 26.13 创建的 junction 上能过、在 26.14 创建的标准 junction 上反而过不了，跨版本不可靠；真因还是加载走 worker 副本，改 `.mjs` 本来就不生效），用备份 `pre-repair-<时间戳>/plugin-generation-file-capture-*.mjs.orig`（原始 6751B/`21279b0b…`）恢复原始文件，再统一打补丁。
+3. **打补丁（两份副本，同一口径）**：只改「Dependency link does not resolve to its captured target」那处条件，不要动同一函数里的 “became a real entry” 检查：
+   - `win32`：`fs.realpathSync.native(link) !== fs.realpathSync.native(target)` 才 throw；
+   - 非 win32：保持上游原判据（`!lstatSync().isSymbolicLink() || realpathSync(link)!==realpathSync(target)`）。
+   写盘用同目录 tmp + rename（原子），并做「旧锚点命中=1 → 替换后旧锚点=0、新锚点=1」自检，不满足就拒绝写入。
+4. **同步内容清单**：更新 `dist/postinstall-content-inventory.json` 里这两条 `sha256`/`size`（其余 1.8 万条不动）；否则 OpenClaw 的 update/triage 会判核心包损坏。
+5. **清 dist 多余文件**：`.bak` 不要留在 `dist/`（会被内容清单审计当异常文件），挪到 `.umi-patch-backups/`。
+6. **验证（不用重启网关）**：
+   ```powershell
+   # 用数据目录里的便携 node，cwd=data/openclaw，env: NODE_CONFIG_DIR=data/config, OPENCLAW_CONFIG_DIR=data/config/.openclaw, HOME=USERPROFILE=data/config
+   node node_modules/openclaw/openclaw.mjs plugins inspect openclaw-qqbot --runtime
+   node node_modules/openclaw/openclaw.mjs plugins inspect openclaw-weixin --runtime
+   ```
+   期望 `CLI status: loaded`（修复前是 `error` + `Failure phase: load`）。
+7. **重启应用/网关**：运行中的网关已缓存旧模块，必须重启后渠道才会注册；重启后复验
+   `openclaw channels status --probe`（应 running）并各发一条实测消息。
+   **若重启后仍报 error，且错误已变成 `AggregateError: Plugin preparation and cleanup failed`，先做 13.2。**
+
+### 13.2 补丁后仍失败？先查脏 capture（AggregateError）
+
+**症状**：依赖链接补丁已生效（不再报 `PluginDependencyLinkError`），但插件仍 `CLI status: error`，报
+`AggregateError: Plugin preparation and cleanup failed`；`--log-level debug` 下还能看到
+`CLI cleanup failed: … Plugin preparation workers failed to close | Worker resource cleanup failed …`。
+
+**根因**：之前多次失败启动累积的脏 capture 里残留**悬空 junction**（指向已被删除/从未生成的 package-N 目录），
+准备/清理阶段一碰就 ENOENT，被包装成 AggregateError。2026-12-01 现场：
+`…\tmp\plugin-captures\<uuid>\captures\plugin-preparation-NjEWZz\…\package-3\node_modules\@tencent-connect\qqbot-nodejs\node_modules\silk-wasm`
+指向不存在的 `…\package-4\node_modules\silk-wasm`。
+
+**处置**：
+
+```powershell
+# 1) 找所有 reparse point（junction/symlink），逐个验证目标是否存在（Test-Path 会跟目标）
+$cap = "<data>\config\.openclaw\tmp\plugin-captures"
+$links = cmd /c dir /s /b /al "$cap" 2>$null
+$dangling = $links | Where-Object { -not (Test-Path -LiteralPath $_) }
+$dangling
+
+# 2) 只把「出问题插件」对应的 plugin-preparation-* 目录移出 captures（不要动其它插件正在用的 capture）
+#    例：Move-Item <...\captures\plugin-preparation-NjEWZz> <data>\openclaw\.umi-patch-backups\stale-capture-<时间戳>
+
+# 3) 重跑 inspect，确认 loaded 后再重启应用/网关
+node node_modules/openclaw/openclaw.mjs plugins inspect openclaw-qqbot --runtime
+```
+
+注意：weixin 已 loaded 时不要动它的 capture；移走的目录保留在 `.umi-patch-backups/` 可回滚。
+
+### 13.3 冷启动首次失败 / `plugins reload` 失败：重试即可（不要改 dist 超时）
+
+**症状**：依赖链接已补、capture 也清了，但网关**冷启动第一次**加载 qqbot 仍可能报
+`AggregateError: Plugin preparation and cleanup failed`；或 `plugins reload openclaw-qqbot` 偶发失败。
+
+**实测结论（2026-12-01 因果实验）**：
+- 曾怀疑 `dist/plugin-generation-worker-*.mjs` 的 `timeoutMs:3e4`（30s 准备超时），把 `3e4` 改成 `18e4` 后一次 reload 成功；
+- 但**回退到原始 30s 再测，reload 同样成功**（273.9s，generation 5）——所以**超时不是必需的修复**；
+  该超时补丁已回退，`plugin-generation-worker-*.mjs` 已还原为原始 25849B/`791c9735…`（inventory 同步）。
+- 更符合证据的解释：qqbot 冷准备很慢（数十秒~数分钟），**首次准备/清理失败后，重试能恢复**（reload 实测成功耗时 154–274s 不等）。
+- 首次失败的精确触发条件上游仍未定位（`AggregateError` 成员被吞；可把该现象补进 issue #210026 评论）。
+
+**处置（不改 dist）**：
+
+```powershell
+# 在 data/openclaw 下执行；若网关已起但 qqbot 未加载，直接对运行中网关重试（可能要等 1–5 分钟）
+node node_modules/openclaw/openclaw.mjs plugins reload openclaw-qqbot
+```
+
+期望 `Reloaded plugin "openclaw-qqbot" (generation N)`；失败就再重试一次（冷缓存热了通常就过）。
+仍失败再回到 13.2 查 capture 悬空 junction。
+
+### 13.4 回滚
+
+备份目录里的 `*.pre-repair` 覆盖回原位 + 把 `.mjs.orig` 还原 + 同步 inventory 回 `.pre-repair` 的 sha/size，再重启。
+（`repair-summary.json` 里有前后值，可直接照抄。）
+超时补丁只是一次试验、已回退：备份留在 `timeout-fix-<时间戳>/` 供追溯，无需再打。
+
+### 13.5 避坑清单
+
+- **两份副本**：只补 `.mjs` 不补 `plugins/plugin-generation-preparation.worker.js` = 白改（2026-12-01 现场就是补错了副本）。
+- **inventory 必须同步**：补完不同步 = 核心包内容清单不一致，下次 update/triage 可能判损坏。
+- **每次升级重打**：OpenClaw 升级会覆盖 dist；宿主 `openclawJunctionPatch.ts` 目前只认旧文件名 `plugin-generation-artifact-*.mjs`（新版本已不存在）→ 实测 `scanned=0 patched=0`，不会自愈。要么等宿主补丁扩展锚点，要么升级后按本节重打并重启。
+- **dist 热修共 2 处**：① `plugins/plugin-generation-preparation.worker.js` 依赖链接判据；② `plugin-generation-file-capture-*.mjs` 依赖链接判据。`plugin-generation-worker-*.mjs` 的 30s 超时**不要改**（实测非必需，已回退）。
+- **不要手工只改 dist 的 `.mjs` 并留下 `.bak`**：dist 是内容清单审计范围，备份要放 `data/openclaw/.umi-patch-backups/`。
+- **Node junction 创建侧有版本差异**：Node 26.13 创建的 junction 是非标准 reparse（老判据必失败），Node 26.14 创建的是标准 junction（老判据 PASS）。所以「升级便携 Node 到 26.14」是候选根治方向（需评估升级链路）；当前运行时仍是 26.13，用 dist 补丁兜底。
+- **别跑 `openclaw update repair` / `doctor --fix` 当修复**：它们只清收敛残留，不修这段自检（2026-12-01 现场 `update_runs` 全 succeeded，仍照常失败）。
+- **区分现象**：`PluginDependencyLinkError` = 链接判据（13.1）；`AggregateError` + capture 有悬空 junction = 脏 capture（13.2）；`AggregateError` + 冷启动/首次准备 = 重试 reload（13.3，不要改超时）。
+- **改完 dist 后优先用 `plugins reload` 验证**：不用重启应用；`channels status --probe` 在 CLI 侧偶尔显示 config-only（连不上网关），以网关日志 `[qqbot] … gateway READY` / `weixin monitor started` 为准。
+
 ## 5.0 GA 发布检查清单（2026-11-14）
 
 - [x] `package.json`/`package-lock.json` = `5.0.0`
