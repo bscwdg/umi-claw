@@ -3867,3 +3867,35 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **验证**：本批仅文档改动（无代码/断言/测试改动）；工作区里另有增量 10/11 的未提交代码与文档改动（`electron/main/character/*`、`fish/voice/core/manager.ts`、`test/{character.core,voice}.accept.mjs` 等），不在本提交内。移动后逐个检查现行文档中的 `doc/archive/...` 链接目标存在，首轮对抗审查发现 `doc/voice/*`、`doc/research/README.md` 3 处旧路径引用漏改，已同步修正（归档正文与历史日志按要求保留原文并加映射说明）。
 
 **提交**：按 AGENTS §12.1 经两轮独立只读子代理对抗审查后单独提交 `docs(4.0)`；首轮阻断项（3 处旧路径漏改、2 处自述失真、提交流程占位）属实并已修，二轮复核通过；工作区增量 10/11 的代码与文档改动不在本提交内。
+
+---
+
+### 5.x 增量 13 · A 阶段前四项收口（Obsidian 索引 / contentRun 边界 / configSchema / kill switch）（2026-12-02）
+
+**用户口径**：按 A → D → B → C 连续执行（只关心结果），每项自测 + 独立对抗审查后提交。
+
+**A1 · Obsidian 删除/改名清索引**（`16886d1`）
+- 根因：`mcp-server` 的增量索引触发在文件不存在时提前 return，`indexer.mjs` 的「已删除 → deleteFile」分支不可达；watcher 只过滤 `.obsidian`，`.trash` 回收站仍被索引。
+- 改动：新增 `resources/obsidian/indexer-trigger.mjs`（批次去抖 + `planWatchEvent` + `isIgnoredNotePath`）；mcp-server 走 `planWatchEvent`、indexer 传 `realVaultPath`、写后 `indexAfterWrite`（归一化 + realpath）、list/search 过滤隐藏；新增 `obsidian-index-sync` 8 条验收并注册 run-all；README 口径同步。
+- 已知边界（登记）：目录整树 rename 只报目录名、不触发子文件事件（需 DB 前缀迁移/全量 reconcile，另立）；`--files` 逗号协议对含逗号文件名（既有）；junction/短名 vault 下**新建子目录**被 `resolveVaultPath` 判越界（既有，父目录已存在时正常）；真实 mcp-server 全链路 e2e 只在审查员仓外验证，未入库。
+
+**A2 · contentRun 游标/待确认边界**（`050d6e0`）
+- `cursor_json` 加 64KB/深度 6/键数 256/非法键/循环（递归栈，DAG 不误报）；resume 严格解析（非法 JSON/顶层数组/非对象拒绝）；pending_json 限 256KB；超限 run+step 双 failed；观测型 `beginGeneration` 置空不抛；R8 补绝对上限/损坏 raw 保留/step 终态。
+- 已知边界：老数据「合法但超限」的 waiting run 只能 cancel（生产 `startRun/resumeRun` 0 调用，M3a 接生产前处理）。
+
+**A3 · configSchema 契约收口**（`794e5a6`）
+- 新增纯模块 `pluginConfigSchema.ts`（type/properties/required/enum/min-max/minLength-maxLength/items/additionalProperties；配置级 64KB/深度 8/字段 200/单字符串 8KB UTF-8 字节/非法键/循环）；`stripUnknownPluginConfig` 递归裁剪（对象/数组/数组套数组，**schema 畸形不裁剪**）；runtime `plugin:config:set` 校验失败按 schema 裁旧字段重试（`cleaned:true`）；PLUGIN-API §七 对齐。
+- 已知边界：`default` 只作设置页渲染初值（宿主不填充）；`pattern`/`$ref`/`oneOf`/元组 items 不支持（出现即拒绝或忽略，文档已注明）。
+
+**A4 · 第三方插件总开关生产入口**（`f404d38`）
+- `setPluginKillSwitch` fsync+tmp+rename 原子写；`readPluginKillSwitch`/`isPluginKillSwitchEnabled`（坏文件按开启）；`plugin:kill-switch:get/set` IPC（写盘+审计+开启 `stopAll`+返回 `{state, isolated}`）；启动被挡抛带 `PLUGIN_KILL_SWITCH` 码错误；rollback 前策略闸门；`ERROR_CODES` 增第 23 项；preload + 管理页安全模式卡片（ConfirmDialog 二次确认，切换后刷新隔离状态）；新增 `plugin-kill-switch` 6 条（真实 runtime + FakeChild 行为级）。
+- 已知边界：并发 enable/disable 的响应态可能过期（UI `killSwitchBusy` 挡住单页连点）；`.trash` 等隐藏目录写入不索引（按设计，文案已改）。
+
+**对抗审查（两轮/专审，独立只读子代理）**
+- A1/A2/A3：首轮判「需修」（`.trash` 被索引、configSchema 裸 `additionalProperties` 失效、字符串 8KB 只对声明 type 生效、resume 宽松解析等）；逐条处置后二轮复核又提出绝对路径判隐藏回归、嵌套/数组裁剪不冒泡、畸形 schema 误删配置等 → 全部修 + 变异验证（删去抖/删裁剪冒泡/绝对路径过滤 均能转红）。
+- A4 专审：F1 生产闸门零行为覆盖（阻断）→ 补 K4–K6，删 `stopAll`/删启动闸门变异均红；F2 开关后 UI 仍显示 running（阻断）→ reload 刷新隔离；F3 `PLUGIN_KILL_SWITCH` 未登记（阻断）→ 登记 + 带码错误；F4–F7 逐条修或登记。
+- 两次检查口径：本轮为 A 阶段的 `事实核对`（各 WP 判据 + 变异红绿 + typecheck/boundary 实测）与 `对抗复核`（两轮独立子代理，含未采纳意见与理由：`default` 由宿主填充的前提不成立、老数据超限只能 cancel 属已知边界）。
+
+**验收（实测，最终提交树）**：typecheck node/web 0、vue 49<52；`check:boundary` 0/0/0；`obsidian-index-sync` 8/8、`content-run` 9/9、`plugin-config-schema` 16/16、`plugin-kill-switch` 6/6、`plugin-installer` 13/13、`plugin-runtime-isolation` 18/18、`plugin-api` 4/4、`plugin` 74/74。⚠️ 环境前提：accept 前 `TEMP/TMP=D:\t`，否则便携 Node 低完整性写 `test/.tmp` 会 EPERM（表现为 DB Worker 异常退出）。
+
+**A 阶段剩余**：A5 junction 自愈锚点扩容（已从 `data/openclaw/.umi-patch-backups/pre-repair-*/` 提取上游原始锚点：`plugin-generation-file-capture-*.mjs`、`plugins/plugin-generation-preparation.worker.js`、`plugin-generation-worker-*.mjs` 的 `timeoutMs:3e4`）；A6 文档口径回写（PLAN-4.0 §十五、PLAN-3.0 旧名、RUNBOOK 知识库目录、4.5 表 J1 回退、PLUGIN-API 漂移）。
