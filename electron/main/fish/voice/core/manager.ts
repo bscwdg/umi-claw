@@ -1027,8 +1027,7 @@ export class VoiceManager {
       sampleRate,
       timeoutMs,
       ...(language ? { language } : {}),
-      ...(this.sttConnect ? { connect: this.sttConnect } : {}),
-      logger: (message) => this.logger?.(`[voice] ${message}`)
+      ...(this.sttConnect ? { connect: this.sttConnect } : {})
     })
     return { text, durationMs: this.now() - startedAt }
   }

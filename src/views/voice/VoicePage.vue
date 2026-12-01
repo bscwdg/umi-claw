@@ -432,9 +432,11 @@
           {{
             settings?.sttReady
               ? '已就绪：Key 已配置，角色收到语音条会转文字。'
-              : '尚未就绪：先在上方保存语音 Key，再开启此开关。'
+              : settings?.sttEnabled
+                ? '尚未就绪：先在上方保存语音 Key，保存后自动生效。'
+                : '当前关闭：打开上方开关并保存后才会转写。'
           }}
-          失败会诚实回「没听清」，不假装听懂；域名固定为火山官方，避免 Key 外发。
+          单条音频 ≤2MB（约 65 秒）；失败会诚实回「没听清」，不假装听懂；域名固定为火山官方，避免 Key 外发。
         </p>
         <div class="actions">
           <button class="btn btn-primary" :disabled="busy" @click="saveSttSettings">保存 STT 设置</button>
@@ -1784,7 +1786,13 @@ async function saveSttSettings(): Promise<void> {
     sttForm.enabled = settings.value.sttEnabled
     sttForm.endpoint = settings.value.sttEndpoint
     sttForm.resourceId = settings.value.sttResourceId
-    showNotice(settings.value.sttReady ? 'STT 设置已保存，入站语音会转文字' : 'STT 设置已保存；配置语音 Key 后生效')
+    showNotice(
+      settings.value.sttReady
+        ? 'STT 设置已保存，入站语音会转文字'
+        : settings.value.sttEnabled
+          ? 'STT 设置已保存；配置语音 Key 后生效'
+          : 'STT 设置已保存；开关打开后才会转写'
+    )
   } catch (e) {
     showError(e)
   } finally {

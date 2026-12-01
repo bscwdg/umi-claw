@@ -7,7 +7,8 @@
 // V4 语音设置：STT 默认值/严格 patch/非法端点拒绝/sttReady 推导；
 // V5 VoiceManager.transcribe：开关关闭、缺 Key、成功（注入假连接）；
 // V6 角色消费方：toSttDegrade 白名单 reason + recordSttInbound 记账；
-// V7 接线锁：voice IPC/preload、VoicePage STT 卡片、角色通道/能力位/设置页开关、wiring/host 注入。
+// V7 接线锁：voice IPC/preload、VoicePage STT 卡片、角色通道/能力位/设置页、wiring/host 注入；
+// V8 能力位推导（sttReady 只认语音事实）；V9 WebSocket 帧编解码（mask/126/粘包/半帧）。
 //
 // 用法：node test/character.voice.accept.mjs
 
@@ -261,6 +262,30 @@ await r.check('V3', '失败降级：服务端错误 / 超时 / 空结果都映�
   assertEq(connectHang?.code, VOICE_ERROR_CODES.TIMEOUT, '连接挂起 → TIMEOUT')
   assert(Date.now() - started < 500, '连接挂起在超时预算内返回（不永久挂起）')
 
+  // 未知消息类型但服务端标了 final：应立刻收口（STT_NO_SPEECH），不能等总超时
+  {
+    const { connect: otherFinalConnect } = fakeConnect((socket) => {
+      const frame = Buffer.from([0x11, 0xb3, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00])
+      socket.handlers.onMessage(frame)
+    })
+    const startedOther = Date.now()
+    let otherFinal = null
+    try {
+      await transcribeDoubaoPcm({
+        apiKey: 'k',
+        endpoint: STT_DEFAULT_ENDPOINT,
+        resourceId: STT_DEFAULT_RESOURCE,
+        pcm: PCM,
+        connect: otherFinalConnect,
+        timeoutMs: 500
+      })
+    } catch (error) {
+      otherFinal = error
+    }
+    assertEq(otherFinal?.code, VOICE_ERROR_CODES.STT_NO_SPEECH, '未知 final 帧 → STT_NO_SPEECH')
+    assert(Date.now() - startedOther < 400, '未知 final 帧立即收口（不等超时）')
+  }
+
   let noAudio = null
   try {
     await transcribeDoubaoPcm({ apiKey: 'k', endpoint: STT_DEFAULT_ENDPOINT, resourceId: STT_DEFAULT_RESOURCE, pcm: new Uint8Array(), connect: silentConnect })
@@ -296,6 +321,18 @@ await r.check('V4', '语音设置：STT 默认值 / 严格 patch / 非法端点�
     badScheme = error
   }
   assertEq(badScheme?.code, VOICE_ERROR_CODES.INVALID_INPUT, '非 wss 拒绝')
+
+  let badPath = null
+  try {
+    applyVoiceSettingsPatch(
+      defaults,
+      { sttEndpoint: 'wss://openspeech.bytedance.com/api/v3/tts/unidirectional' },
+      catalog
+    )
+  } catch (error) {
+    badPath = error
+  }
+  assertEq(badPath?.code, VOICE_ERROR_CODES.INVALID_INPUT, '非 plan 路径拒绝（tts 路径不得当 STT）')
 
   const ready = withVoiceKeyStatus(
     { ...defaults, sttEnabled: true },
@@ -355,6 +392,13 @@ await r.check('V5', 'VoiceManager.transcribe：开关关闭/缺 Key 拒绝，成
 
     await manager.updateSettings({ sttEnabled: true })
     assertEq(manager.isSttReady(), true, '开启 + Key → 就绪')
+    let tooBig = null
+    try {
+      await manager.transcribe({ pcmBase64: Buffer.alloc(2 * 1024 * 1024 + 1, 1).toString('base64') })
+    } catch (error) {
+      tooBig = error
+    }
+    assertEq(tooBig?.code, VOICE_ERROR_CODES.INVALID_INPUT, '超 2MB 音频拒绝')
     const result = await manager.transcribe({ pcmBase64: PCM.toString('base64') })
     assertEq(result.text, '收到啦', 'manager 返回文本')
     assert(typeof result.durationMs === 'number', '返回耗时')
@@ -384,6 +428,14 @@ await r.check('V6', '角色消费方：降级对象只暴露白名单 reason + r
   assert(!JSON.stringify(degrade).includes('服务端内部细节'), '不透传供应商 message')
   const weird = toSttDegrade({ code: 'not-a-code; drop table', message: 'x' })
   assertEq(weird.reason, 'STT_FAILED', '非法 reason 归一')
+  const numeric = toSttDegrade({ code: '45000001', message: 'x' })
+  assertEq(numeric.reason, 'STT_FAILED', '纯数字供应商 code 不作为对外 reason')
+  const details = toSttDegrade({
+    code: 'CHARACTER_NOT_READY',
+    details: { reason: 'VOICE_STT_NO_SPEECH' },
+    message: 'x'
+  })
+  assertEq(details.reason, 'VOICE_STT_NO_SPEECH', '空文本降级保留 STT_NO_SPEECH 语义')
 
   const kv = new Map()
   const store = new characterStoreMod.CharacterStore({

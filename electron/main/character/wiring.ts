@@ -888,14 +888,19 @@ async function registerCharacterInternal(
                   '入站语音转文字未开启（设置里打开后重试）'
                 )
               }
+              if (typeof input.pcmBase64 !== 'string' || !input.pcmBase64) {
+                throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '缺少音频数据')
+              }
               const result = await deps.stt!.transcribe({
-                pcmBase64: String(input.pcmBase64 ?? ''),
+                pcmBase64: input.pcmBase64,
                 ...(typeof input.sampleRate === 'number' ? { sampleRate: input.sampleRate } : {}),
                 ...(typeof input.language === 'string' ? { language: input.language } : {})
               })
               const text = String(result?.text ?? '').trim()
               if (!text) {
-                throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '没有识别到语音内容')
+                throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '没有识别到语音内容', {
+                  reason: 'VOICE_STT_NO_SPEECH'
+                })
               }
               // 转写成功才记关系（失败不伪造互动）
               void manager.recordSttInbound(text).catch((error) =>

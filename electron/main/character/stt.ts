@@ -14,8 +14,12 @@ export interface SttDegrade {
 
 /** 把任意转写错误折叠成安全降级对象（白名单 reason，不透传 message） */
 export function toSttDegrade(error: unknown): SttDegrade {
-  const code = (error as { code?: unknown } | null)?.code
+  const maybe = error as { code?: unknown; details?: { reason?: unknown } } | null
+  const rawReason = maybe?.details?.reason ?? maybe?.code
+  // 至少含一个字母：纯数字供应商错误码不作为对外 reason（只透出语义化代码）
   const reason =
-    typeof code === 'string' && /^[A-Z0-9_]{3,64}$/.test(code) ? code : 'STT_FAILED'
+    typeof rawReason === 'string' && /^(?=[A-Z0-9_]{3,64}$)(?=.*[A-Z])[A-Z0-9_]+$/.test(rawReason)
+      ? rawReason
+      : 'STT_FAILED'
   return { text: '', degraded: true, reason, fallbackText: STT_FALLBACK_TEXT }
 }

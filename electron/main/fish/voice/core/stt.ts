@@ -7,7 +7,7 @@
 //
 // 纯逻辑（encode*/parse*）直接可单测；网络层通过 injectable connect 注入假 socket，验收不联网。
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { request as httpsRequest } from 'node:https'
 import { VOICE_ERROR_CODES, VoiceError } from './errors'
 
@@ -86,7 +86,10 @@ export function parseServerFrame(payload: Uint8Array): ParsedSttFrame {
     }
     return { kind: 'error', final: true, code, message }
   }
-  if (messageType !== MSG_FULL_SERVER) return { kind: 'other', final: false }
+  if (messageType !== MSG_FULL_SERVER) {
+    // 未知消息类型不解析正文，但服务端标记 final 时也要能收口（不能白等到总超时）
+    return { kind: 'other', final: (flags & 0x2) !== 0 || (flags & 0x3) === 0x3 }
+  }
   const hasSequence = (flags & 0x1) !== 0
   const final = (flags & 0x2) !== 0 || (flags & 0x3) === 0x3
   const sizeOffset = hasSequence ? 8 : 4
@@ -112,9 +115,9 @@ export function parseServerFrame(payload: Uint8Array): ParsedSttFrame {
   return { kind: 'result', text: text.trim(), final }
 }
 
-/** 一帧的完整 WebSocket 数据（客户端必须 mask） */
+/** 一帧的完整 WebSocket 数据（客户端必须 mask；RFC 要求每帧随机 mask） */
 export function encodeWsFrame(opcode: number, payload: Uint8Array): Uint8Array {
-  const mask = new Uint8Array([0x12, 0x34, 0x56, 0x78])
+  const mask = new Uint8Array(randomBytes(4))
   let header: Uint8Array
   if (payload.length < 126) {
     header = new Uint8Array([0x80 | opcode, 0x80 | payload.length])
@@ -195,7 +198,8 @@ export function webSocketAccept(key: string): string {
 }
 export const connectDoubaoStt: SttConnect = async ({ url, headers }) => {
   const wsUrl = new URL(url)
-  const key = randomUUID()
+  // RFC6455 要求 16 字节随机数 base64（不是 UUID 字符串）
+  const key = randomBytes(16).toString('base64')
   const expectedAccept = webSocketAccept(key)
   return await new Promise<SttSocket>((resolve, reject) => {
     const req = httpsRequest({
@@ -300,9 +304,8 @@ export interface TranscribePcmInput {
   language?: string
   timeoutMs?: number
   connect?: SttConnect
-  /** 测试/提速用：包间等待；默认 0（单向流式对包间隔不敏感，真实网络受背压约束） */
+  /** 测试/提速用：包间等待；默认 10ms（避免长音频一次性灌爆 socket） */
   chunkDelayMs?: number
-  logger?: (message: string) => void
 }
 
 /** 单向流式转写：连接 → full client request → 分片音频 → 负包 → 等最终结果 */
@@ -324,30 +327,20 @@ export async function transcribeDoubaoPcm(input: TranscribePcmInput): Promise<st
   const timeoutMs = input.timeoutMs ?? STT_TIMEOUT_MS
   // 连接本身也要受总超时约束：401/403/429 等场景服务端会回普通 HTTP 响应而非 upgrade，
   // 只等 upgrade/error 会让 promise 永久挂起（用户看到「正在听…」不降级）。
-  let timedOut = false
   let connectTimer: NodeJS.Timeout | null = null
   const socket = await Promise.race([
     connect({ url: endpoint, headers }),
     new Promise<never>((_resolve, rejectConnect) => {
       connectTimer = setTimeout(() => {
-        timedOut = true
         rejectConnect(new VoiceError(VOICE_ERROR_CODES.TIMEOUT, `STT 连接超时（>${timeoutMs}ms）`))
       }, timeoutMs)
     })
   ]).finally(() => {
     if (connectTimer) clearTimeout(connectTimer)
   })
-  if (timedOut) {
-    try {
-      socket.close()
-    } catch {
-      /* ignore */
-    }
-  }
   return await new Promise<string>((resolve, reject) => {
     let settled = false
     let latestText = ''
-    let finalSeen = false
     const finish = (error?: Error): void => {
       if (settled) return
       settled = true
@@ -376,8 +369,7 @@ export async function transcribeDoubaoPcm(input: TranscribePcmInput): Promise<st
         return
       }
       if (frame.kind === 'result' && frame.text) latestText = frame.text
-      if (frame.kind === 'result' && frame.final) {
-        finalSeen = true
+      if (frame.final) {
         finish()
         return
       }
@@ -387,10 +379,7 @@ export async function transcribeDoubaoPcm(input: TranscribePcmInput): Promise<st
     socket.handlers.onError = (error) => {
       finish(new VoiceError(VOICE_ERROR_CODES.PROVIDER_ERROR, `STT 网络错误: ${error.message}`))
     }
-    socket.handlers.onClose = () => {
-      if (!settled && !finalSeen && !latestText.trim()) finish()
-      else finish()
-    }
+    socket.handlers.onClose = () => finish()
     // 1) full client request
     socket.send(
       encodeFullClientRequest({

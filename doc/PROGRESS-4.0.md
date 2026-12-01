@@ -4102,3 +4102,28 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（D8 独立只读子代理，首轮判「需修 P1×2」）**：
 - 属实→已修：① P1 401/403/429 时 `connectDoubaoStt` 永不 settle（只等 upgrade/error，无 `response`；总超时在 connect 之后才启动）→ 增加 `req.on('response')` 立即失败 + 握手 `req.setTimeout` + **总超时 Promise.race 覆盖 connect**，V3 新增「连接永不 settle → TIMEOUT 且 <500ms」；② P1 `capabilities.accept` 14/26 红（CharacterAbilities 增 sttReady 未更新 11 处期望 + C1-24 正则既有债务）→ 更新 9 处表驱动 + C1-16/17 期望、正则允许 capabilities 后可选 prop、新增 C1-32，27/27；③ P2 角色页 `sttReady` 自检误报/错链 `/config` → 改用 `capabilities.character.sttReady` 覆盖 + 链接 `/voice`；④ P2 变异存活（hasSequence/result 数组/recordSttInbound 无条件）→ V1 补 flags=0 与 result 数组、V7 改索引顺序锁、V9 补帧编解码/粘包/RFC6455 向量；⑤ 20MB 与 30s 超时不自洽 → 上限 2MB≈65s + 超时按音频时长；⑥ chunkDelay=0 无背压 → 默认 10ms 让步；⑦ 无法解析的 final 帧等到超时 → 立即收口；⑧ sampleRate 三元恒 16000 → 明确固定 16k 并注释原因；⑨ V5 用 getSettings 刷快照 → 改真实 `clearKey`；⑩ V6 假断言 `touched || state` → 真实 `touched===true` + lastInteractionAt 严格前进。
 - 登记/边界：无有效豆包 Key，真实端点仅验证「假 Key → 401」（plan 端点 + X-Api-Key 口径正确）；`req.on('response')` 路径未用本地 TLS 服务做单测（用连接挂起用例覆盖超时兜底）；真实网络分片背压/长时间音频未 e2e；协议按官方文档实现，若上游改字段需跟随。
+
+---
+
+### 5.x 增量 22 · D8 审查残余（STT 盲区补测/死代码清理/UI 文案）（2026-12-02）
+
+**背景**：D8 独立对抗审查最终报告（`606ab6a`）判「无 P0/P1 残留」，但列出 P2/P3 跟进项。本增量只做测试补强与清理，不改变 STT 行为。
+
+**改动**
+- `stt.ts`：`Sec-WebSocket-Key` 改为 RFC6455 要求的 16 字节随机数 base64（原 UUID 字符串）；客户端 mask 改为每帧 `randomBytes(4)`（原常量）；未知消息类型按 flags 回 `other/final`，transcribe 在 final 时立即收口（消除「只等超时」与死分支）；删除不可达的 `timedOut` 关闭块、合并恒等价的 `onClose` 分支；删除未使用的 `logger` 入参；`chunkDelayMs` 注释改「默认 10ms」。
+- `manager.ts`：去掉未使用的 `logger` 传参；2MB 上限保留（见登记）。
+- `wiring.ts`：`pcmBase64` 只接受 string（不再 `String()` 强转过类型校验）；空文本用 `details.reason='VOICE_STT_NO_SPEECH'` 保留语义。
+- `character/stt.ts`：降级 reason 优先取 `details.reason`；白名单要求含字母（纯数字供应商 code 不再作为对外 reason，回落 `STT_FAILED`）。
+- `VoicePage.vue`：STT 卡片补「单条 ≤2MB（约 65 秒）」与关闭态文案；保存提示区分「开关关闭/缺 Key/已就绪」。
+- `test/character.voice.accept.mjs` 补 4 个审查发现的盲区：未知 final 帧立即收口（<400ms）、非 plan 路径（`/api/v3/tts/...`）拒绝、2MB+1 音频拒绝、`details.reason` 保留与纯数字 code 归一；文件头补 V8/V9 说明。
+- `test/character.redteam.accept.mjs` R5 增加 `manager.exportData` 真实导出链路脱敏断言（day/life 中 Key/Bearer/手机号不得外泄）。
+
+**验收**：`character.voice` 9/9；`character.redteam` 10/10；`voice` 25/25；`ui` 42/42；`character.core` 114/114；`character-state` 7/7；`character-content` 20/20；`character-pack` 24/24；`sticker` 17/17；`character-appearance` 10/10；`character-usage` 9/9；`character-compliance` 9/9；`style-tokens` 10/10；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（补测后转红）**：other-final 分支删除（V3 新增用例）、2MB→20MB（V5 新增上限用例）、STT 路径前缀放宽（V4 新增 tts 路径用例）、`details.reason` 丢弃（V6 新增）、纯数字 code 透传（V6 新增）。
+
+**登记/边界**：
+- **2MB 上限为 D8 的选择**（用户冻结口径未规定音频上限）：2MB≈65 秒，覆盖 QQ 语音条典型长度；超时按音频时长缩放；UI 已提示。若产品要求 20MB 长音频，需另开需求（27MB base64 IPC + 内存/超时评估）。
+- 「大肥鱼首个消费方」交付的是宿主 API（`character:voice:transcribe` + wiring gate/记账/降级）；QQ/其它渠道入站由网关侧触发，本仓无运行期调用方，属平台接线边界（D8 登记）。
+- `req.on('response')` 路径无本地 TLS 单测（用连接挂起 → TIMEOUT 覆盖超时兜底；真实端点假 Key 401 已手工验证 320ms 失败）。
+- `X-Api-Request-Id`/`X-Api-Sequence` 未发送（官方 Go 握手示例与 plan 文档表述存在差异），登记为未验证；有效 Key 的真实转写/压缩=0/无 sequence 接受度未 e2e。
