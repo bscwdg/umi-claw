@@ -4,6 +4,7 @@
 // 本文件负责「构造补丁 / 读回校验 / 读 agent 目录」，不直接写配置。
 
 import { readFileSync, statSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
 import { normalizeAgentId } from '../services/agentIds'
 
 export const CHARACTER_AGENT_ID = 'feiyu'
@@ -73,6 +74,38 @@ export function readAgentEntry(configPath: string, agentId: string): AgentEntryR
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
+
+/**
+ * 严格判定「配置里的 agent workspace 就是本次引导要用的那个」。
+ *
+ * 为什么严格：宽松判据（相等 || endsWith('/feiyu') || endsWith('/workspace-feiyu')）在用户按
+ * Setup 指引把 data 目录迁移/复制到新盘后会误命中——旧绝对路径后缀相同，于是 bootstrap 跳过
+ * CLI 补丁、不再自愈；网关读旧 workspace、宿主写新 workspace，人格/记忆静默分叉。
+ *
+ * 为什么相对路径一律 false：resolve() 会把相对路径按宿主进程 cwd 解析，结果不可预期，可能把
+ * 「配置里根本没写绝对路径」误判成就绪；宁可 false 多跑一次 CLI 把配置改对（补丁写绝对路径）。
+ *
+ * 为什么 win32 才转小写：Windows 文件系统大小写不敏感，CLI 可能规范化盘符/目录大小写；
+ * Linux/macOS 区分大小写，转小写会把两个不同目录误判为同一个。
+ */
+export function isAgentWorkspaceStrict(
+  entryWorkspace: string | undefined,
+  expectedWorkspace: string,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (!entryWorkspace || !expectedWorkspace) return false
+  // 相对路径不猜：resolve 依赖 cwd，宁可判不一致让引导跑一次 CLI
+  if (!isAbsolute(entryWorkspace) || !isAbsolute(expectedWorkspace)) return false
+  const normalize = (p: string): string => {
+    const slashed = resolve(p).replace(/\\/g, '/')
+    // 去尾斜杠；根目录保留 '/'，避免归一成空串后互相误等
+    return slashed.replace(/\/+$/, '') || '/'
+  }
+  const actual = normalize(entryWorkspace)
+  const expected = normalize(expectedWorkspace)
+  return platform === 'win32' ? actual.toLowerCase() === expected.toLowerCase() : actual === expected
+}
+
 export interface AgentDirectory {
   /** 配置里声明的 agent id（已按网关口径归一化、去重；跳过非对象 entry） */
   agentIds: string[]

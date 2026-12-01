@@ -65,7 +65,7 @@ const {
   writeKnowledgeFiles,
   readKnowledgeNote
 } = knowledgeMod
-const { buildAgentPatch, readAgentEntry } = agentConfigMod
+const { buildAgentPatch, isAgentWorkspaceStrict, readAgentEntry } = agentConfigMod
 const { runBootstrap } = bootstrapMod
 const {
   CharacterChatService,
@@ -547,13 +547,16 @@ await recorder.check('C11', 'agent 补丁构造与配置读回（官方 config p
   return '补丁载荷/读回/坏配置 正确'
 })
 
-await recorder.check('C12', '一键引导：5 步全过、幂等、用户改动保留、Obsidian 目录就位', async () => {
+await recorder.check('C12', '一键引导：5 步全过、幂等、已配置跳过 CLI、用户改动保留、Obsidian 目录就位', async () => {
   const runDir = join(tmpDir, `character-bootstrap-${Date.now()}`)
   const workspaceDir = join(runDir, 'workspace-feiyu')
   const vault = join(runDir, 'vault')
   mkdirSync(vault, { recursive: true })
   const inputs = baseInputs()
   let ensured = 0
+  // 原断言错在：旧实现无条件跑 CLI；新契约是已配置跳过。
+  // 所以 agentConfigured 改成随 ensureAgentEntry 成功翻转的可变状态，才能覆盖「首跑补丁 / 二跑跳过」两条分支。
+  let agentConfiguredState = false
 
   const deps = {
     workspaceDir,
@@ -563,9 +566,12 @@ await recorder.check('C12', '一键引导：5 步全过、幂等、用户改动�
     obsidianVaultPath: vault,
     ensureAgentEntry: async () => {
       ensured += 1
+      agentConfiguredState = true
       return { ok: true }
     },
-    agentConfigured: () => true,
+    agentConfigured: () => agentConfiguredState,
+    // 严格判据（F1）：与 ensureAgentEntry 成功同步置 true；跳过 CLI 只认它
+    agentConfiguredStrict: () => agentConfiguredState,
     gatewayReady: () => true,
     qqReady: () => false,
     ttsReady: () => true,
@@ -580,14 +586,184 @@ await recorder.check('C12', '一键引导：5 步全过、幂等、用户改动�
   assertEq(existsSync(join(vault, '大肥鱼')), true, 'Obsidian 大肥鱼目录已建')
   assertEq(report.status.agentReady, true, '自检 agentReady')
   assertEq(report.status.obsidianReady, true, '自检 obsidianReady')
-  assertEq(ensured, 1, 'agent 补丁执行一次')
+  assertEq(ensured, 1, '未配置时首次引导执行一次 CLI 补丁')
 
   const soulPath = join(workspaceDir, 'SOUL.md')
   writeFileSync(soulPath, `${readFileSync(soulPath, 'utf8')}\n用户改的行\n`, 'utf8')
   const again = await runBootstrap(deps)
   assertEq(again.ok, true, '二次引导仍全过（幂等）')
+  assertEq(ensured, 1, '已配置时二次引导跳过 CLI（不再执行）')
+  const agentStep = again.steps.find((s) => s.id === 'agent')
+  assertEq(agentStep?.ok, true, '跳过 CLI 的 agent 步仍记 ok')
+  assertEq((agentStep?.detail ?? '').includes('跳过'), true, 'agent 步 detail 说明跳过 CLI')
   assertEq(readFileSync(soulPath, 'utf8').includes('用户改的行'), true, '二次引导不覆盖用户改动')
-  return '引导/幂等/改动保护 正确'
+  return '引导/幂等/跳过 CLI/改动保护 正确'
+})
+
+// C12b：失败步必须可定位——旧实现只记「X/Y 步通过」，哪一步坏了只能靠猜。
+await recorder.check('C12b', '引导失败：失败步 id 与 detail 进同一行汇总日志', async () => {
+  const runDir = join(tmpDir, `character-bootstrap-fail-${Date.now()}`)
+  const workspaceDir = join(runDir, 'workspace-feiyu')
+  const vault = join(runDir, 'vault')
+  mkdirSync(vault, { recursive: true })
+  const inputs = baseInputs()
+  const logs = []
+  const deps = {
+    workspaceDir,
+    personaSourceDir: personaSrcDir,
+    getSettings: async () => inputs.settings,
+    getState: async () => inputs.state,
+    obsidianVaultPath: vault,
+    ensureAgentEntry: async () => ({ ok: false, error: 'config patch 失败（exit -1）' }),
+    agentConfigured: () => false,
+    gatewayReady: () => true,
+    qqReady: () => false,
+    ttsReady: () => true,
+    memorySearchReady: () => true,
+    logger: (message) => logs.push(message)
+  }
+
+  const report = await runBootstrap(deps)
+  assertEq(report.ok, false, 'CLI 失败时整份报告 ok=false')
+  const agentStep = report.steps.find((s) => s.id === 'agent')
+  assertEq(agentStep?.ok, false, '失败步 id 为 agent')
+  assertEq(agentStep?.detail, 'config patch 失败（exit -1）', '失败步 detail 保留 CLI 错误')
+  const summary = logs.find((line) => line.includes('bootstrap 完成'))
+  assertEq(typeof summary === 'string', true, '汇总日志已输出')
+  assertEq(summary.includes('失败'), true, '汇总日志含「失败」')
+  assertEq(summary.includes('agent'), true, '汇总日志能定位到 agent 步')
+  assertEq(summary.includes('config patch 失败'), true, '汇总日志带上失败详情')
+  return '失败步可定位 正确'
+})
+
+// C12c（F1 回归锁）：用户按 Setup 指引把 data 目录迁移到新盘后，openclaw.json 里还是旧绝对路径；
+// 宽松判据会因后缀 endsWith('/workspace-feiyu') 命中而返回 true。若跳过 CLI，唯一自愈路径就没了
+// （网关读旧 workspace、宿主写新 workspace 静默分叉）。所以「跳过」必须只认严格 workspace 判据。
+await recorder.check('C12c', '迁移 data 目录：宽松判据 true/严格判据 false 时仍跑 CLI 自愈', async () => {
+  const runDir = join(tmpDir, `character-bootstrap-migrate-${Date.now()}`)
+  const workspaceDir = join(runDir, 'workspace-feiyu')
+  const vault = join(runDir, 'vault')
+  mkdirSync(vault, { recursive: true })
+  const inputs = baseInputs()
+  let ensured = 0
+  // 严格状态只在 CLI 真跑过之后才一致（模拟旧配置指向旧盘路径）
+  let strictState = false
+  const deps = {
+    workspaceDir,
+    personaSourceDir: personaSrcDir,
+    getSettings: async () => inputs.settings,
+    getState: async () => inputs.state,
+    obsidianVaultPath: vault,
+    ensureAgentEntry: async () => {
+      ensured += 1
+      strictState = true
+      return { ok: true }
+    },
+    // 宽松判据恒 true：旧配置末尾同名目录能命中，这是 F1 的前提
+    agentConfigured: () => true,
+    agentConfiguredStrict: () => strictState,
+    gatewayReady: () => true,
+    qqReady: () => false,
+    ttsReady: () => true,
+    memorySearchReady: () => true
+  }
+
+  const report = await runBootstrap(deps)
+  assertEq(report.ok, true, '迁移后引导仍全过')
+  assertEq(ensured, 1, '严格判据不一致必须跑一次 CLI 自愈（修复前跳过 CLI，此处红）')
+  const agentStep = report.steps.find((s) => s.id === 'agent')
+  assertEq(agentStep?.ok, true, '自愈后 agent 步 ok')
+  assertEq((agentStep?.detail ?? '').includes('跳过'), false, 'agent 步 detail 不是「跳过」')
+
+  const again = await runBootstrap(deps)
+  assertEq(again.ok, true, '严格一致后二次引导仍全过（幂等）')
+  assertEq(ensured, 1, '严格一致后不再跑 CLI')
+  const againStep = again.steps.find((s) => s.id === 'agent')
+  assertEq((againStep?.detail ?? '').includes('跳过'), true, '严格一致后 detail 说明跳过 CLI')
+  return '严格判据自愈/二次跳过 正确'
+})
+
+// C12d（P2 回归锁）：C12c 用的是测试自造的 strict 开关，锁不住 wiring 里真正的判据实现与接线
+// （实测把 wiring 改回宽松、或删掉 runBootstrap 的传参，character 仍全绿 → F1 会静默复活）。
+// 所以这里同时锁两层：a) agentConfig.isAgentWorkspaceStrict 的路径矩阵；b) wiring 源码静态接线。
+await recorder.check('C12d', '严格判据路径矩阵 + wiring 接线静态锁（防 F1 静默复活）', async () => {
+  // a) 路径矩阵：用宿主绝对路径构造「同一目录的多种写法」，换平台时前缀跟着换，避免 isAbsolute 误伤
+  const win = process.platform === 'win32'
+  const wsAbs = win ? 'D:\\data\\workspace-feiyu' : '/data/workspace-feiyu'
+  const wsAltSep = win ? 'D:/data/workspace-feiyu' : '/data/workspace-feiyu'
+  const wsTrailing = `${wsAbs}${win ? '\\' : '/'}`
+  const wsDotDot = win ? 'D:\\data\\sub\\..\\workspace-feiyu' : '/data/sub/../workspace-feiyu'
+  const wsOther = `${wsAbs}-other`
+
+  assertEq(isAgentWorkspaceStrict(wsAbs, wsAbs), true, '完全相同 → true')
+  assertEq(isAgentWorkspaceStrict(wsAltSep, wsAbs), true, '正斜杠/反斜杠混写 → true')
+  assertEq(isAgentWorkspaceStrict(wsTrailing, wsAbs), true, '尾斜杠 → true')
+  assertEq(isAgentWorkspaceStrict(wsDotDot, wsAbs), true, '含 .. 归一到同一目录 → true')
+  assertEq(isAgentWorkspaceStrict(wsAbs.toUpperCase(), wsAbs, 'win32'), true, 'win32 大小写不敏感 → true')
+  assertEq(isAgentWorkspaceStrict(wsAbs.toUpperCase(), wsAbs, 'linux'), false, 'linux 大小写敏感 → false')
+  assertEq(isAgentWorkspaceStrict('workspace-feiyu', wsAbs, 'win32'), false, 'entry 是相对路径 → false（不按 cwd 猜）')
+  assertEq(isAgentWorkspaceStrict(wsAbs, 'workspace-feiyu', 'win32'), false, 'expected 是相对路径 → false')
+  assertEq(isAgentWorkspaceStrict(wsOther, wsAbs), false, '不同目录 → false（迁移旧盘必须走 CLI 自愈）')
+  assertEq(isAgentWorkspaceStrict('', wsAbs), false, '空 entryWorkspace → false')
+  assertEq(isAgentWorkspaceStrict(undefined, wsAbs), false, 'undefined entryWorkspace → false')
+  assertEq(isAgentWorkspaceStrict(wsAbs, ''), false, '空 expectedWorkspace → false')
+
+  // b) wiring 静态接线锁：参考本文件 C97/C99 的「读源码 + 正则」先例
+  const wiringSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'wiring.ts'), 'utf8')
+  assert(
+    /agentConfiguredStrict:\s*isAgentConfiguredStrict/.test(wiringSrc),
+    'runBootstrap deps 必须传严格判据（删掉传参 = 退回宽松，F1 静默复活）'
+  )
+  const strictStart = wiringSrc.indexOf('const isAgentConfiguredStrict')
+  assert(strictStart > -1, 'wiring 必须实现 isAgentConfiguredStrict')
+  const strictEnd = wiringSrc.indexOf('manager.setStatusProviders(', strictStart)
+  assert(strictEnd > strictStart, '找不到 isAgentConfiguredStrict 函数体边界（锁失效请修断言）')
+  const strictBody = wiringSrc.slice(strictStart, strictEnd)
+  assert(
+    strictBody.includes('isAgentWorkspaceStrict('),
+    'isAgentConfiguredStrict 必须调用 isAgentWorkspaceStrict 纯函数（判据集中，矩阵可验）'
+  )
+  assert(
+    !strictBody.includes('endsWith('),
+    'isAgentConfiguredStrict 不得用 endsWith 宽松匹配（迁移旧盘会误判「已配置」）'
+  )
+  return '严格判据矩阵 + 接线静态锁 正确'
+})
+
+// C12e（4b 回归锁）：CLI 返回 ok 但严格判据仍不通过（如 CLI 没真改 workspace）时，
+// agent 步不能记 ok（否则 agentReady 假装就绪、迁移问题被吞掉）。
+await recorder.check('C12e', 'CLI ok 但严格判据仍 false：agent 步不得记 ok', async () => {
+  const runDir = join(tmpDir, `character-bootstrap-strict-miss-${Date.now()}`)
+  const workspaceDir = join(runDir, 'workspace-feiyu')
+  const vault = join(runDir, 'vault')
+  mkdirSync(vault, { recursive: true })
+  const inputs = baseInputs()
+  let ensured = 0
+  const deps = {
+    workspaceDir,
+    personaSourceDir: personaSrcDir,
+    getSettings: async () => inputs.settings,
+    getState: async () => inputs.state,
+    obsidianVaultPath: vault,
+    ensureAgentEntry: async () => {
+      ensured += 1
+      return { ok: true }
+    },
+    // 宽松判据恒 true、严格判据恒 false：模拟「CLI 返回成功但条目/workspace 没更新」
+    agentConfigured: () => true,
+    agentConfiguredStrict: () => false,
+    gatewayReady: () => true,
+    qqReady: () => false,
+    ttsReady: () => true,
+    memorySearchReady: () => true
+  }
+  const report = await runBootstrap(deps)
+  assertEq(ensured, 1, '严格判据 false 必须跑 CLI')
+  const agentStep = report.steps.find((s) => s.id === 'agent')
+  assertEq(agentStep?.ok, false, 'CLI ok 但严格判据仍 false：agent 步必须 false')
+  assertEq((agentStep?.detail ?? '').includes('严格判据'), true, 'detail 说明严格判据仍未通过')
+  assertEq(report.ok, false, '整份报告 ok=false')
+  return 'CLI ok / 严格未通过 → step 不假 ok'
 })
 
 await recorder.check('C13', '桌宠状态：尺寸/穿透跟随设置，位置跨实例持久化', async () => {

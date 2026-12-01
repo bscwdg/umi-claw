@@ -3,7 +3,7 @@
 // 一键初始化（可重试、幂等）：
 //   1) workspace 目录
 //   2) 人格模板渲染 + 受管写入（用户改过的不覆盖）
-//   3) 官方 CLI 建 agent 条目（config patch）
+//   3) 官方 CLI 建 agent 条目（config patch；workspace 严格一致才跳过，避免和 config sync 撞锁）
 //   4) Obsidian `大肥鱼/` 目录（只用既有知识库，不新增 KB）
 //   5) 自检 6 项
 // 任一步失败只标记该步，不阻断宿主；返回完整报告供设置页展示。
@@ -56,6 +56,13 @@ export interface BootstrapDeps {
   obsidianVaultPath?: string
   ensureAgentEntry: (workspaceDir: string) => Promise<{ ok: boolean; error?: string }>
   agentConfigured: () => boolean
+  /**
+   * 严格就绪判据：配置里 feiyu.workspace 必须精确等于本次引导的 workspace。
+   * 只用来决定「是否跳过 CLI 补丁」——宽松判据在 data 目录迁移/复制到新盘后会命中旧路径后缀，
+   * 跳过 CLI 就失去唯一自愈路径（网关读旧 workspace、宿主写新 workspace，人格/记忆静默分叉）。
+   * 可选：不传则退回 agentConfigured（保持既有接线兼容）。
+   */
+  agentConfiguredStrict?: () => boolean
   gatewayReady?: () => boolean
   qqReady?: () => boolean
   ttsReady?: () => boolean
@@ -144,19 +151,37 @@ export async function runBootstrap(deps: BootstrapDeps): Promise<BootstrapReport
   }
 
   // 3) agent 条目（官方 CLI config patch）
+  // 已配置就跳过 CLI：该 CLI 每次启动无条件重跑（超时 60s），会和 clawManager.start() 的
+  // config sync 同时改 openclaw.json 而撞配置锁；只有严格判据为 true（workspace 精确一致）
+  // 时才跳过，让迁移 data 目录后仍能自愈到新路径。
+  // 未提供 agentConfiguredStrict 时按「未确认」处理（保守跑一次 CLI），不再回退宽松判据——
+  // 否则漏传 strict 的调用点会让 F1（迁移后不自愈）静默复活。
   try {
-    const ensured = await deps.ensureAgentEntry(deps.workspaceDir)
-    const configured = deps.agentConfigured()
-    steps.push({
-      id: 'agent',
-      name: 'OpenClaw agent 条目（feiyu）',
-      ok: ensured.ok && configured,
-      detail: ensured.ok
-        ? configured
-          ? 'agent 条目已写入'
-          : 'CLI 已执行但配置里读不到 feiyu（可能需要重启网关）'
-        : ensured.error ?? '未知错误'
-    })
+    if (safe(() => deps.agentConfiguredStrict?.() ?? false, false)) {
+      steps.push({
+        id: 'agent',
+        name: 'OpenClaw agent 条目（feiyu）',
+        ok: true,
+        detail: '已配置，跳过 CLI 补丁'
+      })
+    } else {
+      const ensured = await deps.ensureAgentEntry(deps.workspaceDir)
+      // CLI 执行后用严格判据复核：CLI 返回 0 但 workspace 未更新时不能记 ok（否则 agentReady 假装就绪）
+      const configured = safe(
+        () => deps.agentConfiguredStrict?.() ?? deps.agentConfigured(),
+        false
+      )
+      steps.push({
+        id: 'agent',
+        name: 'OpenClaw agent 条目（feiyu）',
+        ok: ensured.ok && configured,
+        detail: ensured.ok
+          ? configured
+            ? 'agent 条目已写入'
+            : 'CLI 已执行但严格判据仍未通过（条目/workspace 可能未更新）'
+          : ensured.error ?? '未知错误'
+      })
+    }
   } catch (error) {
     steps.push({
       id: 'agent',
@@ -209,7 +234,14 @@ export async function runBootstrap(deps: BootstrapDeps): Promise<BootstrapReport
       .join('  ')
   })
 
-  log(`[character] bootstrap 完成：${steps.filter((s) => s.ok).length}/${steps.length} 步通过`)
+  // 失败步骤带进同一行：原日志只有 X/Y 步通过，看不出哪步坏；前缀保持不变以免破坏既有文本断言。
+  const failed = steps.filter((s) => !s.ok)
+  const failedText = failed.length
+    ? `；失败：${failed.map((s) => `${s.id}（${s.detail}）`).join('、')}`
+    : ''
+  log(
+    `[character] bootstrap 完成：${steps.filter((s) => s.ok).length}/${steps.length} 步通过${failedText}`
+  )
   return {
     ok: steps.every((s) => s.ok),
     at: now(),

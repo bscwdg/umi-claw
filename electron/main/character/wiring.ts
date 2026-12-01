@@ -11,7 +11,7 @@ import { registerCharacterIpc, type CharacterIpcDisposer } from './ipc'
 import { CharacterStore } from './store'
 import { applyAgentPatch, createOpenClawCliRunner, removeAgentEntry } from './agentPatchRunner'
 import { createProactiveSender } from './proactiveSender'
-import { CHARACTER_AGENT_ID, CHARACTER_AGENT_MODEL, readAgentEntry } from './agentConfig'
+import { CHARACTER_AGENT_ID, CHARACTER_AGENT_MODEL, isAgentWorkspaceStrict, readAgentEntry } from './agentConfig'
 import { loadPersonaTemplates, runBootstrap } from './bootstrap'
 import { parseLifeDeck, type LifeDeck } from './contentCards'
 import { createEmptyContentDeck, parseContentDeck, type ContentDeck } from './contentEngine'
@@ -588,6 +588,14 @@ async function registerCharacterInternal(
         actual.endsWith('/workspace-feiyu')
       )
     }
+    // 严格判据：只给「是否跳过 CLI 补丁」用，要求 feiyu.workspace 与本次引导 workspace 精确一致。
+    // 判据本身下沉到 agentConfig.isAgentWorkspaceStrict（纯函数，验收矩阵可直接覆盖）；
+    // 这里只保留读配置 + exists 检查：迁移 data 目录后旧绝对路径必须判 false 才能跑 CLI 自愈。
+    const isAgentConfiguredStrict = (): boolean => {
+      const entry = readAgentEntry(deps.configPath, CHARACTER_AGENT_ID)
+      if (!entry.exists || !entry.workspace) return false
+      return isAgentWorkspaceStrict(entry.workspace, workspaceDir)
+    }
     manager.setStatusProviders({
       ...(deps.gatewayReady ? { gatewayReady: deps.gatewayReady } : {}),
       ...(deps.qqReady ? { qqReady: deps.qqReady } : {}),
@@ -1079,6 +1087,8 @@ async function registerCharacterInternal(
           ensureAgentEntry: (ws) =>
             applyAgentPatch({ runner, tmpDir, agentId: CHARACTER_AGENT_ID, workspace: ws }),
           agentConfigured: isAgentConfigured,
+          // 跳不跳 CLI 用严格判据；宽松判据只供状态展示（agentReady），两者不要混用
+          agentConfiguredStrict: isAgentConfiguredStrict,
           gatewayReady: deps.gatewayReady,
           qqReady: deps.qqReady,
           ttsReady: deps.ttsReady,
