@@ -28,6 +28,14 @@ import {
   type RelationshipEvent
 } from './relationship'
 import { composeLifeDay, renderLifeDoc, type LifeDay } from './life'
+import {
+  emptyUsage,
+  estimateTokens,
+  recordUsage as recordUsagePure,
+  usageSummary,
+  type UsageCategory,
+  type UsageSummary
+} from './usage'
 import type { LifeDeck } from './contentCards'
 import {
   PROACTIVE_BACKOFF_THRESHOLD,
@@ -214,6 +222,7 @@ export class CharacterManager {
   private personaSyncRunner: (() => Promise<void>) | null = null
   private personaSyncTimer: NodeJS.Timeout | null = null
   private mutationQueue: Promise<void> = Promise.resolve()
+  private usageQueue: Promise<void> = Promise.resolve()
   private dependencyStatus: Omit<
     CharacterStatus,
     'enabled' | 'ready' | 'storeReady'
@@ -489,6 +498,52 @@ export class CharacterManager {
     return result
   }
 
+  /** 每日用量（D6）：串行读改写，计四类模型调用次数与 token 估算 */
+  async recordUsage(category: UsageCategory, tokens: number): Promise<UsageSummary> {
+    this.assertInitialized()
+    return this.withUsageLock(async () => {
+      const epoch = this.dataEpoch
+      const now = this.now()
+      const dayKey = toDateKey(now)
+      const state = await this.store.readUsage(dayKey)
+      // 读与写之间发生「删除全部/重置」：放弃写入，避免把用量又写回去
+      if (epoch !== this.dataEpoch) return usageSummary(emptyUsage(), dayKey)
+      const result = recordUsagePure(state, { category, tokens, dayKey })
+      await this.store.writeUsage(result.state)
+      if (result.alerted) {
+        this.emit({
+          type: 'bubble',
+          payload: {
+            text: `今天的模型调用有点多（约 ${
+              result.today.tokens.chat +
+              result.today.tokens.memory +
+              result.today.tokens.signals +
+              result.today.tokens.voice
+            } tokens），先歇会儿？`
+          },
+          at: now
+        })
+      }
+      return usageSummary(result.state, dayKey)
+    })
+  }
+
+  async getUsage(): Promise<UsageSummary> {
+    this.assertInitialized()
+    const dayKey = toDateKey(this.now())
+    const state = await this.store.readUsage(dayKey)
+    return usageSummary(state, dayKey)
+  }
+
+  private withUsageLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.usageQueue.then(fn, fn)
+    this.usageQueue = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
   /** 未回消息衰减 tick（wiring 30s 调用；同一自然日最多一次，只扣亲密度） */
   async runNoReplyDecay(): Promise<{ applied: boolean; amount: number }> {
     return this.withMutation(() => this.runNoReplyDecayImpl())
@@ -758,6 +813,7 @@ export class CharacterManager {
       let sendCandidate = chosen
       let generated = false
       if (this.generateProactiveText) {
+        let writerAttempted = false
         try {
           const settings = await this.getSettings()
           const prompt = buildProactiveWriterPrompt({
@@ -776,6 +832,10 @@ export class CharacterManager {
             }),
             45_000
           )
+          void this.recordUsage('signals', estimateTokens(prompt) + estimateTokens(raw)).catch((error) =>
+            this.logger(`[character] 用量记录失败: ${(error as Error)?.message ?? String(error)}`)
+          )
+          writerAttempted = true
           const written = normalizeProactiveWriterOutput(raw)
           if (written) {
             sendCandidate = { ...chosen, text: written }
@@ -784,6 +844,11 @@ export class CharacterManager {
             this.logger('[character] 主动消息 agent 改写输出无效，回退模板候选')
           }
         } catch (error) {
+          if (writerAttempted) {
+            void this.recordUsage('signals', 0).catch((recordError) =>
+              this.logger(`[character] 用量记录失败: ${(recordError as Error)?.message ?? String(recordError)}`)
+            )
+          }
           this.logger(
             `[character] 主动消息 agent 改写失败，回退模板候选: ${(error as Error)?.message ?? String(error)}`
           )
@@ -1094,6 +1159,7 @@ export class CharacterManager {
     memory.lastAttemptAt = now
     // 先落 attempts：并发/崩溃后冷却与上限才有意义
     await this.mergeDayMemory(date, memory, epoch)
+    let modelAttempted = false
     try {
       if (!this.generateDiary || !this.writeWorkspaceMemory || !this.writeObsidianDiary) {
         throw new Error('记忆生成链路未接线')
@@ -1117,7 +1183,11 @@ export class CharacterManager {
           workspaceMemory: workspaceMemory ?? '',
           recentEvents: base.events ?? []
         })
+        modelAttempted = true
         const raw = await this.generateDiary(prompt, { date })
+        void this.recordUsage('memory', estimateTokens(prompt) + estimateTokens(raw)).catch((error) =>
+          this.logger(`[character] 用量记录失败: ${(error as Error)?.message ?? String(error)}`)
+        )
         // 先规范化（frontmatter 白名单 + 正文脱敏），再校验/落盘
         cleaned = normalizeDiary(extractDiaryText(raw), date)
         const validation = validateDiary(cleaned, date)
@@ -1167,6 +1237,11 @@ export class CharacterManager {
       return { ran: true, reason: 'ok' }
     } catch (error) {
       const message = (error as Error)?.message ?? String(error)
+      if (modelAttempted) {
+        void this.recordUsage('memory', 0).catch((recordError) =>
+          this.logger(`[character] 用量记录失败: ${(recordError as Error)?.message ?? String(recordError)}`)
+        )
+      }
       memory.lastError = message
       await this.mergeDayMemory(date, memory, epoch)
       this.logger(`[character] 每日记忆失败（第 ${memory.attempts} 次）: ${message}`)
@@ -1253,7 +1328,7 @@ export class CharacterManager {
     const settings = await this.getSettings()
     const state = await this.getState()
     const day = (await this.store.readDay<{ voiceSent?: number }>(toDateKey(now))) ?? {}
-    return decideVoice({
+    const decision = decideVoice({
       voiceEnabled: settings.voice.enabled,
       ageConfirmed: Boolean(settings.safety.ageConfirmed),
       requestAllowed: settings.voice.requestAllowed,
@@ -1264,6 +1339,11 @@ export class CharacterManager {
       dailyCap: settings.voice.dailyCap,
       text
     })
+    // 语音判定是纯规则启发式（voicePolicy.ts），不消耗模型 token：只计次数，token 记 0
+    void this.recordUsage('voice', 0).catch((error) =>
+      this.logger(`[character] 用量记录失败: ${(error as Error)?.message ?? String(error)}`)
+    )
+    return decision
   }
 
   /** 语音额度预留（发送前计数，失败再回滚）：防并发超发 */
@@ -1404,6 +1484,9 @@ export class CharacterManager {
 
   private async resetImpl(options: CharacterResetOptions): Promise<{ scope: string }> {
     this.assertInitialized()
+    // 先排空用量写入队列，再 bump 代际：在途/迟到的用量记录不会把 fish:v2:usage 写回
+    await this.usageQueue.catch(() => undefined)
+    this.dataEpoch += 1
     const scope = options.scope ?? 'values'
     if (scope !== 'values' && scope !== 'memory' && scope !== 'all') {
       throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '未知的重置范围')

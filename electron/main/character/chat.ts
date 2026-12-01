@@ -65,7 +65,9 @@ export interface CharacterChatServiceOptions {
   /** 输出侧过滤（独占/卖惨表达改写） */
   filterOutput?: (text: string) => string
   /** 一轮聊天成功结束：交给关系引擎记账（refId=runId 保证幂等）；附带本轮用户输入 */
-  onMessage?: (text: string, refId: string, userText: string) => void
+  onMessage?: (text: string, refId: string, userText: string, promptText: string) => void
+  /** 本轮失败/被中止时回调（成本可见：失败调用也要计数） */
+  onFailure?: (userText: string, reason: 'error' | 'cancelled') => void
   onEmotion?: (emotion: string, visualState: string) => void
   now?: () => number
   logger?: (message: string) => void
@@ -258,7 +260,7 @@ export class CharacterChatService {
       )
     }
     this.active.set(runId, handle)
-    void this.pump(runId, handle, emit, text)
+    void this.pump(runId, handle, emit, text, content)
     return { runId, conversationKey, gen: this.gen }
   }
 
@@ -307,7 +309,8 @@ export class CharacterChatService {
     runId: string,
     handle: CharacterChatHandle,
     emit: (event: CharacterChatStreamEvent) => void,
-    userText: string
+    userText: string,
+    promptText: string
   ): Promise<void> {
     const filter = new EmotionStreamFilter()
     const outFilter = this.options.filterOutput
@@ -366,18 +369,21 @@ export class CharacterChatService {
       })
       if (!cancelled) {
         try {
-          this.options.onMessage?.(finalText, runId, userText)
+          this.options.onMessage?.(finalText, runId, userText, promptText)
         } catch (error) {
           this.options.logger?.(
             `[character] 关系记账失败: ${(error as Error)?.message ?? String(error)}`
           )
         }
+      } else {
+        this.options.onFailure?.(userText, 'cancelled')
       }
     } catch (error) {
       if (!this.cancelled.has(runId)) {
         const message = (error as Error)?.message ?? String(error)
         this.options.logger?.(`[character] 聊天流失败: ${message}`)
         this.safeEmit(emit, { runId, gen, kind: 'error', error: message })
+        this.options.onFailure?.(userText, 'error')
       }
     } finally {
       this.active.delete(runId)

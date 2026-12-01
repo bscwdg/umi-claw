@@ -1939,7 +1939,8 @@ await r.check('U28', '大肥鱼页面所有卡片统一接入 CollapsibleCard', 
   // character-pack（task-4；5.1 顶部归档入口）：第 18 张「大肥鱼归档」卡，位于「当前状态」之前；
   // 导入前必须先预览、按分类勾选。default-collapsed 由 2 张扩到 4 张：人格/备份属「高级单项导入」，
   // 主入口收敛到顶部归档卡后默认折叠（5.1 用户确认；非放宽，是入口收敛的显式契约变更）。
-  assertEq((pageSrc.match(/<CollapsibleCard/g) || []).length, 18, '角色页 18 张卡片全部替换')
+  // D6：新增「今日用量」卡（第 19 张；默认折叠），其余卡片契约不变
+  assertEq((pageSrc.match(/<CollapsibleCard/g) || []).length, 19, '角色页 19 张卡片全部替换')
   assert(!/<section class="card">/.test(pageSrc), '角色页不得残留未折叠的普通卡片')
   assert(
     pageSrc.indexOf('<CollapsibleCard title="大肥鱼归档">') >= 0 &&
@@ -1977,7 +1978,8 @@ await r.check('U28', '大肥鱼页面所有卡片统一接入 CollapsibleCard', 
     /<CollapsibleCard title="备份" default-collapsed>/.test(pageSrc),
     '备份默认折叠'
   )
-  assertEq((pageSrc.match(/\sdefault-collapsed(?=>)/g) || []).length, 4, '只允许指定的四张卡片默认折叠')
+  // D6：「今日用量」也默认折叠 → 允许五张
+  assertEq((pageSrc.match(/\sdefault-collapsed(?=>)/g) || []).length, 5, '只允许指定的五张卡片默认折叠')
   assert(!settingsSrc.includes('default-collapsed'), '详细设置卡片保持默认展开')
   assert(settingsSrc.includes(':deep(.collapsible-body)'), '详细设置保持原有 8px 标题间距')
   assert(/<CollapsibleCard title="详细设置" card-class="settings">/.test(settingsSrc), '详细设置卡片保留 settings 样式类')
@@ -2027,7 +2029,7 @@ await r.check('U28', '大肥鱼页面所有卡片统一接入 CollapsibleCard', 
   await new Promise((resolve) => setTimeout(resolve, 0))
   assertEq(buttons[1].props['aria-expanded'], true, '点击后切换为展开')
   assertEq(collapsedBody.style.display !== 'none', true, '点击后正文恢复')
-  return '公共组件 + 18 张卡片接入 ✓'
+  return '公共组件 + 19 张卡片接入 ✓'
 })
 
 // U29：真挂载角色页，走「顶部归档 → 预览 → 只选知识 → 确认导入」真实点击链路。

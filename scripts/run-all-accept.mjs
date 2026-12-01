@@ -103,6 +103,8 @@ const ACCEPT = [
   ['character-state', 'test/character-state.accept.mjs'],
   // D5：形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）
   ['character-appearance', 'test/character-appearance.accept.mjs'],
+  // D6：每日四类模型调用计数 + token 估算（成本可见）
+  ['character-usage', 'test/character-usage.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

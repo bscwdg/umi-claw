@@ -97,6 +97,8 @@ export interface CharacterIpcDeps {
     export: (path?: string) => Promise<unknown>
     import: (path: string) => Promise<unknown>
   }
+  /** 每日用量（D6） */
+  usage?: { get: () => Promise<unknown> }
   /** 统一资料包 v1（5.0）：人格/知识/主动消息/记忆 一键导入导出，导入前由 wiring 整包备份 */
   pack?: {
     export: (outputDir: string) => Promise<unknown>
@@ -405,6 +407,10 @@ export function registerCharacterIpc(
     requirePetAppearance().previewSlot(slot)
   )
 
+  handle(CHARACTER_CHANNELS.usageGet, () => {
+    if (!deps.usage) throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '用量统计未接线')
+    return deps.usage.get()
+  })
   handle(CHARACTER_CHANNELS.memoryList, () => requireMemoryAdmin().list())
   handle(CHARACTER_CHANNELS.memoryRead, (payload) => requireMemoryAdmin().read(payload))
   handle(CHARACTER_CHANNELS.memorySave, (payload) => requireMemoryAdmin().save(payload))

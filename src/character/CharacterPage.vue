@@ -689,6 +689,25 @@
       </div>
     </CollapsibleCard>
 
+    <CollapsibleCard title="今日用量" default-collapsed>
+      <p class="hint">
+        角色今日的模型调用：聊天 / 记忆 / 信号（主动改写）/ 语音判定 四类计数 + 粗略 token 估算（字符数 ÷ 4，非账单口径；中文偏低）。
+        超过 {{ usage?.alertThreshold ?? 100000 }} tokens/天会提醒一次；重启不清零。
+        范围仅宿主角色页聊天、每日记忆、主动改写与语音判定；QQ/群渠道经网关的调用暂不计入。语音判定是纯规则，token 记 0。
+      </p>
+      <p v-if="usage" class="hint">
+        合计：{{ usage.totalCalls }} 次 / ≈{{ usage.totalTokens }} tokens（告警阈值 {{ usage.alertThreshold }}）
+      </p>
+      <ul v-if="usage" class="usage-list">
+        <li v-for="item in usageRows" :key="item.key" class="usage-item">
+          <span class="hint">{{ item.label }}：{{ item.calls }} 次 / ≈{{ item.tokens }} tokens</span>
+        </li>
+      </ul>
+      <div class="row">
+        <button class="btn" :disabled="usageBusy" @click="refreshUsage">刷新用量</button>
+      </div>
+    </CollapsibleCard>
+
     <CollapsibleCard title="表情包">
       <p class="hint">
         导入本地图片当她的 QQ 表情包（PNG / JPEG / GIF / WebP，单张 ≤10MB，最多 200 张；同一张图按 sha256 去重）。
@@ -807,6 +826,7 @@
       :settings="settingsRaw"
       :enabled="status.enabled"
       :capabilities="capabilities.character"
+      :usage="usage"
       @save="saveDetailSettings"
     />
 
@@ -1077,6 +1097,7 @@ import type {
   AppearanceSlot,
   AppearanceState
 } from '../../electron/main/character/petAppearance'
+import type { UsageSummary } from '../../electron/main/character/usage'
 import type { ContentOverview } from '../../electron/main/character/contentStore'
 
 interface ChatBubble {
@@ -1457,6 +1478,7 @@ onMounted(async () => {
   void refreshMemories()
   void refreshPetAppearance()
   void refreshAppearancePack()
+  void refreshUsage()
   void refreshStickers()
   void refreshChatChannels()
   void refreshContent()
@@ -1753,6 +1775,37 @@ function clearPetAppearance(): void {
       })
     }
   )
+}
+
+// ── D6 今日用量：四类模型调用计数 + token 估算 ────────────────────────────────
+const usage = ref<UsageSummary | null>(null)
+const usageBusy = ref(false)
+const USAGE_LABELS: Record<string, string> = {
+  chat: '聊天',
+  memory: '记忆',
+  signals: '信号',
+  voice: '语音判定'
+}
+const usageRows = computed(() => {
+  if (!usage.value) return []
+  const calls = usage.value.calls ?? {}
+  const tokens = usage.value.tokens ?? {}
+  return (Object.keys(USAGE_LABELS) as Array<keyof typeof USAGE_LABELS>).map((key) => ({
+    key,
+    label: USAGE_LABELS[key],
+    calls: calls[key as keyof typeof calls] ?? 0,
+    tokens: tokens[key as keyof typeof tokens] ?? 0
+  }))
+})
+async function refreshUsage(): Promise<void> {
+  usageBusy.value = true
+  try {
+    usage.value = await window.api.character.usage()
+  } catch {
+    usage.value = null
+  } finally {
+    usageBusy.value = false
+  }
 }
 
 // ── D5 形象包：六态 6 张 + 情绪 ≤12 张（单图 ≤8MB）─────────────────────────────
@@ -2689,6 +2742,7 @@ function onStreamEvent(event: CharacterChatStreamEvent): void {
     ) {
       void attachMoodSticker(event.emotion ?? '', replyBubble, event.gen, event.runId)
     }
+    void refreshUsage()
     return
   }
   clearSlowTimer()
@@ -3478,6 +3532,22 @@ h3 + .hint {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+}
+
+.usage-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.usage-item {
+  padding: 2px 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
 }
 
 .sticker-list {

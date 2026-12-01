@@ -44,6 +44,7 @@ import type { BootstrapReport } from '../main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../main/character/chat'
 import type { StickerImportResult, StickerRecord } from '../main/character/stickerStore'
 import type { AppearancePackView, AppearanceSlot } from '../main/character/petAppearance'
+import type { UsageSummary } from '../main/character/usage'
 import type { ContentOverview } from '../main/character/contentStore'
 import type { ContentLibraryKind } from '../main/character/contentLibrary'
 import type { ContentDeck } from '../main/character/contentEngine'
@@ -1054,6 +1055,8 @@ const api = {
   character: {
     status: () => call<CharacterStatus>('character:status:get'),
     state: () => call<CharacterState>('character:state:get'),
+    /** 每日用量（D6）：四类模型调用次数 + token 估算 */
+    usage: () => call<UsageSummary>('character:usage:get'),
     settings: {
       get: () => call<CharacterSettings>('character:settings:get'),
       set: (patch: CharacterSettingsPatch) =>

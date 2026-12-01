@@ -4018,3 +4018,29 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（D5 独立只读子代理）**：首轮判「需修」。
 - 属实→已修：① P1 `ui.accept` U40（删除按钮非 `btn-danger`）→ 危险动作统一 `btn-danger`，ui 42/42；② P1 情绪名路径穿越写文件（`..\..\`、`a:b`/`a/b`/原型键）→ 严格白名单 + `startsWith(dir+sep)` 纵深防御，A7 锁；③ P1 旧单张导入清空 pack /「恢复默认」清 pack → legacy 与 pack 语义分离、只删自己旧文件、文案明确「不影响形象包」，A6 双向 + A10 锁；④ P2 删槽位先删图导致“meta 指向已删图” → 先写 pack 再删图，A8 用只读 pack.json 制造写失败验证；⑤ P2 全量 dataUrl（约 192MB）→ 视图只给元数据 + `previewAppearanceSlot` 按槽位懒加载，A1/A10 锁；⑥ P2 `removeSlot` 非法槽位静默成功 → 一律 BAD_PAYLOAD，A7 锁；⑦ P2 A6/A7 假锁（单向/源码子串）→ 反向顺序、六态逐项、行为校验收紧；⑧ P3 情绪键 `__proto__`/ADS/超长截断 → 严格拒绝不截断；⑨ P3 读回 8MB 防护缺失 → 磁盘超大文件预览 null（A9）；⑩ P3 删除无确认/文案 → ConfirmDialog + danger + 明确文案。
 - 登记/边界：真实 Electron IPC/窗口与生产 dataDir 未跑（无 GUI/未 build）；JPEG 魔数只认 `FF D8 FF`（magic-only，作为 dataUrl 不执行脚本）；pack.json 写失败时可能残留 `.tmp-*`（未专门扫）；形象包暂不进入整包备份（与旧形象文件同属本地引用，backupBundle 现状）。
+
+---
+
+### 5.x 增量 19 · D6 成本可见（每日四类调用计数 + token 估算）（2026-12-02）
+
+**计划口径**（PLAN-FISH-CHARACTER §13.2-12）：角色自建每日四类调用计数（聊天/记忆/信号/语音判定）+ token 估算 + 超限告警一次，落 `fish:v2:*`；设置页显示计数、重启不清零。
+
+**改动**
+- 新增 `usage.ts`（纯逻辑）：`USAGE_CATEGORIES=['chat','memory','signals','voice']`、`USAGE_DAY_RETENTION=30`、`USAGE_DAILY_TOKEN_ALERT=100000`、`estimateTokens`（UTF-16 字符数/4 向上取整、单次上限 1e6）、`sanitizeUsage`（只保留最近 30 天、未知分类/负数/非数字丢弃）、`recordUsage`（按天累加；跨阈值当天首次 `alerted`）、`pruneUsage`、`usageSummary`。
+- `types.ts`：`FISH_KEYS.usage='fish:v2:usage'`；通道 `character:usage:get`。
+- `store.ts`：`readUsage(todayKey)`（读时清洗）/`writeUsage`；`reset('all')` 同时清 `fish:v2:usage`。
+- `manager.ts`：`recordUsage(category,tokens)`（usageQueue 串行读改写 + 写 KV + 当天首次超限 emit bubble 一次）、`getUsage()`；均 `assertInitialized`；重置时先排空用量队列 + bump `dataEpoch`，在途记录发现代际变化即放弃写入；记账点：主动改写 signals（成功/失败各 1 处）、日记 memory（成功/失败各 1 处）、语音判定 voice（纯规则启发式，**只计次数 token=0**）。
+- `chat.ts`：`onMessage` 增加第 4 参 `promptText`（含【本鱼状态】+记忆预检索，估算更接近真实输入）；新增 `onFailure(userText,'error'|'cancelled')`，失败/中止也记一次调用。
+- `wiring.ts`：chat onMessage 记 `estimateTokens(promptText||userText)+estimateTokens(text)`；onFailure 记 `estimateTokens(userText)`；deps 增 `usage.get`。
+- `ipc.ts`/`preload`：`character:usage:get` + `character.usage()`。
+- `CharacterPage.vue`：「今日用量」卡片（四类 calls/tokens、合计、阈值、范围说明、刷新）；阈值用 `usage.alertThreshold` 渲染，专用 `.usage-list/.usage-item` 样式；聊天 done 后刷新；角色页把 usage 传给 `CharacterSettings`，**详细设置页同步显示只读用量**。
+- 新增 `test/character-usage.accept.mjs`（U1 估算含 emoji 口径、U2 四类累加、U3 每日告警一次、U4 30 天剪枝字面量/坏数据清洗、U5 KV 重启持久化、U6 manager 集成+告警 bubble 一次、U7 接线锁（含成功/失败记账点计数）、U8 50 并发不丢更新、U9 删除全部清用量且重置后可再记）并注册 run-all；AGENTS/README 计数 103 套 / ACCEPT 98 / 99 个 `.accept.mjs`。
+- `test/ui.accept.mjs` U28 契约变更：卡片数 18→19、默认折叠 4→5（D6 新增「今日用量」卡）；返回文案同步 19。
+
+**验收**：`character-usage` 9/9；`ui` 42/42；`character.core` 114/114；`character-state` 7/7；`character-content` 20/20；`character-pack` 24/24；`sticker` 17/17；`character-appearance` 10/10；`style-tokens` 10/10；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（全部转红）**：/4→/8（U1）、去告警（U3/U6）、每天多次告警（U3）、累加改覆盖（U2）、保留 60 天（U4 字面量）、sanitize 丢合法值/丢 alerted（U4/U6）、去 1e6 上限（U1）、空文本假 0（U1）、计数 +1→+2（U2/U5）、阈值 >=→>（U3）、去 usageQueue（U8）、chat 只估 userText（U7）、sanitize 保留 60 天（U4 字面量 45 天用例）、signals/chat 重复记（U7 出现次数锁）。
+
+**对抗审查（D6 独立只读子代理，首轮判「需修 P1×2」）**：
+- 属实→已修：① P1 `ui.accept:U28` 的 19 断言被字面 `\n` 写进注释（假绿）→ 恢复为真实独立断言，U28 返回文案改 19，并作为契约变更登记；② P1 `store.reset('all')` 不清 `fish:v2:usage` → 全量重置清 usage，manager 重置前排空 usageQueue + bump 代际，在途记录放弃写回，U9 锁；③ P2 三处 `void recordUsage` 无 catch → 全部补 `.catch(logger)`；④ P2 voice 纯规则却记 reply token 导致双计 → voice 只计次数 token=0，注释说明；⑤ P2 失败/中止调用不记 → chat 新增 onFailure（error/cancelled），主动改写/日记失败补记输入侧次数；⑥ P2 chat 未计注入上下文 → `promptText` 含【本鱼状态】+记忆检索，wiring 用其估算；⑦ P2 变异存活（去 queue/重复记/只估 userText/emoji）→ 新增 U8 并发、U9 重置、U7 出现次数与表达式锁、U1 emoji 口径；⑧ P3 U6 未走真实调用点 → 以 U7 记账点计数 + U6 manager 集成覆盖，真实注入点（主动 tick/日记）在无网关环境下不可 e2e，登记边界；⑨ P3 未 assertInitialized → recordUsage/getUsage 补 guard；⑩ P3 UI 硬编码 100k/复用贴纸样式 → 阈值动态渲染、新增专用样式；⑪ P3 备份不含 usage → 定位本机遥测，登记边界。
+- 登记/边界：仅统计宿主角色页聊天/每日记忆/主动改写/语音判定；QQ/群渠道经网关的 agent 调用暂不计入（UI 明示）；中文 token 按 /4 粗估偏低（非账单口径，UI 明示）；usage 不进入整包备份（本机遥测语义）；KV 全量同步写在 74KB/66 键下约 1.7ms/次，随 kv.json 增长需后续降频/合并。

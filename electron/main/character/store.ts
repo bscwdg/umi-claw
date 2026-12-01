@@ -17,6 +17,7 @@ import {
   type CharacterState
 } from './types'
 import { pruneStateHistory } from './relationship'
+import { sanitizeUsage, type UsageState } from './usage'
 
 export interface CharacterStoreOptions {
   kv: CharacterKv
@@ -49,6 +50,16 @@ export class CharacterStore {
 
   async writeState(state: CharacterState): Promise<void> {
     await this.kv.set(FISH_KEYS.state, JSON.stringify(state))
+  }
+
+  /** 每日用量（D6）：读时清洗，坏数据回退空表 */
+  async readUsage(todayKey: string): Promise<UsageState> {
+    const raw = await this.readJson<unknown>(FISH_KEYS.usage)
+    return sanitizeUsage(raw, todayKey)
+  }
+
+  async writeUsage(state: UsageState): Promise<void> {
+    await this.kv.set(FISH_KEYS.usage, JSON.stringify(state))
   }
 
   async readSettings(): Promise<CharacterSettings> {
@@ -238,6 +249,8 @@ export class CharacterStore {
       await this.kv.set(FISH_KEYS.settings, null)
       await this.kv.set(FISH_KEYS.pet, null)
       await this.kv.set(FISH_KEYS.petAppearance, null)
+      // 用量同属「删除全部数据」：不留下模型调用统计
+      await this.kv.set(FISH_KEYS.usage, null)
       // 清空全部 = 上下文也不该复活：轮换聊天代际
       await this.kv.set(FISH_KEYS.chatGen, null)
     }

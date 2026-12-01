@@ -54,6 +54,7 @@ import {
 import { createContentStore } from './contentStore'
 import { createContentLibrary } from './contentLibrary'
 import { sendSticker } from './stickerSender'
+import { estimateTokens } from './usage'
 import { createBackupBundle } from './backupBundle'
 import {
   importPack,
@@ -720,12 +721,17 @@ async function registerCharacterInternal(
         onEmotion: (emotion, visualState) => {
           void manager.applyChatEmotion(emotion, visualState).catch(() => undefined)
         },
-        onMessage: (text, refId, userText) => {
+        onMessage: (text, refId, userText, promptText) => {
+          // promptText 含【本鱼状态】+ 记忆预检索，比只估 userText 更接近真实输入
+          void manager
+            .recordUsage('chat', estimateTokens(promptText || userText) + estimateTokens(text))
+            .catch((error) => logger(`[character] 用量记录失败: ${(error as Error)?.message ?? String(error)}`))
           void manager
             .applyRelationshipEvent({ type: 'chat.message', refId })
             .catch((error) =>
               logger(`[character] 聊天记账失败: ${(error as Error)?.message ?? String(error)}`)
             )
+          // 失败/被中止的调用也算一次（token 未知，只计次数），避免「失败烧 token 看不见」
           // 用户明确要语音：按策略发语音条；失败只降级文字（聊天文本已经展示）
           if (deliverVoiceFn && isVoiceRequest(userText)) {
             void (async () => {
@@ -748,6 +754,12 @@ async function registerCharacterInternal(
               }
             })()
           }
+        },
+        onFailure: (userText) => {
+          // token 未知：只计一次失败调用，避免「失败也在烧 token」完全不可见
+          void manager
+            .recordUsage('chat', estimateTokens(userText))
+            .catch((error) => logger(`[character] 用量记录失败: ${(error as Error)?.message ?? String(error)}`))
         },
         // 安全闸门：危机词不进模型；输出侧改写独占/卖惨表达
         screenInput: (text) => manager.screenInbound(text),
@@ -905,6 +917,8 @@ async function registerCharacterInternal(
           return { kind: 'builtin' as const }
         }
       },
+      // 每日用量（D6）：四类模型调用计数 + token 估算
+      usage: { get: () => manager.getUsage() },
       // 4.3 人格包：只读写 workspace 的 4 个用户人格文件；导入前备份、导入后不受模板覆盖
       persona: {
         export: async () => exportPersonaPackage(workspaceDir),

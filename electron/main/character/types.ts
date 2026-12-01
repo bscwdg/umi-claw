@@ -44,6 +44,7 @@ export const CHARACTER_CHANNELS = {
   /** 单槽位预览（dataUrl 懒加载，避免一次 IPC 传 6+12 张大图） */
   petAppearancePreviewSlot: 'character:pet:appearance:preview-slot',
   voiceSend: 'character:voice:send',
+  usageGet: 'character:usage:get',
   exportData: 'character:export',
   deleteData: 'character:delete',
   personaExport: 'character:persona:export',
@@ -112,6 +113,8 @@ export const FISH_KEYS = {
   pet: `${FISH_KEY_PREFIX}pet`,
   petAppearance: `${FISH_KEY_PREFIX}petAppearance`,
   chatGen: `${FISH_KEY_PREFIX}chatgen`,
+  /** 每日四类模型调用计数 + token 估算（D6） */
+  usage: `${FISH_KEY_PREFIX}usage`,
   day: (date: string) => `${FISH_KEY_PREFIX}day:${date}`,
   life: (date: string) => `${FISH_KEY_PREFIX}life:${date}`
 } as const

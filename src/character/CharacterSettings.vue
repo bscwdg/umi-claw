@@ -3,6 +3,11 @@
     <p class="hint">
       这里改的是她自己的行为参数（对应 <code>fish:v2:settings</code>）。保存后立即生效；称呼/关系模式在「首启三问」也能改。
     </p>
+    <p v-if="usage" class="hint">
+      今日用量（只读）：聊天 {{ usage.calls.chat }} 次 / 记忆 {{ usage.calls.memory }} 次 / 信号
+      {{ usage.calls.signals }} 次 / 语音判定 {{ usage.calls.voice }} 次；合计 ≈{{ usage.totalTokens }} tokens
+      （阈值 {{ usage.alertThreshold }}）。
+    </p>
 
     <!-- dirty：用户改过就不被 onEvent→refresh 的回填覆盖；保存后由父组件 markSaved() 复位 -->
     <div class="settings-body" @input="dirty = true" @change="dirty = true">
@@ -268,12 +273,15 @@ import { reactive, ref, watch } from 'vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
 import type { CharacterSettings, CharacterSettingsPatch } from '../../electron/main/character/types'
 import type { CharacterAbilities } from './capabilities'
+import type { UsageSummary } from '../../electron/main/character/usage'
 
 const props = defineProps<{
   settings: CharacterSettings | null
   enabled: boolean
   /** 角色能力位（由 capabilities.ts 的纯函数推导；本组件只读，不自己判断配置） */
   capabilities: CharacterAbilities
+  /** D6 今日用量（只读展示；由角色页拉取后传入，设置页不自己发 IPC） */
+  usage?: UsageSummary | null
 }>()
 
 const emit = defineEmits<{
