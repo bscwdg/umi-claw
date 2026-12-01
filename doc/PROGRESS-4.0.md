@@ -3898,4 +3898,27 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **验收（实测，最终提交树）**：typecheck node/web 0、vue 49<52；`check:boundary` 0/0/0；`obsidian-index-sync` 8/8、`content-run` 9/9、`plugin-config-schema` 16/16、`plugin-kill-switch` 6/6、`plugin-installer` 13/13、`plugin-runtime-isolation` 18/18、`plugin-api` 4/4、`plugin` 74/74。⚠️ 环境前提：accept 前 `TEMP/TMP=D:\t`，否则便携 Node 低完整性写 `test/.tmp` 会 EPERM（表现为 DB Worker 异常退出）。
 
-**A 阶段剩余**：A5 junction 自愈锚点扩容（已从 `data/openclaw/.umi-patch-backups/pre-repair-*/` 提取上游原始锚点：`plugin-generation-file-capture-*.mjs`、`plugins/plugin-generation-preparation.worker.js`、`plugin-generation-worker-*.mjs` 的 `timeoutMs:3e4`）；A6 文档口径回写（PLAN-4.0 §十五、PLAN-3.0 旧名、RUNBOOK 知识库目录、4.5 表 J1 回退、PLUGIN-API 漂移）。
+**A 阶段剩余（后记）**：A5/A6 已于同日完成，见增量 14。A5 实做时按对抗审查决定**不做** `timeoutMs` 规则（增量 9 已回退该实验），本行中的 timeout 锚点仅作历史记录。
+
+---
+
+### 5.x 增量 14 · A 阶段收尾（junction 自愈扩容 + 文档口径）（2026-12-02）
+
+**A5 · junction 自愈锚点扩容**（`3f47ebc`）
+- 上游 2026.11.13 把抓取产物改名/压缩成 `plugin-generation-file-capture-*.mjs`、`plugins/plugin-generation-preparation.worker.js`；原补丁只认 `plugin-generation-artifact-*.mjs`，宿主自愈静默失效（scanned=0/patched=0）。
+- 改动：`openclawJunctionPatch.ts` 改为规则表驱动（artifact-legacy / file-capture / preparation-worker），锚点从本机备份的上游**原始文件**提取后固化；`dist` 与 `dist/plugins` 整目录按相对路径匹配（替代硬编码 worker 路径）；inventory 相对路径改为 `dist/<相对路径>`；`cleanStaleTmp` / `moveLegacyBackups` 覆盖子目录（子目录备份 `plugins__` 前缀与 `backupNameFor` 对称）；空 dataDir 零副作用；**手工热修识别收紧**为「遍历所有 `win32 ? native realpath 比较` 分支，取离自检锚点 ≤2000 字符者」；同 dataDir 并发调用 single-flight；未知 dist 文件不扫描。
+- **不做 timeout 规则**：增量 9 已实测「30s→18e4 不是必需修复，补丁已回退」，且 180s 大于同文件异步路径 120s，无依据；RUNBOOK §13.3「不要改 dist 超时」继续有效。
+- 验收：`openclaw-junction-patch` **22/22**（J13–J24：file-capture / preparation worker / 子目录 inventory / 真机长文件手工热修 / 坏变体 / 只调用不比较 / 未知文件 / 双目录 tmp 清理 / 混合扫描 / 空 dataDir 零副作用）；`claw-maintenance` 30/30；typecheck:node 0；check:boundary 0/0/0。
+- 真机代理复核（仓外临时 dataDir）：备份原始件 → patched；当前机手工热修 worker（236935B）与 file-capture（6836B）→ already-patched，陈旧 inventory 被校正；第二轮全 already（幂等）；246B barrel 不扫描；`worker-C` 的 `timeoutMs:3e4` 不被改写（回退完好）。
+- 变异：改错 file-capture 原始锚点 → J13 红；inventory 改回 basename → J16 红；旧「第一个 native」判据 → J17/J20 红；删除正则里的 `realpathSync.native(` → J20 红；`cleanStaleTmp` 只清根 → J21 红；不扫 `dist/plugins` → J14/J16/J22 红；barrel 重新纳入规则 → J22 红。
+- 已知边界：上游再换锚点 → `unsupported` 保持原文件不动（fail-open，日志提示）；OpenClaw 升级覆盖 dist 后重启宿主即可再自愈；备份名按 `basename` / `plugins__`（当前规则不会同名不同目录，上游若再挪目录需同步 `backupNameFor`）；inventory 跨进程并发只做同进程 single-flight；single-flight 在 fs 永久挂起时不会自愈（外层 30s 超时后重启宿主才重试）。
+
+**A6 · 文档口径回写**
+- `PLAN-4.0.md §18.2` 增勘误行：§十五 #1「marketing 默认关」→ 5.x 默认开（`plugins/marketing/plugin.json defaultEnabled:true`，`plugin.accept` P41 锁定）；正文冻结不改。
+- `PLAN-3.0.md` 定义处补注：UI 已改名「工作资料库」，表名 `knowledge` 不变。
+- `doc/RUNBOOK-4.0.md §1`：登记 `plugins/work/knowledge/<id>/`（4.0.2 起）与 `projects/<id>/`（marketing 兼容旧 `source_path`），删除「Phase 4 待办」过期表述；§13 增「宿主已自愈」段（自动补两类 junction 文件、**不自动放宽超时**，先重启再手工）。
+- `doc/PLUGIN-API.md`：configSchema 支持面写实（required/min-max/length/items/additionalProperties）；第三方 `ctx.config` 为启动快照（无 async get/set/all/onChange，保存走宿主 `plugin:config:set`）；DDL 白名单与 `db.request` 收窄标记为已落地（A3a）。
+
+**对抗审查（A5/A6）**：两轮独立只读子代理。首轮判「需修」（F1 手工热修判据双向错、F2 timeout 与已回退决定冲突、F3 barrel 永久 unsupported、F4 测试缺锁），逐条修复后二轮复核「可提交」（F1–F9 全闭合、5 个变异全红）；二轮新提 N1–N8 P3 亦顺手修（备份前缀对称、空 dataDir 零副作用、正则要求 `!==` 比较、删死字段、补 J23/J24、测试头注释）或登记（N5 已在增量 13 后记纠正、N7 single-flight 边界）。A6 仅文档，claim/数字均对照代码与 accept 输出核对。
+
+**A 阶段收口**：A1–A6 全部完成并提交；下一步进入 D（大肥鱼功能收尾：关系规则/未回降低/状态历史/按心情表情包/形象包/成本可见/§13.5 断言/STT 豆包单向流式/契约红队）。

@@ -18,7 +18,7 @@
 | migrations DDL 白名单 / 禁 ATTACH/VACUUM | ✅ A3a | A3a |
 | `ctx.db.request` 收窄（官方 `<table>.<op>`） | ✅ A3a（禁 migrate/maintenance/shutdown） | A3a |
 | async 第三方可见面 / 事件流 RPC | ⚠️ B3 同步 request/response；事件流仍 ❌ | A3a/A1 |
-| configSchema / config.onChange | ✅ configSchema（5.0：manifest 校验 + 安装/运行期按 schema 校验 + 设置页渲染）；config.onChange ❌ 未实现（当前无消费方） | A4/B2 |
+| configSchema / config.onChange | ✅ configSchema（manifest 校验 + 安装/运行期按 schema 校验 + 设置页渲染；`required`/`min-max`/`minLength-maxLength`/`items`/`additionalProperties:false` 均已实现，见 `pluginConfigSchema.ts`）；config.onChange ❌ 未实现（第三方 `ctx.config` 是启动快照，保存走宿主 `plugin:config:set`） | A4/B2 |
 | 插件 IPC 统一 `{ok,data}` 信封 | ⚠️ 官方插件手工包 | A3a |
 | `test/plugin-contract.accept.mjs` | ✅ A5（templates/plugin） | A5 |
 | 状态文件 schema 版本 | ✅ A4（v1 wrapper + 旧 flat 兼容） | A4 |
@@ -128,7 +128,7 @@ interface PluginContextV1 {
 | --- | --- | --- |
 | `logger` | `info/warn/error(message, meta?)` | 不写密钥；日志带插件 id |
 | `jobs` | `every(ms, fn, {name?})`、`timeout(ms, fn, {name?})`、`count()` | 返回取消函数；停用清理；回调 async |
-| `config` | `get/set/all/onChange`（全 async） | 受 `configSchema` 校验；命名空间隔离 |
+| `config` | 只读快照（启动时注入；保存经宿主 `plugin:config:set`） | 受 `configSchema` 校验；第三方不提供 async `get/set/all/onChange`；变更后宿主 stop→start 重建以刷新快照 |
 | `db` | `list/get/create/update/remove/metaGet/metaSet/migrate` | 参数化；表白名单；无 `path/request/backup`；无裸 SQL |
 | `kv` | `get/set/keys`（async） | 本插件命名空间 |
 | `secrets` | `get/set/clear/keys/available` | 仅本插件 `plugin:<id>:*`；不可读宿主密钥 |
@@ -201,7 +201,7 @@ interface PluginDbApiV1 {
 }
 ```
 
-- 表白名单来自插件 `migrations/*.sql` 解析（**A3a 目标**：只允许 `CREATE TABLE` / `CREATE INDEX` / `ALTER TABLE ADD COLUMN`；当前解析器会把 INDEX/PRAGMA/INSERT 原样进迁移步骤，尚未拦截）。
+- ✅ 表白名单已落地（`electron/main/services/pluginSchema.ts`）：只允许 `CREATE TABLE` / `CREATE INDEX` / `ALTER TABLE ADD COLUMN`；`PRAGMA`/`INSERT`/`VACUUM` 等在迁移解析期拒绝。
 - 禁止 `ATTACH` / `PRAGMA` / `VACUUM INTO` / `INSERT` / 任意 SQL；迁移由宿主执行并校验。
 - 数据根：第三方 `<dataDir>/plugin-data/<id>/data.db`；官方沿用 `<dataDir>/plugins/<id>/data.db`。
 - 迁移前备份；失败回滚；`migrate()` 幂等。
@@ -209,7 +209,7 @@ interface PluginDbApiV1 {
 
 ### 5.2 官方 internal
 
-保留 `request('<table>.<op>')` 逃生门（**A3a 目标**：仅白名单方法，含 `<table>.upsert`；当前 `migrate`/`maintenance.vacuumInto` 仍可达）。
+保留 `request('<table>.<op>')` 逃生门，✅ 已收窄为白名单方法（含 `<table>.upsert`）；`migrate`/`maintenance.vacuumInto` 不再经 `request` 暴露（`pluginSchema.ts`）。
 
 ---
 
@@ -247,7 +247,7 @@ interface PluginDbApiV1 {
 - JSON Schema 子集：`type`（object/string/number/integer/boolean/array）、`properties`、`required`、`default`、`enum`、`minimum/maximum`、`minLength/maxLength`、`items`、`additionalProperties`（仅 `false` 生效）。`default` 仅作设置页渲染初值，宿主不自动填充。
 - 限制：总大小 ≤ 64KB、深度 ≤ 8、字段/元素总数 ≤ 200、单个字符串 ≤ 8KB；不支持 `pattern`/`$ref`/`oneOf`（出现即忽略）。超限/类型不符拒绝（`VALIDATION_ERROR`），拒绝时不落盘。
 - 设置页只渲染 schema，不执行任意 HTML/JS；label/description 经过转义。
-- `config.get/set/all/onChange` 全 async；变更先校验后写入，失败不落盘。
+- 第三方 `ctx.config` 是启动快照（只读）；没有 async `get/set/all/onChange`。保存一律走宿主 `plugin:config:set`：先按 `configSchema` 校验（旧字段可裁剪），落盘后 stop→start 重建隔离进程让新快照生效；失败不落盘。
 - 设置页保存（宿主 `plugin:config:set`）后，正在运行的隔离子进程会被 stop→start 重建，让新的 `ctx.config` 快照立即生效；未运行时不自动拉起。重启失败只记日志并回 `warning`，配置本身仍已落盘。
 - 非 running（crashed/starting/stopped）保存只写盘并回 `restarted:false` + `warning`；crashed/starting 的 supervisor 自动重拉仍用旧 spec，但可用管理页「启动」（`plugin:isolated:start`）按盘上新配置恢复（disabled 熔断同样先 stop 再重建；未启动/重启失败直接点「启动」即可）。
 

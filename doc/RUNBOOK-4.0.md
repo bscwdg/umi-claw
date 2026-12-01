@@ -15,6 +15,8 @@
 | `<dataDir>/plugins/work/.imported` | 一次性导入完成标记（含每表行数） | work 插件 |
 | `<dataDir>/plugins/marketing/data.db` | 营销域插件库（11 表） | marketing 插件 |
 | `<dataDir>/plugins/marketing/.imported` | 同上 | marketing 插件 |
+| `<dataDir>/plugins/work/knowledge/<id>/` | work 知识库原件（4.0.2 起新导入落这里；旧全局 `<dataDir>/knowledge` 仅历史数据） | work 插件 |
+| `<dataDir>/projects/<id>/` | marketing 知识库原件（兼容旧 `source_path`） | marketing 插件 |
 | `<dataDir>/plugin-config.json` | 插件配置（按插件分桶，防抖落盘） | 宿主 ConfigStore |
 | `<dataDir>/plugins-state.json` | 插件启停状态（原子写） | 宿主 Registry |
 | `<dataDir>/character/` | 大肥鱼角色数据（4.0 C4.2 起独立落盘）：`kv.json`（设置/数值/关系）、`content/`（用户语料/停用清单/生活卡）、`stickers/`（表情包）、`pet-appearance/`（桌宠形象）、`group-guard-state.json`（feiyu-guard 群语音按天计数） | character 宿主模块 / feiyu-guard |
@@ -26,7 +28,7 @@
 | `<userData>/data-location.json` | 数据目录覆盖文件（**不在 dataDir 下**）：记录用户选择的 dataDir，重启生效 | 宿主 dataDirBootstrap / 环境初始化页 |
 
 > 原则：**插件数据只在 `plugins/<id>/` 下**；宿主旧库永不删除、永不改写。
-> 例外（已知，Phase 4 待办）：知识库原文仍写 `<dataDir>/projects/<id>/`（兼容旧 `source_path`）。
+> 知识库原件：work 在 `<dataDir>/plugins/work/knowledge/<id>/`（4.0.2 起；旧全局 `<dataDir>/knowledge` 仅历史数据）；marketing 仍在 `<dataDir>/projects/<id>/`（兼容旧 `source_path`）。
 
 ### 1.1 数据目录可选（5.0）
 
@@ -348,6 +350,8 @@ Cannot prepare dependency qrcode-terminal for plugin …; check filesystem permi
 老判据必 throw。两张副本都要补：
 `node_modules/openclaw/dist/plugins/plugin-generation-preparation.worker.js`（实际加载走它）与
 `dist/plugin-generation-file-capture-*.mjs`（主线程/doctor 走它）。
+
+**宿主已自愈（2026-12-02 起，见 `electron/main/claw/openclawJunctionPatch.ts`）**：网关启动 / update repair / doctor 前会自动补上述两类文件（`file-capture-*.mjs` 与 `plugins/plugin-generation-preparation.worker.js`），同时同步 dist inventory；手工热修过的副本识别为 already-patched，不重复改写。**不自动放宽准备超时**：`timeoutMs` 实验已回退（见 PROGRESS 增量 9），§13.3「不要改 dist 超时」仍然有效。遇到本症状先**重启宿主**让自愈跑一遍（日志搜 `junction`），只有下列情况才继续手工步骤：§13.2 的脏 capture、自愈日志报 `unsupported`（上游又换锚点）、或需要回退（§13.4）。
 
 **上游状态（2026-12-01 核实）**：已提 issue **#210026**（https://github.com/openclaw/openclaw/issues/210026）。
 OpenClaw 稳定版 2026.11.13 与 beta 2026.12.1-beta.4 的 worker 仍是旧判据（beta 只加了路径 normalize），所以 **OpenClaw 侧没有升级即修路径**。
