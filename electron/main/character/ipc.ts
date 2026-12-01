@@ -84,7 +84,7 @@ export interface CharacterIpcDeps {
     delete: (id: string) => Promise<unknown>
     send: (target: unknown) => Promise<unknown>
     /** 聊天回复按心情挑一张（宿主侧已判 settings.stickers.enabled 与 10 分钟冷却）；无合适图返回 null */
-    pickForMood: (mood: string) => Promise<unknown>
+    pickForMood: (mood: string, replyId?: string) => Promise<unknown>
   }
   /** 单文件备份（4.4）：不传路径时由 IPC 层弹保存/选择框 */
   backup?: {
@@ -499,8 +499,10 @@ export function registerCharacterIpc(
   })
   handle(CHARACTER_STICKER_CHANNELS.send, (payload) => requireStickers().send(payload ?? {}))
   handle(CHARACTER_STICKER_CHANNELS.mood, async (payload) => {
-    const mood = String((payload as { mood?: unknown } | null)?.mood ?? '')
-    const target = (await requireStickers().pickForMood(mood)) as
+    const p = payload as { mood?: unknown; replyId?: unknown } | null
+    const mood = String(p?.mood ?? '')
+    const replyId = typeof p?.replyId === 'string' ? p.replyId : undefined
+    const target = (await requireStickers().pickForMood(mood, replyId)) as
       | { filePath: string; name?: string; format?: string; size?: number }
       | null
     if (!target) return null

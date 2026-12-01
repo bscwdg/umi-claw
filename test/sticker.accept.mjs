@@ -50,7 +50,9 @@ const {
   STICKER_MAX_BYTES,
   STICKER_MAX_COUNT,
   STICKER_COOLDOWN_MS,
-  mapMoodToEmotion
+  createReplyDeduper,
+  mapMoodToEmotion,
+  selectStickerForEmotion
 } = storeMod
 const { sendSticker, isPassiveReply, normalizeMsgSeq, QQ_STICKER_MSG_TYPE, QQ_STICKER_FILE_TYPE } =
   senderMod
@@ -723,18 +725,51 @@ await suite.check('S13', '同图 10 分钟冷却：markUsed 落盘 cooldownUntil
 })
 
 // ── S14 心情映射 / 设置默认开 / 聊天自动配图接线锁 ───────────────────────────
-await suite.check('S14', 'mood→emotion 映射、stickers.enabled 默认开、聊天回复自动配图接线', async () => {
+await suite.check('S14', 'mood→emotion 映射（否定/歧义/英文）、默认开、纯选择行为、接线锁', async () => {
   assertEq(mapMoodToEmotion('被摸头了'), 'happy', '摸头 → happy')
   assertEq(mapMoodToEmotion('有点想你'), 'miss', '想 → miss')
   assertEq(mapMoodToEmotion('困得不行'), 'sleepy', '困 → sleepy')
+  assertEq(mapMoodToEmotion('累死了'), 'sleepy', '累死了 → sleepy')
   assertEq(mapMoodToEmotion('害羞了'), 'shy', '害羞 → shy')
+  assertEq(mapMoodToEmotion('搞怪'), 'surprised', '搞怪 → surprised')
+  assertEq(mapMoodToEmotion('卖萌'), 'happy', '卖萌 → happy')
+  assertEq(mapMoodToEmotion('HAPPY'), 'happy', '英文情绪词也认')
   assertEq(mapMoodToEmotion('不开心'), 'sad', '否定：不开心不得命中 happy')
   assertEq(mapMoodToEmotion('不喜欢你'), 'sad', '否定：不喜欢不得命中 happy')
   assertEq(mapMoodToEmotion('困难'), '', '「困难」不得命中 sleepy')
   assertEq(mapMoodToEmotion('哼歌'), '', '「哼歌」不得命中 angry')
+  assertEq(mapMoodToEmotion('不困'), '', '中性否定：不困 → 不发')
+  assertEq(mapMoodToEmotion('不讨厌'), '', '中性否定：不讨厌 → 不发')
+  assertEq(mapMoodToEmotion('别生气'), '', '中性否定：别生气 → 不发')
+  assertEq(mapMoodToEmotion('不难过'), '', '中性否定：不难过 → 不发')
+  assertEq(mapMoodToEmotion('不害羞'), '', '中性否定：不害羞 → 不发')
   assertEq(mapMoodToEmotion('气死了'), 'angry', '气死 → angry')
   assertEq(mapMoodToEmotion('平静'), '', '无关键词 → 不发（宁可不发不乱发）')
   assertEq(mapMoodToEmotion(''), '', '空文本不映射')
+
+  // 纯选择行为（不是“源码里有 if”）：停用/冷却/情绪不符都不选
+  const base = {
+    id: 'x',
+    name: 'x',
+    file: 'x.png',
+    format: 'png',
+    size: 10,
+    hash: 'h',
+    emotion: 'happy',
+    tags: [],
+    use: 0,
+    enabled: true,
+    createdAt: 1,
+    lastUsedAt: 0,
+    cooldownUntil: 0
+  }
+  assertEq(selectStickerForEmotion([base], 'happy', 1000)?.id, 'x', '正常可选中')
+  assertEq(selectStickerForEmotion([{ ...base, enabled: false }], 'happy', 1000), null, '停用不选')
+  assertEq(selectStickerForEmotion([{ ...base, cooldownUntil: 2000 }], 'happy', 1000), null, '冷却中不选')
+  assertEq(selectStickerForEmotion([base], 'angry', 1000), null, '情绪不符不选')
+  const usedMore = { ...base, id: 'a', use: 3, lastUsedAt: 10 }
+  const usedLess = { ...base, id: 'b', use: 0, lastUsedAt: 20 }
+  assertEq(selectStickerForEmotion([usedMore, usedLess], 'happy', 1000)?.id, 'b', '优先用得少的')
 
   const typesMod = await import(
     pathToFileURL(bundleEntry('electron/main/character/types.ts', 'sticker-types.mjs'))
@@ -753,41 +788,115 @@ await suite.check('S14', 'mood→emotion 映射、stickers.enabled 默认开、�
   const ipcSrc = readFileSync(join(repoRoot, 'electron/main/character/ipc.ts'), 'utf8')
   assert(ipcSrc.includes('CHARACTER_STICKER_CHANNELS.mood'), 'IPC 处理 mood 通道')
   const wiringSrc = readFileSync(join(repoRoot, 'electron/main/character/wiring.ts'), 'utf8')
-  assert(/pickForMood:[\s\S]{0,900}settings\.stickers\?\.enabled/.test(wiringSrc), '宿主侧判默认开关')
-  assert(/pickForMood:[\s\S]{0,1200}markUsed/.test(wiringSrc), '挑中后标记冷却')
+  assert(wiringSrc.includes('if (!settings.stickers?.enabled) return null'), '聊天侧开关是精确否定条件')
+  assert(wiringSrc.includes('if (!settings.stickers?.enabled) return false'), '主动侧开关是精确否定条件')
+  assert(wiringSrc.includes('pickAndReserve('), '发送前原子占用冷却')
+  assert(wiringSrc.includes('mood || (await manager.getState()).mood'), '空 emotion 回退后端当前 mood')
+  assert(wiringSrc.includes('createReplyDeduper'), '服务端每轮回复幂等')
   const preloadSrc = readFileSync(join(repoRoot, 'electron/preload/index.ts'), 'utf8')
   assert(preloadSrc.includes("'character:stickers:mood'"), 'preload 暴露 mood 通道')
+  assert(preloadSrc.includes('replyId'), 'preload 传本轮 runId')
   const pageSrc = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
   assert(pageSrc.includes('attachMoodSticker'), '聊天回复后自动配图')
-  assert(pageSrc.includes('chat-sticker'), '聊天气泡渲染表情包')
-  return '心情映射/设置/接线 ✓'
+  assert(pageSrc.includes('<img v-if="m.sticker"'), '聊天气泡模板渲染表情包')
+  const settingsSrc = readFileSync(join(repoRoot, 'src/character/CharacterSettings.vue'), 'utf8')
+  assert(settingsSrc.includes('v-model="draft.stickers.enabled"'), '设置页渲染开关（checkbox）')
+  assert(settingsSrc.includes('<h4>表情包</h4>'), '设置页有表情包分组')
+  return '心情映射/选择/设置/接线 ✓'
 })
-// ── S15 配图安全/接线锁：危机与中止不配图、只调一次、无路径泄漏、主动侧同开关 ──
-await suite.check('S15', '配图安全：危机/中止不配图、每轮一次、IPC 不返路径、主动侧同开关', async () => {
+
+await suite.check('S15', '配图安全：危机/中止/空回复不配图、挂本轮气泡、IPC 不返路径', async () => {
   const page = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
-  assert(page.includes('!event.aborted && !event.blocked'), '危机/中止回复不配图')
-  assert(page.includes('event.emotion || state.value.mood'), '优先用本轮 emotion')
+  assert(/!event\.aborted\s*&&\s*!event\.blocked/.test(page), '危机/中止回复不配图')
+  assert(page.includes("finishedText !== '……'"), '空占位回复不配图')
+  assert(!page.includes('event.emotion || state.value.mood'), '不用渲染端旧 state.mood 兜底')
+  assert(page.includes('event.emotion ?? \'\''), '只用本轮 event.emotion（空时后端回退）')
+  assert(page.includes('bubble.sticker = picked.dataUrl'), '表情包挂本轮气泡（不 push 新气泡）')
+  assert(page.includes('messages.value.includes(bubble)'), '异步回来校验气泡仍在列表')
+  assert(page.includes('activeGen.value !== gen'), '异步回来校验代际未变')
   assertEq((page.match(/attachMoodSticker\(/g) ?? []).length, 2, 'attach 只有定义 + 单次调用（每轮最多 1 张）')
 
   const chatSrc = readFileSync(join(repoRoot, 'electron/main/character/chat.ts'), 'utf8')
   assert(chatSrc.includes('blocked: true'), '安全闸门 done 带 blocked 标记')
+  assert(chatSrc.includes('parsedResult.emotion'), '最终 result 的 emotion 也要兜底')
 
   const ipcSrc = readFileSync(join(repoRoot, 'electron/main/character/ipc.ts'), 'utf8')
   const moodStart = ipcSrc.indexOf('CHARACTER_STICKER_CHANNELS.mood')
   const moodEnd = ipcSrc.indexOf('})', moodStart)
   const moodBlock = ipcSrc.slice(moodStart, moodEnd)
   assert(moodBlock.includes('buildStickerPreview(target)'), 'IPC 只用缩略预览构造响应')
-  assert(!/return[^\\n]*filePath/.test(moodBlock), 'IPC 响应不直接返回本地路径')
+  assert(!/return\s*\{[^}\n]*filePath/.test(moodBlock), 'IPC 响应不直接返回本地路径')
 
   const wiringSrc = readFileSync(join(repoRoot, 'electron/main/character/wiring.ts'), 'utf8')
   const proactiveStart = wiringSrc.indexOf('sendProactiveSticker')
-  const proactiveBlock = wiringSrc.slice(proactiveStart, proactiveStart + 1200)
-  assert(proactiveBlock.includes('settings.stickers?.enabled'), '主动消息表情包同样受开关控制')
-
-  const settingsSrc = readFileSync(join(repoRoot, 'src/character/CharacterSettings.vue'), 'utf8')
-  assert(settingsSrc.includes('stickers: { enabled: draft.stickers.enabled }'), '设置保存包含 stickers 开关')
-  assert(settingsSrc.includes('draft.stickers.enabled'), '设置页渲染开关')
+  const proactiveBlock = wiringSrc.slice(proactiveStart, proactiveStart + 1500)
+  assert(proactiveBlock.includes('if (!settings.stickers?.enabled) return false'), '主动消息表情包受开关控制（精确条件）')
+  assert(proactiveBlock.includes('pickAndReserve('), '主动消息发送前占冷却')
   return '配图安全/接线 ✓'
+})
+
+await suite.check('S16', '旧数据冷却回溯 + 每轮回复幂等去重（纯函数行为）', async () => {
+  const root = mkRoot('dcooldown')
+  const dataDir = join(root, 'data')
+  mkdirSync(join(dataDir, 'character', 'stickers'), { recursive: true })
+  writeFileSync(join(dataDir, 'character', 'stickers', 'legacy1.png'), pngBytes(51))
+  // 模拟 D4 之前的旧 stickers.json：只有 lastUsedAt，没有 cooldownUntil
+  writeFileSync(
+    join(dataDir, 'character', 'stickers.json'),
+    JSON.stringify([
+      {
+        id: 'legacy1',
+        name: '旧图',
+        file: 'legacy1.png',
+        format: 'png',
+        size: 10,
+        hash: 'a'.repeat(64),
+        emotion: 'happy',
+        tags: [],
+        use: 1,
+        enabled: true,
+        createdAt: 1,
+        lastUsedAt: 1_760_000_000_000
+      }
+    ])
+  )
+  const store = createStickerStore({ dataDir, now: () => 1_760_000_030_000 })
+  const list = await store.list()
+  assertEq(list.length, 1, '旧记录读入')
+  assertEq(list[0].cooldownUntil, 1_760_000_000_000 + STICKER_COOLDOWN_MS, '旧数据按 lastUsedAt 回填冷却')
+  assertEq(await store.pickByEmotion('happy'), null, '升级后仍在冷却（不会立刻重发）')
+
+  const dedupe = createReplyDeduper(2)
+  assertEq(dedupe('run-1'), true, '首次 run-1 允许')
+  assertEq(dedupe('run-1'), false, '同一 run 再来拒绝')
+  assertEq(dedupe('run-2'), true, '不同 run 允许')
+  assertEq(dedupe('run-3'), true, '超界后新 run 允许')
+  assertEq(dedupe('run-1'), true, 'FIFO 淘汰后可再次出现（有界内存）')
+  return '冷却回溯/幂等 ✓'
+})
+
+await suite.check('S17', '原子 pickAndReserve：同一张图并发只被占用一次', async () => {
+  const root = mkRoot('reserve')
+  const dataDir = join(root, 'data')
+  const srcDir = join(root, 'src')
+  const now = 1_760_000_000_000
+  const store = createStickerStore({ dataDir, now: () => now })
+  const imported = await store.import({
+    paths: [
+      writeTempFile(srcDir, 'a.png', pngBytes(41)),
+      writeTempFile(srcDir, 'b.png', pngBytes(42))
+    ]
+  })
+  for (const record of imported.imported) await store.update(record.id, { emotion: 'happy' })
+  const [first, second] = await Promise.all([
+    store.pickAndReserve('happy'),
+    store.pickAndReserve('happy')
+  ])
+  assert(first && second, '并发两次都能占到（两张库存）')
+  assert(first.id !== second.id, '并发不会占到同一张')
+  const third = await store.pickAndReserve('happy')
+  assertEq(third, null, '两张都冷却后第三次无图可选')
+  return '原子占用 ✓'
 })
 const result = suite.toJSON()
 const ok = printResult(result)

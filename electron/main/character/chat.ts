@@ -345,15 +345,15 @@ export class CharacterChatService {
         }
       }
       const result = await handle.result.catch(() => null)
-      const fallbackText =
-        typeof result?.text === 'string'
-          ? stripEmotionMarkers(result.text).text
-          : ''
+      // 标记可能只出现在最终 result（流式 chunk 被截断/未带标记）：text 与 emotion 都要兜底获取
+      const parsedResult =
+        typeof result?.text === 'string' ? stripEmotionMarkers(result.text) : { text: '', emotion: '' }
+      const fallbackText = parsedResult.text
       const finalText = cancelled
         ? full
         : full ||
           (this.options.filterOutput ? this.options.filterOutput(fallbackText) : fallbackText)
-      const emotion = rest.emotion ?? filter.currentEmotion()
+      const emotion = rest.emotion ?? filter.currentEmotion() ?? parsedResult.emotion
       const visualState = mapEmotionToState(emotion ?? '', finalText)
       if (emotion && !cancelled) this.options.onEmotion?.(emotion, visualState)
       this.safeEmit(emit, {

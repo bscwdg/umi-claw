@@ -2435,11 +2435,19 @@ function onStreamEvent(event: CharacterChatStreamEvent): void {
       if (!last.text) last.text = '……'
     }
     const finishedText = last && last.role === 'assistant' ? last.text : ''
+    const replyBubble = last && last.role === 'assistant' ? last : null
     runId.value = ''
     // D4：回复完成后按本轮心情补 1 张表情包（宿主判默认开关/10 分钟冷却；失败静默）。
-    // 危机求助、被中止、空回复不配图；优先用 event.emotion（本轮标记），避免拿到页面上的旧 mood。
-    if (finishedText && finishedText !== '……' && !event.aborted && !event.blocked) {
-      void attachMoodSticker(event.emotion || state.value.mood)
+    // 危机求助、被中止、空回复不配图；心情只用本轮 event.emotion（渲染端旧 state.mood 不可信，
+    // 后端在 event.emotion 缺失时会回退它自己的当前 mood）。表情包挂在本轮气泡上，避免竞态错挂。
+    if (
+      replyBubble &&
+      finishedText &&
+      finishedText !== '……' &&
+      !event.aborted &&
+      !event.blocked
+    ) {
+      void attachMoodSticker(event.emotion ?? '', replyBubble, event.gen, event.runId)
     }
     return
   }
@@ -2450,11 +2458,18 @@ function onStreamEvent(event: CharacterChatStreamEvent): void {
 }
 
 /** D4：聊天回复按心情自动配 1 张表情包（每轮最多一张；无合适图/冷却中/未开启则什么都不做） */
-async function attachMoodSticker(mood: string): Promise<void> {
+async function attachMoodSticker(
+  mood: string,
+  bubble: ChatBubble,
+  gen: number,
+  replyId: string
+): Promise<void> {
   try {
-    const picked = await window.api.character.stickers.mood(mood)
+    const picked = await window.api.character.stickers.mood(mood, replyId)
     if (!picked?.dataUrl) return
-    messages.value.push({ role: 'assistant', text: '', sticker: picked.dataUrl })
+    // 异步回来时确认没被清空/换轮：贴到本轮气泡上，避免错挂到下一轮或清空后的空聊天
+    if (activeGen.value !== gen || !messages.value.includes(bubble)) return
+    bubble.sticker = picked.dataUrl
   } catch {
     // 配图失败不影响聊天主链路
   }

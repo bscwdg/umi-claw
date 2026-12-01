@@ -76,7 +76,7 @@ export interface StickerRecord {
   enabled: boolean
   createdAt: number
   lastUsedAt: number
-  /** 冷却到期时间（保留字段：主动消息侧接入后用它避免连续发同一张） */
+  /** 冷却到期时间：聊天/主动/手动挑选都按它避免 10 分钟内重发同一张 */
   cooldownUntil: number
 }
 
@@ -123,6 +123,8 @@ export interface StickerStore {
   previewTarget(id: string): Promise<{ filePath: string; name: string; format: StickerFormat; size: number } | null>
   /** 按情绪挑一张（enabled + 未在冷却；优先用得少、最近没用过的） */
   pickByEmotion(emotion: string): Promise<StickerRecord | null>
+  /** 原子「挑选 + 占用冷却」：同一张图发送前先占住，避免并发挑到同一张 */
+  pickAndReserve(emotion: string, at?: number): Promise<StickerRecord | null>
   markUsed(id: string, now?: number): Promise<void>
   /** 表情包根路径（备份/导入复用，避免两份路径推导逻辑） */
   paths(): { dir: string; metaPath: string; archiveRoot: string }
@@ -268,7 +270,8 @@ export function sanitizeStickerRecord(raw: unknown): StickerRecord | null {
     enabled: src.enabled !== false,
     createdAt: num(src.createdAt),
     lastUsedAt: num(src.lastUsedAt),
-    cooldownUntil: num(src.cooldownUntil)
+    // 旧数据（D4 前 markUsed 不写 cooldownUntil）按 lastUsedAt+冷却回填，避免升级后可立刻重发
+    cooldownUntil: Math.max(num(src.cooldownUntil), num(src.lastUsedAt) > 0 ? num(src.lastUsedAt) + STICKER_COOLDOWN_MS : 0)
   }
 }
 
@@ -562,6 +565,24 @@ export function createStickerStore(options: StickerStoreOptions): StickerStore {
       }
     },
 
+    async pickAndReserve(emotion: string, at?: number) {
+      return withLock(async () => {
+        const records = readAllSync()
+        const t = typeof at === 'number' && Number.isFinite(at) ? Math.floor(at) : now()
+        const picked = selectStickerForEmotion(records, emotion, t)
+        if (!picked) return null
+        // 选取与写冷却必须在同一把锁里：否则并发两次 pick 会拿到同一张
+        const list = readAllSync()
+        const record = list.find((item) => item.id === picked.id)
+        if (!record) return null
+        record.use += 1
+        record.lastUsedAt = t
+        record.cooldownUntil = t + STICKER_COOLDOWN_MS
+        writeAllSync(list)
+        return { ...record }
+      })
+    },
+
     async pickByEmotion(emotion: string) {
       const target = sanitizeEmotion(emotion)
       if (!target) return null
@@ -592,23 +613,65 @@ export function createStickerStore(options: StickerStoreOptions): StickerStore {
 /**
  * 心情/情绪文本 → 表情包情绪词（关键词轻量规则，不调模型）。
  * 命中不到返回 ''：宁可不发，也不随机发一张不合时宜的图。
+ * 否定优先：「不困/不讨厌/没生气」等中性否定直接不发；「不开心/不喜欢」→ sad。
  */
 export function mapMoodToEmotion(mood: unknown): string {
-  const text = String(mood ?? '').toLowerCase()
-  if (!text) return ''
-  // 否定优先：「不开心/不喜欢/不好笑」不能命中 happy；「困难」不能命中 sleepy
-  if (/不开心|不高兴|不舒服|不好笑|不喜欢|不想|别开心|没意思/.test(text)) return 'sad'
+  const raw = String(mood ?? '').toLowerCase().trim()
+  if (!raw) return ''
+  // 明确「否定但中性」：不困/不讨厌/没生气/别生气/不难过/别哭/不害羞 → 不发，而不是反向命中
+  if (/不困|不讨厌|没生气|别生气|不难过|别哭|不害羞/.test(raw)) return ''
+  // 否定负面 → sad（不能命中 happy）
+  if (/不开心|不高兴|不舒服|不好笑|不喜欢|不想|别开心|没意思/.test(raw)) return 'sad'
   const rules: Array<[string, RegExp]> = [
-    ['shy', /害羞|脸红|不好意思|撒娇/],
-    ['angry', /生气|气死|恼火|烦死|讨厌|哼[!！~～\s]*$/],
-    ['sad', /难过|伤心|失落|哭|低落|沮丧|委屈/],
-    ['surprised', /惊讶|吃惊|震惊|意外|哇[!！~～\s]*$/],
-    ['miss', /想念|想你|思念|等你/],
-    ['sleepy', /好困|犯困|困(?!难)|想睡|睡了|晚安|疲惫|好累|累了|哈欠/],
-    ['happy', /开心|高兴|笑(?!话)|愉快|满足|得意|兴奋|被摸头|吃饱|喜欢/]
+    ['shy', /害羞|脸红|不好意思|撒娇|^shy$/],
+    ['angry', /生气|气死|恼火|烦死|讨厌|哼[!！~～\s]*$|^angry$/],
+    ['sad', /难过|伤心|失落|哭|低落|沮丧|委屈|^sad$/],
+    ['surprised', /惊讶|吃惊|震惊|意外|搞怪|惊[!！~～\s]*$|哇[!！~～\s]*$|^surprised$/],
+    ['miss', /想念|想你|思念|等你|^miss$/],
+    ['sleepy', /好困|犯困|困(?!难)|想睡|睡了|晚安|疲惫|累|哈欠|^sleepy$/],
+    ['happy', /开心|高兴|笑(?!话)|愉快|满足|得意|兴奋|被摸头|吃饱|喜欢|卖萌|打招呼|^happy$/]
   ]
   for (const [emotion, pattern] of rules) {
-    if (pattern.test(text)) return emotion
+    if (pattern.test(raw)) return emotion
   }
   return ''
+}
+
+/**
+ * 纯选择：在给定记录里按情绪挑一张（enabled + 未冷却；用得少/久未用优先）。
+ * 抽成纯函数是为了验收能做行为断言（而不是只查源码里有没有某个 if）。
+ */
+export function selectStickerForEmotion(
+  records: readonly StickerRecord[],
+  emotion: string,
+  now: number
+): StickerRecord | null {
+  const target = sanitizeEmotion(emotion)
+  if (!target) return null
+  const candidates = records.filter(
+    (record) => record.enabled && record.emotion === target && record.cooldownUntil <= now
+  )
+  if (!candidates.length) return null
+  return [...candidates].sort((a, b) => a.use - b.use || a.lastUsedAt - b.lastUsedAt)[0]
+}
+
+/**
+ * 每轮回复的服务端幂等：同一 replyId 只允许挑一次（UI 传本轮 runId）。
+ * 有界 FIFO，避免无限增长；纯内存、不做持久化（重启后最多多配一张，可接受）。
+ */
+export function createReplyDeduper(limit = 200): (replyId: string) => boolean {
+  const seen = new Set<string>()
+  const order: string[] = []
+  return (replyId: string): boolean => {
+    const key = String(replyId ?? '').trim().slice(0, 80)
+    if (!key) return true
+    if (seen.has(key)) return false
+    seen.add(key)
+    order.push(key)
+    while (order.length > Math.max(1, limit)) {
+      const old = order.shift()
+      if (old) seen.delete(old)
+    }
+    return true
+  }
 }

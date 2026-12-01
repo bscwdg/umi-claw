@@ -3970,3 +3970,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 登记：完整报告（详细变异矩阵）未在提交前返回；已覆盖其早期列出的全部阻断项与测试缺口，若后续报告有新项另开修复提交。
 
 **后续 D 阶段**：D5 形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）→ D6 成本可见 → D7 §13.5 断言 → D8 STT（豆包单向流式）→ D9 契约/红队。
+
+---
+
+### 5.x 增量 17 · D4 补修（情绪来源落地 / 贴纸气泡竞态 / 冷却原子化 / 验收锁重写）（2026-12-02）
+
+**背景**：D4（`4ba145f`）独立对抗审查（完整报告）判「需修」：① 情绪标记没有写进提示词 → 真实模型默认不输出，`mapMoodToEmotion('平静')=''` → 聊天配图整条链路可能不触发；② 渲染端 `done` 用页面旧 `state.mood` 兜底会配错图；③ 贴纸异步 push 新气泡，可能错挂到下一轮/清空后的空聊天；④ `pick` 与 `markUsed` 分离 + 主动侧先发网络后占冷却 → 10 分钟内可重复同一张；⑤ S15 的 `[^\\n]` 写成排除字母 n，IPC 泄漏 filePath 的变异仍全绿；⑥ 多处锁只做源码子串，开关反转变异存活。
+
+**改动**
+- `resources/character/persona/core.md`：新增「输出协议（宿主解析，必须遵守）」——每轮结尾必须 `[emotion:<emotions.v1.json 枚举>]`，并列出 14 个枚举；标记是表情/配图依据。
+- `chat.ts`：最终 `result.text` 解析出的 `emotion` 也作为 `done.emotion` 兜底（不再只取流式 chunk 的 emotion）。
+- `CharacterPage.vue`：心情只用本轮 `event.emotion`（空串交后端回退宿主当前 mood，**禁止**渲染端旧 `state.mood`）；表情包改为**挂到本轮 reply 气泡**（`bubble.sticker`），异步返回时校验 `activeGen` 与 `messages.includes(bubble)`；危机/中止/空占位/错误不配图；`mood(mood, replyId)` 传本轮 runId。
+- `stickerStore.ts`：新增 `selectStickerForEmotion`（纯函数，便于行为断言）与 `pickAndReserve`（`withLock` 内 pick+写冷却，原子占用；聊天/主动发送前先占）；新增 `createReplyDeduper(200)` 服务端「每轮最多 1 张」幂等；旧数据 `cooldownUntil=0` 时按 `lastUsedAt+10min` 回填；`mapMoodToEmotion` 增加中性否定（不困/不讨厌/没生气/别生气/不难过/别哭/不害羞→不发）、英文词、累/搞怪/卖萌/打招呼等映射；文件补 EOF 换行、注释更新。
+- `wiring.ts`：聊天 `pickForMood(mood, replyId)` 先过 deduper → 开关 → 映射（空 mood 回退 `manager.getState().mood`）→ `pickAndReserve` → 预览；主动消息改为**发送前** `pickAndReserve`（失败保留占用，宁可不发不重试）；手动测试发送保持显式人工操作（by id 不占冷却），语义在注释写明。
+- `ipc.ts` / `preload`：mood 通道透传 `replyId`；IPC 响应仍只含缩略 dataUrl/name，不返本地路径。
+- `test/sticker.accept.mjs`：S14 扩映射/否定/英文/纯选择行为；S15 修 `[^\n]` 正则、精确检查 UI `<img v-if="m.sticker">`/checkbox/空回复守卫/挂气泡/代际校验；新增 S16（旧数据冷却回填 + deduper 行为）、S17（并发 `pickAndReserve` 不占同一张）；共 **17/17**。
+
+**验收**：`sticker` 17/17；`style-tokens` 10/10；`character.core` / `character-state` / `character-content` / `character-pack` 全绿；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（全部转红）**：聊天开关反转（S14）、主动开关反转（S15）、IPC 在 name 后泄漏 filePath（S15）、改回 push 新气泡（S15）、删设置页 checkbox（S14）、删气泡模板 img（S14）、去掉旧冷却回填（S16）。
+
+**登记/边界**：手动测试发送（by id）是显式人工操作，仍绕过冷却与自动开关（UI 按钮语义即「测试发送」）；提示词更新对已被用户改过（非 host-owned）的人格文件不强制覆盖，已有工作区需重新引导/同步一次才生效；真实模型是否稳定输出 `[emotion:*]` 与真实 QQ 并发未 e2e（本机无模型/网络），已用提示词协议 + 后端 mood 回退 + 行为/变异测试兜底。

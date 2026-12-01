@@ -39,7 +39,13 @@ import {
 } from './petAppearance'
 import { PetWindowController, type PetMenuAction } from './petWindow'
 import { CharacterChatService, type CharacterChatFn } from './chat'
-import { createStickerStore, mapMoodToEmotion, type StickerImportInput, type StickerUpdatePatch } from './stickerStore'
+import {
+  createReplyDeduper,
+  createStickerStore,
+  mapMoodToEmotion,
+  type StickerImportInput,
+  type StickerUpdatePatch
+} from './stickerStore'
 import { createContentStore } from './contentStore'
 import { createContentLibrary } from './contentLibrary'
 import { sendSticker } from './stickerSender'
@@ -216,6 +222,8 @@ async function registerCharacterInternal(
     // 4.4 表情包：图片落 <dataDir>/character/stickers/，元数据 stickers.json；
     // 发送复用 qqVoice 的 token/multipart 栈（credential 只读 openclaw.json）
     const stickerStore = createStickerStore({ dataDir: deps.dataDir, now: deps.now })
+    // 服务端「每轮回复最多 1 张」幂等（UI 传 runId；有界 FIFO）
+    const stickerReplyDeduper = createReplyDeduper(200)
     // 用户主动消息语料：内置 resources 只读 + 用户文件合并（contentStore 纯 Node，可被验收打真源码）
     const loadBuiltinContentDeck = async (): Promise<ContentDeck> => {
       try {
@@ -401,7 +409,8 @@ async function registerCharacterInternal(
         } catch {
           return false
         }
-        const record = await stickerStore.pickByEmotion(emotion)
+        // 先原子占用冷却再发网络：避免网络窗口内聊天自动配图又挑到同一张
+        const record = await stickerStore.pickAndReserve(emotion)
         if (!record) return false
         const result = await sendSticker({
           creds: deps.voice?.creds() ?? null,
@@ -961,18 +970,19 @@ async function registerCharacterInternal(
           return { ...result, id: record.id, name: record.name }
         },
         // 聊天回复自动配图：默认开（settings.stickers.enabled），命中冷却/无合适图返回 null，不阻塞回复
-        pickForMood: async (mood: string) => {
+        pickForMood: async (mood: string, replyId?: string) => {
           try {
+            if (!stickerReplyDeduper(String(replyId ?? ''))) return null
             const settings = await manager.getSettings()
             if (!settings.stickers?.enabled) return null
-            const emotion = mapMoodToEmotion(mood)
+            // 渲染端只传本轮 event.emotion；为空时用宿主当前 mood（后端权威），不回退渲染端缓存
+            const targetMood = mood || (await manager.getState()).mood
+            const emotion = mapMoodToEmotion(targetMood)
             if (!emotion) return null
-            const record = await stickerStore.pickByEmotion(emotion)
-            if (!record || !record.enabled) return null
-            const target = await stickerStore.previewTarget(record.id)
-            if (!target) return null
-            await stickerStore.markUsed(record.id)
-            return target
+            // 先原子占用冷却（pick+reserve 同一把锁），再读缩略图；预览失败也不重发
+            const record = await stickerStore.pickAndReserve(emotion)
+            if (!record) return null
+            return await stickerStore.previewTarget(record.id)
           } catch {
             return null
           }
