@@ -4,10 +4,10 @@
 > 上位计划：[PLAN-5.0-EXTENSIBILITY.md](PLAN-5.0-EXTENSIBILITY.md)
 > 冻结范围：manifest/生命周期/`ctx` 核心（db/ipc/jobs/kv/secrets/config/services）/错误码/DDL+DB 白名单/兼容元数据。**B0 ADR 已定稿（PLAN §3.1.4）**。
 > **信任边界**：4.x 只发现随包 `resources/plugins/`（内置）；没有第三方发现/安装路径，kernel 向内置插件注入全部服务。第三方 trust/权限/隔离在 Phase 1 落地，不属于本文件已冻结的 v1 承诺。
-> Phase 1 增量（不改已冻结签名）：permissions allowlist、configSchema、async/事件流 RPC、onDemand、第三方 UI；这些条目在冻结时标 ❌（5.0 实现进度见下表），**不阻塞 Phase 0 出口**。
+> Phase 1 增量（不改已冻结签名）：permissions allowlist、configSchema、async/事件流 RPC、第三方 UI；这些条目在冻结时标 ❌（5.0 实现进度见下表），**不阻塞 Phase 0 出口**。`onDemand` 已在 A3a 删除（声明即 `MANIFEST_INVALID`）。
 > 原则：**第三方可见面 = 显式 allowlist；官方 internal 不等于公开 API。**
 
-> ⚠️ **实现状态（2026-12-01 release/5.0 实测）**：官方插件走 SDK（相对路径入口）；第三方 permissions/configSchema/隔离/安装已在 5.0 GA 落地；async 事件流、onDemand 未落地。逐项状态见下表。
+> ⚠️ **实现状态（2026-12-02 release/5.0 实测）**：官方插件统一 `@umi/plugin-sdk/*`（A2）；第三方 permissions/configSchema/隔离/安装已在 5.0 GA 落地；`onDemand` 已删除（A3a）；`contributes.settings/commands` 已由宿主收集并在插件管理页展示。逐项状态见下表。
 
 | 能力 | 当前 | 目标 WP |
 | --- | --- | --- |
@@ -22,7 +22,7 @@
 | 插件 IPC 统一 `{ok,data}` 信封 | ⚠️ 官方插件手工包 | A3a |
 | `test/plugin-contract.accept.mjs` | ✅ A5（templates/plugin） | A5 |
 | 状态文件 schema 版本 | ✅ A4（v1 wrapper + 旧 flat 兼容） | A4 |
-| `onDemand` 懒激活 | ❌ Phase 1 | A3a |
+| `onDemand` 懒激活 | ❌ 已删除（A3a 决定不做；声明即 `MANIFEST_INVALID`） | — |
 
 ---
 
@@ -57,7 +57,8 @@ export interface PluginModule {
 - 注册物（IPC、定时器、事件订阅）必须返回/登记 disposer；停用由宿主 LIFO 清理。
 - `activate` 返回的 cleanup 与 `onDispose` 都只执行一次；超时/停用后的迟到 cleanup 由宿主兜底。
 - 插件失败只影响自身；宿主继续运行。
-- `onDemand`（可选）：首次路由/IPC 调用时激活；未实现前 manifest 不得声明（A3a 决定实现或删除）。
+- `contributes.settings/commands`：宿主侧收集并在插件管理页展示设置页入口与命令列表（A3a）；命令只做可发现性，不静默执行插件代码，快捷键/命令面板执行属后续小批。
+- `onDemand`：A3a 已决定删除，manifest 声明 `onDemand` 会 `MANIFEST_INVALID`（懒激活入口未实现前不再保留“声明了但不生效”的状态）。
 
 ---
 
@@ -360,7 +361,7 @@ export default definePlugin({
 | 2 | 事件/流式传输细节（MessagePort vs IPC） | **B0 定稿**：MessagePort RTT 中位 0.19–0.28ms；优先 MessagePort |
 | 3 | 进程粒度（单插件/信任组） | **B0 定稿**：单插件单进程 + 懒激活 + 并发上限 4–6 |
 | 4 | 网络残余风险的用户提示文案 | B0/A1：不承诺网络；审核/代理白名单降险 |
-| 5 | `onDemand` 实现或删除 | Phase 1 |
+| 5 | `onDemand` 实现或删除 | ✅ A3a 删除 |
 | 6 | configSchema 子集最终清单 | B2 |
 | 7 | 权限预设（最小/模型/集成） | B2 |
 
@@ -401,4 +402,4 @@ node scripts/umi-plugin.mjs verify --file my-plugin-1.0.0.umi-plugin --allow-sel
 
 ---
 
-*本文件是 API v1.0（Phase 0 冻结官方插件面）；第三方 permissions/configSchema 已在 5.0 GA 落地，async 事件流 / onDemand 仍未实现，不改已冻结签名；破坏性变更升 major。Phase 2 增量只在 5.0 启用，4.x 不开放第三方安装。*
+*本文件是 API v1.0（Phase 0 冻结官方插件面）；第三方 permissions/configSchema 已在 5.0 GA 落地；onDemand 已删除；async 事件流仍未实现，不改已冻结签名；破坏性变更升 major。Phase 2 增量只在 5.0 启用，4.x 不开放第三方安装。*

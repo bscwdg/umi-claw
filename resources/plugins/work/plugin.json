@@ -20,7 +20,8 @@
     "routes": [
       "/work/today", "/work/records", "/work/qa", "/work/reports",
       "/work/tools", "/work/knowledge", "/work/context", "/work/settings"
-    ]
+    ],
+    "settings": ["/work/settings"]
   },
   "defaultEnabled": true
 }

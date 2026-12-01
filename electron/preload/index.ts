@@ -660,6 +660,8 @@ const api = {
   // 该通道根本没有 handler（invoke 会失败，而不是打到别人的实现上）。
   plugins: {
     list: () => call<PluginStatus[]>('plugin:list'),
+    // A3a：contributes.settings/commands（只读可发现性）
+    contributions: () => call<{ settings: Array<{ pluginId: string; pluginName: string; path: string }>; commands: Array<{ pluginId: string; pluginName: string; command: string }> }>('plugin:contributions'),
     // 5.0：重试「启用但运行时失败」的内置插件（环境初始化成功后自动恢复，也能手动点）
     retryFailed: () => call<PluginStatus[]>('plugin:retryFailed'),
     setEnabled: (id: string, enabled: boolean) =>

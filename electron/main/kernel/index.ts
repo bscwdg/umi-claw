@@ -61,6 +61,14 @@ export {
   type PluginStatus
 } from './lifecycle'
 export { discoverPlugins, type DiscoveredPlugin, type DiscoverOptions } from './discovery'
+export {
+  collectPluginContributions,
+  isSafeCommandId,
+  isSafeSettingsPath,
+  type PluginCommandContribution,
+  type PluginContributions,
+  type PluginSettingsContribution
+} from './contributions'
 export { createJsonStateStore, createMemoryStateStore, type PluginStateStore } from './stateStore'
 export { createPluginConfigStore, type PluginConfigStore } from './pluginConfigStore'
 export {

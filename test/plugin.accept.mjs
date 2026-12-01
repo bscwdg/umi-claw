@@ -1163,23 +1163,24 @@ await r.check('P17', '清单声明未知 inject 服务 → 拒绝注册并点名
   return 'inject 白名单'
 })
 
-await r.check('P18', 'onDemand 插件不参与启动激活（声明与行为一致）', async () => {
-  const registry = new PluginRegistry()
-  let loaded = 0
-  registry.register({
-    dir: '/fake/ondemand',
-    source: '<test>',
-    manifest: { ...manifest, id: 'od', activation: ['onDemand'] },
-    loadMain: async () => {
-      loaded += 1
-      return { activate: () => undefined }
-    }
-  })
-  const host = makeHost(registry, createFakeIpc())
-  const statuses = await host.activateAll()
-  assertEq(statuses.length, 0, '不在激活目标里')
-  assertEq(loaded, 0, '未加载入口')
-  return 'onDemand 留到 Phase 1'
+await r.check('P18', 'A3a：onDemand 已删除（声明即 MANIFEST_INVALID，避免静默不激活）', async () => {
+  const base = JSON.parse(readFileSync(join(repoRoot, 'plugins', 'hello', 'plugin.json'), 'utf8'))
+  const registry = new PluginRegistry({ hostVersion: '4.3.0' })
+  let rejected = null
+  try {
+    registry.register({
+      dir: '/fake/ondemand',
+      source: 'test',
+      manifest: { ...base, id: 'od', activation: ['onDemand'] },
+      loadMain: async () => ({ activate: () => undefined })
+    })
+  } catch (error) {
+    rejected = error
+  }
+  assertEq(rejected?.code, 'MANIFEST_INVALID', 'onDemand 声明被拒绝')
+  assertEq(rejected?.field, 'activation', '错误定位 activation')
+  assert(/onDemand/.test(rejected?.message ?? ''), '错误信息说明 onDemand 未实现')
+  return 'onDemand 已删除 ✓'
 })
 
 await r.check('P19', '清单级失败进 plugin:list：状态 failed + code/stage，不再只剩 console', async () => {

@@ -69,6 +69,7 @@
     "accept:plugin-ui-sandbox": "node test/plugin-ui-sandbox.accept.mjs",
     "accept:plugin-http-dialog": "node test/plugin-http-dialog.accept.mjs",
     "accept:plugin-sdk-alias": "node test/plugin-sdk-alias.accept.mjs",
+    "accept:plugin-contributes": "node test/plugin-contributes.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",
     "e2e:startup": "node test/startup.e2e.mjs",
     "smoke": "node test/packaged.smoke.mjs",

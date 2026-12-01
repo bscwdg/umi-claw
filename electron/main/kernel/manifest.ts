@@ -7,6 +7,8 @@
 //   - `capabilities` 用能力版本（host.db.v1），不用宿主 semver：宿主加字段不该让插件失效。
 //   - 未知字段一律保留（向前兼容），不做白名单拒绝。
 
+import { isSafeCommandId, isSafeSettingsPath } from './contributions'
+
 export type PluginId = string
 
 export interface PluginNavGroup {
@@ -85,7 +87,8 @@ const CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*\.v\d+$/
 /** 宽松语义化版本：至少 major.minor.patch */
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
 
-const KNOWN_ACTIVATIONS = new Set(['onStartup', 'onDemand'])
+// A3a 决定「删除」onDemand：懒激活入口未实现，允许声明会让插件静默不激活。
+const KNOWN_ACTIVATIONS = new Set(['onStartup'])
 
 /** 宿主当前插件 API major（apiVersion 只允许 <= 此值） */
 export const HOST_API_VERSION = 1
@@ -382,7 +385,13 @@ export function parseManifest(raw: unknown, source = '<inline>'): PluginManifest
   }
 
   const activation = obj.activation === undefined ? ['onStartup'] : asStringArray(obj.activation, 'activation', id)
+  if (activation.length === 0) {
+    fail('activation 不能为空（空数组会让插件被启用却永不激活）', 'activation', id)
+  }
   for (const when of activation) {
+    if (when === 'onDemand') {
+      fail('onDemand 已删除（A3a）：懒激活入口未实现，请改用 onStartup', 'activation', id)
+    }
     if (!KNOWN_ACTIVATIONS.has(when)) fail(`未知 activation：${when}`, 'activation', id)
   }
 
@@ -421,6 +430,20 @@ export function parseManifest(raw: unknown, source = '<inline>'): PluginManifest
       if (key === 'routes') {
         for (const route of list) {
           if (!route.startsWith('/')) fail(`路由必须以 / 开头：${route}`, 'contributes.routes', id)
+        }
+      }
+      if (key === 'settings') {
+        for (const path of list) {
+          if (!isSafeSettingsPath(path, id)) {
+            fail(`设置页必须是本插件路由（/${id}/ 前缀）：${path}`, 'contributes.settings', id)
+          }
+        }
+      }
+      if (key === 'commands') {
+        for (const command of list) {
+          if (!isSafeCommandId(command)) {
+            fail(`命令 id 非法：${command}`, 'contributes.commands', id)
+          }
         }
       }
       contributes[key] = list

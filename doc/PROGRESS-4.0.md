@@ -4259,3 +4259,28 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **验收**：`trace-id` 8/8；typecheck:node 0；`git diff --numstat` 仅这两个测试文件。`db-worker` 本机 W1 因便携 Node spawn 失败 0/22（既有环境问题），W13 结论由同一 `errors.ts` bundle（23 项）静态保证。
 
 **对抗审查（独立只读子代理）**：确认 23 属真、22 为 ad85848 历史值；指出「只改数字不够」→ 已补 `PLUGIN_KILL_SWITCH` membership、detail 文案、db-worker 同步与本节记录；「应冻结 23 码名快照」作为后续增强登记（当前计数 + membership 已能抓住新增码）。
+
+---
+
+### 5.x 增量 28 · B / A3a 小批：contributes.settings/commands 消费 + onDemand 删除（2026-12-02）
+
+**计划口径**：A3a「onDemand 真懒激活或删除；contributes.settings/commands 补消费或删字段」。
+
+**决定**：`onDemand` **删除**（懒激活入口未实现，保留只会「声明了但不激活」）；`contributes.settings/commands` **补消费**（宿主收集 + 插件管理页展示；命令只做可发现性，不静默执行插件代码）。
+
+**改动**
+- 新增 `electron/main/kernel/contributions.ts`：`collectPluginContributions` 只收 **enabled + activated**（未激活插件 renderer 路由未安装，入口会白屏）；settings 必须 `/<pluginId>/` 前缀、字符集/长度/`..`/`//`/尾斜杠校验；commands 稳定 id；同插件同 path/command 去重；排序稳定。
+- `kernel/manifest.ts`：`activation` 非空；`onDemand` 特判报「已删除（A3a）：请改用 onStartup」；`contributes.settings/commands` 复用共享校验（settings 本插件前缀）。
+- `services/pluginRuntime.ts`：新增 `plugin:contributions` IPC + `contributions()`（同一 snapshot 函数，避免双源）。
+- `preload/index.ts`：`plugins.contributions()` 类型化。
+- `src/views/PluginManager.vue`：新增「插件设置与命令」卡片；`router.resolve(path).matched` 守卫（不白屏，提示「未安装」）；启用/停用与 `plugin:changed` 后刷新；IPC 返回 normalize。
+- 真实生产者：`plugins/work/plugin.json` 增 `settings: ["/work/settings"]`；`plugins/hello/plugin.json` 增 `commands: ["hello.ping"]`；`resources/plugins/{work,hello}/plugin.json` 同步；`plugins/work` 设置入口因此真实可见。
+- `services/pluginInstaller.ts`：第三方 `activation` 复用同口径——空数组/`onDemand`/非 `onStartup` → `PACKAGE_MANIFEST_INVALID`。
+- `test/plugin-contributes.accept.mjs`（C1–C5）注册 run-all；`plugin.accept` P18 改为「onDemand 声明被拒绝」；`test/ui.accept.mjs` U38 登记 `.btn-link`（文本按钮，替代重复自造类；见 P3 处置）。
+- PLUGIN-API / PLAN-5.0 状态更新；counts 110 套 / ACCEPT 105 / 106 个 `.accept.mjs`。
+
+**验收**：`plugin-contributes` 5/5；`plugin` 74/74；`plugin-contract` 3/3；`plugin-api` 4/4；`plugin-installer` 13/13；`plugin-sdk-alias` 6/6；`boundary` 10/10；`ui` 42/42；`plugin-package` 7/7；`plugin-permissions` 14/14；`plugin-http-dialog` 8/8；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（A3a 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① P1 真实 manifest 无生产者、卡片永不出现 → work 设置页 + hello 命令成为真实生产者，C5 用真实 plugin.json 断言；② P1 settings 可指向 `/terminal`/`/config` 等宿主路由 → 强制 `/<pluginId>/` 前缀（manifest + collector 共享校验）+ UI resolve；③ P1 未匹配路由白屏 `.catch` 不触发 → `router.resolve(...).matched` 守卫 + 未安装提示；④ P1 启用/停用后卡片陈旧 → toggle/onChanged 后刷新 contributions；⑤ P2 只过滤 enabled 不看 state → 只收 activated，覆盖 failed；⑥ P2 `activation: []` 静默不激活 → 拒绝空数组；⑦ P2 onDemand 错误文案不友好 → 特判「已删除/onStartup」并断言；⑧ P2 安装器仍接受 onDemand → installer 同口径校验；⑨ P2 测试自证（删 loadContributions/改 preload 通道/`//`/长度/矛盾文档仍绿）→ C2/C3/C4 精确断言覆盖；⑩ P3 重复项不去重 → Set 去重；⑪ P3 两套校验复制 → manifest 复用 contributions 校验函数；⑫ P3 runtime `contributions()` 死方法 + 双源 → handler/方法共用 snapshot；⑬ P3 注释 typo/`A||A` 正则/`process.cwd` → 修；⑭ P3 文档状态漂移 → PLUGIN-API/PLAN-5.0 更新。
+- 登记/边界：`contributes` 只覆盖 builtin（第三方 UI 到 Phase 3，隔离插件不产生 UI 入口）；命令只展示不执行（快捷键/命令面板后续小批）；`.btn-link` 需 U38 登记，已在测试与提交里说明；`typecheck:vue` 仍是 ratchet（49<52），不是 0 错。

@@ -16,6 +16,20 @@
       ⚠️ {{ devMode.warning }}<span v-if="devMode.build"> 已允许源码构建。</span>
     </p>
 
+    <!-- A3a：消费 manifest.contributes.settings/commands（只做可发现性，不静默执行插件代码） -->
+    <section v-if="contributions.settings.length || contributions.commands.length" class="plugin-card">
+      <h2 class="section-title">插件设置与命令</h2>
+      <p v-if="settingsNotice" class="meta">{{ settingsNotice }}</p>
+      <p v-for="item in contributions.settings" :key="'set-' + item.pluginId + item.path" class="meta">
+        <strong>{{ item.pluginName }}</strong>
+        <button class="btn-link" @click="openPluginSettings(item.path)">设置页 {{ item.path }}</button>
+      </p>
+      <p v-for="item in contributions.commands" :key="'cmd-' + item.pluginId + item.command" class="meta">
+        <strong>{{ item.pluginName }}</strong> 命令 <code>{{ item.command }}</code>
+      </p>
+      <p class="meta">命令只做展示；快捷键/命令面板执行属后续 A3a 小批，不在此静默调用插件代码。</p>
+    </section>
+
     <section v-if="isolatedPlugins.length" class="plugin-card">
       <h2 class="section-title">隔离插件（第三方进程）</h2>
       <p v-for="item in isolatedPlugins" :key="item.pluginId" class="meta">
@@ -307,6 +321,11 @@ const retryNotice = ref('')
 const devMode = ref<{ plugins: boolean; build: boolean; reason: string; warning: string | null } | null>(null)
 const isolatedPlugins = ref<Array<{ pluginId: string; name: string; version: string; state: string }>>([])
 const installed = ref<{ schema: 1; plugins: Record<string, Record<string, unknown>> }>({ schema: 1, plugins: {} })
+const contributions = ref<{
+  settings: Array<{ pluginId: string; pluginName: string; path: string }>
+  commands: Array<{ pluginId: string; pluginName: string; command: string }>
+}>({ settings: [], commands: [] })
+const settingsNotice = ref('')
 const installedList = computed(() => Object.values(installed.value.plugins ?? {}))
 const configValues = ref<Record<string, Record<string, unknown>>>({})
 /** 「运行一次」正在执行的插件 id（防连点） */
@@ -673,6 +692,46 @@ function buttonText(status: PluginStatus): string {
   return status.state === 'failed' ? '重试启用' : '启用'
 }
 
+function normalizeContributions(raw: unknown): typeof contributions.value {
+  const empty = { settings: [], commands: [] }
+  if (!raw || typeof raw !== 'object') return empty
+  const value = raw as { settings?: unknown; commands?: unknown }
+  const settings = Array.isArray(value.settings)
+    ? value.settings.filter(
+        (item): item is { pluginId: string; pluginName: string; path: string } =>
+          Boolean(item) && typeof item === 'object' && typeof (item as { path?: unknown }).path === 'string'
+      )
+    : []
+  const commands = Array.isArray(value.commands)
+    ? value.commands.filter(
+        (item): item is { pluginId: string; pluginName: string; command: string } =>
+          Boolean(item) && typeof item === 'object' && typeof (item as { command?: unknown }).command === 'string'
+      )
+    : []
+  return { settings, commands }
+}
+
+async function loadContributions(): Promise<void> {
+  try {
+    contributions.value = normalizeContributions(await window.api.plugins.contributions())
+  } catch {
+    contributions.value = { settings: [], commands: [] }
+  }
+}
+
+function openPluginSettings(path: string): void {
+  settingsNotice.value = ''
+  // vue-router 对未匹配路径不会 reject（只会 matched=0），必须显式 resolve 检查，
+  // 否则插件 failed/停用后点旧入口会留下空白内容区。
+  if (router.resolve(path).matched.length === 0) {
+    settingsNotice.value = `设置页 ${path} 当前未安装（插件未激活或路由已卸载）`
+    return
+  }
+  void router.push(path).catch(() => {
+    settingsNotice.value = `打开设置页 ${path} 失败`
+  })
+}
+
 async function reload(): Promise<void> {
   loading.value = true
   loadError.value = ''
@@ -692,6 +751,7 @@ async function reload(): Promise<void> {
   }
   // 「刷新」同时重载隔离插件状态：总开关切换后进程会被停，不能只刷新内置插件列表
   await loadIsolated()
+  await loadContributions()
   // 「刷新」同时重载角色状态：初始化慢/刚失败时卡片不能变成永久「状态未知」死路
   await loadCharacter()
 }
@@ -852,6 +912,8 @@ async function applyToggle(status: PluginStatus, enabled: boolean): Promise<void
   busy.value = status.id
   try {
     plugins.value = normalizeListPayload(await window.api.plugins.setEnabled(status.id, enabled))
+    // 启用/停用会安装/卸载 renderer 路由；contributes 快照必须同步刷新，否则卡片留死链
+    await loadContributions()
   } catch (e) {
     loadError.value = `操作失败：${e instanceof Error ? e.message : String(e)}`
   } finally {
@@ -887,8 +949,10 @@ function cancelDisable(): void {
 }
 
 onMounted(async () => {
-  unsubscribe = window.api.plugins.onChanged((next: PluginStatus[]) => {    try {
+  unsubscribe = window.api.plugins.onChanged((next: PluginStatus[]) => {
+    try {
       plugins.value = normalizeListPayload(next)
+      void loadContributions()
     } catch {
       // 推送不合法就保持现状，等用户手动刷新
     }
@@ -917,6 +981,19 @@ onUnmounted(() => {
 /* .page-head 布局吃全局类，这里只补本页标题与卡片的间距 */
 .page-head {
   margin-bottom: var(--space-4);
+}
+/* A3a：settings 入口做成文本按钮，保持「设置页」可点但不抢主操作视觉 */
+.btn-link {
+  background: none;
+  border: none;
+  padding: 0;
+  margin-left: var(--space-1);
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+}
+.btn-link:hover {
+  text-decoration: underline;
 }
 .plugin-card {
   border: 1px solid var(--border);

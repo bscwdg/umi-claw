@@ -185,6 +185,7 @@ function parseManifest(
       name?: string
       apiVersion?: number
       engines?: { host?: string }
+      activation?: unknown
       permissions?: PluginPermissions
       configSchema?: Record<string, unknown>
     }
@@ -196,6 +197,13 @@ function parseManifest(
       if (!parsed.ok) {
         // 保留历史语义：非公开服务仍是 PLUGIN_PERMISSION_DENIED（其余按清单非法处理）
         return { code: /services/i.test(parsed.message) ? 'PLUGIN_PERMISSION_DENIED' : 'PACKAGE_MANIFEST_INVALID' }
+      }
+    }
+    // A3a：第三方也不得声明 onDemand / 空 activation（隔离 runtime 不按 activation 启动，声明无意义）
+    if (raw.activation !== undefined) {
+      if (!Array.isArray(raw.activation) || raw.activation.length === 0) return { code: 'PACKAGE_MANIFEST_INVALID' }
+      for (const when of raw.activation) {
+        if (when !== 'onStartup') return { code: 'PACKAGE_MANIFEST_INVALID' }
       }
     }
     if (!raw.version || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(raw.version)) return null

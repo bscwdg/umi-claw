@@ -56,6 +56,7 @@ import { buildPluginPermissionEnv } from './pluginPermissions'
 import { describePermissions } from './pluginPermissionText'
 import { createPluginServiceBridge, type PluginServiceBridge } from './pluginServiceBridge'
 import { ERROR_CODES, errorCodeOf } from './errors'
+import { collectPluginContributions, type PluginContributions } from '../kernel/contributions'
 import { traceIpcCall } from './trace'
 import {
   appendPluginAudit,
@@ -171,6 +172,8 @@ export interface PluginRuntime {
   retryFailedPlugins(): Promise<PluginStatus[]>
   /** 营销域会话键解析用：未启用 → false */
   isEnabled(id: string): boolean
+  /** A3a：插件 contributes.settings/commands 的宿主侧收集（只读、只 enabled） */
+  contributions(): PluginContributions
   /** 插件库（未初始化 / 未启用由调用方决定是否读） */
   pluginDbFor(id: string): PluginDbApi | null
   /** 退出清理：先停插件，再落配置、关库 */
@@ -237,6 +240,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
   let isolationManager: PluginIsolationManager | null = null
 
   const statuses = (): PluginStatus[] => host?.statuses() ?? []
+  const contributionsSnapshot = () => collectPluginContributions(registry?.list() ?? [])
 
   const broadcastStatus = (): void => {
     deps.broadcast('plugin:changed', statuses())
@@ -395,6 +399,9 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
 
   const registerHostIpc = (stateStore: ReturnType<typeof createJsonStateStore>): void => {    deps.ipc.removeHandler('plugin:list')
     deps.ipc.handle('plugin:list', () => ({ ok: true, data: statuses() }))
+
+    deps.ipc.removeHandler('plugin:contributions')
+    deps.ipc.handle('plugin:contributions', () => ({ ok: true, data: contributionsSnapshot() }))
 
     deps.ipc.removeHandler('plugin:retryFailed')
     deps.ipc.handle('plugin:retryFailed', async () => {
@@ -1197,6 +1204,10 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
         )
       }
       return isolationManager.invoke(pluginId, method, payload)
+    },
+
+    contributions() {
+      return contributionsSnapshot()
     },
 
     devMode() {
