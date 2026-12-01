@@ -85,7 +85,7 @@ await r.check('C2', '模板 main 只依赖公开 SDK：无 electron/main、无 s
   assert(!src.includes('electron/main'), '模板不得 import electron/main')
   assert(!src.includes("from '@/"), '模板不得 import src 别名')
   assert(!src.includes("from 'electron'"), '模板不得 import electron')
-  assert(/plugin-sdk\/src\/public/.test(src), '模板只从 public SDK 取 definePlugin')
+  assert(/@umi\/plugin-sdk\/public/.test(src), '模板只从 public SDK 取 definePlugin（A2 alias）')
   return '模板依赖面收窄 ✓'
 })
 

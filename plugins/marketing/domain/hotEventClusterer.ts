@@ -15,8 +15,8 @@
 // 新映射**合并**进 app_meta 旧映射，不覆盖其它行的历史聚类。
 
 import { randomUUID } from 'node:crypto'
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
-import type { GatewayClient, GatewayChatMessage } from '../../../plugin-sdk/src/official-gateway'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
+import type { GatewayClient, GatewayChatMessage } from '@umi/plugin-sdk/official-gateway'
 import type { MarketingDatabase } from './database'
 import { extractJsonArray } from './jsonExtract'
 import type { HotTopicRow } from './hotManager'

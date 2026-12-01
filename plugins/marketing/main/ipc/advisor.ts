@@ -14,8 +14,8 @@
 
 import type { IpcMainInvokeEventLike as IpcMainInvokeEvent } from './ipcTypes'
 import { channelHandleEvent } from './channelRegistrar'
-import { toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
-import { forwardGatewayStream, MARKETING_STREAM_EVENTS, type GatewayStreamSink } from '../../../../plugin-sdk/src/official-gateway'
+import { toErrorEnvelope, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
+import { forwardGatewayStream, MARKETING_STREAM_EVENTS, type GatewayStreamSink } from '@umi/plugin-sdk/official-gateway'
 import type { AdvisorAskInput, AdvisorManager, WatchCandidate } from '../../domain/advisorManager'
 import type { ContextPack } from '../../domain/contextEngine'
 

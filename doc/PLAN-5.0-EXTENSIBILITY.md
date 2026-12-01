@@ -204,7 +204,7 @@ Phase 0 出口评审：B0 ADR 通过 → API v1-final 冻结（后续不兼容�
 
 Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；以下计划项**未在 Phase 0 完成**，明确移交 Phase 1，不阻塞 4.3.0：
 
-- A2：`@umi/plugin-sdk/*` alias / build external / 宿主注入机制未做；仓内插件暂用相对 `plugin-sdk/src/*` 路径（迁移本身已完成）。
+- A2（2026-12-02 已落地）：`@umi/plugin-sdk/*` alias 在 tsconfig/vite/esbuild 统一；仓内插件/模板全部迁移，`pluginSdkLegacy=0` ratchet 锁死；第三方 pack 把 public SDK 静态打进 main.js（official/client 拒绝）。
 - A3a 剩余：async/事件流 RPC、`onDemand`、`contributes.settings/commands` 消费、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id。
 - A6：host import 0；UI 仅 4 处 ConfirmDialog `.vue` 直连（`.ts` SDK 无法 re-export SFC；由 ratchet 锁死，不再新增）。
 - A7：文档/PLAN/AGENTS 已评审；4.3.0 **只升版本号，未生成 tag/安装包**（发布产物待用户真机验收后出）。

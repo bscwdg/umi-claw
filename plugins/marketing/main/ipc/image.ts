@@ -13,7 +13,7 @@
 // 失败统一信封；`reason`/`source` 放 data 供渲染端按值分支（不解析 message）。
 
 import { channelHandle } from './channelRegistrar'
-import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
 import { isArkKey, type ImageApiKeySource, type ImageGenResult, type ImageGenService } from '../../domain/imageGen'
 import type { ContentImageRecord, ContentImagesStore } from '../../domain/contentImages'
 

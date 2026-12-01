@@ -296,7 +296,7 @@ import { shellApi } from '../../../shared/hostBridge'
 import { useRouter } from 'vue-router'
 import { useMarketingStore, type HotTopic, type HotScheduleSettings } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
-import { setContentPrefill, useToast } from '../../../../plugin-sdk/src/client-official'
+import { setContentPrefill, useToast } from '@umi/plugin-sdk/client-official'
 import ModalShell from '../components/ModalShell.vue'
 
 const marketing = useMarketingStore()

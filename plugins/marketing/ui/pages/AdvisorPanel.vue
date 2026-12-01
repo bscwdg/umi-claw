@@ -212,7 +212,7 @@ import {
   type AdvisorMessage
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()

@@ -14,7 +14,7 @@ cd D:\work2026\files\claw-desktop
 npm run dev            # 生成插件入口表 + 启动
 npm run typecheck:node; npm run typecheck:web    # 双 typecheck，必须 0 错
 npm run typecheck:vue                            # .vue 类型门禁（vue-tsc + ratchet 基线）
-npm run accept         # 108 套验收（ACCEPT 103 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-02 release/5.0 实测：ACCEPT 103 + e2e×4 全绿（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
+npm run accept         # 109 套验收（ACCEPT 104 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-02 release/5.0 实测：ACCEPT 104 + e2e×4 全绿（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
 npm run build          # 构建（含 plugin:gen）
 ```
 
@@ -59,7 +59,7 @@ plugins/             # 官方内置插件（同仓源码，参与宿主构建）
 ├── hello/           # 内核演示插件
 └── shared/
 
-plugin-sdk/          # 插件 SDK（public/official-*/client*/testing；A3b 骨架，alias/注入待 B1）
+plugin-sdk/          # 插件 SDK（public/official-*/client*/testing；A2 已统一 @umi/plugin-sdk/* alias）
 
 src/                 # 渲染端（Vue3 + Pinia + vue-router）
 ├── views/           # 宿主页面
@@ -115,7 +115,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 **规则**：`plugins/<id>/domain/**/*Manager.ts` 与 `contextEngine.ts` **禁止** `import ... from 'electron'`（WP3 起域代码住在 `plugins/<id>/domain/`；宿主 `electron/main/{work,marketing}` 已删除）。
 
-**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 108 套验收能在纯 Node 里跑真源码的前提。
+**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 109 套验收能在纯 Node 里跑真源码的前提。
 
 **写法**：工厂函数 + 显式 options，不 `new`、不单例、不从全局推。
 
@@ -263,7 +263,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 验收脚本**零 npm 依赖**，只用 `node:` 内置 + `test/_lib.mjs`
 - 断言打**真源码**：`bundleEntry(workSrc('todoManager.ts'), 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
 
-**现状证据**：104 个 `.accept.mjs`、run-all `ACCEPT` 103 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-02 release/5.0 实测：ACCEPT 103 + e2e×4 全绿（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
+**现状证据**：105 个 `.accept.mjs`、run-all `ACCEPT` 104 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-02 release/5.0 实测：ACCEPT 104 + e2e×4 全绿（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
 
 ### 7.2 `_lib.mjs` 提供的工具
 
@@ -357,7 +357,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 npm run typecheck:node; npm run typecheck:web
 npm run typecheck:vue
 
-# ② 全量验收 108 套（ACCEPT 103 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
+# ② 全量验收 109 套（ACCEPT 104 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
 npm run accept
 
 # ③ 插件边界门禁（ratchet：只准降不准升；权威定义与基线见 scripts/check-boundaries.mjs 与 scripts/boundary-baseline.json）

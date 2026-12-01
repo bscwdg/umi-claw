@@ -15,9 +15,9 @@
 //   - code 取自 §五 错误码表（errors.ts 的 ERROR_CODES）
 //   - 渲染端**禁止**用 error.message.includes() 判断，一律按 code 分支
 
-import { showOpenDialog } from '../../../../plugin-sdk/src/official-host'
+import { showOpenDialog } from '@umi/plugin-sdk/official-host'
 import { channelHandle } from './channelRegistrar'
-import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
 import {
   analysisContentHash,
   ANALYSIS_BATCH_MAX,
@@ -28,7 +28,7 @@ import {
 import { checkPriceConflicts, type PriceConflictResult } from '../../domain/priceConflict'
 import type { AnalyzeDocResult, AnalyzeManyResult, KnowledgeAnalyzer } from '../../domain/knowledgeAnalyzer'
 import type { ContentImagesStore } from '../../domain/contentImages'
-import type { BackupResult, DatabaseLike, DatabaseStatus } from '../../../../plugin-sdk/src/official-db'
+import type { BackupResult, DatabaseLike, DatabaseStatus } from '@umi/plugin-sdk/official-db'
 import type {
   CreateProjectInput,
   DeleteProjectResult,

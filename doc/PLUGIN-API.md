@@ -153,7 +153,7 @@ interface PluginContextV1 {
 | `registerChannelIpc` | 历史命名空间租约；仅官方 |
 | `db.path/request/backup` | 逃生门；仅官方 internal，第三方禁止 |
 
-官方通过 `@umi/plugin-sdk/official` 引入 internal；第三方包构建时该子路径不可用（打包器 external + 运行时不存在）。
+官方通过 `@umi/plugin-sdk/official` 引入 internal；第三方仅允许 `@umi/plugin-sdk/public`，pack 时 official/client 会被拒绝。
 
 ### 3.3 手动触发约定（5.0 管理页）
 
@@ -305,8 +305,8 @@ interface PluginDbApiV1 {
 | `@umi/plugin-sdk/client-official` | 官方 UI 运行时共享（useToast / agreementGate / wizardGate / contentPrefill / photographyPresets） | 仅官方 |
 | `@umi/plugin-sdk/testing` | 契约测试工具（fake host、断言） | 测试 |
 
-- 第三方包构建时 SDK **不随包**：宿主注入 `definePlugin`（identity）与类型；运行时对象由宿主提供。
-- **A2/A3b 当前是相对路径骨架**：`@umi/plugin-sdk/*` 的 alias/宿主注入尚未实现；仓内插件暂用 `../../plugin-sdk/src/*`。B1 前不得依赖全局变量。
+- **A2 已落地（2026-12-02）**：`@umi/plugin-sdk/*` alias 在 tsconfig(node/web)、electron-vite(main/renderer) 与测试 esbuild（tsconfig paths）三处统一；仓内插件/模板已全部迁移，`pluginSdkLegacy=0` ratchet 锁死（再写相对路径即红）。
+- **第三方包构建**：`umi-plugin pack` 在签名/压缩前调用 esbuild，把 `@umi/plugin-sdk/public` 静态打进 `main.js`（包自包含；只允许 public，official/client/testing 直接拒绝；electron 保持 external 由宿主提供）。宿主只注入 `ctx` 对象；`manifest.apiVersion`/`engines.host` 在安装/注册时检查，但 SDK 版本由插件作者在构建时自报（不 stamp，属弱契约，N/N-1 由发布审核兜底）。插件不得依赖宿主全局变量。
 - official 拆成多个子路径而不是一个 barrel：避免 knowledge（mammoth/exceljs）、hostUi（electron）链进每个 domain bundle。
 - 官方插件迁移期间允许 official-* / client-official；迁移完成后门禁只允许 SDK。当前 ratchet：host import 0，UI host import 4(+2 type；ConfirmDialog 是 .vue，保留直连), hostBridge 14（2026-11-30 PromptCenter 提示词设置页新增；useWorkStream 移入插件后必须经 hostBridge；官方 UI 内部，Phase 1 前不动）。
 
@@ -337,9 +337,8 @@ interface PluginDbApiV1 {
 ## 十三、示例（公开面）
 
 ```ts
-// 最终形态（第三方）：宿主注入 @umi/plugin-sdk/public，SDK 不随包
-// 仓内官方插件 A2 阶段暂用相对路径：
-import { definePlugin } from '../../plugin-sdk/src/public'
+// 第三方与官方统一入口（A2）：构建期由 alias/tsconfig paths 解析；第三方 pack 把 SDK 静态打进 main.js
+import { definePlugin } from '@umi/plugin-sdk/public'
 
 export default definePlugin({
   async activate(ctx) {

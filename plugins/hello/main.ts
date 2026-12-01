@@ -4,7 +4,7 @@
 // （config 配置 + db 独立库）、停用时全部回收。
 // 只从 SDK 取 definePlugin（A2 骨架），不 import electron / 任何 manager。
 
-import { definePlugin } from '../../plugin-sdk/src/public'
+import { definePlugin } from '@umi/plugin-sdk/public'
 
 export default definePlugin({
   activate: async (ctx) => {

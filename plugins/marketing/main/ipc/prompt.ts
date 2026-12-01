@@ -11,7 +11,7 @@
 // 失败统一信封：{ ok:false, error:{ code, message, details? } }，与同目录其它 IPC 同构。
 
 import { channelHandle } from './channelRegistrar'
-import { AppError, toErrorEnvelope, type ErrorEnvelope, ERROR_CODES } from '../../../../plugin-sdk/src/official-errors'
+import { AppError, toErrorEnvelope, type ErrorEnvelope, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import {
   PROMPT_SPECS,
   PROMPT_IDS,

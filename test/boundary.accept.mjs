@@ -7,13 +7,15 @@
 //
 // 用法：node test/boundary.accept.mjs（npm run accept 首套）
 
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { Recorder, __dirname, assert, assertEq, printResult, repoRoot, writeJson } from './_lib.mjs'
 import {
   NONLITERAL_SPEC,
   classifyPluginSpecifier,
   findManagerElectronHits,
+  findPluginSdkLegacyRefs,
   findPluginHostTypeOnlyRefs,
   findPluginHostViolations,
   listManagerDirs,
@@ -288,6 +290,32 @@ await r.check('B8', '注释 / 模板字面量 / 非字面量 / typeof / API 调�
   assertEq(moduleReferences(regexAfterParen).length, 0, '已知边界：`)` 后正则字面量暂不识别')
 
   return '注释/正则字面量/字符串文案/模板内容/typeof/URL字符串/非字面量/API调用 判定正确（2 条已知边界已登记）'
+})
+
+await r.check('B10', 'A2 SDK legacy 扫描：反斜杠/大小写/.mjs/正常相对引用都能命中', () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-sdk-legacy-'))
+  try {
+    mkdirSync(join(root, 'plugins', 'demo'), { recursive: true })
+    mkdirSync(join(root, 'templates', 'plugin'), { recursive: true })
+    const cases = [
+      ['plugins/demo/main.ts', "import { definePlugin } from '../../plugin-sdk/src/public'"],
+      ['plugins/demo/back.ts', "import { definePlugin } from '..\\\\plugin-sdk\\\\src\\\\public'"],
+      ['plugins/demo/up.ts', "import { definePlugin } from '../../PLUGIN-SDK/src/public'"],
+      ['plugins/demo/legacy.mjs', "import { definePlugin } from '../../plugin-sdk/src/public'"],
+      ['templates/plugin/main.ts', "import { definePlugin } from '../../../plugin-sdk/src/public'"]
+    ]
+    for (const [rel, src] of cases) writeFileSync(join(root, rel), src, 'utf8')
+    const hits = findPluginSdkLegacyRefs(root)
+    assertEq(hits.length, cases.length, '5 类相对引用全部命中（含反斜杠/大写/mjs/templates）')
+    const files = hits.map((hit) => hit.file.replace(/\\\\/g, '/')).sort()
+    assert(files.includes('plugins/demo/back.ts'), '反斜杠写法命中')
+    assert(files.includes('plugins/demo/up.ts'), '大小写写法命中')
+    assert(files.includes('plugins/demo/legacy.mjs'), '.mjs 命中')
+    assert(files.includes('templates/plugin/main.ts'), 'templates 命中')
+    return 'SDK legacy 负例 5/5 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 const result = r.toJSON()

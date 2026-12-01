@@ -265,6 +265,8 @@ export function bundleEntry(entryRelPath, outName, options = {}) {
       '--platform=node',
       '--format=esm',
       '--target=node20',
+      // A2：插件源码统一 @umi/plugin-sdk/*；用 tsconfig paths 做构建期 alias（与 electron-vite 一致）
+      `--tsconfig=${join(repoRoot, 'tsconfig.node.json')}`,
       ...(options.stubElectron
         ? [`--alias:electron=${join(repoRoot, 'test', 'fixtures', 'electron-stub.mjs')}`]
         : ['--external:electron']),
@@ -302,6 +304,7 @@ export function bundleCjs(entryRelPath, outName, options = {}) {
       '--platform=node',
       '--format=cjs',
       '--target=node20',
+      `--tsconfig=${join(repoRoot, 'tsconfig.node.json')}`,
       ...externals.map((name) => `--external:${name}`),
       '--log-level=warning',
       `--outfile=${outfile}`

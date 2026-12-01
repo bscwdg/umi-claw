@@ -115,6 +115,8 @@ const ACCEPT = [
   ['plugin-ui-sandbox', 'test/plugin-ui-sandbox.accept.mjs'],
   // B3：http/dialog 服务桥（域名 allowlist / 体积超时 / pickFile）
   ['plugin-http-dialog', 'test/plugin-http-dialog.accept.mjs'],
+  // A2：SDK 统一入口 alias/打包/ratchet
+  ['plugin-sdk-alias', 'test/plugin-sdk-alias.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

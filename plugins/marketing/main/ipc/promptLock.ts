@@ -13,7 +13,7 @@
 //     绝不静默退化成明文存储或「锁了但没真锁」。
 
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { AppError, ERROR_CODES } from '../../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 
 /** 与 PluginSecretsApi 同形的最小子集（测试可注入内存假实现） */
 export interface PromptLockSecrets {

@@ -126,7 +126,7 @@ import { workApi } from '../../../shared/hostBridge'
 import { useRoute, useRouter } from 'vue-router'
 import type { ReportDetail, ReportSummary } from '../../domain/reportManager'
 import { useWorkStream } from '../composables/useWorkStream'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
 import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 const route = useRoute()

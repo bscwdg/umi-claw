@@ -12,7 +12,7 @@
 // 失败统一信封：`{ ok:false, error:{ code, message, details? } }`，渲染端按 code 分支。
 
 import { channelHandle } from './channelRegistrar'
-import { toErrorEnvelope, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
+import { toErrorEnvelope, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
 import type { ContentRunManager, ContentRunView } from '../../domain/contentRun'
 
 export type ContentRunIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }

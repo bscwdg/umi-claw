@@ -198,8 +198,8 @@ import {
   WATCHLIST_PRESET_TYPES
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
-import { BUSINESS_FIELD_LABELS, WATCHLIST_TYPE_LABELS } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
+import { BUSINESS_FIELD_LABELS, WATCHLIST_TYPE_LABELS } from '@umi/plugin-sdk/client-official'
 import { resolveIndustryPresets } from '../industryPresets'
 
 const marketing = useMarketingStore()

@@ -4217,3 +4217,27 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（B3 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① P1 更新/回滚不收敛 http grant（已移除域名仍放行）→ `startInstalledRecord` 在启动前用新 manifest 对已有 grant `applyPermissionUpdate` 收窄（更新/回滚/自启统一入口），H6 增加 `applyPermissionUpdate` 收窄断言；② P2 安装器扩权闸漏 http → `isSubsetPermissions` 加 `http` 维度，C2-8 新增「新增 http 域名 → PLUGIN_PERMISSION_ESCALATION」用例；③ P2 测试未锁 runtime broker 连接/body 转发 → H5 增 `check: (action) => permissionBroker!.check(...)` 精确断言、H3 增 body/头 caps；④ P2 H6 只测辅助函数 → 补 `applyPermissionUpdate` 真实入口；⑤ P2 plugin-permission-ui 无 http 用例 → H8 锁 http 文案/差异；⑥ P3 doc 旧口径（§15）与 §2.2 断言过松 → 删除旧口径、H5 精确断言 allowlist 行；⑦ P3 network 回退口径 → http 只认显式 `permissions.http`；⑧ P3 SDK/kernel 类型独立声明 → kernel index 导出、H5 静态锁；⑨ P3 dialog caps/header caps 无测试 → H3/H4 补上限断言；⑩ P3 错误文案可能带 URL → http 错误统一固定文案 + 原始信息不进对外 message（本地注入 fetch 仍可能带内部信息，登记）。
 - 前提不成立/登记：① loopback/private/IP 显式声明是否允许——按「安全默认拒绝」处理（B3 审查 P2 建议），manifest 直接拒绝，不再提供显式高风险授权通道；② 每插件并发/速率、dialog single-flight、审计节流为 P3，登记为后续运营小批（当前每次请求 1MB/15s，审计 appendFileSync）；③ 真实 >1MB 响应截断/真实 Electron 弹窗/utilityProcess structured clone 未 e2e，登记；④ 官方 builtin 不受 broker 限制（可信内置），http/dialog 只对第三方 isolated 生效由 `inject` 决定。
+
+---
+
+### 5.x 增量 26 · B / A2 插件 SDK 统一入口（`@umi/plugin-sdk/*` alias + 打包 + ratchet）（2026-12-02）
+
+**计划口径**：A2 SDK 抽取三层（public/official/client/testing）；alias + build + 注入机制；三套 ratchet。
+
+**改动**
+- 全仓插件/模板源码（`plugins/**`、`templates/**`，70 个文件）SDK 引用从相对 `../../plugin-sdk/src/*` / `../../../plugin-sdk/src/*` 迁移为 `@umi/plugin-sdk/<subpath>`；不再有相对 SDK 引用。
+- `tsconfig.node.json` / `tsconfig.web.json` 增 `baseUrl` + `paths: { "@umi/plugin-sdk/*": ["plugin-sdk/src/*"] }`。
+- `electron.vite.config.ts` main/renderer 配 `sdkAlias = { '@umi/plugin-sdk': resolve(__dirname, 'plugin-sdk/src') }`。
+- `scripts/check-boundaries.mjs`：新增 `findPluginSdkLegacyRefs()`（**反斜杠/大小写/`.mjs/.js/.cjs/.tsx` 归一化**），`pluginSdkLegacy` 计数（>0 直接失败，基线 0）；`--json` 输出含 `sdkLegacyHits`。
+- `test/_lib.mjs` 的 `bundleEntry`/`bundleCjs` 增 `--tsconfig=tsconfig.node.json`；`test/_ui.mjs` 的 `esbuildBundle` 增 SDK alias。
+- **第三方 pack 构建期 bundle**：新增 `scripts/plugin-sdk-bundle.mjs`——`umi-plugin pack` 在签名/压缩前用 esbuild 把 `@umi/plugin-sdk/public` 静态打进 `main.js`（electron external；official/client/testing 直接拒绝；打包后残留 bare SDK 引用即失败）；`scripts/umi-plugin.mjs` pack 命令接入并清理 staging。
+- 新 `test/plugin-sdk-alias.accept.mjs`（A1–A6）并注册 run-all：源码扫描（0 相对引用/115 处 alias/子路径白名单）、exports 精确、tsconfig+vite **alias 目标精确断言**、esbuild 解析（public + official）、**pack 行为**（public 打包后可直接 require；official 拒绝）、ratchet。
+- `test/boundary.accept.mjs` 新增 B10：合成目录验证反斜杠/大小写/`.mjs`/templates 相对引用都能命中（扫描器被清空会红）。
+- `test/plugin-contract` C2 断言改 A2 alias；`doc/PLUGIN-API.md`、`templates/plugin/README.md`、`doc/PLAN-5.0-EXTENSIBILITY.md` 口径统一（pack 只允许 public、SDK 作者自报版本属弱契约）。
+- AGENTS §2 备注更新；counts 109 套 / ACCEPT 104 / 105 个 `.accept.mjs`。
+
+**验收**：`plugin-sdk-alias` 6/6；`boundary` 10/10；`plugin-contract` 3/3；`plugin` 74/74；`plugin-api` 4/4；`plugin-package` 7/7；`plugin-http-dialog` 8/8；`plugin-service-bridge` 18/18；`plugin-permissions` 14/14；`plugin-installer` 13/13；`plugin-isolation` 18/18；`plugin-isolation-manager` 5/5；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；`check:boundary` 0/0/0/0；`npm run build` 成功，`dist-electron` 无 bare `@umi/plugin-sdk`。
+
+**对抗审查（A2 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① P1 扫描器可被反斜杠/大小写/`.mjs` 绕过、清空扫描器无测试能红 → 归一化（`\`→`/`、折叠 `//`、小写）+ 扩展名扩到 ts/tsx/vue/mjs/cjs/js + boundary B10 合成负例 5/5（删扫描逻辑会红）；② P1「pack 把 SDK 静态打进 main.js」与实现不符 → 新增 `scripts/plugin-sdk-bundle.mjs` 并在 `umi-plugin pack` 接入，A5 真打包后 require 验证 + official 拒绝；③ P1 文档矛盾（official external/静态打包、§15 旧口径）→ PLUGIN-API/PLAN/模板 README 统一；④ P2 A3 只查 `sdkAlias` 存在不查目标 → 精确断言 `resolve(__dirname,'plugin-sdk/src')` + 目录存在；A4 补 official 入口打包；⑤ P2 exports/alias 子路径绕过 → pack 对 `public/../official` 等非 `public` 子路径直接拒绝（A5 行为锁）；⑥ P3 `--json` 缺 sdk hits → 补；⑦ P3 A5 自证 → 改为真实 pack/bundle 行为。
+- 前提不成立/登记：① trace-id T8 断言 ERROR_CODES=22 为 HEAD 既有陈旧基线（errors.ts 实际 23），非 A2 引入，单独修；② apiVersion 为作者自报、SDK 版本不 stamp（文档已改弱契约口径）；③ `moduleReferences` 对模板字符串内静态 import 会误判（既有门禁边界，不在本批扩大）；④ 未跑全量 accept/e2e/smoke/真 Electron 第三方加载。

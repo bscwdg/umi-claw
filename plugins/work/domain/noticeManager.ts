@@ -9,7 +9,7 @@
 // 把「须知同意」误读成「应用协议同意」。缺少记录 = 未同意（老用户升级后第一次进
 // 工作区弹一次，不做默认同意）。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import type { WorkDatabase } from './database'
 
 /** 工作须知同意时间（毫秒）；存在即已同意 */

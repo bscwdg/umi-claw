@@ -33,7 +33,7 @@ import {
   createOpenClawSummaryManager,
   type OpenClawSummaryManager
 } from './openclawSummaryManager'
-import type { GatewayClient } from '../../../plugin-sdk/src/official-gateway'
+import type { GatewayClient } from '@umi/plugin-sdk/official-gateway'
 import { resolveWorkStreamTimeouts } from './timeouts'
 import type { OldDbLocator, OldDbReader } from './wizardManager'
 import type { Notifier, PushChannelProvider, Pusher } from './reminderManager'

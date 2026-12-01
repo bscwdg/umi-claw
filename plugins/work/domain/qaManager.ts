@@ -8,11 +8,11 @@
 //
 // 本模块不 import electron；DB / ContextEngine / GatewayClient 注入，纯 Node 可测。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import type { WorkDatabase } from './database'
 import { type ContextEngine, type ContextPack, type SnapshotScope, renderContextPackText } from './contextEngine'
 import { toView } from './contextManager'
-import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '@umi/plugin-sdk/official-gateway'
 import { describeStreamFailure } from './streamFailure'
 import {
   WORK_STREAM_TIMEOUT_DEFAULTS,

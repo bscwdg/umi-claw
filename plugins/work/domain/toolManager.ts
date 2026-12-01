@@ -17,8 +17,8 @@
 //
 // 本模块不 import electron；DB / RecordManager / GatewayClient 注入，纯 Node 可测。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
-import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '../../../plugin-sdk/src/official-gateway'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
+import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '@umi/plugin-sdk/official-gateway'
 import { describeStreamFailure } from './streamFailure'
 import {
   WORK_STREAM_TIMEOUT_DEFAULTS,

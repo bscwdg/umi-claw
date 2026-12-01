@@ -2,8 +2,18 @@ import { resolve } from 'path'
 import { defineConfig } from 'electron-vite'
 import vue from '@vitejs/plugin-vue'
 
+// A2：插件 SDK 统一用 `@umi/plugin-sdk/<subpath>` 引用（构建期静态打包进产物）。
+// 官方插件随宿主一起 build；第三方包由 `umi-plugin pack` 打出自包含 main.js，
+// 因此这里只做构建期 alias，不需要运行期模块注入（契约由 manifest.apiVersion 管）。
+const sdkAlias = {
+  '@umi/plugin-sdk': resolve(__dirname, 'plugin-sdk/src')
+}
+
 export default defineConfig({
   main: {
+    resolve: {
+      alias: sdkAlias
+    },
     build: {
       outDir: 'dist-electron/main',
       lib: {
@@ -44,7 +54,8 @@ export default defineConfig({
     },
     resolve: {
       alias: {
-        '@': resolve(__dirname, 'src')
+        '@': resolve(__dirname, 'src'),
+        ...sdkAlias
       }
     },
     plugins: [vue()]

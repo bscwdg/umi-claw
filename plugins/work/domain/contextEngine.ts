@@ -23,14 +23,14 @@
 // 本模块**不 import electron、不做 HTTP、不碰 GATEWAY_TOKEN**；只通过注入的 DatabaseClient 读库，
 // 因此纯 Node 可 bundle 测试。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import type { WorkDatabase } from './database'
 import { dateOf, normalizeDate } from './todoManager'
-import { estimateTokens, sliceToTokenBudget } from '../../../plugin-sdk/src/official-context'
-import { assembleLoop } from '../../../plugin-sdk/src/official-context'
-import { computeBudget } from '../../../plugin-sdk/src/official-context'
+import { estimateTokens, sliceToTokenBudget } from '@umi/plugin-sdk/official-context'
+import { assembleLoop } from '@umi/plugin-sdk/official-context'
+import { computeBudget } from '@umi/plugin-sdk/official-context'
 export { estimateTokens, sliceToTokenBudget }
-import { shortTitle } from '../../../plugin-sdk/src/official-context'
+import { shortTitle } from '@umi/plugin-sdk/official-context'
 
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -39,8 +39,8 @@ import {
   KNOWLEDGE_ITEM_MIN_TOKENS,
   ITEM_TRUNCATE_MARKER,
   DROPPED_TITLES_SHOWN,
-} from '../../../plugin-sdk/src/official-context'
-export { DROPPED_TITLE_MAX_CHARS } from '../../../plugin-sdk/src/official-context'
+} from '@umi/plugin-sdk/official-context'
+export { DROPPED_TITLE_MAX_CHARS } from '@umi/plugin-sdk/official-context'
 export {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   MIN_CONTEXT_WINDOW_TOKENS,

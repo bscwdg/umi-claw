@@ -26,7 +26,7 @@
 // current-project 切换，属 Commit 03）。Context Pack 是**主进程内部**的数据结构，消费方是
 // 07/08/09 的主进程代码，所以本提交**不新增 IPC 通道**，只把引擎接进主进程 wiring（见汇报「待拍板」）。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import {
   BUSINESS_COMPLETENESS_FIELDS,
   WATCHLIST_MAX,
@@ -43,13 +43,13 @@ import {
 } from './knowledgeManager'
 import type { ProjectManager } from './projectManager'
 import { resolvePlatformRule, type PromptOverrideMap } from './promptRegistry'
-import { estimateTokens, sliceToTokenBudget } from '../../../plugin-sdk/src/official-context'
-import { assembleLoop } from '../../../plugin-sdk/src/official-context'
-import { computeBudget } from '../../../plugin-sdk/src/official-context'
+import { estimateTokens, sliceToTokenBudget } from '@umi/plugin-sdk/official-context'
+import { assembleLoop } from '@umi/plugin-sdk/official-context'
+import { computeBudget } from '@umi/plugin-sdk/official-context'
 import { selectRelevantChunks } from './knowledgeChunks'
 import { analysisContentHash } from './knowledgeAnalysis'
 export { estimateTokens, sliceToTokenBudget }
-import { shortTitle } from '../../../plugin-sdk/src/official-context'
+import { shortTitle } from '@umi/plugin-sdk/official-context'
 
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -58,8 +58,8 @@ import {
   KNOWLEDGE_ITEM_MIN_TOKENS,
   ITEM_TRUNCATE_MARKER,
   DROPPED_TITLES_SHOWN,
-} from '../../../plugin-sdk/src/official-context'
-export { DROPPED_TITLE_MAX_CHARS } from '../../../plugin-sdk/src/official-context'
+} from '@umi/plugin-sdk/official-context'
+export { DROPPED_TITLE_MAX_CHARS } from '@umi/plugin-sdk/official-context'
 export {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   MIN_CONTEXT_WINDOW_TOKENS,

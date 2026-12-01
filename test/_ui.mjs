@@ -42,6 +42,7 @@ export function esbuildBundle(entryAbs, outName, { externals = [], alias = [] } 
     '--target=node20',
     ...externals.map((n) => `--external:${n}`),
     ...alias.map((a) => `--alias:${a}`),
+    `--alias:@umi/plugin-sdk=${posix(join(repoRoot, 'plugin-sdk/src'))}`,
     '--log-level=warning',
     `--outfile=${outfile}`
   ]

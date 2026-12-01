@@ -13,7 +13,7 @@
 
 import type { IpcMainInvokeEventLike as IpcMainInvokeEvent } from './ipcTypes'
 import { channelHandleEvent } from './channelRegistrar'
-import { AppError, toErrorEnvelope, ERROR_CODES, type ErrorEnvelope } from '../../../../plugin-sdk/src/official-errors'
+import { AppError, toErrorEnvelope, ERROR_CODES, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
 import type { HotManager, RadarView, HotTopicRow, HotCollectStatus } from '../../domain/hotManager'
 import {
   HOT_SCHEDULE_CONFIG_KEY,

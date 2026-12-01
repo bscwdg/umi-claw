@@ -117,7 +117,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { workApi } from '../../../shared/hostBridge'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 
 interface KRow {

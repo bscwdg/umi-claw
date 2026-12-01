@@ -8,7 +8,7 @@
 //
 // 并发：串行队列（一次一份），避免批量导入时把网关打满；批量分析由调用方循环推进。
 
-import { AppError, ERROR_CODES, errorCodeOf } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES, errorCodeOf } from '@umi/plugin-sdk/official-errors'
 import {
   analysisContentHash,
   ANALYSIS_STALE_MS,

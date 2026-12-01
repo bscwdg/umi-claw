@@ -44,17 +44,17 @@
 import { readFileSync, statSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { AppError, ERROR_CODES, errorCodeOf } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES, errorCodeOf } from '@umi/plugin-sdk/official-errors'
 import {
   GATEWAY_ABORT_REASON,
   imageDataPart,
   textPart
-} from '../../../plugin-sdk/src/official-gateway'
+} from '@umi/plugin-sdk/official-gateway'
 import type {
   GatewayChatMessage,
   GatewayStreamHandle,
-} from '../../../plugin-sdk/src/official-gateway'
-import { loadPdfjsModule, asPdfjsDirUrl, type PdfjsAssets } from '../../../plugin-sdk/src/official-knowledge'
+} from '@umi/plugin-sdk/official-gateway'
+import { loadPdfjsModule, asPdfjsDirUrl, type PdfjsAssets } from '@umi/plugin-sdk/official-knowledge'
 
 /** pdfjs 模块形状（类型取官方 d.ts；运行时从随包资产加载，见 documentParsers） */
 type PdfjsModule = typeof import('pdfjs-dist/legacy/build/pdf.js')

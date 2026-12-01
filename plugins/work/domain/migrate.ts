@@ -13,7 +13,7 @@ import {
   type ImportResult,
   type ImportTarget,
   type LegacyReader
-} from '../../../plugin-sdk/src/official-import'
+} from '@umi/plugin-sdk/official-import'
 
 export type { ImportResult, ImportTarget, LegacyReader }
 

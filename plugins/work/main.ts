@@ -7,13 +7,13 @@
 // 由宿主以 `ctx.services.db` 注入；下一步切到 `<dataDir>/plugins/work/data.db`。
 // 4.1.1 起 `ctx.services.db` 实际已是 `<dataDir>/plugins/work/data.db`（工作须知等新键落这里）。
 
-import { definePlugin, type PluginContext } from '../../plugin-sdk/src/official'
+import { definePlugin, type PluginContext } from '@umi/plugin-sdk/official'
 import { createWorkRuntime, type WorkRuntime } from './domain/runtime'
 import { registerWorkIpc, setWorkIpcRegistrar, type WorkIpcDeps } from './main/ipc/work'
-import { resolvePdfjsAssets } from '../../plugin-sdk/src/official-knowledge'
+import { resolvePdfjsAssets } from '@umi/plugin-sdk/official-knowledge'
 import { importWorkDataIfNeeded } from './domain/migrate'
-import { clearLegacyImportRetry, registerLegacyImportRetry } from '../../plugin-sdk/src/official-import'
-import type { GatewayClient } from '../../plugin-sdk/src/official-gateway'
+import { clearLegacyImportRetry, registerLegacyImportRetry } from '@umi/plugin-sdk/official-import'
+import type { GatewayClient } from '@umi/plugin-sdk/official-gateway'
 import { join } from 'node:path'
 
 let runtime: WorkRuntime | null = null

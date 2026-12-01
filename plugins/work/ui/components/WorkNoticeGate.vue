@@ -81,7 +81,7 @@
 //   4. 遮罩出现时给内容区其它节点加 inert（键盘/读屏也不能穿透），同意后接续首启向导。
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { consentGranted, openWizard } from '../../../../plugin-sdk/src/client-official'
+import { consentGranted, openWizard } from '@umi/plugin-sdk/client-official'
 import {
   agreeWorkNotice,
   closeNoticeReview,

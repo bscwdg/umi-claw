@@ -13,7 +13,7 @@
 //
 // 本模块不 import electron；依赖注入（DatabaseClient / ContextEngine），纯 Node 可测。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import type { WorkDatabase } from './database'
 import {
   type ContextPack,

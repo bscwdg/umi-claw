@@ -16,7 +16,7 @@
 // 纯函数（策略/解析/存储）都可单测；真正调模型的编排在 knowledgeAnalyzer.ts。
 
 import { createHash } from 'node:crypto'
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import { BUSINESS_FIELDS } from './businessManager'
 import { extractJsonObject } from './jsonExtract'
 

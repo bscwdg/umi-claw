@@ -342,6 +342,44 @@ export function findPluginHostViolations(root = repoRoot) {
 }
 
 /**
+ * A2：插件源码里的 SDK 引用必须走 `@umi/plugin-sdk/<subpath>`，不得再相对路径直连
+ * `plugin-sdk/src/*`（那会绕过 alias/版本契约，也让打包产物路径漂移）。
+ * 官方插件与 templates 都扫；命中即红（基线 0，只准降）。
+ */
+export function findPluginSdkLegacyRefs(root = repoRoot) {
+  const hits = []
+  // Windows 下反斜杠/大小写都能被 esbuild 解析；只收 .ts/.vue 会漏掉 .mjs/.js/.cjs/.tsx。
+  // 因此这里自带遍历：扩展名放宽，spec 先归一化（\→/ + 小写）再判断。
+  const exts = /\.(ts|tsx|vue|mjs|cjs|js)$/
+  const walkSdk = (dir, out = []) => {
+    if (!existsSync(dir)) return out
+    for (const name of readdirSync(dir)) {
+      if (name === 'node_modules' || name.startsWith('.')) continue
+      const abs = join(dir, name)
+      const st = statSync(abs)
+      if (st.isDirectory()) walkSdk(abs, out)
+      else if (exts.test(name)) out.push(abs)
+    }
+    return out
+  }
+  const normalize = (spec) => String(spec ?? '').replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase()
+  for (const dir of ['plugins', 'templates']) {
+    const base = join(root, dir)
+    if (!existsSync(base)) continue
+    for (const abs of walkSdk(base)) {
+      const fileRel = relative(root, abs).replace(/\\/g, '/')
+      const src = readFileSync(abs, 'utf8')
+      for (const ref of moduleReferences(src)) {
+        if (normalize(ref.spec).includes('plugin-sdk/src')) {
+          hits.push({ file: fileRel, line: ref.line, spec: ref.spec, kind: ref.kind })
+        }
+      }
+    }
+  }
+  return hits
+}
+
+/**
  * Manager 扫描目录：plugins/<id>/domain（域代码 WP3 已从 electron/main/{work,marketing} 搬走）。
  * 返回真实存在的目录；验收会断言它非空，防「目录没了所以 0 条」的假绿回归。
  */
@@ -388,21 +426,26 @@ if (isMain) {
   const pluginHits = findPluginHostViolations()
   const typeOnlyHits = findPluginHostTypeOnlyRefs()
   const managerHits = findManagerElectronHits()
+  const sdkLegacyHits = findPluginSdkLegacyRefs()
   const managerDirs = listManagerDirs()
   const current = {
     pluginHostBoundary: pluginHits.length,
     pluginHostTypeOnly: typeOnlyHits.length,
-    managerElectron: managerHits.length
+    managerElectron: managerHits.length,
+    pluginSdkLegacy: sdkLegacyHits.length
   }
 
   const baseline = existsSync(baselinePath)
     ? JSON.parse(readFileSync(baselinePath, 'utf8'))
-    : { pluginHostBoundary: 0, managerElectron: 0 }
+    : { pluginHostBoundary: 0, managerElectron: 0, pluginSdkLegacy: 0 }
 
   const failures = []
   // 空目录扫描 = 什么都没查：必须显式失败，否则规则悄悄失效（2026-11-02 审查发现）
   if (managerDirs.length === 0) {
     failures.push('managerElectron 扫描目录为空（plugins/<id>/domain 不存在）')
+  }
+  if (sdkLegacyHits.length > 0) {
+    failures.push(`插件仍有相对 plugin-sdk/src 引用（${sdkLegacyHits.length} 处），A2 要求统一 @umi/plugin-sdk/*`)
   }
 
   if (process.argv.includes('--update')) {
@@ -454,7 +497,7 @@ if (isMain) {
   if (process.argv.includes('--json')) {
     console.log(
       JSON.stringify(
-        { current, baseline, managerDirs, failures, pluginHits, typeOnlyHits, managerHits },
+        { current, baseline, managerDirs, failures, pluginHits, typeOnlyHits, managerHits, sdkLegacyHits },
         null,
         2
       )
@@ -484,7 +527,8 @@ if (isMain) {
   console.log(
     `\n✓ 边界门禁通过：pluginHostBoundary=${current.pluginHostBoundary}（基线 ${baseline.pluginHostBoundary}），` +
       `pluginHostTypeOnly=${current.pluginHostTypeOnly}（基线 ${baseline.pluginHostTypeOnly ?? 0}），` +
-      `managerElectron=${current.managerElectron}（基线 ${baseline.managerElectron}，扫描 ${managerDirs.length} 个域目录）`
+      `managerElectron=${current.managerElectron}（基线 ${baseline.managerElectron}，扫描 ${managerDirs.length} 个域目录）` +
+    `，pluginSdkLegacy=${current.pluginSdkLegacy}（基线 ${baseline.pluginSdkLegacy ?? 0}）`
   )
   process.exit(0)
 }

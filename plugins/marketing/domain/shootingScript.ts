@@ -16,7 +16,7 @@
 //   - 防护：shots 1-30、durationSec 1-300（坏条目丢弃/越界夹紧，防垃圾 JSON 撑爆渲染）。
 //   - 本期只做分镜脚本；AI 视频提示词（video_prompt）走枚举+模板扩展，下一轮。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import { extractJsonObject } from './jsonExtract'
 import { BUSINESS_LINES, BUSINESS_LINE_LABELS, type BusinessLine } from '../shared/businessLine'
 

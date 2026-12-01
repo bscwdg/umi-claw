@@ -10,7 +10,7 @@
 //   - 网关给的内容不合格（解析失败/超长/缺红线/锁定）→ 返回 {ok:false,error:{code:PROMPT_*}}，
 //     这些 PROMPT_* 码与 promptRegistry 校验码同口径，由 IPC 层统一映射成宿主 VALIDATION_ERROR。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 
 /**
  * 优化只需要 spec 的只读子集（与 ui/promptEditor 的 PromptSpecView 结构兼容、与主进程 specView 同形）。

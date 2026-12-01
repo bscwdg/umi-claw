@@ -7,7 +7,7 @@
 // 判别只依赖 ERROR_CODES 的 code 与 details.reason，reason 可能是
 // `timeout` / `idle-timeout` / `total-timeout`（超时档位由 timeouts.ts 注入）。
 
-import { ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 
 /** 三态失败 + 兜底态 */
 export type WorkStreamFailureKind =

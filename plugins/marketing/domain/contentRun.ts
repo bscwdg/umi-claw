@@ -14,7 +14,7 @@
 // 全部 catch 后只记日志；只有显式多步编排（startRun / resumeRun）才把错误抛给调用方。
 
 import { randomUUID } from 'node:crypto'
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 
 // ── 常量（列值口径） ─────────────────────────────────────────────────────────
 

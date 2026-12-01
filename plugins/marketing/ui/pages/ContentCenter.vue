@@ -668,8 +668,8 @@ import { BUSINESS_LINE_LABELS, deriveBusinessLine, type BusinessLine } from '../
 import { initialPromptExpanded, splitPromptSections } from '../promptSections'
 import { priceConflictPrompt } from '../../domain/priceConflict'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
-import { consumeContentPrefill, type HotTopicPayload } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
+import { consumeContentPrefill, type HotTopicPayload } from '@umi/plugin-sdk/client-official'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()

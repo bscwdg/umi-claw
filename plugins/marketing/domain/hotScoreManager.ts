@@ -27,15 +27,15 @@
 //   - 与 11 的边界：hotManager 管采集/读榜（不碰 AI），本模块只评分/写缓存；listRadar
 //     的 LEFT 关联会自动读到这里写的分数，渲染端评分后 skipCollect 重读即可看到分组。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import { extractJsonArray, extractJsonObject } from './jsonExtract'
 import { randomUUID } from 'node:crypto'
 import type { MarketingDatabase } from './database'
 import type { ContextEngine, Platform } from './contextEngine'
 import { renderContextPackText } from './contextEngine'
 import { PLATFORM_LABELS, renderPackRuleSection } from './platformRules'
-import type { GatewayStreamDelta } from '../../../plugin-sdk/src/official-gateway'
-import type { GatewayClient, GatewayChatMessage } from '../../../plugin-sdk/src/official-gateway'
+import type { GatewayStreamDelta } from '@umi/plugin-sdk/official-gateway'
+import type { GatewayClient, GatewayChatMessage } from '@umi/plugin-sdk/official-gateway'
 import type { HotTopicRow } from './hotManager'
 import type { HotEventClusterer } from './hotEventClusterer'
 import { listAllRows, compareHeatRank, compareRankHeat } from './hotShared'

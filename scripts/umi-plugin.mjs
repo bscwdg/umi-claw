@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { bundleThirdPartyMain, cleanupStaging } from './plugin-sdk-bundle.mjs'
 
 const args = process.argv.slice(2)
 const command = args[0] ?? 'help'
@@ -63,15 +64,27 @@ async function main() {
     }
     const key = JSON.parse(readFileSync(keyFile, 'utf8'))
     if (!key.privateKeyPem || !key.keyId) fail('key-file 缺少 privateKeyPem/keyId')
+    // A2：第三方 main.js 里的 @umi/plugin-sdk/public 构建期静态打进包（只允许 public）
+    let packedSourceDir = sourceDir
+    let staging = null
+    try {
+      const bundled = await bundleThirdPartyMain(sourceDir)
+      packedSourceDir = bundled.dir
+      if (bundled.bundled) staging = bundled.dir
+    } catch (error) {
+      cleanupStaging(staging)
+      fail(error?.message ?? String(error))
+    }
     const signature = pkg.packPlugin({
-      sourceDir,
+      sourceDir: packedSourceDir,
       outFile,
       keyId: key.keyId,
       privateKeyPem: key.privateKeyPem,
       publicKeyBase64: flag('include-public-key') ? key.publicKeyBase64 : undefined,
       createdAt: flag('created-at')
     })
-    console.log(JSON.stringify({ ok: true, out: outFile, keyId: signature.keyId, files: signature.files.length }, null, 2))
+    cleanupStaging(staging)
+    console.log(JSON.stringify({ ok: true, out: outFile, keyId: signature.keyId, files: signature.files.length, sdkBundled: Boolean(staging) }, null, 2))
     return
   }
 

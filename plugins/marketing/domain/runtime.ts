@@ -22,7 +22,7 @@ import { createContentRunManager, type ContentRunManager } from './contentRun'
 import { createImageGenService, ImageGenService } from './imageGen'
 import type { PromptOverrideMap } from './promptRegistry'
 import type { MarketingDatabase } from './database'
-import type { GatewayClient } from '../../../plugin-sdk/src/official-gateway'
+import type { GatewayClient } from '@umi/plugin-sdk/official-gateway'
 
 export type { MarketingDatabase } from './database'
 

@@ -92,7 +92,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { workApi } from '../../../shared/hostBridge'
 import { useRoute } from 'vue-router'
 import { useWorkStream } from '../composables/useWorkStream'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
 import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 interface ToolInfo {

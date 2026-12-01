@@ -26,6 +26,12 @@
     "composite": true,
     "types": [
       "electron-vite/node"
-    ]
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@umi/plugin-sdk/*": [
+        "plugin-sdk/src/*"
+      ]
+    }
   }
 }

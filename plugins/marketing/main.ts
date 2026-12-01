@@ -3,8 +3,8 @@
 // 装配顺序：插件库 migrate → createMarketingRuntime → 注册 marketing:* / advisor / scan / content / hot 通道。
 // 默认启用（承接 3.0/2.0 已有功能；用户可在能力中心关闭）。
 
-import type { PluginContext } from '../../plugin-sdk/src/official'
-import { definePlugin } from '../../plugin-sdk/src/official'
+import type { PluginContext } from '@umi/plugin-sdk/official'
+import { definePlugin } from '@umi/plugin-sdk/official'
 import { createMarketingRuntime, type MarketingRuntime } from './domain/runtime'
 import { setChannelRegistrar } from './main/ipc/channelRegistrar'
 import { registerMarketingIpc } from './main/ipc/marketing'
@@ -29,7 +29,7 @@ import { abortAllContentGenerations } from './main/ipc/content'
 import { abortAllScanStreams } from './main/ipc/scan'
 import { abortAllPromptOptimizes } from './main/ipc/prompt'
 import { join } from 'node:path'
-import { resolvePdfjsAssets, resolveResourcesRoot } from '../../plugin-sdk/src/official-knowledge'
+import { resolvePdfjsAssets, resolveResourcesRoot } from '@umi/plugin-sdk/official-knowledge'
 import { buildOpenClawGateway } from './gatewayAdapter'
 import { createPromptOverrideStore } from './domain/promptOverrides'
 import type { PromptOverrideMap } from './domain/promptRegistry'
@@ -41,7 +41,7 @@ import {
   importTableData,
   MARKETING_TABLES,
   HOST_APP_META_PREFIXES
-} from '../../plugin-sdk/src/official-import'
+} from '@umi/plugin-sdk/official-import'
 
 let runtime: MarketingRuntime | null = null
 

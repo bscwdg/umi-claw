@@ -331,13 +331,13 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { workApi, clawApi } from '../../../shared/hostBridge'
 import { useRouter, useRoute } from 'vue-router'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import {
   consentGranted,
   openAgreementReview,
   openWizard
-} from '../../../../plugin-sdk/src/client-official'
+} from '@umi/plugin-sdk/client-official'
 import {
   formatNoticeAt,
   noticeAgreed,

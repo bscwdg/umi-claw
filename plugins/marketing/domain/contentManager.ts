@@ -34,7 +34,7 @@
 // 原始流文本保留可复制。content_type 创建后不可改；businessLine（摄影/服饰/AI）只进 prompt 快照。
 
 import { randomUUID } from 'node:crypto'
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import type { MarketingDatabase } from './database'
 import { PLATFORMS, renderContextPackText, type ContextEngine, type ContextPack, type Platform } from './contextEngine'
 import { renderPackRuleSection } from './platformRules'
@@ -59,13 +59,13 @@ import {
   type ContentType,
   type BusinessLine
 } from './shootingScript'
-import { textPart } from '../../../plugin-sdk/src/official-gateway'
+import { textPart } from '@umi/plugin-sdk/official-gateway'
 import type {
   GatewayClient,
   GatewayChatMessage,
   GatewayStreamHandle,
   GatewayStreamResult,
-} from '../../../plugin-sdk/src/official-gateway'
+} from '@umi/plugin-sdk/official-gateway'
 
 // ── 常量（§四 列值与产品口径） ───────────────────────────────────────────────
 

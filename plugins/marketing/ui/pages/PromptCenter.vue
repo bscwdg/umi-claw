@@ -244,7 +244,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { marketingApi } from '../../../shared/hostBridge'
-import { useToast } from '../../../../plugin-sdk/src/client-official'
+import { useToast } from '@umi/plugin-sdk/client-official'
 // 插件 UI 不 import 宿主组件（pluginUiHostImport ratchet 4/4；PROGRESS-4.0:3080 的显式例外），
 // 弹窗用插件内 ModalShell 承载，二次确认的「取消/确认」语义与样式由页面自己保证。
 import ModalShell from '../components/ModalShell.vue'

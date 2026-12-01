@@ -17,7 +17,7 @@
 //
 // 硬约束：本文件是纯函数模块（无 electron / 无 fs / 无 KV），可被 esbuild bundle 后在纯 Node 直接测。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import { getPlatformRule } from './platformRules'
 import { shootingScriptContractText } from './shootingScript'
 import type { Platform } from './contextEngine'

@@ -13,7 +13,7 @@
 
 import { existsSync, rmSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 
 /** 单条内容最多保留多少张配图索引（防止 KV 值无限长） */
 export const CONTENT_IMAGES_MAX = 60

@@ -10,7 +10,7 @@
 //   - 超过 PROMPT_MAX_REVISIONS 丢最旧；active 始终指向最新（回滚后除外）。
 //   - fail-open：KV 读坏 → 空表；解析/校验失败在调用点就地回落默认（见 promptRegistry.resolvePrompt）。
 
-import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
+import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import {
   PROMPT_MAX_REVISIONS,
   PROMPT_OVERRIDES_KEY,
