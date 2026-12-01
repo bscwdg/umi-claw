@@ -8,8 +8,12 @@
         </p>
       </div>
       <div class="flex gap-2">
-        <button class="btn" @click="openLockDialog()">
-          {{ lock.locked ? '🔒 编辑锁已开启' : '🔓 设置编辑锁' }}
+        <button
+          class="btn"
+          :title="lock.locked ? '点击可修改 PIN 或解除编辑锁' : '点击设置 PIN，锁定提示词的保存/回滚/还原'"
+          @click="openLockDialog()"
+        >
+          {{ lock.locked ? '🔒 管理编辑锁' : '🔓 设置编辑锁' }}
         </button>
       </div>
     </div>
@@ -210,18 +214,28 @@
     >
       <div class="pc-lock-form">
         <p class="text-sm text-muted">
-          编辑锁只锁定「修改/回滚/还原」，不影响查看。PIN 经系统安全存储加密保存，不明文落盘。
+          编辑锁只锁定「保存 / 回滚 / 还原」：开启后仍可打开每条提示词查看正文、试写草稿，AI 优化也照常可用，
+          但真正落库改动时必须输入正确 PIN。
+        </p>
+        <p v-if="lock.locked" class="text-sm text-muted">
+          要关闭编辑锁：输入当前 PIN，新 PIN 留空，点下方「解除锁定」即可。
+        </p>
+        <p class="text-sm text-muted">
+          PIN 经系统安全存储加密保存，不明文落盘，也不进日志。开启前请记牢：忘记 PIN 没有自助找回入口。
         </p>
         <label v-if="lock.locked" class="text-sm">当前 PIN</label>
         <input v-if="lock.locked" v-model="lockDialog.currentPin" type="password" class="pc-input" placeholder="输入当前 PIN" autocomplete="off" />
         <label class="text-sm">{{ lock.locked ? '新 PIN（留空则仅解除）' : '设置 PIN' }}</label>
         <input v-model="lockDialog.newPin" type="password" class="pc-input" placeholder="6-12 位字母或数字" autocomplete="off" />
+        <!-- 二次确认只在「真的要设置新 PIN」时出现：首次开启必填；已锁时填了新 PIN 才出现，留空解除不打扰 -->
+        <template v-if="showPinConfirm">
+          <label class="text-sm">确认 PIN</label>
+          <input v-model="lockDialog.confirmPin" type="password" class="pc-input" placeholder="再输入一次，两次必须一致" autocomplete="off" />
+        </template>
       </div>
       <div class="pc-dialog-actions">
         <button type="button" class="btn" @click="lockDialog.open = false">取消</button>
-        <button type="button" class="btn btn-primary" @click="confirmLockAction()">
-          {{ lock.locked ? '解除锁定' : '开启锁定' }}
-        </button>
+        <button type="button" class="btn btn-primary" :disabled="busy" @click="confirmLockAction()">{{ lockSubmitLabel }}</button>
       </div>
     </ModalShell>
   </div>
@@ -238,11 +252,13 @@ import {
   assessRisk,
   buildSavePlan,
   buildVersionView,
+  decideLockAction,
   decideSaveRequest,
   diffDraft,
   initialDraft,
   lockGate,
   validateDraft,
+  type LockActionDecision,
   type PromptRecordView,
   type PromptSpecView
 } from '../promptEditor'
@@ -341,6 +357,9 @@ function formatTime(at: number): string {
 }
 
 async function loadAll(): Promise<void> {
+  // 列表与锁状态分开兜错：list 失败也要把锁状态读回来。否则 lock.locked 停在未锁，
+  // 弹窗按「首次设置」渲染（没有当前 PIN 输入框），用户在当前页任何位置都填不了旧 PIN，
+  // 首次操作必被主进程判「旧 PIN 不正确」，只能重进页面——fail-closed 但会把人卡住。
   try {
     const res = await marketingApi().prompt.list()
     if (res?.ok) {
@@ -350,10 +369,14 @@ async function loadAll(): Promise<void> {
     } else {
       loadError.value = res?.error?.message ?? '未知错误'
     }
-    const lockRes = await marketingApi().prompt.lockStatus()
-    if (lockRes?.ok) lock.locked = lockRes.data.locked === true
   } catch (e) {
     loadError.value = (e as Error)?.message ?? String(e)
+  }
+  try {
+    const lockRes = await marketingApi().prompt.lockStatus()
+    if (lockRes?.ok) lock.locked = lockRes.data.locked === true
+  } catch {
+    /* 锁状态读不到就按未锁渲染；写操作仍由主进程校验兜底，不覆盖上面的列表错误 */
   }
 }
 
@@ -582,57 +605,63 @@ async function doReset(): Promise<void> {
 }
 
 // ── 编辑锁设置/解除 ──
-const lockDialog = reactive({ open: false, title: '', currentPin: '', newPin: '' })
+const lockDialog = reactive({ open: false, title: '', currentPin: '', newPin: '', confirmPin: '' })
+
+// 二次确认输入框的显隐：首次开启必填；已锁时只有填了新 PIN（=改 PIN）才需要，留空解除不打扰
+const showPinConfirm = computed(() => !lock.locked || lockDialog.newPin.trim().length > 0)
+// 提交按钮文案跟着意图走：留空解除 ≠ 改 PIN，避免「填了新 PIN 却点了解除锁定」的误导
+const lockSubmitLabel = computed(() => {
+  if (!lock.locked) return '开启锁定'
+  return lockDialog.newPin.trim() ? '修改 PIN' : '解除锁定'
+})
 
 function openLockDialog(): void {
-  lockDialog.title = lock.locked ? '管理编辑锁' : '开启编辑锁'
+  lockDialog.title = lock.locked ? '管理编辑锁（修改 PIN 或解除）' : '开启编辑锁'
   lockDialog.currentPin = ''
   lockDialog.newPin = ''
+  lockDialog.confirmPin = ''
   lockDialog.open = true
 }
 
-// 编辑锁弹窗的确认动作：先关弹窗再执行（失败由 doLockAction 内部 toast 提示）
+// 编辑锁弹窗的确认动作：先过纯逻辑校验（不一致/格式错留在弹窗里改，不关窗、不丢已输入内容），
+// 通过后**弹窗保持打开**再发 IPC——旧 PIN 打错时表单不丢，用户只需重输；成功路径才关窗。
 function confirmLockAction(): void {
-  lockDialog.open = false
-  void doLockAction()
+  if (busy.value) return
+  const decision = decideLockAction({
+    locked: lock.locked,
+    currentPin: lockDialog.currentPin,
+    newPin: lockDialog.newPin,
+    confirmPin: lockDialog.confirmPin
+  })
+  if (decision.action === 'block') {
+    showToast(decision.message, 'warning')
+    return
+  }
+  void doLockAction(decision)
 }
 
-async function doLockAction(): Promise<void> {
+async function doLockAction(decision: LockActionDecision): Promise<void> {
   busy.value = true
   try {
-    if (lock.locked) {
-      if (!lockDialog.currentPin) {
-        showToast('请输入当前 PIN', 'warning')
+    if (decision.action === 'clear') {
+      const res = await marketingApi().prompt.lockClear({ pin: decision.pin })
+      if (!res?.ok) {
+        showToast(res?.error?.message ?? '解除锁定失败', 'error')
         return
       }
-      if (lockDialog.newPin.trim()) {
-        const res = await marketingApi().prompt.lockSet({ pin: lockDialog.newPin, oldPin: lockDialog.currentPin })
-        if (!res?.ok) {
-          showToast(res?.error?.message ?? '修改 PIN 失败', 'error')
-          return
-        }
-        showToast('编辑锁 PIN 已更新', 'success')
-      } else {
-        const res = await marketingApi().prompt.lockClear({ pin: lockDialog.currentPin })
-        if (!res?.ok) {
-          showToast(res?.error?.message ?? '解除锁定失败', 'error')
-          return
-        }
-        // previouslyLocked=false 表示本来就没锁（幂等清除），文案如实区分，不误导成「刚解了锁」
-        showToast(res.data?.previouslyLocked ? '编辑锁已解除' : '当前本来就未加锁', 'success')
-      }
-    } else {
-      if (!lockDialog.newPin.trim()) {
-        showToast('请输入要设置的 PIN', 'warning')
-        return
-      }
-      const res = await marketingApi().prompt.lockSet({ pin: lockDialog.newPin })
+      // previouslyLocked=false 表示本来就没锁（幂等清除），文案如实区分，不误导成「刚解了锁」
+      showToast(res.data?.previouslyLocked ? '编辑锁已解除' : '当前本来就未加锁', 'success')
+    } else if (decision.action === 'set') {
+      const res = await marketingApi().prompt.lockSet({ pin: decision.pin, oldPin: decision.oldPin })
       if (!res?.ok) {
         showToast(res?.error?.message ?? '设置编辑锁失败', 'error')
         return
       }
-      showToast('编辑锁已开启', 'success')
+      // 这里读的是本次操作前的锁状态：原先已锁 → 改 PIN，原先未锁 → 首次开启
+      showToast(lock.locked ? '编辑锁 PIN 已更新' : '编辑锁已开启', 'success')
     }
+    // 成功才关窗：失败分支上面已 return，弹窗与已填内容都保留，重输旧 PIN 即可
+    lockDialog.open = false
     await loadAll()
   } catch (e) {
     showToast((e as Error)?.message ?? '编辑锁操作失败', 'error')

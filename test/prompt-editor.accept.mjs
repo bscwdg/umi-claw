@@ -21,6 +21,8 @@
 //   E8 接线契约：路由导航注册、IPC 桥十方法（含 abort 取消）、页面只经 hostBridge 且复用纯逻辑（含 initialDraft/defaultBody 接线）
 //   E9 保存两段式决策 decideSaveRequest：高风险合法草稿→confirm（弹窗可达，P0 回归）、
 //      中风险→save、缺 PIN/非法草稿→block，风险闸与 PIN/校验闸解耦
+//   E10 编辑锁设置决策 decideLockAction：首次设 PIN 必须两次逐字一致（防手滑设错解不开）、
+//      格式 6-12 位字母数字、已锁改 PIN 要旧 PIN 且同样二次一致、新 PIN 留空 = 用当前 PIN 解除
 //
 // 用法：node test/prompt-editor.accept.mjs（npm run accept:prompt-editor）
 
@@ -350,6 +352,105 @@ try {
     const midPin = editor.decideSaveRequest(angleSpec, '角度草稿正文', { locked: true, pin: 'abc123' })
     assertEq(midPin.action, 'save', '中风险给 PIN 后直接保存')
     return '两段式保存决策正确，高风险弹窗可达，PIN/校验闸与风险闸解耦 ✓'
+  })
+
+  // ── E10 编辑锁设置/解除决策（首次设 PIN 必须两次一致）──
+  await r.check('E10', 'decideLockAction：首次设 PIN 两次必须逐字一致、格式校验；改 PIN 要旧 PIN；留空=解除', async () => {
+    // 首次开启（未锁）：空 PIN / 漏确认 / 两次不一致 / 格式非法都必须拦下
+    assertEq(editor.decideLockAction({ locked: false }).reason, 'NEW_PIN_REQUIRED', '首次必须设置 PIN')
+    const mismatch = editor.decideLockAction({ locked: false, newPin: 'abc123', confirmPin: 'abc124' })
+    assertEq(mismatch.action, 'block', '两次不一致必须拦下')
+    assertEq(mismatch.reason, 'PIN_MISMATCH', '不一致原因可区分（UI 据此提示）')
+    assertEq(
+      editor.decideLockAction({ locked: false, newPin: 'abc123' }).reason,
+      'PIN_MISMATCH',
+      '漏填确认按不一致处理（不能默认放行）'
+    )
+    assertEq(
+      editor.decideLockAction({ locked: false, newPin: 'abc123 ', confirmPin: 'abc123' }).reason,
+      'PIN_MISMATCH',
+      '尾随空格不能被 trim 掉当成一致'
+    )
+    assertEq(
+      editor.decideLockAction({ locked: false, newPin: 'ab', confirmPin: 'ab' }).reason,
+      'PIN_FORMAT',
+      '过短拦截（与主进程 PIN_RE 同口径）'
+    )
+    assertEq(
+      editor.decideLockAction({ locked: false, newPin: 'abcdefghijklm', confirmPin: 'abcdefghijklm' }).reason,
+      'PIN_FORMAT',
+      '过 12 位拦截'
+    )
+    assertEq(
+      editor.decideLockAction({ locked: false, newPin: 'abc 123', confirmPin: 'abc 123' }).reason,
+      'PIN_FORMAT',
+      '含空格拦截'
+    )
+    const firstSet = editor.decideLockAction({ locked: false, newPin: 'abc123', confirmPin: 'abc123' })
+    assertEq(firstSet.action, 'set', '一致且合法 → 设置')
+    assertEq(firstSet.oldPin, null, '首次设置不要求旧 PIN')
+    assertEq(firstSet.pin, 'abc123', '透传新 PIN')
+
+    // 已锁：改 PIN 要旧 PIN + 两次一致；新 PIN 留空 = 解除
+    const noCurrent = editor.decideLockAction({ locked: true, newPin: 'abc123', confirmPin: 'abc123' })
+    assertEq(noCurrent.action, 'block', '已锁改 PIN 缺当前 PIN 必须拦下')
+    assertEq(noCurrent.reason, 'PIN_REQUIRED', '缺当前 PIN 原因明确')
+    const change = editor.decideLockAction({ locked: true, currentPin: 'old123', newPin: 'new123', confirmPin: 'new123' })
+    assertEq(change.action, 'set', '改 PIN 通过')
+    assertEq(change.oldPin, 'old123', '改 PIN 必须把旧 PIN 带给主进程验证')
+    const changeMismatch = editor.decideLockAction({
+      locked: true,
+      currentPin: 'old123',
+      newPin: 'new123',
+      confirmPin: 'new124'
+    })
+    assertEq(changeMismatch.reason, 'PIN_MISMATCH', '改 PIN 同样要求两次一致')
+    const clear = editor.decideLockAction({ locked: true, currentPin: 'old123' })
+    assertEq(clear.action, 'clear', '新 PIN 留空 = 解除')
+    assertEq(clear.pin, 'old123', '解除要带当前 PIN 给主进程验')
+    assertEq(editor.decideLockAction({ locked: true }).reason, 'PIN_REQUIRED', '解除必须给当前 PIN')
+
+    // 额外分支：已锁 + 新 PIN 只有空格 = 解除（与 UI 的 trim 口径一致）；解除忽略确认框；
+    // 当前 PIN 只有空格视为未填；12 位边界合法；中文/前导空格拦截（与主进程 PIN_RE 同口径）
+    const clearSpaces = editor.decideLockAction({ locked: true, currentPin: 'old123', newPin: '   ', confirmPin: '   ' })
+    assertEq(clearSpaces.action, 'clear', '新 PIN 只有空格按「留空=解除」处理')
+    const clearIgnoresConfirm = editor.decideLockAction({ locked: true, currentPin: 'old123', confirmPin: 'abc123' })
+    assertEq(clearIgnoresConfirm.action, 'clear', '解除不要求确认框')
+    const currentSpaces = editor.decideLockAction({ locked: true, currentPin: '   ' })
+    assertEq(currentSpaces.reason, 'PIN_REQUIRED', '当前 PIN 只有空格视为未填')
+    const twelve = editor.decideLockAction({ locked: false, newPin: 'abcdefghijkl', confirmPin: 'abcdefghijkl' })
+    assertEq(twelve.action, 'set', '12 位合法边界通过')
+    const cjk = editor.decideLockAction({ locked: false, newPin: 'abc中文', confirmPin: 'abc中文' })
+    assertEq(cjk.reason, 'PIN_FORMAT', '中文拦截')
+    const leadSpace = editor.decideLockAction({ locked: false, newPin: ' abc123', confirmPin: ' abc123' })
+    assertEq(leadSpace.reason, 'PIN_FORMAT', '前导空格拦截')
+
+    // 页面接线：二次确认不能只写在文案里，必须是真输入框 + 真决策函数
+    const vueCode = stripComments(read('plugins/marketing/ui/pages/PromptCenter.vue'))
+    assert(/decideLockAction\(/.test(vueCode), '页面提交必须经 decideLockAction 纯逻辑')
+    assert(/v-model="lockDialog\.confirmPin"/.test(vueCode), '设置 PIN 必须有二次确认输入框')
+    assert(/confirmPin:\s*lockDialog\.confirmPin/.test(vueCode), '二次确认值必须真的进决策（不能只渲染不校验）')
+    assert(/if \(decision\.action === 'block'\)/.test(vueCode), '决策拦截时必须留在弹窗里提示，不能先关窗再报错')
+    // 复审补强：确认框显隐条件必须与「未锁必填 / 已锁填了新 PIN 才要」一致。只匹配模板字符串不够——
+    // 把 showPinConfirm 改坏（首次永远不显示确认框 → 永远 MISMATCH → 根本设不了 PIN）纯函数测试是绿的
+    assert(
+      /const showPinConfirm = computed\(\(\) => !lock\.locked \|\| lockDialog\.newPin\.trim\(\)\.length > 0\)/.test(vueCode),
+      '确认框显隐：未锁必现、已锁填了新 PIN 才现'
+    )
+    assert(/v-if="showPinConfirm"/.test(vueCode), '确认输入框必须受 showPinConfirm 控制（不能被别的条件替换）')
+    // 锁提示不能无条件渲染：未锁时没有「当前 PIN」输入框、按钮是「开启锁定」，
+    // 「输入当前 PIN → 点解除锁定」的说明只在已锁时才指向真实存在的控件
+    assert(/v-if="lock\.locked"[\s\S]{0,80}?要关闭编辑锁/.test(vueCode), '「关闭方式」说明只在已锁时显示')
+    // 旧 PIN 打错不丢表单：关窗必须发生在 IPC 成功之后（失败分支 return 保留弹窗与已填内容）
+    assert(/lockDialog\.open = false[\s\S]{0,40}?await loadAll\(\)/.test(vueCode), '成功路径才关窗，失败保留表单')
+    // PIN 形态与主进程同口径：两份正则字面量必须一致，主进程放宽/收紧不能无声通过
+    for (const [label, rel] of [
+      ['UI', 'plugins/marketing/ui/promptEditor.ts'],
+      ['主进程', 'plugins/marketing/main/ipc/promptLock.ts']
+    ]) {
+      assert(read(rel).includes('/^[A-Za-z0-9]{6,12}$/'), 'PIN 正则与主进程同口径：' + label)
+    }
+    return '编辑锁设置/解除决策正确，首次设 PIN 强制二次一致 ✓'
   })
 
   // ── E7 Vue 页面合规契约（与营销页既有套件同套路：读真源码，不挂载） ──

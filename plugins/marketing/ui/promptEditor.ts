@@ -99,6 +99,60 @@ export function lockGate(state: { locked: boolean; pin?: string | null }): LockG
   }
 }
 
+/** PIN 形态与主进程 promptLock.ts 的 PIN_RE 同口径（6-12 位字母/数字）；UI 前置校验，省一次失败往返 */
+const PIN_PATTERN = /^[A-Za-z0-9]{6,12}$/
+
+export type LockActionDecision =
+  | {
+      action: 'block'
+      reason: 'PIN_REQUIRED' | 'NEW_PIN_REQUIRED' | 'PIN_MISMATCH' | 'PIN_FORMAT'
+      message: string
+    }
+  | { action: 'set'; pin: string; oldPin: string | null }
+  | { action: 'clear'; pin: string }
+
+/**
+ * 编辑锁弹窗的提交决策（纯函数）：把「首次设 PIN / 改 PIN / 解除」三种意图与校验收在一处。
+ *   - 未锁：必须设置新 PIN，且两次输入必须逐字一致——防手滑打错一位，设出一个自己都解不开的锁；
+ *   - 已锁 + 填了新 PIN：改 PIN，同样要两次一致，并把旧 PIN 带给主进程验证（UI 判不了旧 PIN 正误）；
+ *   - 已锁 + 新 PIN 留空：解除，只要求当前 PIN。
+ * 旧 PIN 是否正确属于主进程 secrets 校验，UI 只做形态与一致性前置（不把 secrets 判定搬到渲染端）。
+ */
+export function decideLockAction(state: {
+  locked: boolean
+  currentPin?: string | null
+  newPin?: string | null
+  confirmPin?: string | null
+}): LockActionDecision {
+  const locked = state.locked === true
+  const currentPin = typeof state.currentPin === 'string' ? state.currentPin : ''
+  const newPin = typeof state.newPin === 'string' ? state.newPin : ''
+  const confirmPin = typeof state.confirmPin === 'string' ? state.confirmPin : ''
+  const wantsNewPin = newPin.trim().length > 0
+
+  if (locked && !currentPin.trim()) {
+    return { action: 'block', reason: 'PIN_REQUIRED', message: '请输入当前 PIN' }
+  }
+  if (!locked && !wantsNewPin) {
+    return { action: 'block', reason: 'NEW_PIN_REQUIRED', message: '请设置 6-12 位字母或数字的 PIN' }
+  }
+  if (!wantsNewPin) {
+    return { action: 'clear', pin: currentPin }
+  }
+  // 逐字比较而不是 trim 后比较：多打一个尾随空格不能被悄悄当成「一致」
+  if (newPin !== confirmPin) {
+    return { action: 'block', reason: 'PIN_MISMATCH', message: '两次输入的 PIN 不一致，请重新输入' }
+  }
+  if (!PIN_PATTERN.test(newPin)) {
+    return {
+      action: 'block',
+      reason: 'PIN_FORMAT',
+      message: 'PIN 必须是 6-12 位字母或数字，不能含空格或中文'
+    }
+  }
+  return { action: 'set', pin: newPin, oldPin: locked ? currentPin : null }
+}
+
 export interface DraftError {
   code:
     | 'PROMPT_NOT_EDITABLE'
