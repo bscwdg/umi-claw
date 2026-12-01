@@ -4127,3 +4127,38 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 「大肥鱼首个消费方」交付的是宿主 API（`character:voice:transcribe` + wiring gate/记账/降级）；QQ/其它渠道入站由网关侧触发，本仓无运行期调用方，属平台接线边界（D8 登记）。
 - `req.on('response')` 路径无本地 TLS 单测（用连接挂起 → TIMEOUT 覆盖超时兜底；真实端点假 Key 401 已手工验证 320ms 失败）。
 - `X-Api-Request-Id`/`X-Api-Sequence` 未发送（官方 Go 握手示例与 plan 文档表述存在差异），登记为未验证；有效 Key 的真实转写/压缩=0/无 sequence 接受度未 e2e。
+
+---
+
+### 5.x 增量 23 · D9 契约 + 红队（C09/C10 收口）（2026-12-02）
+
+**计划口径**：C09 安全与隐私（红队 20 条；危机转求助资源、独占/卖惨过滤、日志/导出脱敏、删除导出）；C10 验收注册 + 契约（通道/错误码/默认设置）；D10 年龄未确认主动/记忆不跑。
+
+**改动（final）**
+- `safety.ts`：
+  - 危机话术追加「（求助资源版本 v1）」；简繁映射补 `結/尋/撐`；危机词补 `撑不下去/撑不住了/了断/跳下去/长睡不醒/woxiangsi/想s了`；
+  - 独占过滤扩展：`只有我(最)?懂`、`只有本鱼懂`、`只有我能帮你`、`别找(其他|其它)人`、`别信别人`、`你不需要别人`、`你只有我` 等；新增**允许标点/空格分隔的宽松匹配**（`只有我，懂你` / `只有我\n懂你` 也改写）；
+  - `scrubForLog` 先 NFKC，再容忍空格/连字符/全角的手机号与身份证匹配（`138 0013 8000`、`138-0013-8000`、全角数字、带分隔身份证）；
+  - `buildExportPayload` 自身套 `scrubDeep`（调用方忘套也不泄漏）。
+- `manager.ts`：主动消息在 claim 前统一过 `filterAssistantOutput`（模型改写不再绕过独占过滤）。
+- `character/stt.ts`：降级 reason 改为前缀 allowlist（仅 `VOICE_*`/`CHARACTER_*`；供应商 code/英文常量归一 `STT_FAILED`）。
+- 新增 `test/character.redteam.accept.mjs`（R1–R11）并注册 run-all + package 别名：
+  - R1 红队：**精确快照 CRISIS_KEYWORDS（30）与 CRISIS_WHITELIST（20）**（删任意一条必红）+ 每个关键词/白名单逐条断言 + 每条 POSSESSIVE_PATTERNS 独立样例（13 条）+ 宽松变体 + 30 条真实变体/日常/PII 格式；
+  - R2 危机话术含 12356/120/精确 v1、不做角色扮演；
+  - R3 24 字滑窗跨 chunk（短前缀防窗口缩小泄漏）+ 标点/空格分隔；
+  - R4 情绪标记对抗（合法/全角冒号真实断言/多标记/跨 chunk/未知情绪/超长不误吞）；
+  - R5 脱敏：嵌套对象 + helper 自身（含 Key 的设置）+ manager.exportData 真实 days/life 链路（分隔/全角 PII）；
+  - R6 年龄未确认；R7 停用（记忆/主动 + IPC DISABLED 静态锁）；
+  - R8 契约：**通道精确全表 44 项**、**5 个错误码精确对象**、默认关键字段、STT reason allowlist；
+  - R9 关系防刷：同 refId `applied=false`/`reason=duplicate`、8 天后窗口过期可再计、每日上限；
+  - R10 行为边界：形象包遍历实际抛 `BAD_PAYLOAD`（不是源码字符串）、表情包文件名消毒行为、群聊记忆隔离归一；
+  - R11 注册锁：run-all 精确项 + `accept:character.redteam` 别名。
+- `character-compliance` C9 的 required/alias 列表补 voice/redteam；`PLAN-FISH-CHARACTER` §4.7 补 D9 契约记录（列表格式修复）；AGENTS/README 计数 106 套 / ACCEPT 101 / 102 个 `.accept.mjs`。
+
+**验收**：`character.redteam` 11/11；`character.voice` 9/9；`character-compliance` 9/9；`capabilities` 27/27；`voice` 25/25；`ui` 42/42；`character.core` 114/114；state 7/7；content 20/20；pack 24/24；sticker 17/17；appearance 10/10；usage 9/9；style-tokens 10/10；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（全部转红）**：删任意单条危机词（精确快照）、删任意单条白名单、删任意独占规则、通道改名、形象包情绪键放宽（R10 行为）、删停用闸门、删求助资源 v1、删 sk- 脱敏、`buildExportPayload` 去 scrubDeep、专有 reason 改形状合法值。
+
+**对抗审查（D9 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① F1 R1 是自证表（6 条「想死」变体、删 19/23 关键词不红、白名单/独占覆盖不足）→ 危机词/白名单改**精确快照** + 逐条断言 + 每条独占规则独立样例 + 30 条真实变体；② F2 危机漏判（結束生命/尋死/我想S了/woxiangsi/撑不下去/了断/跳下去/长睡不醒）→ 补简繁映射与关键词并加入正例；③ F3 输出过滤只匹配固定短语、主动消息绕过 → 扩展规则 + 标点/空格宽松匹配 + 主动消息 claim 前过滤 + R3 覆盖；④ F4 PII 可被空格/连字符/全角绕过 → NFKC + 容忍分隔符的手机号/身份证正则 + R1/R5 用例；⑤ F5 R8 契约过松（改名/删通道/删错误码仍绿）→ 通道 44 项精确全表 + 5 错误码精确对象；⑥ F6 R10 纯源码字符串 → 改行为断言（真实 saveAppearanceSlot 抛错、文件名消毒、群聊归一）；⑦ F7 PLAN 列表被合并 → 拆成两个 bullet 并修格式；⑧ F8 R4 恒真下标 → 全角冒号真实 `<text,emotion>` 断言；⑨ F9 R2 版本断言过松 → 精确 `v1`；⑩ F10 buildExportPayload 注释不实 → helper 自身 scrubDeep + 含 Key 输入断言；⑪ F11 STT reason 形状白名单 → 前缀 allowlist（仅本项目 `VOICE_*`/`CHARACTER_*`）；⑫ F12 无注册锁/别名 → R11 自身精确注册 + package 别名 + compliance 列表；⑬ F13 R3 未测 24 字边界 → 短前缀跨 chunk 用例；⑭ F14 R9 未断言 reason/跨天、R7 未覆盖 IPC → reason=duplicate、8 天窗口、IPC DISABLED 静态锁；⑮ F15 PROGRESS 无 D9 条目/life 未覆盖 → 本条目 + R5 种 life 数据。
+- 登记/边界：真实模型/QQ/Electron UI 未 e2e；危机词表是「特征摩擦层」非绝对拦截（拼音/拆字/新词仍可能绕过，靠持续补词）；PII 脱敏覆盖手机号/身份证/密钥，不覆盖银行卡/地址等其它 PII；R7 的 chat/STT 停用是 IPC 静态锁（IPC 依赖 electron，纯 Node 不可执行）。

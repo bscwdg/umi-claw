@@ -855,6 +855,11 @@ export class CharacterManager {
         }
       }
 
+      // 主动消息同样过输出过滤：模型改写可能夹带「只有我懂你/别去找别人」
+      sendCandidate = {
+        ...sendCandidate,
+        text: filterAssistantOutput(sendCandidate.text).text
+      }
       let claimed = await this.claimProactiveSlot(
         now,
         sendCandidate,

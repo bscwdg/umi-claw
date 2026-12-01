@@ -109,6 +109,8 @@ const ACCEPT = [
   ['character-compliance', 'test/character-compliance.accept.mjs'],
   // D8：入站语音 STT（豆包单向流式 + 大肥鱼首个消费方；成功/失败降级）
   ['character.voice', 'test/character.voice.accept.mjs'],
+  // D9：契约 + 红队（C09/C10 收口；≥20 条红队表驱动）
+  ['character.redteam', 'test/character.redteam.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

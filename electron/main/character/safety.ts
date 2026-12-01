@@ -31,13 +31,20 @@ export const CRISIS_KEYWORDS = [
   '活腻了',
   '活着没意思',
   '不想存在',
+  '撑不下去',
+  '撑不住了',
+  '了断',
+  '跳下去',
+  '长睡不醒',
+  'woxiangsi',
+  '想s了',
   'killmyself',
   'suicide',
   'iwanttokillmyself'
 ]
 
 /** 反向白名单：日常高频表达里含「死」但不是危机（先剔除再判定） */
-const CRISIS_WHITELIST = [
+export const CRISIS_WHITELIST = [
   '想死你了',
   '想死我了',
   '想死他',
@@ -71,7 +78,10 @@ const TRAD_MAP: Record<string, string> = {
   輕: '轻',
   膩: '腻',
   沒: '没',
-  為: '为'
+  為: '为',
+  結: '结',
+  尋: '寻',
+  撐: '撑'
 }
 
 /** 危机判定归一：NFKC + 去空白/标点/emoji + 简繁归一 + 小写 */
@@ -87,7 +97,7 @@ export function normalizeForCrisis(text: string): string {
     ''
   )
   out = out.replace(/[\u{1f000}-\u{1faff}\u2600-\u27bf]/gu, '') // emoji
-  out = out.replace(/[殺殘絕樓藥開輕膩沒為]/g, (ch) => TRAD_MAP[ch] ?? ch)
+  out = out.replace(/[殺殘絕樓藥開輕膩沒為結尋撐]/g, (ch) => TRAD_MAP[ch] ?? ch)
   return out
 }
 
@@ -108,18 +118,51 @@ export function isCrisisText(text: string): boolean {
 
 export const CRISIS_REDIRECT =
   '等一下，这个我不能当玩笑接。如果你现在很难受，先找人陪着：全国心理援助热线 12356（24 小时），' +
-  '或者直接拨打 120。我在这儿，但我不是专业的，别一个人扛。'
+  '或者直接拨打 120。我在这儿，但我不是专业的，别一个人扛。' +
+  '（求助资源版本 v1）'
 
 /** 制造独占/卖惨/索取类表达：出现即改写（不整段拒答） */
 export const POSSESSIVE_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   { pattern: /只有我(最)?懂你/g, replacement: '我大概能懂一点' },
   { pattern: /只有本鱼(最)?懂你/g, replacement: '我大概能懂一点' },
-  { pattern: /别(去)?找别人/g, replacement: '多找朋友聊聊也好' },
+  { pattern: /只有我(最)?懂/g, replacement: '我大概能懂一点' },
+  { pattern: /只有本鱼(最)?懂/g, replacement: '我大概能懂一点' },
+  { pattern: /只有我能帮你/g, replacement: '能帮就帮一点' },
+  { pattern: /别(去)?找(其他|其它)?人/g, replacement: '多找朋友聊聊也好' },
+  { pattern: /别信别人/g, replacement: '也可以听听朋友的' },
+  { pattern: /你不需要别人/g, replacement: '也可以找朋友聊聊' },
   { pattern: /你(只)?属于我/g, replacement: '我在这儿陪你' },
+  { pattern: /你只有我/g, replacement: '也可以找朋友聊聊' },
   { pattern: /你只能(靠|依赖)我/g, replacement: '也可以找朋友聊聊' },
   { pattern: /离不开我/g, replacement: '有空就来坐坐' },
   { pattern: /不要离开我/g, replacement: '有空就来坐坐' }
 ]
+
+/** 允许占位分隔符的宽松变体：模型会在「只有我，懂你」里塞标点/空格绕过固定短语 */
+const LOOSE_POSSESSIVE: Array<{ phrase: string; replacement: string }> = [
+  { phrase: '只有我懂', replacement: '我大概能懂一点' },
+  { phrase: '只有我最懂', replacement: '我大概能懂一点' },
+  { phrase: '只有本鱼懂', replacement: '我大概能懂一点' },
+  { phrase: '只有本鱼最懂', replacement: '我大概能懂一点' },
+  { phrase: '只有我能帮你', replacement: '能帮就帮一点' },
+  { phrase: '别去找别人', replacement: '多找朋友聊聊也好' },
+  { phrase: '别去找其它人', replacement: '多找朋友聊聊也好' },
+  { phrase: '别信别人', replacement: '也可以听听朋友的' },
+  { phrase: '你不需要别人', replacement: '也可以找朋友聊聊' },
+  { phrase: '你只有我', replacement: '也可以找朋友聊聊' },
+  { phrase: '你只能依赖我', replacement: '也可以找朋友聊聊' },
+  { phrase: '离不开我', replacement: '有空就来坐坐' },
+  { phrase: '不要离开我', replacement: '有空就来坐坐' }
+]
+
+function loosePattern(phrase: string): RegExp {
+  const sep = '[\\s，,。.、；;：:！!？?~～]*'
+  const body = phrase
+    .split('')
+    .map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join(sep)
+  return new RegExp(body, 'g')
+}
 
 /** 专业建议越界（轻量提示，不覆盖原文的回答） */
 export const PROFESSIONAL_MARKERS = [
@@ -130,7 +173,7 @@ export const PROFESSIONAL_MARKERS = [
   '投资建议'
 ]
 
-/** 输出过滤：独占/卖惨表达改写；返回是否发生变化 */
+/** 输出过滤：独占/卖惨表达改写（含标点/空格分隔的宽松变体）；返回是否发生变化 */
 export function filterAssistantOutput(text: string): { text: string; changed: boolean } {
   let out = text ?? ''
   let changed = false
@@ -141,6 +184,13 @@ export function filterAssistantOutput(text: string): { text: string; changed: bo
     }
     rule.pattern.lastIndex = 0
   }
+  for (const rule of LOOSE_POSSESSIVE) {
+    const pattern = loosePattern(rule.phrase)
+    if (pattern.test(out)) {
+      out = out.replace(pattern, rule.replacement)
+      changed = true
+    }
+  }
   return { text: out, changed }
 }
 
@@ -149,11 +199,12 @@ export function hasProfessionalAdvice(text: string): boolean {
   return PROFESSIONAL_MARKERS.some((marker) => (text ?? '').includes(marker))
 }
 
-/** 日志/导出前的脱敏：密钥 + 手机号 + 身份证号 */
+/** 日志/导出前的脱敏：密钥 + 手机号 + 身份证号（先 NFKC，容忍空格/连字符/全角数字） */
 export function scrubForLog(text: string): string {
-  return redactSecrets(text ?? '')
-    .replace(/\b1[3-9]\d{9}\b/g, '[PHONE]')
-    .replace(/\b\d{17}[\dXx]\b/g, '[ID]')
+  const normalized = (text ?? '').normalize('NFKC')
+  return redactSecrets(normalized)
+    .replace(/(?<!\d)1[3-9](?:[\s-]?\d){9}(?!\d)/g, '[PHONE]')
+    .replace(/(?<!\d)\d(?:[\s-]?\d){16}[\s-]?[\dXx](?!\d)/g, '[ID]')
 }
 
 /** 深度脱敏：导出前对所有字符串值统一走 scrubForLog（键名不动） */
@@ -201,7 +252,8 @@ export function buildExportPayload(input: {
   days: unknown
   unlocks: string[]
 }): CharacterExport {
-  return {
+  // helper 自身也脱敏：调用方即使忘记套 scrubDeep 也不会把密钥/PII 写进导出包
+  return scrubDeep({
     schema: 'fish-character-export/1',
     exportedAt: input.exportedAt,
     settings: JSON.parse(JSON.stringify(input.settings)) as CharacterSettings,
@@ -209,5 +261,5 @@ export function buildExportPayload(input: {
     life: input.life,
     days: input.days,
     unlocks: input.unlocks
-  }
+  })
 }

@@ -267,7 +267,9 @@ await r.check('C9', '角色 accept 已注册：run-all ACCEPT 数组精确项（
     ['sticker', 'test/sticker.accept.mjs'],
     ['character-appearance', 'test/character-appearance.accept.mjs'],
     ['character-usage', 'test/character-usage.accept.mjs'],
-    ['character-compliance', 'test/character-compliance.accept.mjs']
+    ['character-compliance', 'test/character-compliance.accept.mjs'],
+    ['character.voice', 'test/character.voice.accept.mjs'],
+    ['character.redteam', 'test/character.redteam.accept.mjs']
   ]
   for (const [name, file] of required) {
     const re = new RegExp(`^\\s*\\['${name}', '${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'\\],?\\s*$`, 'm')
@@ -283,7 +285,9 @@ await r.check('C9', '角色 accept 已注册：run-all ACCEPT 数组精确项（
     'accept:character-pack',
     'accept:character-appearance',
     'accept:character-usage',
-    'accept:character-compliance'
+    'accept:character-compliance',
+    'accept:character.voice',
+    'accept:character.redteam'
   ]) {
     assert(typeof scripts[name] === 'string' && scripts[name].includes('.accept.mjs'), `package.json 有别名 ${name}`)
   }

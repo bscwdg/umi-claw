@@ -62,6 +62,8 @@
     "accept:character-appearance": "node test/character-appearance.accept.mjs",
     "accept:character-usage": "node test/character-usage.accept.mjs",
     "accept:character-compliance": "node test/character-compliance.accept.mjs",
+    "accept:character.redteam": "node test/character.redteam.accept.mjs",
+    "accept:character.voice": "node test/character.voice.accept.mjs",
     "accept:ui": "node test/ui.accept.mjs",
     "accept:plugin": "node test/plugin.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",

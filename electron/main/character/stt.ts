@@ -16,9 +16,9 @@ export interface SttDegrade {
 export function toSttDegrade(error: unknown): SttDegrade {
   const maybe = error as { code?: unknown; details?: { reason?: unknown } } | null
   const rawReason = maybe?.details?.reason ?? maybe?.code
-  // 至少含一个字母：纯数字供应商错误码不作为对外 reason（只透出语义化代码）
+  // 只透出本项目语义化错误码（VOICE_*/CHARACTER_*）；供应商 code/英文常量一律归一
   const reason =
-    typeof rawReason === 'string' && /^(?=[A-Z0-9_]{3,64}$)(?=.*[A-Z])[A-Z0-9_]+$/.test(rawReason)
+    typeof rawReason === 'string' && /^(?:VOICE|CHARACTER)_[A-Z0-9_]{3,64}$/.test(rawReason)
       ? rawReason
       : 'STT_FAILED'
   return { text: '', degraded: true, reason, fallbackText: STT_FALLBACK_TEXT }
