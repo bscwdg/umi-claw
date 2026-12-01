@@ -29,7 +29,7 @@ npm run build          # 构建（含 plugin:gen）
 | 层 | 内容 | 形态 |
 | --- | --- | --- |
 | 宿主 | 窗口 / 导航 / 设置 / OpenClaw 管理 / 渠道 / 终端 / Obsidian / 技能 / 更新 / 语音 | `electron/main/*`（kernel + services + 壳能力） |
-| `marketing` | 商家大脑 / 商家资料库 / AI 顾问 / 内容中心 / 热点雷达 | 官方内置插件 |
+| `marketing` | 商家大脑 / 商家资料库 / AI 顾问 / 内容中心 / 热点雷达 / 提示词管理 | 官方内置插件 |
 | `work` | 新的一天 / 工作记录 / 日报周报 / 工作问答 / 工具箱 / 工作资料库 / 到点提醒 | 官方内置插件 |
 | `character` | 大肥鱼：桌宠 / 聊天 / 关系 / 生活 / 日记 / 语音 | **宿主模块**（不是插件，见 §5.3） |
 
@@ -51,7 +51,7 @@ electron/main/
 ├── marketing/       # 已删除：marketing 域代码在 plugins/marketing/domain/
 ├── claw/            # clawManager 拆出的纯模块（reclaim/doctor/migrations/gatewayRuntime/skills/probe/status/…；J2（clawManager 2543→1484）拆分产物，详见 PLAN-4.2 §四 #7）
 ├── clawManager.ts / configManager.ts / downloadManager.ts / channelManager.ts ...
-└── index.ts         # 只做组装；目标 ≤ 1,800 行（2026-11-28 实测 2,258 行 / 非空 2,139，已超目标，待拆）
+└── index.ts         # 只做组装；目标 ≤ 1,800 行（2026-12-01 实测 2,418 行 / 非空 2,296，已超目标，待拆）
 
 plugins/             # 官方内置插件（同仓源码，参与宿主构建）
 ├── work/  main.ts + renderer.ts + ui/
@@ -88,11 +88,11 @@ doc/                 # 计划、施工日志、运维手册、调研
 | 项 | 规则 | 现状证据 |
 | --- | --- | --- |
 | 主进程（`electron/**`、`plugins/*/main.ts`） | **不加行尾分号** | `todoManager.ts` 619 行 0 个行尾分号；`kernel/lifecycle.ts` 612 行 0 个 |
-| 主进程引号 | **单引号** | `electron/main` 的 `import … from '…'` **524 处**（含 `claw/` 42 处）/ 双引号 **0**（2026-11-11 实测） |
+| 主进程引号 | **单引号** | `electron/main` 的 `import … from '…'` **717 处**（含 `claw/` 54 处）/ 双引号 **0**（2026-12-01 实测） |
 | 缩进 | **2 空格**；续行用 4 空格对齐 | 全仓无 tab |
 | 换行 | **LF**（`.gitattributes` 已强制 `text=auto eol=lf`，`*.bat`/`*.cmd` 除外） | 抽查 3 个文件 CRLF=0 |
 | 编码 | **UTF-8 无 BOM** | 抽查 3 个文件 BOM=False |
-| 文件头 | 首行 `// <相对路径> —— <一句话职责>`，随后用空注释行写**为什么** | `electron/main` 92/150 个 `.ts` 有头（2026-11-11 实测） |
+| 文件头 | 首行 `// <相对路径> —— <一句话职责>`，随后用空注释行写**为什么** | `electron/main` 129/195 个 `.ts` 有头（2026-12-01 实测） |
 | 注释语言 | **中文**，写「为什么」和「踩过的坑」，不写「这行在赋值」 | 全仓一致 |
 | 类型 | `strict`（由 `@electron-toolkit/tsconfig` 提供）；公共导出显式类型 | 双 typecheck 0 错 |
 
@@ -102,7 +102,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 | --- | --- | --- |
 | 渲染端分号 | `src/` 约 20% 行尾有分号（2,597/12,849），文件间 27%–43% 不等 | **跟随所在文件的既有风格**；同一文件内不得混用。禁止为「统一」而全仓格式化（会造成 2,600 行噪声 diff） |
 | 渲染端引号 | `src/` 48 单 / 26 双 | 单引号 |
-| 文件头 | 58 个首行不是 `// electron/main/…` 规范头（**33 个**是 `// xxx —— …` 简写路径头，如 `gatewayClient.ts`、`kernel/index.ts`、`services/errors.ts`；**25 个**完全无注释头，如 `channelManager.ts`、`configManager.ts`、`downloadManager.ts`、`database/**` 多数）。`obsidianManager.ts`/`todayManager.ts` 等 WP3 搬家后的旧路径已不在 `electron/main`。`clawManager.ts` 已在 2026-11-10 拆分时补头 | **新文件必须带头**；老文件改动时顺手补，不单独提交格式化 |
+| 文件头 | 66 个首行不是 `// electron/main/…` 规范头（**36 个**是 `// xxx —— …` 简写路径头，如 `gatewayClient.ts`、`kernel/index.ts`、`services/errors.ts`；**5 个**是其它注释头；**25 个**完全无注释头，如 `channelManager.ts`、`configManager.ts`、`downloadManager.ts`、`database/**` 多数）。`obsidianManager.ts`/`todayManager.ts` 等 WP3 搬家后的旧路径已不在 `electron/main`。`clawManager.ts` 已在 2026-11-10 拆分时补头 | **新文件必须带头**；老文件改动时顺手补，不单独提交格式化 |
 | 提交 message | 类型/范围混用：`feat(4.0)` / `fix(3.0)` / `fix` / `feat(2.0-03)` | 见 §9 |
 
 **理由**：本仓库没有 `.editorconfig`、没有 lint，格式化靠习惯。这些差异是历史沉淀，不是错误。**一次性的全仓格式化会淹没真正的改动**（`§18.5` 已把「验收留档时效」列为风险）。
@@ -115,7 +115,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 **规则**：`plugins/<id>/domain/**/*Manager.ts` 与 `contextEngine.ts` **禁止** `import ... from 'electron'`（WP3 起域代码住在 `plugins/<id>/domain/`；宿主 `electron/main/{work,marketing}` 已删除）。
 
-**现状证据**：0 / 34 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 96 套验收能在纯 Node 里跑真源码的前提。
+**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 96 套验收能在纯 Node 里跑真源码的前提。
 
 **写法**：工厂函数 + 显式 options，不 `new`、不单例、不从全局推。
 
@@ -128,7 +128,7 @@ export interface TodoManagerOptions {
 export function createTodoManager(options: TodoManagerOptions): TodoManager { ... }
 ```
 
-**现状证据**：68 处 `export function create*`（electron/main 41 + plugins 27，2026-11-28 实测），21 个 Manager 文件全部如此。
+**现状证据**：82 处 `export function create*`（electron/main 45 + plugins 37，2026-12-01 实测），21 个 Manager 文件全部如此。
 
 **禁止**：
 - 在 Manager 里 `import { app } from 'electron'` 取路径 → 由 `runtime.ts` 解析后注入
@@ -147,11 +147,11 @@ export const WORK_TODOS_CHANNELS = {
 } as const
 ```
 
-**现状证据**：40 个 `export const *_CHANNELS`（含 PUSH/SUPPORTED_PUSH，2026-11-28 实测），全部 `as const`。
+**现状证据**：45 个 `export const *_CHANNELS`（含 PUSH/SUPPORTED_PUSH，2026-12-01 实测），全部 `as const`。
 
 **返回**：统一信封，成功 `{ ok: true, data }`，失败 `{ ok: false, error: { code, message, details? } }`。
 
-**错误**：抛 `AppError(code, message, details?)`；`code` 必须来自 `electron/main/services/errors.ts` 的 `ERROR_CODES`（**唯一来源，当前 18 项**；4.0.2 P2 新增 `PLUGIN_OPERATION_FAILED`，PLAN-5.0 B2 新增 `PLUGIN_PERMISSION_DENIED`，PLAN-5.0 P2 新增 `PLUGIN_NOT_FOUND`）。IPC 层用 `toErrorEnvelope(e)` 翻译，未知异常兜底 `DB_ERROR`。
+**错误**：抛 `AppError(code, message, details?)`；`code` 必须来自 `electron/main/services/errors.ts` 的 `ERROR_CODES`（**唯一来源，当前 22 项**；4.0.2 P2 新增 `PLUGIN_OPERATION_FAILED`，PLAN-5.0 B2 新增 `PLUGIN_PERMISSION_DENIED`，PLAN-5.0 P2 新增 `PLUGIN_NOT_FOUND` 等）。IPC 层用 `toErrorEnvelope(e)` 翻译，未知异常兜底 `DB_ERROR`。
 
 **渲染端**：**只按 `code` 分支，禁止 `message.includes()`**。
 

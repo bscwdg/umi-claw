@@ -14,7 +14,7 @@ on:
 jobs:
   verify:
     # 源码级门禁：双 typecheck + 全量验收。与打包解耦，PR 上也要跑。
-    # 只在 windows 跑 accept：node:sqlite 需要 Node >= 22.5，且打包态冒烟依赖 Windows 产物路径。
+    # 只在 windows 跑 accept：node:sqlite 需要 Node >= 22.13（22.5–22.12 需 --experimental-sqlite），且打包态冒烟依赖 Windows 产物路径。
     runs-on: windows-latest
 
     steps:

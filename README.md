@@ -20,6 +20,13 @@
 - 🔌 **插件契约** — 插件能力统一经 `ctx` 注入；配置与密钥归宿主；插件失效不影响宿主启动
 - 🗂 **宿主壳能力保留** — 窗口/导航/设置/OpenClaw 管理/渠道/终端/Obsidian/技能/更新全部保留
 
+**营销工作台（marketing 插件）**
+
+- 🏪 **商家资料库与资料分析** — 项目级资料导入后可逐篇分析（类型 / 摘要 / 可采纳建议），内容生成与顾问按预算检索引用；原「知识库」已统一改名「商家资料库」
+- ✍️ **内容中心** — 选题 → 三版候选 → 审核驳回 → 修订闭环，生成任务落库可续跑；行业预设 / 分镜按行业自适应；配图走 Seedream（Key 可单独配或复用方舟 Key）；历史版本可逐行对比
+- 🔥 **热点雷达（v1.34 / v1.35）** — 跨源同事件聚合 + AI 事件评分；进入自动只评「平台名次前 5」，其余点条目「分析」；采集间隔 1–6 小时 + 休眠时段（休眠后 1 分钟首采，手动刷新 / 分析不受限）；已评过且内容未更新不再重复分析
+- 🛡️ **提示词管理** — 内置提示词注册表 + 覆盖版本；改动前风险二次确认，可回滚历史版本；编辑锁 PIN（只挡保存 / 回滚 / 还原，查看与 AI 优化不受限）；AI 优化只产草稿、可取消
+
 **3.0 工作版**
 
 - ☀️ **新的一天** — 今日待办聚合（手动 / daily·weekly 例事 / AI 提取）+ 一句话智能入口
@@ -90,14 +97,15 @@
 - **已知限制**：含空格的数据目录/Windows 用户名下无法注入 NODE_OPTIONS，会显式拒绝启动；官方/伙伴根密钥由发布流水线注入，开源仓库默认只支持 self-TOFU；第三方 UI 隔离与在线市场属 Phase 3。
 - 规划与边界见 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)，API 见 [doc/PLUGIN-API.md](doc/PLUGIN-API.md)。
 
-## 5.x 能力（2026-11，release/5.0）
+## 5.x 能力（2026-11 ~ 12，release/5.0）
 
+- **本地向量模型**：知识库可选 bge-small-zh-v1.5 离线 embedding（Windows x64，约 54MB，装好后无需注册 / API Key；模型不随安装包）。
 - **离线评测**：`tools/eval`（60 条 golden、Wilson 95% CI、P50/P95、成本、flaky；mock 门禁 + 真实模型非阻断 CI）。
 - **RAG A/B**：`tools/rag-ab`（5 变体、bootstrap CI、语料顺序不变性；当前结论阴性，不默认开混合召回）。
 - **可信执行（beta）**：`resources/openclaw-plugins/umi-approval` + 常驻 WS 审批路由 + 待审批页；真实 agent `write` 工具 allow/deny e2e 已跑通，默认关闭、只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不是生产级隔离。
 - **可观测**：6 事件本地埋点（可关/轮转/汇总）+ 运行指标页；诊断包默认不含日志、脱敏 zip。
 - **工程证据**：`services/lab` FastAPI + Dockerfile 样例；`tools/approval-e2e` 真机审批 e2e。
-- 验收：80 套（accept×75 + e2e×4 + smoke），`npm run accept` 可本地复跑。
+- 验收：96 套（accept×91 + e2e×4 + smoke），`npm run accept` 可本地复跑。
 
 ## 大肥鱼角色（默认关闭）
 
@@ -165,10 +173,10 @@ umi-claw/
 │   └── database/ model-presets/ pdfjs/ obsidian/
 ├── tools/                    # 离线评测（eval）/ RAG A/B（rag-ab）/ 审批真机 e2e（approval-e2e）
 ├── services/lab/             # FastAPI + Docker 评测服务样例
-├── test/                     # 80 套验收（accept×75 + e2e×4 + smoke；零 npm 依赖）
+├── test/                     # 96 套验收（accept×91 + e2e×4 + smoke；零 npm 依赖）
 ├── scripts/                  # 构建 / 验收 / 生成 / 边界门禁
 ├── doc/                      # 计划、施工日志、运维、调研、归档（doc/archive）
-├── docs/                     # 现行样式规范（ui-style-guide.md；test/ui.accept 直接读取）
+├── docs/                     # 现行样式规范（ui-style-guide.md）+ 2.0 历史归档（只读）
 ├── templates/                # 插件模板
 ├── build/                    # 安装器钩子
 ├── AGENTS.md / PLAN-3.0.md / PLAN-4.0.md / CHANGELOG.md
@@ -209,7 +217,7 @@ umi-claw/
 
 ### 环境要求
 
-- Node.js 18+
+- Node.js 18+（构建 / 开发）；跑 `npm run accept` 需 Node.js 22.13+（`node:sqlite` 自 22.13 起不再需要 `--experimental-sqlite`）
 - npm / pnpm / yarn
 
 ### 本地开发
@@ -228,7 +236,7 @@ npm run dev
 # 类型检查
 npm run typecheck
 
-# 一键跑全部验收（80 套：accept×75 + e2e×4 + smoke；另有 node:test 21 条）
+# 一键跑全部验收（96 套：accept×91 + e2e×4 + smoke；另有 node:test 21 条）
 npm run accept
 ```
 
@@ -449,6 +457,12 @@ window.api.plugins.getConfig(id) / .setConfig(id, config) / .diagnostics() / .in
 window.api.pluginImports.status() / .retry(pluginId)   // 旧数据导入状态
 window.api.consent.status() / .grant() / .revoke()     // 用户协议（宿主单源）
 
+// 审批 / 可观测（5.x）
+window.api.approvals.list() / .resolve(id, 'allow-once'|'deny') / .status() / .setGate(on)
+window.api.approvals.onPending(cb) / .onOpen(cb)       // 侧栏角标 / 通知点击聚焦
+window.api.telemetry.summary() / .setEnabled(on)       // 本地埋点（不上传）
+window.api.diagnostics.exportBundle({ includeLogs? })  // 脱敏诊断包（默认不含日志）
+
 // 大肥鱼 / 语音（宿主模块）
 window.api.character.status() / .state() / .settings.* / .interact() / .reset()
 window.api.character.bootstrap.* / .life.* / .memory.* / .voice.* / .persona.* / .knowledge.*
@@ -564,7 +578,7 @@ openclaw pairing approve feishu <配对码>  # 审批通过
   - **本地模型（需下载）**：无需注册/API Key，点「下载并安装」后从官方/国内镜像下载
     bge-small-zh-v1.5（512 维，模型+运行时约 54MB）到数据目录，离线推理；也支持从离线 zip 导入。
     **模型不随安装包**，随包只有两份清单（`resources/embedding-models/`）。
-- **增量索引**：全量重建支持 mtime+hash 跳过未变文件；MCP server 常驻 watcher 监听 vault 变更，笔记增删改 1.5s 内自动增量索引
+- **增量索引**：全量重建支持 mtime+hash 跳过未变文件；MCP server 常驻 watcher 监听 vault 变更，笔记新增/修改约 1.5–2s 内自动增量索引（删除/移动的笔记需「重建索引」后才会从检索结果中移除）
 
 ### 使用步骤
 

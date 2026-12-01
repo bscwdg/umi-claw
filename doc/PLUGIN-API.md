@@ -4,21 +4,21 @@
 > 上位计划：[PLAN-5.0-EXTENSIBILITY.md](PLAN-5.0-EXTENSIBILITY.md)
 > 冻结范围：manifest/生命周期/`ctx` 核心（db/ipc/jobs/kv/secrets/config/services）/错误码/DDL+DB 白名单/兼容元数据。**B0 ADR 已定稿（PLAN §3.1.4）**。
 > **信任边界**：4.x 只发现随包 `resources/plugins/`（内置）；没有第三方发现/安装路径，kernel 向内置插件注入全部服务。第三方 trust/权限/隔离在 Phase 1 落地，不属于本文件已冻结的 v1 承诺。
-> Phase 1 增量（不改已冻结签名）：permissions allowlist、configSchema、async/事件流 RPC、onDemand、第三方 UI；这些条目在下表标 ❌ 但**不阻塞 Phase 0 出口**。
+> Phase 1 增量（不改已冻结签名）：permissions allowlist、configSchema、async/事件流 RPC、onDemand、第三方 UI；这些条目在冻结时标 ❌（5.0 实现进度见下表），**不阻塞 Phase 0 出口**。
 > 原则：**第三方可见面 = 显式 allowlist；官方 internal 不等于公开 API。**
 
-> ⚠️ **实现状态（2026-11-13）**：本文件是 **v1.0 冻结契约（官方插件面）**；❌ 条目是 Phase 1 增量（permissions/configSchema/async/onDemand），当前代码仍是 4.x internal + 官方插件已迁 SDK。逐项状态见下表。
+> ⚠️ **实现状态（2026-12-01 release/5.0 实测）**：官方插件走 SDK（相对路径入口）；第三方 permissions/configSchema/隔离/安装已在 5.0 GA 落地；async 事件流、onDemand 未落地。逐项状态见下表。
 
 | 能力 | 当前 | 目标 WP |
 | --- | --- | --- |
 | SDK 分层（public/official-*/client*/testing） | ✅ 骨架（无 alias/注入） | A2 → A3b |
 | manifest `apiVersion` / `engines.host` 校验 | ✅ A4（hostVersion 注入；缺省不限制） | A4 |
-| permissions allowlist / 未知键 fail-closed | ⚠️ B2 原型 + B3 服务桥（manifest/授权/撤销/审计/NODE_OPTIONS） | A3a/B2/B3 |
+| permissions allowlist / 未知键 fail-closed | ✅ 已落地（manifest 申请 / 设置页授权撤销 / broker 拒绝 / 审计；`plugin-permissions` 14/14） | A3a/B2/B3 |
 | `ctx.services` 子进程代理（JSON RPC → 宿主服务） | ✅ B3 原型（serviceFactories；权限 broker 前置） | B3 |
 | migrations DDL 白名单 / 禁 ATTACH/VACUUM | ✅ A3a | A3a |
 | `ctx.db.request` 收窄（官方 `<table>.<op>`） | ✅ A3a（禁 migrate/maintenance/shutdown） | A3a |
 | async 第三方可见面 / 事件流 RPC | ⚠️ B3 同步 request/response；事件流仍 ❌ | A3a/A1 |
-| configSchema / config.onChange | ❌ Phase 1 | A4/B2 |
+| configSchema / config.onChange | ✅ configSchema（5.0：manifest 校验 + 安装/运行期按 schema 校验 + 设置页渲染）；config.onChange ❌ 未实现（当前无消费方） | A4/B2 |
 | 插件 IPC 统一 `{ok,data}` 信封 | ⚠️ 官方插件手工包 | A3a |
 | `test/plugin-contract.accept.mjs` | ✅ A5（templates/plugin） | A5 |
 | 状态文件 schema 版本 | ✅ A4（v1 wrapper + 旧 flat 兼容） | A4 |
@@ -47,7 +47,7 @@ export interface PluginModule {
 | 阶段 | 行为 |
 | --- | --- |
 | `discovered` | 宿主发现入口；不执行代码 |
-| `validated` | manifest / apiVersion / engines / permissions / configSchema 校验通过（A4：apiVersion/engines 已实现；permissions/configSchema 待 A3a/B2） |
+| `validated` | manifest / apiVersion / engines / permissions / configSchema 校验通过（A4：apiVersion/engines 已实现；permissions/configSchema 已随 5.0 落地） |
 | `activated` | 注册物生效；状态可查询 |
 | `deactivated` / `disabled` / `failed` | 不服务；保留数据；错误带 code/stage |
 | `activating` / `deactivating` | **A3a/B1 目标**：当前实现为同步状态迁移 + disposer 栈；进程版增加显式过渡态 |
@@ -306,7 +306,7 @@ interface PluginDbApiV1 {
 - 第三方包构建时 SDK **不随包**：宿主注入 `definePlugin`（identity）与类型；运行时对象由宿主提供。
 - **A2/A3b 当前是相对路径骨架**：`@umi/plugin-sdk/*` 的 alias/宿主注入尚未实现；仓内插件暂用 `../../plugin-sdk/src/*`。B1 前不得依赖全局变量。
 - official 拆成多个子路径而不是一个 barrel：避免 knowledge（mammoth/exceljs）、hostUi（electron）链进每个 domain bundle。
-- 官方插件迁移期间允许 official-* / client-official；迁移完成后门禁只允许 SDK。当前 ratchet：host import 0，UI host import 4(+2 type；ConfirmDialog 是 .vue，保留直连), hostBridge 13（useWorkStream 移入插件后必须经 hostBridge；官方 UI 内部，Phase 1 前不动）。
+- 官方插件迁移期间允许 official-* / client-official；迁移完成后门禁只允许 SDK。当前 ratchet：host import 0，UI host import 4(+2 type；ConfirmDialog 是 .vue，保留直连), hostBridge 14（2026-11-30 PromptCenter 提示词设置页新增；useWorkStream 移入插件后必须经 hostBridge；官方 UI 内部，Phase 1 前不动）。
 
 ---
 
@@ -400,4 +400,4 @@ node scripts/umi-plugin.mjs verify --file my-plugin-1.0.0.umi-plugin --allow-sel
 
 ---
 
-*本文件是 API v1.0（Phase 0 冻结官方插件面）；第三方 permissions/configSchema/async/onDemand 为 Phase 1 增量，不改已冻结签名；破坏性变更升 major。Phase 2 增量只在 5.0 启用，4.x 不开放第三方安装。*
+*本文件是 API v1.0（Phase 0 冻结官方插件面）；第三方 permissions/configSchema 已在 5.0 GA 落地，async 事件流 / onDemand 仍未实现，不改已冻结签名；破坏性变更升 major。Phase 2 增量只在 5.0 启用，4.x 不开放第三方安装。*

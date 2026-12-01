@@ -5,7 +5,7 @@
 
 ---
 
-## 1. 4.0 的数据布局
+## 1. 4.0 / 5.x 的数据布局
 
 | 位置 | 内容 | 谁在读写 |
 |---|---|---|
@@ -17,9 +17,24 @@
 | `<dataDir>/plugins/marketing/.imported` | 同上 | marketing 插件 |
 | `<dataDir>/plugin-config.json` | 插件配置（按插件分桶，防抖落盘） | 宿主 ConfigStore |
 | `<dataDir>/plugins-state.json` | 插件启停状态（原子写） | 宿主 Registry |
+| `<dataDir>/character/` | 大肥鱼角色数据（4.0 C4.2 起独立落盘）：`kv.json`（设置/数值/关系）、`content/`（用户语料/停用清单/生活卡）、`stickers/`（表情包）、`pet-appearance/`（桌宠形象）、`group-guard-state.json`（feiyu-guard 群语音按天计数） | character 宿主模块 / feiyu-guard |
+| `<dataDir>/plugin-data/<id>/` | 第三方插件数据（5.0 隔离安装）：`data.db` + `config.json` | 第三方插件（隔离进程 + 宿主 broker） |
+| `<dataDir>/telemetry/` | 5.x 本地埋点 JSONL（不联网、可关、轮转） | 宿主 telemetry 服务 |
+| `<dataDir>/models/embedding/` | 知识库本地 embedding 模型 + 运行时（仅 win32-x64，约 54MB，不随安装包） | 宿主 Obsidian 本地模型 |
+| `<dataDir>/backups/` | 大肥鱼资料包导入前自动整包备份（`大肥鱼资料包-<时间>/`） | character 宿主模块 |
+| `<dataDir>/approval-audit.jsonl`（+ `.1`） | 审批闸门审计（JSONL，>1MB 轮转 `.1`） | `umi-approval` 插件 |
+| `<userData>/data-location.json` | 数据目录覆盖文件（**不在 dataDir 下**）：记录用户选择的 dataDir，重启生效 | 宿主 dataDirBootstrap / 环境初始化页 |
 
 > 原则：**插件数据只在 `plugins/<id>/` 下**；宿主旧库永不删除、永不改写。
 > 例外（已知，Phase 4 待办）：知识库原文仍写 `<dataDir>/projects/<id>/`（兼容旧 `source_path`）。
+
+### 1.1 数据目录可选（5.0）
+
+- 环境初始化页「数据目录 → 更改…」只做三件事：校验目标可写 → 写 `<userData>/data-location.json`（原子写）→ 提示重启；**不自动迁移、不删除旧数据**，新目录为空、旧数据留在原目录（可先「打开数据目录」自行复制）。
+- 优先级：`CLAW_DATA_DIR` > `data-location.json` > 便携模式（exe 同级 `data/`）> 默认（安装版 `%APPDATA%\UmiClaw\data`、开发版 `<cwd>/data`）。`<userData>`：普通安装 `%APPDATA%\UmiClaw`、便携版 `<exe 同级>\context-data`、开发版仓库 `.dev-user-data`。
+- 生效/回滚：改完必须重启（数据目录在 ConfigManager 构造期解析）；回滚 = 把该文件改回旧路径（或删除文件）再重启。当前页面没有「清除覆盖」按钮，需手工改/删该文件。
+- 覆盖目录在启动时不可用（移动盘没插/盘符变了）会临时回退下一优先级并提示，覆盖文件保留；磁盘恢复后重启即可切回。
+- 换目录后审批审计路径仍是**启用时数据目录的绝对路径**，旧文件不会自动搬——换目录后建议重新启用一次审批闸门，并手工确认旧目录是否有残留 `approval-audit.jsonl`（见 §12.3）。
 
 ---
 
@@ -40,6 +55,12 @@
 - 处置：先看原因（旧库被占用 / 磁盘满 / 旧库损坏），修好后再启动一次即可。
 - 若想强制重来：删 `<dataDir>/plugins/<id>/data.db` 与 `.imported`，重启（旧库仍在，可重导）。
 
+### 4.x → 5.0 升级要点
+
+1. **角色数据不复用 `work.db`**：首次启动时若 `<dataDir>/work.db` 里仍有 `fish:v2:*` 的 `app_meta`（3.x/过渡版遗留），会一次性导入 `<dataDir>/character/kv.json`，标记 `character/legacy-import.json`，导入前把现有 kv 备份为 `kv.json.pre-import.bak`；标记存在时只有 kv.json 缺失/损坏才重导。读旧库失败不写标记、下次启动重试。
+2. **5.0 / 5.x 新增落盘**：`plugin-packages/<id>/<version>/`（第三方安装包）、`plugin-data/<id>/`（第三方数据）、`approval-audit.jsonl`（审批审计）、`models/embedding/`（本地 embedding）、`telemetry/`（本地埋点）；旧数据仍在原 dataDir，覆盖升级不需要清理。
+3. 升级安装（覆盖安装）保留 `<dataDir>`；数据目录 5.0 起可改（见 §1.1），升级前先确认当前生效目录。
+
 ---
 
 ## 3. 回滚：4.0 → 3.0
@@ -58,6 +79,13 @@
 
 **不做自动反向同步**——两边同时写会制造「谁是真的」问题，PLAN 明确选择单向。
 
+### 5.0 → 4.x 回滚要点
+
+1. **先整目录备份 `<dataDir>`**（含 `character/`、`plugin-packages/`、`plugin-data/`、`models/`、`telemetry/`、`approval-audit.jsonl` 等 5.0 新落盘；4.x 不读这些，回滚不会清理，留着以后还可能用）。
+2. 4.x **不读** `<userData>/data-location.json`：若 5.0 期间改过数据目录，回滚前把数据放回默认/便携目录，或用 4.x 已支持的 `CLAW_DATA_DIR` 指向原目录（否则 4.x 看到的是空库）。
+3. 4.x 已能读 `character/kv.json`（4.0 C4.2 起），回滚后角色数据照常可用；4.x 不读 `plugin-packages/`、`plugin-data/`、`approval-audit.jsonl`、`models/`、`telemetry/`，留着不影响启动。
+4. 回滚后如有异常，按 §2 的导入失败口径排查（`.imported` / `legacy-import.json` 是否残留）。
+
 ---
 
 ## 4. 卸载
@@ -66,9 +94,10 @@
 
 如果确认要彻底清理：
 
-1. 先备份 `<dataDir>/plugins/`（插件数据）与 `voice/`（音色密钥）。
-2. 删除 `<dataDir>` 下：`plugins/`（插件数据）、`plugin-packages/`（第三方包）、`plugin-backups/`（升级快照）、`plugin-keys.json`、`plugin-trust.json`、`plugin-revocations.json`、`plugin-install-state.json`、`work.db*`、`umi-claw.db*`、`plugin-config.json`、`plugins-state.json`。
-3. `backup/` 里是各库的迁移前快照，可一并保留一段时间。
+1. 先备份 `<dataDir>/plugins/`（插件数据）、`<dataDir>/character/`（角色数据）与 `voice/`（音色密钥）。
+2. 删除 `<dataDir>` 下：`plugins/`（插件数据）、`character/`（角色数据：kv/content/stickers/pet-appearance/group-guard-state）、`plugin-packages/`（第三方包）、`plugin-data/`（第三方插件数据）、`plugin-backups/`（升级快照）、`plugin-keys.json`、`plugin-trust.json`、`plugin-revocations.json`、`plugin-install-state.json`、`plugin-permissions.json`、`plugin-audit.log`、`work.db*`、`umi-claw.db*`、`plugin-config.json`、`plugins-state.json`、`approval-audit.jsonl*`（审批审计主文件 + `.1`）、`telemetry/`（本地埋点）、`models/`（本地 embedding 模型/运行时）、`backups/`（资料包导入前备份）。
+3. **`<userData>/data-location.json` 不在 `<dataDir>` 下，要单独删**：它是数据目录覆盖文件（5.0），删掉后重启回落默认/便携目录；旧目录数据不会被自动迁移或删除，需要手工清理。
+4. `backup/` 里是各库的迁移前快照，可一并保留一段时间。
 
 ---
 
@@ -81,8 +110,9 @@
 | 数据「没了」 | 导入失败未写标记，插件以空库运行 | 看日志错误；修好后重启重试（见 §2） |
 | 停用插件后功能还在 | 通道归属错误（如 gateway 面） | 4.0.0 起 gateway 按域拆分；确认版本 |
 | 停用后提醒还在响 | 提醒循环属 work 插件，随停用停止 | 确认是 work 插件停用而非仅隐藏菜单 |
-| 热点雷达不更新 | 没配置多模态/网关未就绪 / collector 路径错 | 看 `[hot]` 日志；确认 `<resources>/collector/index.mjs` 存在 |
+| 热点雷达不更新 | 自动采集有排班（v1.34）：间隔 1–6 小时 + 可选休眠时段；休眠内不采、醒后 1 分钟首采；也可能没配置多模态 / 网关未就绪 / collector 路径错 | 先看雷达状态条「上次采集 … · 每 N 小时自动采集（休眠 20:00–08:00）」与「采集设置」；手动「立即刷新 / 分析」不受排班限制，可先用它确认链路；再看 `[hot]` 日志与 `<resources>/collector/index.mjs` |
 | 扫描件识别慢才报「未配置多模态」 | 预检未生效（旧版本） | 升级到 4.0.0+；新版本在栅格化前直接返回 |
+| 知识库本地模型下载/自检失败 | 网络/镜像不可达、离线包与内置清单不匹配、平台不支持或安装中断 | 错误码 `LOCAL_MODEL_NOT_INSTALLED` / `LOCAL_MODEL_DOWNLOAD_FAILED` / `LOCAL_MODEL_VERIFY_FAILED` / `LOCAL_MODEL_UNSUPPORTED`；本地模型仅 `win32-x64`（约 54MB）；先看知识库页本地模型卡片的报错，再「卸载」（清 `<dataDir>/models/embedding/`）重装或切回云端；**卸载前必须先把 embedding 切回云端/自定义并保存** |
 | 升级后要求重新同意协议 | consent 存在插件库；插件库被删/未导入 | 重新同意一次即可 |
 | 营销插件激活失败、错误里提到旧库 | 旧版本会在缺 `umi-claw.db` 时抛错 | 4.0.0+ 已改为返回空 reader（全新安装可正常激活） |
 
@@ -109,8 +139,9 @@
 npm run plugin:gen          # 生成插件入口 + 复制清单/migrations 到 resources
 npm run build               # 生成 + 构建（含插件代码）
 npm run typecheck:node      # 主进程
-npm run typecheck:web       # 渲染端（tsc 只管 .ts；.vue 由构建期 vite/vue 编译检查）
-node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（71 项）
+npm run typecheck:web       # 渲染端 .ts（.vue 由 typecheck:vue 检查）
+npm run typecheck:vue       # .vue 类型门禁（vue-tsc + ratchet 基线，只准降不准升）
+node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（74 项）
 npm run accept               # 全量验收（2026-12-01 release/5.0 实测：96 套 = ACCEPT 91 + e2e×4 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
 node test/packaged.smoke.mjs# 打包态静态冒烟
 node test/one-day.e2e.mjs   # 「一天」端到端
@@ -307,9 +338,9 @@ npm run e2e:approval:deny
 
 - [x] `package.json`/`package-lock.json` = `5.0.0`
 - [x] `CHANGELOG.md` 有 `[5.0.0]` GA 段
-- [x] 双 typecheck 0；`npm run build` 通过
-- [x] 全量 `npm run accept`：80 套（0 失败；Recorder 项数见 result JSON，obsidian 16 项未落 JSON）+ `node:test` 21
-- [x] `npm run check:boundary` 9/9（扫描目录非空）
+- [x] 三项 typecheck（node / web / vue）通过（`.vue` 走 vue-tsc + ratchet 基线）；`npm run build` 通过
+- [x] 全量 `npm run accept`：96 套（accept×91 + e2e×4 + smoke；0 失败；Recorder 项数见 `test/accept-result-*.json`，`obsidian-local-model` / `obsidian-local-embedding` 两套共 16 项未落 JSON）+ `node:test` 21
+- [x] `npm run check:boundary`：pluginHostBoundary=0 / pluginHostTypeOnly=0 / managerElectron=0（扫描 2 个域目录）
 - [x] 插件边界：生产 NODE_OPTIONS + env 白名单；安装器保留 id/独立 plugin-data；TOFU 指纹持久化
 - [x] C1 自签/TOFU 包签名与 CLI；C2 安装/更新/回滚；C3 矩阵；C4 索引/吊销框架（官方/伙伴根密钥由发布流水线注入）；C6 schema/配置；C8 审计/诊断/kill switch；C5 安装→启动→更新→回滚 e2e
 - [x] 4.x 不开放第三方安装；5.x 隔离默认开、显式 0 可关
