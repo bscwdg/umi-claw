@@ -252,8 +252,14 @@ await r.check('C10', '生产接线：启动迁移 + work 委托 + 渲染端读�
     /api\.plugins\.list\(\)/.test(appSrc) && /async function isWorkPluginActive/.test(appSrc),
     'App 应通过 isWorkPluginActive() 查插件状态（避免使用共享 ref 的竞态）'
   )
-  const workActiveCalls = (appSrc.match(/await isWorkPluginActive\(\)/g) || []).length
-  assert(workActiveCalls >= 2, `首启与同意后两处都应走 isWorkPluginActive()（实际 ${workActiveCalls}）`)
+  // 4.1.1 后的工作须知门槛：向导入口收敛到 continueOnboardingIfAllowed（首启/同意协议两处共用），
+  // 守卫内部仍先查插件激活态（停用/激活失败时通道不存在）。
+  const onboardingCalls = (appSrc.match(/await continueOnboardingIfAllowed\(\)/g) || []).length
+  assert(onboardingCalls >= 2, `首启与同意协议后两处都应走向导守卫（实际 ${onboardingCalls}）`)
+  assert(
+    /async function continueOnboardingIfAllowed/.test(appSrc) && /if \(!\(await isWorkPluginActive\(\)\)\) return/.test(appSrc),
+    '向导守卫内仍应先查 isWorkPluginActive()'
+  )
 
   // enabled 集合只收「已激活」：激活失败的插件没有通道，盲调会 No handler。
   // 注意 main.ts 里还有一处 `status.enabled && status.state === 'activated'`（安装 UI 用），

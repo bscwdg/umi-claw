@@ -2,7 +2,7 @@
 //
 // 目标：补上「typecheck/build 只证明能编译」的证据缺口——
 // 用**真 .vue 源码** + **真 preload 桥**，在 Node 侧真挂载页面，断言：
-//   U1 preload 桥面完整（16 个 work 命名空间 + 流式订阅 + 信封解包语义）
+//   U1 preload 桥面完整（17 个 work 命名空间 + 流式订阅 + 信封解包语义）
 //   U2 今日页挂载：调 work:today:get，渲染出问候/待办/记录
 //   U3 工作记录页挂载：调 matters.list + records.list，渲染出记录与来源标记
 //   U4 报告页挂载：调 reports.list，渲染出报告行与状态徽标
@@ -10,7 +10,7 @@
 //   U6 工作设置页挂载：调 profile.get + reminder.isEnabled×2 + wizard.status，
 //      渲染出完整度与提醒开关状态
 //   U7 Context 页挂载：调 context.snapshot，渲染出资料组成与 dropped
-//   U8 向导弹窗挂载：调 wizard.status，渲染出隐私说明必过页
+//   U8 向导弹窗挂载：调 wizard.status，渲染工作画像必过页（协议/须知已由各自闸门处理）
 //   U9 挂载全程无 Vue 警告（能抓到模板引用不存在字段这类真 bug）
 //   U10 流式归并（useWorkStream）：chunk 累积 / done 收口 / 早期 chunk 缓冲
 //   U15 OpenClaw 当日总结（v0.18 桥接式）：今日页手动按钮立刻出结果 / 状态一句话 /
@@ -21,7 +21,7 @@
 //
 // 用法：node test/ui.accept.mjs（npm run accept:ui）
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Recorder, assert, assertEq, assertDeepEq, printResult, writeJson, __dirname, repoRoot, domainUiSrc, waitFor } from './_lib.mjs'
@@ -57,12 +57,12 @@ let api = null
 
 try {
   // ── U1 真 preload 桥面 ──
-  await r.check('U1', '真 preload 桥：16 个 work 命名空间 + 流式订阅 + 信封解包', async () => {
+  await r.check('U1', '真 preload 桥：17 个 work 命名空间 + 流式订阅 + 信封解包', async () => {
     api = await importPreloadApi({ electronStub: stubs.electronStub, toolkitStub: stubs.toolkitStub })
     const expected = [
       'stream', 'gateway', 'profile', 'matters', 'todos', 'records', 'context',
-      'today', 'router', 'reports', 'qa', 'tools', 'knowledge', 'wizard', 'reminder',
-      'openclawSummary'
+      'today', 'router', 'reports', 'qa', 'tools', 'knowledge', 'wizard', 'notice',
+      'reminder', 'openclawSummary'
     ]
     const missing = expected.filter((k) => !api.work[k])
     assertEq(missing.length, 0, `缺命名空间: ${missing.join(',')}`)
@@ -378,17 +378,21 @@ try {
         completeness: { filled: 2, total: 6, percent: 33, missing: ['department', 'company', 'report_to', 'tone'] }
       },
       'work:reminder:isEnabled': (id) => (id === 'morning' ? true : false),
-      'work:wizard:status': { consent: true, completed: true, oldDb: null, oldDbDecision: null }
+      'work:wizard:status': { consent: true, completed: true, oldDb: null, oldDbDecision: null },
+      'work:notice:status': { agreed: true, agreedAt: 1790000000000 }
     })
     const called = calls().map((c) => c.channel)
     assert(called.includes('work:profile:get'), '应调 profile.get')
     assert(called.includes('work:reminder:isEnabled'), '应调 reminder.isEnabled（新通道）')
     assert(called.includes('work:wizard:status'), '应调 wizard.status')
+    assert(called.includes('work:notice:status'), '应调 notice.status（工作须知卡）')
     assert(res.html.includes('33%'), '渲染完整度百分比')
     assert(res.html.includes('补上'), '渲染完整度引导（弱存在感）')
     assert(res.html.includes('产品经理'), '渲染画像字段')
     assert(res.html.includes('今日待办汇总'), '渲染 morning 提醒行')
     assert(res.html.includes('生成今日日报'), '渲染 report 提醒行')
+    assert(res.html.includes('工作须知'), '渲染工作须知卡（不再是应用用户协议）')
+    assert(res.html.includes('同意《工作须知》'), '已同意时反显须知同意时间')
     return '设置页渲染 ✓'
   })
 
@@ -422,13 +426,21 @@ try {
   })
 
   // ── U8 向导弹窗 ──
-  await r.check('U8', '向导弹窗挂载：调 wizard.status，渲染隐私说明必过页', async () => {
+  await r.check('U8', '向导弹窗挂载：调 wizard.status，从工作画像开始（协议/须知已由各自闸门处理）', async () => {
     const res = await mount('src/views/components/WizardModal.vue', 'ui-wizard', {
       'work:wizard:status': { consent: false, completed: false, oldDb: null, oldDbDecision: null }
     })
     assert(calls().some((c) => c.channel === 'work:wizard:status'), '应调 wizard.status')
-    assert(res.html.includes('资料默认仅保存在本地'), '渲染隐私告知原文表述')
-    assert(res.html.includes('我已阅读并同意'), '渲染同意勾选')
+    assert(res.html.includes('让 AI 认识你'), '渲染工作画像步（向导从第 0 步开始）')
+    assert(!res.html.includes('资料默认仅保存在本地'), '向导不再重复展示协议/须知正文')
+    assert(!res.html.includes('我已阅读并同意'), '向导不再有协议勾选（同意在各自闸门完成）')
+
+    // 有旧库时第 0 步必须是「旧数据」（不再被已删除的 consent 步干扰步骤序）
+    const res2 = await mount('src/views/components/WizardModal.vue', 'ui-wizard-olddb', {
+      'work:wizard:status': { consent: true, completed: false, oldDb: { version: '2.0' }, oldDbDecision: null }
+    })
+    assert(res2.html.includes('检测到旧版本的数据'), '有旧库时向导第 0 步是旧数据')
+    assert(res2.html.includes('旧数据'), '步骤指示包含「旧数据」')
     return '向导弹窗渲染 ✓'
   })
 
@@ -1223,8 +1235,9 @@ try {
     return '插件面板/安装/保存顺序/群白名单/升级不清空/失败可见 ✓'
   })
 
-  // ── U26 撤销用户协议：ConfirmDialog 二次确认 → consent:revoke 宿主单源通道 → 状态同步 ──
-  await r.check('U26', '撤销用户协议：二次确认后调 consent:revoke，未同意时无入口', async () => {
+  // ── U26 撤销工作须知：ConfirmDialog 二次确认 → work:notice:revoke（插件自有）→ 状态同步 ──
+  // 与宿主 consent:revoke 严格分开：工作区门禁不碰应用「用户协议」。
+  await r.check('U26', '撤销工作须知：二次确认后调 work:notice:revoke；未同意时无入口；不碰 consent:revoke', async () => {
     const allButtons = (root) => {
       const out = []
       const rec = (n) => {
@@ -1247,23 +1260,24 @@ try {
       'work:reminder:availablePushChannels': [],
       'work:reminder:getPushStatus': null,
       'work:openclaw-summary:isAutoEnabled': false,
-      'consent:revoke': { consent: false }
+      'work:notice:revoke': { agreed: false }
     }
 
     const res = await mount('PLUGIN_UI_WORK/SettingsPage.vue', 'ui-settings-revoke', {
       ...settingsMocks,
-      'work:wizard:status': { consent: true, consentAt: 1790000000000, completed: true, oldDb: null, oldDbDecision: null }
+      'work:wizard:status': { consent: true, completed: true, oldDb: null, oldDbDecision: null },
+      'work:notice:status': { agreed: true, agreedAt: 1790000000000 }
     }, { realComponents: ['ConfirmDialog.vue'] })
     let revokeBtns = allButtons(res.root).filter((b) => btnText(b) === '撤销同意')
     assertEq(revokeBtns.length, 1, '已同意时渲染一个撤销入口')
     revokeBtns[0].props.onClick()
     await flushTicks()
     assertEq(
-      calls().filter((c) => c.channel === 'consent:revoke').length,
+      calls().filter((c) => c.channel === 'work:notice:revoke').length,
       0,
       '确认弹窗阶段不得调 revoke'
     )
-    await waitFor(() => serialize(res.root).includes('撤销用户协议？'), {
+    await waitFor(() => serialize(res.root).includes('撤销工作须知？'), {
       timeout: 2000,
       label: 'U26 撤销确认弹窗'
     })
@@ -1271,24 +1285,32 @@ try {
     assertEq(revokeBtns.length, 2, '弹窗确认按钮出现（页面按钮 + 弹窗按钮）')
     revokeBtns[1].props.onClick()
     await flushTicks()
-    const revokes = calls().filter((c) => c.channel === 'consent:revoke')
-    assertEq(revokes.length, 1, '确认后只调一次 consent:revoke')
+    const revokes = calls().filter((c) => c.channel === 'work:notice:revoke')
+    assertEq(revokes.length, 1, '确认后只调一次 work:notice:revoke')
+    assertEq(
+      calls().filter((c) => c.channel === 'consent:revoke').length,
+      0,
+      '工作须知撤销不得碰宿主 consent:revoke（两套状态分开）'
+    )
     await waitFor(() => !serialize(res.root).includes('撤销同意'), {
       timeout: 2000,
       label: 'U26 撤销后入口消失'
     })
     assert(!serialize(res.root).includes('撤销同意'), '同步未同意状态后撤销入口消失')
+    assert(serialize(res.root).includes('尚未同意工作须知'), '撤销后卡片翻转为未同意')
 
-    const res2 = await mount('PLUGIN_UI_WORK/SettingsPage.vue', 'ui-settings-no-consent', {
+    const res2 = await mount('PLUGIN_UI_WORK/SettingsPage.vue', 'ui-settings-no-notice', {
       ...settingsMocks,
-      'work:wizard:status': { consent: false, consentAt: null, completed: false, oldDb: null, oldDbDecision: null }
+      'work:wizard:status': { consent: false, completed: false, oldDb: null, oldDbDecision: null },
+      'work:notice:status': { agreed: false, agreedAt: null }
     }, { realComponents: ['ConfirmDialog.vue'] })
     assertEq(
       allButtons(res2.root).filter((b) => btnText(b) === '撤销同意').length,
       0,
       '未同意时不渲染撤销入口'
     )
-    return '撤销流程：二次确认 + 单源通道 + 状态同步 ✓'
+    assert(serialize(res2.root).includes('尚未同意工作须知'), '未同意态明确提示（进入任意工作页面即可同意）')
+    return '撤销流程：二次确认 + 插件自有通道 + 状态同步 ✓'
   })
 
   // ── U27 宿主页「关于」协议卡：work 插件停用后仍有查看/撤销入口（对抗审查 P3）──
@@ -1356,7 +1378,71 @@ try {
     )
     assert(!!findButton(res2.root, '查看用户协议'), '查看协议入口始终保留')
     return '宿主级协议卡：不依赖 work 插件，撤销链路完整 ✓'
-  })} catch (e) {
+  })
+
+  // ── U42 工作须知遮罩：未同意时阻断工作区；同意后消失；可返回控制台 ──
+  await r.check('U42', '工作须知遮罩：未同意阻断工作区，勾选同意后消失；可返回控制台', async () => {
+    // 用自定义路由桩把 useRoute().path 固定成 /work/today（默认桩是 "/"）
+    const stubDir = join(__dirname, '.tmp', 'stubs')
+    mkdirSync(stubDir, { recursive: true })
+    const noticeRouter = join(stubDir, 'vue-router-work-notice.mjs')
+    writeFileSync(noticeRouter, [
+      'export function useRouter() { return { push(loc) { (globalThis.__routerPushes ||= []).push(loc); }, replace() {}, go() {} } }',
+      'export function useRoute() { return { query: {}, params: {}, path: "/work/today", name: null } }',
+      'export function createRouter() { return { install() {} } }',
+      'export function createWebHashHistory() { return {} }',
+      'export default { install() {} }'
+    ].join('\n'))
+    const gateIpc = {
+      'work:notice:status': { agreed: false, agreedAt: null },
+      'work:wizard:status': { consent: true, completed: true, oldDb: null, oldDbDecision: null }
+    }
+    const res = await mount('plugins/work/ui/components/WorkNoticeGate.vue', 'ui-work-notice-gate', {
+      ...gateIpc,
+      'work:notice:grant': { agreed: true, agreedAt: 1790000000000 }
+    }, { routerStub: noticeRouter.replace(/\\/g, '/') })
+    assert(calls().some((c) => c.channel === 'work:notice:status'), '应调 notice.status')
+    assert(res.html.includes('工作须知'), '渲染须知标题')
+    assert(res.html.includes('风险提示'), '必须展示风险提示段')
+    assert(res.html.includes('请勿上传'), '风险提示含「请勿上传内部/保密资料」')
+    assert(res.html.includes('服务商可能留存'), '风险提示含服务商留存说明')
+    assert(res.html.includes('我已阅读并同意本工作须知'), '未同意时渲染勾选')
+    const agreeBtn = findButton(res.root, '同意并继续')
+    assert(agreeBtn !== null, '渲染同意按钮')
+    assertEq(agreeBtn.props.disabled, true, '未勾选时同意按钮禁用（不可绕过）')
+    const box = findTag(res.root, 'input', (n) => n.props?.type === 'checkbox')
+    assert(box !== null && typeof box.props.onChange === 'function', '渲染须知勾选框')
+    box.props.onChange({ target: { checked: true } })
+    await flushTicks()
+    assertEq(findButton(res.root, '同意并继续').props.disabled, false, '勾选后可点同意')
+    findButton(res.root, '同意并继续').props.onClick()
+    await flushTicks()
+    assert(calls().some((c) => c.channel === 'work:notice:grant'), '同意写 work:notice:grant（插件自有通道）')
+    await waitFor(() => !serialize(res.root).includes('我已阅读并同意本工作须知'), {
+      timeout: 2000,
+      label: 'U42 同意后遮罩消失'
+    })
+    assert(!serialize(res.root).includes('风险提示'), '同意后遮罩消失，不再遮挡工作区')
+
+    // 未同意时「返回控制台」可离开工作区（侧栏可走，不锁死应用）
+    globalThis.__routerPushes = []
+    const res2 = await mount('plugins/work/ui/components/WorkNoticeGate.vue', 'ui-work-notice-gate2', gateIpc, {
+      routerStub: noticeRouter.replace(/\\/g, '/')
+    })
+    findButton(res2.root, '返回控制台').props.onClick()
+    await flushTicks()
+    assertEq((globalThis.__routerPushes || []).at(-1), '/dashboard', '返回控制台跳 /dashboard')
+
+    // 状态读取中：先挡住工作区（避免首帧可操作），且加载态也能离开
+    const res3 = await mount('plugins/work/ui/components/WorkNoticeGate.vue', 'ui-work-notice-gate3', {
+      'work:notice:status': () => new Promise(() => {})
+    }, { routerStub: noticeRouter.replace(/\\/g, '/') })
+    assert(res3.html.includes('正在读取工作须知状态'), '加载态渲染读取提示')
+    assert(!res3.html.includes('我已阅读并同意本工作须知'), '加载态不渲染同意勾选（先挡住）')
+    assert(findButton(res3.root, '返回控制台') !== null, '加载态也可返回控制台')
+    return '须知遮罩：阻断/同意/离开/加载态 ✓'
+  })
+} catch (e) {
   console.error('UI 验收脚本自身异常:', e)
 }
 

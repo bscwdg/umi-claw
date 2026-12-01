@@ -120,6 +120,8 @@ const ACCEPT = [
   ['plugin-index', 'test/plugin-index.accept.mjs'],
   ['plugin-dev-mode', 'test/plugin-dev-mode.accept.mjs'],
   ['consent', 'test/consent.accept.mjs'],
+  // 工作须知（插件自有闸门；与应用协议分离，只门禁工作区）
+  ['work-notice', 'test/work-notice.accept.mjs'],
   // 5.x P1：本地北极星埋点（白名单/可关/轮转/汇总/IPC 信封）
   ['telemetry', 'test/telemetry.accept.mjs'],
   // 5.x P2：RAG 检索 A/B harness（mock 自检；真实数字用 --embedding local）
