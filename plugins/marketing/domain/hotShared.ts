@@ -90,3 +90,15 @@ export function compareHeatRank(a: HeatRankRow, b: HeatRankRow): number {
   if (ra !== rb) return ra - rb
   return b.last_seen_at - a.last_seen_at
 }
+
+/**
+ * 选批排序（v1.34）：**平台名次靠前优先**，无 rank 排最后；平分再按热度/最新。
+ * 默认「按平台名次取前 5」的自动分析与手动「重新分析前 5」共用这一份；
+ * 列表「待分析」组排序在 UI 侧有一份同口径实现（双端由 hotscore 静态断言锁定）。
+ */
+export function compareRankHeat(a: HeatRankRow, b: HeatRankRow): number {
+  const ra = typeof a.rank === 'number' ? a.rank : 9999
+  const rb = typeof b.rank === 'number' ? b.rank : 9999
+  if (ra !== rb) return ra - rb
+  return compareHeatRank(a, b)
+}

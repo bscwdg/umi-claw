@@ -4,12 +4,17 @@
 //   - **懒评分、按 Project × 发布平台缓存**：只对当前 project + platform 近 7 天在榜的
 //     board 热点评分，结果落 project_hot_topics（02 已建表，12 不加列）；同一热点两平台
 //     各一行（平台适配度必须分别判，防抖音源热点在小红书虚高适配）。
-//   - **每批 ≤30 个事件**（AI 聚类后同事件跨平台只算一个；DB 行数可多于 30），
-//     待评超 30 按事件代表行的 heat/rank 取前 30，由渲染端打开雷达时续批评完；
-//     **24h TTL** 内不重评，只有手动重新分析（force）才无视 TTL。force 在内存里记一道
-//     「水位」：首批只评 30，续批虽改回非 force，水位之前的旧分仍 stale，保证整榜真重评；
-//     remaining 一律在落库后按真实 stale 数重算（模型漏回/非法条目计入，续批不会提前终止）。
-//   - 热点表与 Context Pack 按 pid|平台 短 TTL（60s）缓存，续批期间不全表扫/不重建 Pack。
+//   - **默认只分析平台名次前 5（v1.34 用户拍板）**：进入雷达自动分析名次最靠前的 5 个事件；
+//     `limit` 可显式指定（默认 5，上限 batchSize=30）；`topicId` 用于列表项「分析」按钮只评单条。
+//   - **自动入口只补「平台名次前 limit 窗口」里从未评分的条目（v1.35 用户口径）**：雷达页每次挂载
+//     都会调本通道，所以不能按 24h TTL 自动重评已有分数，也不能为了把身后几百条余量评完而每次进页面
+//     都再烧一批模型。用户要求「内容没更新且已分析过就不再分析」：非 force 且未显式 limit 时只看
+//     名次前 `limit` 的窗口，窗口里都评过就零模型调用短路；窗口外余量由列表项「分析」按钮手动补。
+//     已有分数只在手动「重新分析前 5」（force）或单条「重新分析」时刷新。
+//     remaining 按落库后仍无分数的条数重算，供 UI 显示「还有 N 条未分析，可点条目分析」。
+//   - **AI 聚类只送本次入选行**：不把整榜 500+ 条一次性送非流式 chat——真网实测 95–119s
+//     撞 120s 请求超时，是全量评分永远起不来的根因（v1.34 修复）。
+//   - 热点表与 Context Pack 按 pid|平台 短 TTL（60s）缓存，重试/单条分析复用不重建 Pack。
 //   - **部分失败容错**：模型一次返回里个别条目坏，成功条目照常落库、坏条目留下批重试；
 //     **整次调用失败**（Gateway 错误 / 整包 JSON 不可解析 / 全条目非法）直接抛错信封，
 //     渲染端降级为裸榜（未评分热点照常浏览，不阻塞 11 的任何功能）。
@@ -33,14 +38,18 @@ import type { GatewayStreamDelta } from '../../../plugin-sdk/src/official-gatewa
 import type { GatewayClient, GatewayChatMessage } from '../../../plugin-sdk/src/official-gateway'
 import type { HotTopicRow } from './hotManager'
 import type { HotEventClusterer } from './hotEventClusterer'
-import { listAllRows, compareHeatRank } from './hotShared'
+import { listAllRows, compareHeatRank, compareRankHeat } from './hotShared'
 
 // ── 常量（v1.8/v1.9/v1.11 钉死） ──────────────────────────────────────────────
 
 /** 单次模型调用最多评分事件数（v1.8：≤30 条/次；AI 聚类后同事件多平台只算一个事件） */
 export const SCORE_BATCH_SIZE = 30
-/** 评分缓存 TTL：24 小时（v1.9：期内不重评，仅手动重算或落榜重现才重评） */
-export const SCORE_TTL_MS = 24 * 60 * 60 * 1000
+/**
+ * 默认每次只分析「平台名次最靠前的 5 个事件」（v1.34 用户拍板）：
+ * 进入雷达自动分析前 5，其余条目不自动分析，点列表项「分析」按钮逐条触发；
+ * 「重新分析」也只重评前 5。
+ */
+export const DEFAULT_SCORE_LIMIT = 5
 /** 评分候选窗：仅评近 7 天在榜（v1.8），与雷达展示窗（24h/3d/7d 可切）相互独立 */
 export const SCORE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 /** 今日建议只从雷达 24h 窗口里挑（当天建议必须还在榜） */
@@ -77,7 +86,7 @@ export interface HotScoreBatchResult {
   failed: number
   /** 近 7 天在榜的候选总数 */
   total: number
-  /** 本批之后仍待评（含 TTL 过期）条数；0 = 这个 project×平台评完了 */
+  /** 本批之后仍无分数（从未分析/模型漏回）条数；0 = 这个 project×平台已评完 */
   remaining: number
   /** 本次是否强制重评 */
   forced: boolean
@@ -107,7 +116,6 @@ export interface HotScoreManagerOptions {
   logger?: (message: string) => void
   now?: () => number
   batchSize?: number
-  ttlMs?: number
   scoreWindowMs?: number
   /** 热点表/Context Pack 缓存 TTL（默认 60s）；显式 0 关闭（冻结时钟的测试用） */
   cacheTtlMs?: number
@@ -316,7 +324,8 @@ function groupScoredTopics(topics: ScoredTopic[], eventKeys: Map<string, string>
     members.sort(compareHeatRank)
     groups.push({ key, members, rep: members[0] })
   }
-  groups.sort((a, b) => compareHeatRank(a.rep, b.rep))
+  // v1.34：选批按平台名次（compareRankHeat），提示词里的编号顺序与「前 5」口径一致
+  groups.sort((a, b) => compareRankHeat(a.rep, b.rep))
   return groups
 }
 
@@ -330,14 +339,11 @@ export class HotScoreManager {
   private readonly logger?: (message: string) => void
   private readonly now: () => number
   private readonly batchSize: number
-  private readonly ttlMs: number
   private readonly scoreWindowMs: number
   private readonly cacheTtlMs: number
   /** phase 3：资料分析关键词（可选，主进程可后置注入） */
   private analysisKeywords?: (projectId: string, limit?: number) => Promise<string[]>
   private readonly packCaches = new Map<string, HotScoreCacheEntry>()
-  /** force 水位：force 调用的时间戳；续批（非 force）仍须重评水位之前的旧评分（复审 1） */
-  private readonly forceWatermarks = new Map<string, number>()
 
   constructor(options: HotScoreManagerOptions) {
     if (!options || typeof options !== 'object') {
@@ -359,7 +365,6 @@ export class HotScoreManager {
     this.logger = options.logger
     const batch = Number(options.batchSize ?? SCORE_BATCH_SIZE)
     this.batchSize = Number.isFinite(batch) && batch > 0 && batch <= 100 ? Math.trunc(batch) : SCORE_BATCH_SIZE
-    this.ttlMs = Number(options.ttlMs) > 0 ? Number(options.ttlMs) : SCORE_TTL_MS
     this.scoreWindowMs = Number(options.scoreWindowMs) > 0 ? Number(options.scoreWindowMs) : SCORE_WINDOW_MS
     // 显式 0 = 关闭缓存；缺省 60s（一轮续批内复用，热点每小时才采一轮，60s 内不会漏新热点）
     this.cacheTtlMs =
@@ -389,25 +394,30 @@ export class HotScoreManager {
   }
 
   /**
-   * 评一批（≤batchSize 个事件）。无待评条目时不调模型（零成本），只回当前今日建议。
+   * 评一批（默认平台名次前 5 个事件；≤batchSize）。
+   * - 自动入口（force=false 且未传 limit）：只看平台名次前 limit 的窗口，只补窗口里从未评分的条目；
+   *   窗口里都评过 → 零模型调用短路（「内容没更新且已分析过就不再分析」）；
+   * - 显式 limit：批量补评入口，从全部未评分条目里取名次最前的 limit 个；
+   * - force=true：无视已有分数，重评平台名次前 limit 个（「重新分析」= 只重评前 5）；
+   * - topicId：只重评这一个热点（列表项「分析/重新分析」按钮，点谁评谁）；
+   * - 无待评条目时不调模型（零成本），只回当前今日建议。
    * 整次失败（网关/JSON 不可解析/全条目非法）直接抛错信封；个别坏条目只计 failed。
    */
   async scoreBatch(
     projectId: string,
     platformInput: string,
-    options: { force?: boolean } = {}
+    options: { force?: boolean; limit?: number; topicId?: string | null } = {}
   ): Promise<HotScoreBatchResult> {
     const pid = typeof projectId === 'string' ? projectId.trim() : ''
     if (!pid) throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'scoreBatch 需要 projectId', { field: 'projectId' })
     const platform = this.normalizePlatform(platformInput)
     const force = options.force === true
+    const singleTopicId =
+      typeof options.topicId === 'string' && options.topicId.trim() ? options.topicId.trim() : null
+    const limit = this.normalizeLimit(options.limit)
     const now = this.now()
 
     const cacheKey = pid + '|' + platform
-    // 复审 1：force 水位在续批期间有效——首批 force 只评 30，之后续批虽改回非 force，
-    // 水位之前的旧评分仍算 stale，保证「重新分析」真的重评全部候选（否则 TTL 行永不再评）
-    if (force) this.forceWatermarks.set(cacheKey, now)
-    const watermark = this.forceWatermarks.get(cacheKey) ?? 0
 
     // 复审 7：热点表 + Context Pack 按 pid|平台短 TTL 复用（打开一次雷达最多 20 批，
     // 旧实现每批两次全表扫 + 每批重建 Pack）。project_hot_topics 仍每批重读——表小，
@@ -434,36 +444,74 @@ export class HotScoreManager {
     for (const s of Array.isArray(scoreRows) ? scoreRows : []) scoreByTopic.set(s.topic_id, s)
 
     const scoredTopics: ScoredTopic[] = candidates.map((t) => ({ ...t, score: scoreByTopic.get(t.id) ?? null }))
-    // stale：无评分 / 超 24h TTL / 评分早于本轮 force 水位
-    const isStale = (t: ScoredTopic): boolean =>
-      !t.score ||
-      Number(t.score.scored_at) < now - this.ttlMs ||
-      (watermark > 0 && Number(t.score.scored_at) < watermark)
+    // 待评 = **从未有过评分**（score 为空）。不再把「超过 24h TTL」算待评：雷达页每次挂载都会自动调一次
+    // 本通道，按 TTL 自动重评会让「内容没更新且已分析过」的条目每天固定重烧一遍。已有分数的刷新只由
+    // 用户显式操作触发（force「重新分析前 5」/ 单条「重新分析」）。
+    const needsScore = (t: ScoredTopic): boolean => !t.score
     const total = scoredTopics.length
-    if (!scoredTopics.some(isStale)) {
-      return { scored: 0, failed: 0, total, remaining: 0, forced: force, suggestion: pickTodaySuggestion(scoredTopics, now) }
+    const pendingTopics = scoredTopics.filter(needsScore)
+    // v1.35：自动入口（无 force / 无显式 limit / 无 topicId）只盯「平台名次前 limit」这一个窗口。
+    // 窗口里都评过就零调用短路——不再为了把身后几百条余量评完而每次进雷达都再烧一批模型；
+    // 显式 limit 是批量补评入口（自动化/测试用），保留原来的「从全部未评分条目里选」语义。
+    const autoEntry = !force && !singleTopicId && options.limit === undefined
+    const autoWindow = autoEntry ? [...scoredTopics].sort(compareRankHeat).slice(0, limit) : scoredTopics
+    // 非 force 且待评窗口已评完：零模型调用短路（含今日建议）；单条手动分析不短路——点谁评谁
+    if (!force && !singleTopicId && !autoWindow.some(needsScore)) {
+      return {
+        scored: 0,
+        failed: 0,
+        total,
+        remaining: pendingTopics.length,
+        forced: force,
+        suggestion: pickTodaySuggestion(scoredTopics, now)
+      }
     }
 
     // 先等网关就绪再调用任何分析（聚类/评分都算）；未就绪时抛给渲染端重试，不硬调
     await this.ensureGatewayReady()
 
-    // AI 语义聚类（同事件跨平台聚成一组）；失败/未注入时退回「每个 topic 一组」的标题兜底
-    let eventKeys: Map<string, string> | null = null
-    if (this.clusterer) {
-      try {
-        eventKeys = await this.clusterer.cluster(candidates)
-      } catch (e) {
-        // 网关未就绪/超时是「还没到调用分析的时候」，必须重抛让渲染端等待/重试，
-        // 不能在网关刚挂掉时硬发 createChatStream；其余模型/解析错误才降级为单条评分。
-        const code = (e as { code?: string })?.code
-        if (code === ERROR_CODES.OPENCLAW_NOT_READY || code === ERROR_CODES.OPENCLAW_TIMEOUT) throw e
-        this.log('AI 事件聚类失败，退回逐条评分：' + ((e as Error)?.message || e))
+    // v1.34/v1.35 选批（用户拍板「按平台名次取前 5」）：
+    //   自动：只取名次前 limit 窗口里尚未评过的条目（窗口外余量留给条目按钮手动补）；
+    //   force：从全部候选里取前 limit 个重评；topicId：只评这一条（列表项按钮）；
+    //   显式 limit：批量补评，从全部未评分条目里取名次最前的 limit 个。
+    let batchGroups: ScoreEventGroup[]
+    if (singleTopicId) {
+      const row = scoredTopics.find((t) => t.id === singleTopicId)
+      if (!row) {
+        throw new AppError(ERROR_CODES.NOT_FOUND, '热点不存在或已落榜: ' + singleTopicId, { topicId: singleTopicId })
       }
+      // 单条手动分析不跑聚类（1 条不需要分组，也避免先花一次聚类调用）
+      batchGroups = [{ key: 'row:' + row.id, members: [row], rep: row }]
+    } else {
+      const pool = force ? scoredTopics : autoEntry ? autoWindow.filter(needsScore) : pendingTopics
+      const picked = [...pool].sort(compareRankHeat).slice(0, limit)
+      if (!picked.length) {
+        return {
+          scored: 0,
+          failed: 0,
+          total,
+          remaining: pendingTopics.length,
+          forced: force,
+          suggestion: pickTodaySuggestion(scoredTopics, now)
+        }
+      }
+      // AI 语义聚类（同事件跨平台聚成一组）只送本次入选的 ≤limit 行：
+      // 整榜 500+ 条一次送非流式 chat 会撞 120s 超时（真网实测 95–119s），评分永远起不来。
+      let eventKeys: Map<string, string> | null = null
+      if (this.clusterer && picked.length > 1) {
+        try {
+          eventKeys = await this.clusterer.cluster(picked)
+        } catch (e) {
+          // 网关未就绪/超时是「还没到调用分析的时候」，必须重抛让渲染端等待/重试，
+          // 不能在网关刚挂掉时硬发 createChatStream；其余模型/解析错误才降级为单条评分。
+          const code = (e as { code?: string })?.code
+          if (code === ERROR_CODES.OPENCLAW_NOT_READY || code === ERROR_CODES.OPENCLAW_TIMEOUT) throw e
+          this.log('AI 事件聚类失败，退回逐条评分：' + ((e as Error)?.message || e))
+        }
+      }
+      // 模型输入是「事件代表行」；同一事件跨平台只送一次，分数回写全部成员（评分按事件只评一次）
+      batchGroups = groupScoredTopics(picked, eventKeys).slice(0, this.batchSize)
     }
-    const eventGroups = groupScoredTopics(scoredTopics, eventKeys)
-    const pendingGroups = eventGroups.filter((group) => group.members.some(isStale))
-    const batchGroups = pendingGroups.slice(0, this.batchSize)
-    // 模型输入是「事件代表行」；同一事件跨平台只送一次，分数回写全部成员（评分按事件只评一次）
     const batch = batchGroups.map((group) => group.rep)
 
     let pack = cacheEntry.pack
@@ -534,13 +582,14 @@ export class HotScoreManager {
     )
 
     const refreshed: ScoredTopic[] = scoredTopics.map((t) => ({ ...t, score: scoreByTopic.get(t.id) ?? null }))
-    // 复审 3：remaining 在落库后按真实 stale 状态重算。模型漏回/非法的条目仍是 stale，
+    // 复审 3：remaining 在落库后按真实「仍无分数」重算。模型漏回/非法的条目仍无分，
     // 必须计入 remaining——否则渲染端 remaining<=0 提前 break，坏条目本会话永远停在「待分析」
-    const remaining = refreshed.filter(isStale).length
+    const remaining = refreshed.filter(needsScore).length
     this.log(
       'score project=' + pid + ' platform=' + platform +
       ' groups=' + parsed.items.length + ' rows=' + scoredRows + ' failed=' + parsed.failed +
-      ' total=' + total + ' remaining=' + remaining + (force ? ' force' : '')
+      ' total=' + total + ' remaining=' + remaining +
+      (force ? ' force' : '') + (singleTopicId ? ' topic=' + singleTopicId : ' limit=' + limit)
     )
     return {
       scored: scoredRows,
@@ -558,6 +607,13 @@ export class HotScoreManager {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, '不支持的发布平台: ' + String(value), { field: 'platform' })
     }
     return v
+  }
+
+  /** 单次评分条数：缺省 5；显式传入夹到 1..batchSize（防止 UI 误传 0 / 负数 / 超大值） */
+  private normalizeLimit(value: unknown): number {
+    const n = Number(value)
+    const raw = Number.isFinite(n) && n > 0 ? Math.trunc(n) : DEFAULT_SCORE_LIMIT
+    return Math.min(this.batchSize, Math.max(1, raw))
   }
 
   /** phase 3：主进程分析存储就绪后注入关键词提供方（不注入则 prompt 不变） */

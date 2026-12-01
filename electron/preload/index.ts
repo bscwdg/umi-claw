@@ -611,14 +611,21 @@ const api = {
       }
     },
     // Commit 11：热点雷达。list 打开页看时间差决定是否立即采集（force 强制）；
-    // Commit 12：score 懒评分（按批续评，force=手动重新分析）。
+    // Commit 12：score 懒评分（v1.34 默认只评平台名次前 5；force=重新分析前 5，topicId=单条分析）。
+    // v1.34：settings 采集排班（间隔 1–6 小时 + 休眠窗），保存后下次 tick 生效、无需重启。
     hot: {
       list: (projectId: string, options?: { platform?: string | null; force?: boolean; skipCollect?: boolean; windowHours?: number }) =>
         ipcRenderer.invoke('marketing:hot:list', projectId, options),
       get: (topicId: string) => ipcRenderer.invoke('marketing:hot:get', topicId),
       refresh: () => ipcRenderer.invoke('marketing:hot:refresh'),
-      score: (projectId: string, platform: string, options?: { force?: boolean }) =>
-        ipcRenderer.invoke('marketing:hot:score', projectId, platform, options)
+      score: (
+        projectId: string,
+        platform: string,
+        options?: { force?: boolean; limit?: number; topicId?: string | null }
+      ) => ipcRenderer.invoke('marketing:hot:score', projectId, platform, options),
+      settings: () => ipcRenderer.invoke('marketing:hot:settings:get'),
+      saveSettings: (input: { intervalHours: number; sleepStart: string | null; sleepEnd: string | null }) =>
+        ipcRenderer.invoke('marketing:hot:settings:save', input)
     },
     // 提示词管理（二期 2a）：覆盖版本 + 编辑锁。PIN 只作为写操作入参，桥里不缓存、不回显。
     prompt: {

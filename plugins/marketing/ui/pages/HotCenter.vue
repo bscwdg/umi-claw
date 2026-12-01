@@ -12,13 +12,16 @@
         </p>
       </div>
       <div class="flex gap-2" v-if="marketing.currentProjectId">
+        <button class="btn" :disabled="marketing.hotScoreBusy || marketing.hotScoringTopicId !== null" @click="openSettings()">
+          ⚙ 采集设置
+        </button>
         <button
           class="btn"
-          :disabled="marketing.hotScoring"
-          title="忽略 24 小时缓存，让 AI 重新分析当前视角下的全部热点"
+          :disabled="marketing.hotScoreBusy || marketing.hotScoringTopicId !== null"
+          title="重评当前视角平台名次前 5 条（覆盖已有分数）"
           @click="rescore()"
         >
-          {{ marketing.hotScoring ? 'AI 分析中…' : '重新分析' }}
+          {{ marketing.hotScoring ? 'AI 分析中…' : '重新分析前 5' }}
         </button>
         <button class="btn" :disabled="marketing.hotLoading || marketing.hotRefreshing" @click="forceRefresh()">
           {{ marketing.hotLoading || marketing.hotRefreshing ? '采集处理中…' : '立即刷新' }}
@@ -49,7 +52,7 @@
             用时 {{ radar.collected.durationMs }}ms
           </span>
           <span class="text-sm text-muted" v-else-if="lastStatus">
-            上次采集 {{ formatTime(lastStatus.fetchedAt) }} · 后台运行期间每小时自动跑一轮，刷新可立即重采
+            上次采集 {{ formatTime(lastStatus.fetchedAt) }} · {{ scheduleText }}，刷新可立即重采
           </span>
           <span class="text-sm" v-else-if="marketing.hotError || radar?.lastError" style="color: var(--red)">
             第一轮采集失败：{{ marketing.hotError || radar?.lastError }} · 点「立即刷新」重试
@@ -174,6 +177,7 @@
           <span v-else-if="marketing.hotScoreError" class="text-sm" style="color: var(--yellow)">
             AI 暂不可用，未评分热点可正常浏览
           </span>
+          <span v-else-if="remainingHint" class="text-sm text-muted">{{ remainingHint }}</span>
           <span v-else-if="filteredBoard.length" class="text-sm text-muted">
             已按商家相关度 × 平台适配度分组
           </span>
@@ -190,8 +194,8 @@
               <span class="tier-name">{{ g.icon }} {{ g.label }}</span>
               <span class="text-sm text-muted">{{ g.items.length }} 条 · {{ g.hint }}</span>
             </div>
-            <div v-for="t in visibleOf(g.key)" :key="t.id" class="topic">
-              <span class="rank" :class="rankClass(t.rank)">{{ t.rank ?? '·' }}</span>
+            <div v-for="(t, idx) in visibleOf(g.key)" :key="t.id" class="topic">
+              <span class="rank" :class="idx < 3 ? 'rank-hot' : ''">{{ idx + 1 }}</span>
               <div class="topic-main">
                 <div class="topic-title">
                   <a v-if="t.url" class="title-link" @click="openUrl(t.url)">{{ t.title }}</a>
@@ -203,6 +207,9 @@
                     {{ lifecycleMeta(t.lifecycle)!.label }}
                   </span>
                   <span class="text-sm text-muted">{{ heatText(t.heat) }}</span>
+                  <span v-for="r in sourceRankBadges(t)" :key="r.platform" class="badge badge-muted">
+                    {{ r.label }}
+                  </span>
                   <template v-if="t.score && t.score.match_score != null">
                     <span class="badge" :class="tierBadge(t.score.match_score, t.score.platform_fit)">
                       相关 {{ t.score.match_score }}
@@ -213,11 +220,24 @@
                 </div>
                 <div v-if="t.score?.reason" class="topic-reason text-sm text-muted">💡 {{ t.score.reason }}</div>
               </div>
-              <button class="btn btn-sm btn-primary take-btn" @click="takeToContent(t)">带去内容中心</button>
+              <div class="topic-actions">
+                <button
+                  class="btn btn-sm"
+                  :disabled="marketing.hotScoreBusy || marketing.hotScoringTopicId !== null"
+                  :title="t.score ? '只重评这一条（覆盖已有分数）' : '只分析这一条'"
+                  @click="analyzeTopic(t)"
+                >
+                  {{ marketing.hotScoringTopicId === t.id ? '分析中…' : t.score ? '重新分析' : '分析' }}
+                </button>
+                <button class="btn btn-sm btn-primary take-btn" @click="takeToContent(t)">带去内容中心</button>
+              </div>
             </div>
-            <div v-if="g.items.length > TIER_PAGE" class="list-footer">
-              <button class="btn btn-sm" @click="toggleGroup(g.key)">
-                {{ expandedGroups.has(g.key) ? '收起，只看前 ' + TIER_PAGE + ' 条' : '展开全部 ' + g.items.length + ' 条' }}
+            <div v-if="g.items.length > shownCount(g.key) || shownCount(g.key) > TIER_PAGE" class="list-footer">
+              <button v-if="g.items.length > shownCount(g.key)" class="btn btn-sm" @click="loadMore(g.key)">
+                加载更多（还有 {{ g.items.length - shownCount(g.key) }} 条）
+              </button>
+              <button v-if="shownCount(g.key) > TIER_PAGE" class="btn btn-sm btn-ghost" @click="collapseGroup(g.key)">
+                收起
               </button>
             </div>
           </div>
@@ -235,6 +255,38 @@
         </div>
       </div>
     </template>
+
+    <!-- v1.34：采集排班设置（间隔 1–6h + 休眠窗；保存后下次 tick 生效，无需重启） -->
+    <ModalShell v-if="settingsOpen" title="雷达采集设置" width="480px" @close="settingsOpen = false">
+      <div class="settings-form">
+        <label class="settings-row">
+          <span class="settings-label">采集间隔</span>
+          <select v-model.number="settingsDraft.intervalHours" class="form-select">
+            <option v-for="h in 6" :key="h" :value="h">每 {{ h }} 小时</option>
+          </select>
+        </label>
+        <label class="settings-row">
+          <span class="settings-label">休眠时段</span>
+          <input v-model="settingsDraft.sleepEnabled" type="checkbox" />
+          <span class="text-sm text-muted">启用（自动采集在时段内不跑）</span>
+        </label>
+        <div v-if="settingsDraft.sleepEnabled" class="settings-row">
+          <span class="settings-label"></span>
+          <input v-model="settingsDraft.sleepStart" type="time" class="form-input" />
+          <span class="text-sm">至</span>
+          <input v-model="settingsDraft.sleepEnd" type="time" class="form-input" />
+        </div>
+        <p class="text-sm text-muted settings-hint">
+          休眠结束后 1 分钟做当天第一次采集，之后按间隔采集；自动采集遵守休眠时段，手动「立即刷新 / 分析」不受限制。
+        </p>
+        <div class="settings-actions">
+          <button class="btn" :disabled="settingsSaving" @click="settingsOpen = false">取消</button>
+          <button class="btn btn-primary" :disabled="settingsSaving" @click="saveSchedule">
+            {{ settingsSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </ModalShell>
   </div>
 </template>
 
@@ -242,13 +294,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { shellApi } from '../../../shared/hostBridge'
 import { useRouter } from 'vue-router'
-import { useMarketingStore, type HotTopic } from '../store'
+import { useMarketingStore, type HotTopic, type HotScheduleSettings } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
-import { setContentPrefill } from '../../../../plugin-sdk/src/client-official'
+import { setContentPrefill, useToast } from '../../../../plugin-sdk/src/client-official'
+import ModalShell from '../components/ModalShell.vue'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()
 const router = useRouter()
+const { showToast } = useToast()
 
 const PUBLISH_PLATFORMS = [
   { key: 'xiaohongshu', label: '小红书' },
@@ -258,7 +312,8 @@ const PUBLISH_PLATFORMS = [
 const publishPlatform = ref<'xiaohongshu' | 'douyin'>('xiaohongshu')
 const sourceFilter = ref('')
 const windowHours = ref<number>(24)
-const expandedGroups = ref<Set<string>>(new Set())
+// v1.34：每组「加载更多」的本地可见条数（默认 10，每次 +20）；不再是「展开全部」一次性渲染 500+ 行
+const visibleCounts = ref<Record<string, number>>({})
 
 const WINDOW_OPTIONS = [
   { hours: 24, label: '近 24 小时' },
@@ -313,9 +368,11 @@ const TIER_DEFS = [
   { key: 'hot', label: '值得跟', icon: '🔥', hint: '相关度与平台适配都 ≥70，优先跟' },
   { key: 'watch', label: '观察', icon: '👀', hint: '至少一项在 40-69，可结合排期观察' },
   { key: 'skip', label: '不建议', icon: '❌', hint: '两项都 <40，与当前商家/平台不匹配' },
-  { key: 'pending', label: '待分析', icon: '⏳', hint: 'AI 尚未评分，打开雷达后每批 30 个事件自动续评' }
+  { key: 'pending', label: '待分析', icon: '⏳', hint: '自动只分析平台名次前 5 里从未分析过的条目；这些也分析过就不再调 AI，其余点条目「分析」逐条评' }
 ] as const
 const TIER_PAGE = 10
+/** 「加载更多」每次追加条数（v1.34：列表不再一次性渲染全部 500+ 行） */
+const TIER_MORE = 20
 
 function tierOf(topic: HotTopic): TierKey {
   const m = topic.score?.match_score
@@ -347,21 +404,36 @@ const groups = computed(() => {
     if (ra !== rb) return ra - rb
     return (b.last_seen_at ?? 0) - (a.last_seen_at ?? 0)
   }
+  // v1.34：待分析组也按平台名次排序（与后端「按平台名次取前 5」同口径：rank 升序 → 热度降序）
+  const cmpRankHeat = (a: HotTopic, b: HotTopic): number => {
+    const ra = a.rank ?? 9999
+    const rb = b.rank ?? 9999
+    if (ra !== rb) return ra - rb
+    return cmpScore(a, b)
+  }
   buckets.hot.sort(cmpScore)
   buckets.watch.sort(cmpScore)
   buckets.skip.sort(cmpScore)
+  buckets.pending.sort(cmpRankHeat)
   return TIER_DEFS.map((d) => ({ ...d, items: buckets[d.key] }))
 })
+/** 某组当前显示条数（默认 10；「加载更多」每次 +20，最多到组内总数） */
+function shownCount(key: string): number {
+  const total = groups.value.find((g) => g.key === key)?.items.length ?? 0
+  const shown = visibleCounts.value[key] ?? TIER_PAGE
+  return Math.min(total, Math.max(TIER_PAGE, shown))
+}
 function visibleOf(key: string): HotTopic[] {
   const group = groups.value.find((g) => g.key === key)
-  const items = group?.items ?? []
-  return expandedGroups.value.has(key) ? items : items.slice(0, TIER_PAGE)
+  return (group?.items ?? []).slice(0, shownCount(key))
 }
-function toggleGroup(key: string): void {
-  const next = new Set(expandedGroups.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  expandedGroups.value = next
+function loadMore(key: string): void {
+  visibleCounts.value = { ...visibleCounts.value, [key]: shownCount(key) + TIER_MORE }
+}
+function collapseGroup(key: string): void {
+  const next = { ...visibleCounts.value }
+  delete next[key]
+  visibleCounts.value = next
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -383,6 +455,22 @@ function sourceLabel(platform: string): string {
 function sourceNames(t: HotTopic): string {
   return topicPlatforms(t).map(sourceLabel).join('、')
 }
+/**
+ * v1.34：平台名次徽标（列表左侧数字已改为「组内顺序号」，平台名次保留在来源徽标里）。
+ * 聚合条目标出每个成员平台的原始名次（如「头条 #4 · 百度 #12」）；无名次显示「—」。
+ */
+function sourceRankBadges(t: HotTopic): Array<{ platform: string; label: string }> {
+  const members = t.sources?.length ? t.sources : [{ platform: t.source_platform, rank: t.rank }]
+  const seen = new Set<string>()
+  const out: Array<{ platform: string; label: string }> = []
+  for (const m of members) {
+    if (!m || !m.platform || seen.has(m.platform)) continue
+    seen.add(m.platform)
+    const rank = typeof m.rank === 'number' ? '#' + m.rank : '—'
+    out.push({ platform: m.platform, label: sourceLabel(m.platform) + ' ' + rank })
+  }
+  return out
+}
 
 const LIFECYCLE_META: Record<string, { label: string; cls: string }> = {
   new: { label: '新上榜', cls: 'badge-blue' },
@@ -393,13 +481,6 @@ const LIFECYCLE_META: Record<string, { label: string; cls: string }> = {
 }
 function lifecycleMeta(v: string | null): { label: string; cls: string } | null {
   return v && LIFECYCLE_META[v] ? LIFECYCLE_META[v] : null
-}
-
-function rankClass(rank: number | null): string {
-  if (rank === null) return ''
-  if (rank <= 3) return 'rank-top'
-  if (rank <= 10) return 'rank-hot'
-  return ''
 }
 
 function heatText(heat: number | null): string {
@@ -459,20 +540,82 @@ function scheduleScore(): void {
   void marketing.runHotScoring(pid, publishPlatform.value, { getWindowHours: () => windowHours.value })
 }
 
-/** 手动重新分析：无视 24h TTL，当前视角全部重评 */
+/** 手动重新分析（v1.35）：重评当前视角平台名次前 5 条（覆盖已有分数） */
 async function rescore(): Promise<void> {
   const pid = marketing.currentProjectId
-  if (!pid || marketing.hotScoring) return
+  // 用立即置位的 busy 判重入：可见态 hotScoring 延迟 1s，窗口内仍可能被再次触发
+  if (!pid || marketing.hotScoreBusy || marketing.hotScoringTopicId !== null) return
   await marketing.runHotScoring(pid, publishPlatform.value, {
     force: true,
     getWindowHours: () => windowHours.value
   })
 }
 
+/** 列表项「分析 / 重新分析」：只评这一条（v1.34；同时只允许一条在途） */
+async function analyzeTopic(t: HotTopic): Promise<void> {
+  const pid = marketing.currentProjectId
+  if (!pid || marketing.hotScoreBusy || marketing.hotScoringTopicId !== null) return
+  await marketing.analyzeHotTopic(pid, publishPlatform.value, t.id, {
+    getWindowHours: () => windowHours.value
+  })
+}
+
+/** 本次批量分析落库条数与剩余未分析提示（v1.34：不再自动续批，提示点条目继续） */
 const scoringProgress = computed(() => {
   const p = marketing.hotScoreProgress
-  if (!p || !p.total) return ''
-  return '（' + Math.max(0, p.total - p.remaining) + '/' + p.total + '）'
+  if (!p || !p.scored) return ''
+  return '（本次 ' + p.scored + ' 条）'
+})
+const remainingHint = computed(() => {
+  const p = marketing.hotScoreProgress
+  if (!p || p.remaining <= 0) return ''
+  return '还有 ' + p.remaining + ' 条未分析，点条目「分析」继续'
+})
+
+// ── 采集设置（v1.34：间隔 1–6h + 休眠窗；后端归一化夹紧） ──────────────────
+const settingsOpen = ref(false)
+const settingsSaving = ref(false)
+const settingsDraft = ref({
+  intervalHours: 1,
+  sleepEnabled: false,
+  sleepStart: '20:00',
+  sleepEnd: '08:00'
+})
+function openSettings(): void {
+  const s = marketing.hotSettings
+  settingsDraft.value = {
+    intervalHours: s?.intervalHours ?? 1,
+    sleepEnabled: !!(s?.sleepStart && s?.sleepEnd),
+    sleepStart: s?.sleepStart ?? '20:00',
+    sleepEnd: s?.sleepEnd ?? '08:00'
+  }
+  settingsOpen.value = true
+}
+async function saveSchedule(): Promise<void> {
+  if (settingsSaving.value) return
+  settingsSaving.value = true
+  const draft = settingsDraft.value
+  const payload: HotScheduleSettings = {
+    intervalHours: draft.intervalHours,
+    sleepStart: draft.sleepEnabled ? draft.sleepStart : null,
+    sleepEnd: draft.sleepEnabled ? draft.sleepEnd : null
+  }
+  try {
+    await marketing.saveHotSettings(payload)
+    settingsOpen.value = false
+    showToast('采集设置已保存，下次自动采集按新设置执行', 'success')
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '保存采集设置失败', 'error')
+  } finally {
+    settingsSaving.value = false
+  }
+}
+/** 状态条里的排班摘要（设置未加载时按默认 1 小时展示） */
+const scheduleText = computed(() => {
+  const s = marketing.hotSettings
+  const every = '每 ' + (s?.intervalHours ?? 1) + ' 小时自动采集'
+  if (!s?.sleepStart || !s?.sleepEnd) return every + ' · 未启用休眠'
+  return every + ' · 休眠 ' + s.sleepStart + '–' + s.sleepEnd
 })
 
 function takeSuggestion(): void {
@@ -521,13 +664,15 @@ onMounted(async () => {
       loadError.value = e instanceof Error ? e.message : '商家数据加载失败'
     }
   }
+  // v1.34：采集排班（间隔/休眠窗）随页面加载；失败不阻塞榜单（readFallback 默认 1h/不休眠）
+  void marketing.loadHotSettings()
   await reload()
   scheduleScore()
 })
 
 // 切发布视角：榜单 LEFT 关联换一套评分，同时触发该平台的懒评分（两平台各评各的缓存）
 watch(publishPlatform, () => {
-  expandedGroups.value = new Set()
+  visibleCounts.value = {}
   sourceFilter.value = ''
   void reload()
   scheduleScore()
@@ -542,7 +687,7 @@ watch(windowHours, () => {
 watch(
   () => marketing.currentProjectId,
   (pid) => {
-    expandedGroups.value = new Set()
+    visibleCounts.value = {}
     sourceFilter.value = ''
     if (pid) {
       void reload()
@@ -690,6 +835,35 @@ onBeforeUnmount(() => {
 }
 .take-btn {
   flex: none;
+}
+/* v1.34：条目操作区（分析 / 带去内容中心）；采集设置弹窗内表单 */
+.topic-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex: none;
+}
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.settings-label {
+  min-width: 72px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.settings-hint {
+  line-height: 1.7;
+}
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 .list-footer {
   display: flex;

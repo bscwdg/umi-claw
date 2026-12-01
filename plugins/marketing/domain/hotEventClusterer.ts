@@ -7,8 +7,12 @@
 // 先等网关就绪再调用：GatewayClient.ensureReady 未就绪会等待/拉起；失败或超时原样抛给上层，
 // 不允许拿未就绪网关硬调（真网实测冷启动期直接 createChatStream 会整批失败）。
 //
-// 缓存：内存 + app_meta 双份，60 分钟内且覆盖当前热点时零模型调用；热点采集新增条目后
-// 覆盖不全才重新聚一轮（约每小时一次）。
+// 缓存：内存 + app_meta 双份；默认只有 60 分钟内的映射算「够新」可直接复用。
+// 注意新鲜度只决定「是否短路」，写回**一律在持久化旧映射上合并**（否则超 TTL 一次聚类就会把
+// app_meta 覆盖成本批 ≤limit 条，跨源同事件的旧映射丢失，展示退回标题兜底）。
+// v1.34 起模型只输入「本次缺映射的行」（评分默认只送前 5 条）——不再把整榜 500+ 条
+// 一次性塞进非流式 chat（真网实测 95–119s 撞 120s 请求超时，导致评分永远起不来）；
+// 新映射**合并**进 app_meta 旧映射，不覆盖其它行的历史聚类。
 
 import { randomUUID } from 'node:crypto'
 import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
@@ -30,6 +34,8 @@ export interface HotEventClustererOptions {
   logger?: (message: string) => void
   now?: () => number
   cacheTtlMs?: number
+  /** app_meta 映射上限（默认 2000）；测试可注入小值验证淘汰分支 */
+  clusterMapMax?: number
 }
 
 interface ClusterMeta {
@@ -39,6 +45,8 @@ interface ClusterMeta {
 
 // 与采集间隔（≥60min）对齐：一轮评分内不因 TTL 到期重复聚类；新热点每小时重聚一次即可
 const DEFAULT_CACHE_TTL_MS = 60 * 60 * 1000
+/** app_meta 映射上限：只留最近 N 条，防长期运行无限增长（热点行 7 天落榜后映射已无用） */
+const CLUSTER_MAP_MAX = 2000
 
 const CLUSTER_SYSTEM = [
   '你是热点榜单编辑。把用户给的热点按「同一事件」分组：',
@@ -85,11 +93,12 @@ export function parseEventGroups(raw: string, count: number): number[][] {
  * 把模型分组规整成 topic_id -> eventKey：
  * - 同一 AI 组内若出现同平台多条，按平台再拆（保持「同源去重已在采集阶段完成」的口径）；
  * - 没被模型提到的条目各自单条（不丢展示）。
+ * - startEventNo：增量合并时从已有映射的最大编号之后继续，避免新事件与旧 key 撞号。
  * 纯函数，eventKey 只在本轮/本映射内稳定（落盘后被 hotManager 复用）。
  */
-export function normalizeEventGroups(rows: HotTopicRow[], groups: number[][]): Map<string, string> {
+export function normalizeEventGroups(rows: HotTopicRow[], groups: number[][], startEventNo = 0): Map<string, string> {
   const out = new Map<string, string>()
-  let eventNo = 0
+  let eventNo = startEventNo
   for (const group of groups) {
     // 正常情况下一个 AI 组内每个平台最多一条；若模型把同平台多条塞进同组，
     // 先按「每个平台取一条」组成主事件，多出来的同平台条目各自单条，避免同源重复被并掉。
@@ -131,6 +140,7 @@ class HotEventClustererImpl implements HotEventClusterer {
   private readonly logger?: (message: string) => void
   private readonly now: () => number
   private readonly cacheTtlMs: number
+  private readonly clusterMapMax: number
   private memoryCache: { at: number; byTopic: Map<string, string> } | null = null
 
   constructor(options: HotEventClustererOptions) {
@@ -151,6 +161,8 @@ class HotEventClustererImpl implements HotEventClusterer {
     this.logger = options.logger
     this.now = options.now ?? (() => Date.now())
     this.cacheTtlMs = Number(options.cacheTtlMs) > 0 ? Number(options.cacheTtlMs) : DEFAULT_CACHE_TTL_MS
+    this.clusterMapMax =
+      Number(options.clusterMapMax) > 0 ? Number(options.clusterMapMax) : CLUSTER_MAP_MAX
   }
 
   private log(message: string): void {
@@ -207,6 +219,16 @@ class HotEventClustererImpl implements HotEventClusterer {
     return out
   }
 
+  /** 现有映射里最大的 ev:N 编号 + 1（增量合并时新事件从这之后编号，防撞号） */
+  private nextEventNo(byTopic: Map<string, string>): number {
+    let max = -1
+    for (const key of byTopic.values()) {
+      const m = /^ev:(\d+)$/.exec(key)
+      if (m) max = Math.max(max, Number(m[1]))
+    }
+    return max + 1
+  }
+
   async cluster(rows: HotTopicRow[]): Promise<Map<string, string> | null> {
     const list = (Array.isArray(rows) ? rows : []).filter(
       (row) => row.origin !== 'calendar' && typeof row.title === 'string' && row.title.trim()
@@ -216,6 +238,9 @@ class HotEventClustererImpl implements HotEventClusterer {
     const memory = this.memoryCache
     if (memory && this.covers(list, memory.byTopic, memory.at)) return this.subset(list, memory.byTopic)
     const persisted = await this.readMeta()
+    // 合并 base 与「新鲜度」解耦：covers() 已自带 TTL，只有「够新且覆盖本批」才短路；
+    // 写回时必须在**持久化旧映射**上合并——否则每超过 TTL 一次聚类，app_meta 就被本批 ≤limit 条
+    // 覆盖写，其它平台同事件的旧映射被清掉，榜单跨源聚合退回标题相似度兜底（增量 5 引入的回退）。
     if (persisted && this.covers(list, persisted.byTopic, persisted.at)) {
       this.memoryCache = persisted
       return this.subset(list, persisted.byTopic)
@@ -224,9 +249,12 @@ class HotEventClustererImpl implements HotEventClusterer {
     // 先等网关正常，再调用分析；ensureReady 抛错时上层降级/重试，不硬调
     await this.ensureReady()
 
-    // 全部候选送模：不再截断（截断会让未进 prompt 的行被固定成唯一事件，
-    // 反而在 AI 聚类成功后失去聚合——老实现实测会「评分后又被拆开」）。
-    const ranked = [...list].sort(compareHeatRank)
+    // 新的映射合并进旧映射（不覆盖其它行的历史聚类）；只把缺映射的行送模——
+    // 评分默认只送前 5 条，聚类输入同样收敛，避免整榜 500+ 条撞 120s 非流式超时。
+    const byTopic = new Map<string, string>(persisted?.byTopic ?? [])
+    const missing = list.filter((row) => !byTopic.has(row.id))
+    const send = missing.length ? missing : list
+    const ranked = [...send].sort(compareHeatRank)
     const lines = ranked.map((row, idx) => {
       // 标题来自外部榜单：压成单行并截断，避免换行/超长文本干扰编号契约（也是提示注入面）
       const title = String(row.title).replace(/\s+/g, ' ').trim().slice(0, 160)
@@ -245,15 +273,39 @@ class HotEventClustererImpl implements HotEventClusterer {
     const groups = parseEventGroups(result.text, ranked.length)
     if (!groups.length) {
       this.log('模型未返回可用分组，降级为逐条评分/标题兜底')
-      return null
+      // 已有映射照常返回，让上层用「已知事件 + 逐条兜底」而不是整批降级
+      if (!byTopic.size) return null
+      this.memoryCache = { at: this.now(), byTopic }
+      return this.subset(list, byTopic)
     }
-    const byTopic = normalizeEventGroups(ranked, groups)
-    this.memoryCache = { at: this.now(), byTopic }
-    await this.writeMeta(this.now(), byTopic)
+    const merged = normalizeEventGroups(ranked, groups, this.nextEventNo(byTopic))
+    for (const [id, key] of merged) {
+      // Map 的 set 不重排既有键：先删再设，把本批刚写入的行移到队尾，
+      // 退化淘汰时才能按「最近一次聚类」删，而不是按首次插入序（连续在榜的活跃热点不会先被删）
+      byTopic.delete(id)
+      byTopic.set(id, key)
+    }
+    // 防 app_meta 无界增长：先删「已落榜（不在本次榜单）」的旧映射，再按插入序兜底；
+    // 直接按插入序删会把最早插入但仍在榜的活跃热点删掉，导致同事件被拆成两条展示
+    if (byTopic.size > this.clusterMapMax) {
+      const present = new Set(list.map((row) => row.id))
+      for (const id of [...byTopic.keys()]) {
+        if (byTopic.size <= this.clusterMapMax) break
+        if (!present.has(id)) byTopic.delete(id)
+      }
+      for (const id of [...byTopic.keys()]) {
+        if (byTopic.size <= this.clusterMapMax) break
+        byTopic.delete(id)
+      }
+    }
+    const at = this.now()
+    this.memoryCache = { at, byTopic }
+    await this.writeMeta(at, byTopic)
     this.log(
-      'AI 聚类完成：' + list.length + ' 条 → ' + new Set(byTopic.values()).size + ' 个事件，耗时 ' + (this.now() - started) + 'ms'
+      'AI 聚类完成：本次 ' + send.length + ' 条缺映射 → 合计 ' + byTopic.size + ' 条 / ' +
+      new Set(byTopic.values()).size + ' 个事件，耗时 ' + (at - started) + 'ms'
     )
-    return byTopic
+    return this.subset(list, byTopic)
   }
 }
 

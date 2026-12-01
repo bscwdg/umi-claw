@@ -4,24 +4,27 @@
 // renderContextPackText/platformRules）+ 真四个 Manager + 真 DB Worker；
 // AI 侧用注入式假 Gateway（只实现 chat()，记录 messages/温度/抛错行为），不发真 HTTP。
 //
-// 覆盖（对齐 PLAN-2.0.md §七 12 行 / v1.8 评分边界 / v1.9 TTL / v1.11 四档 / v1.12 今日建议）：
-//   S1 候选选取：只评近 7 天 board、超 30 按 heat 取前 30、日历/过期不入选；Context Pack 真注入
-//   S2 TTL 短路（不调模型）+ 续批评完 + 今日建议
-//   S3 force 无视 TTL
+// 覆盖（对齐 PLAN-2.0.md §七 12 行 / v1.8 评分边界 / v1.9 TTL / v1.11 四档 / v1.12 今日建议 / v1.34 默认前 5）：
+//   S1 候选选取：只评近 7 天 board、默认按平台名次取前 5（limit 可放大）、日历/过期不入选；Context Pack 真注入
+//   S2 TTL 短路（不调模型）+ 今日建议
+//   S3 force 无视 TTL，只重评平台名次前 5
 //   S4 双平台各评各的（platform_fit 按平台，行不串）
 //   S5 部分失败容错（坏条目丢弃落库成功的、留下批）
 //   S6 整次失败（OPENCLAW_NOT_READY）原样抛、零落库、不影响裸榜
 //   S7 垃圾 JSON 抛 VALIDATION_ERROR
 //   S8 纯函数：四档阈值/分数清洗/JSON 容错解析/时机兜底/今日建议排序与窗口
 //   S9 今日建议端到端（双门槛 + 平分看 heat + 24h 窗）
-//   S10 静态契约：通道四处/模块边界/表不加列/双端阈值/prompt 护栏
-//   S12 force 水位：TTL 内旧分跨续批全部重评（复审 1）
-//   S13 非法/漏回条目计入 remaining，续批补评且不重复花钱（复审 3）
-//   S14 热点表/Pack 短 TTL 缓存：续批只构建一次 Pack，过期重建（复审 7）
-//   S16 AI 聚类：先等网关再调模型、分组解析/同平台拆分、缓存命中
+//   S10 静态契约：通道四处/模块边界/表不加列/双端阈值/prompt 护栏/排班与单条分析接线
+//   S12 force 只重评前 5：其余 TTL 内旧分不动、零续批（复审 1）
+//   S13 非法/漏回条目计入 remaining，再调补评且不重复花钱（复审 3）
+//   S14 热点表/Pack 短 TTL 缓存：多次评分只构建一次 Pack，过期重建（复审 7）
+//   S16 AI 聚类：先等网关再调模型、分组解析/同平台拆分、缓存命中、只送缺映射行并合并写回
 //   S17 评分按事件只评一次：同事件一个代表入模、分数回写全部成员
 //   S18 网关未就绪：等待失败、不调用评分模型
 //   S19 聚类阶段网关掉线：错误重抛、不创建评分流
+//   S20 v1.35：自动入口只补「名次前 5 窗口」里从未评分的条目；窗口评过即零调用（不 drain 余量）；
+//              已分析过的超 24h 也不自动重评；新条进窗才补
+//   S21 v1.35 UI 接线：在途 busy 与可见「分析中」分离（进页面不再闪空转提示）
 //
 // 用法：node test/hotscore.accept.mjs    （npm run accept:hotscore）
 
@@ -220,19 +223,18 @@ try {
   })
   const pid = project.id
 
-  // ── S1 候选选取：只评 heat 前 30，日历/过期不入选，Context Pack 真入 prompt ──
-  await r.check('S1', '懒评分候选：近7天 board、heat 前 30、日历/过期排除、资料真注入', async () => {
+  // ── S1 候选选取：近 7 天 board、默认按平台名次取前 5、日历/过期不入选、Context Pack 真入 prompt ──
+  await r.check('S1', '懒评分候选：近7天 board、默认按平台名次前 5（limit 可放大）、日历/过期排除、资料真注入', async () => {
     const res = await manager.scoreBatch(pid, 'xiaohongshu')
-    assertEq(res.scored, 30, '首批落库 30')
+    assertEq(res.scored, 5, '默认首批只评平台名次前 5')
     assertEq(res.failed, 0, '无坏条目')
     assertEq(res.total, 35, '候选总数 35（日历/8天前不计）')
-    assertEq(res.remaining, 5, '剩 5 条待续批')
+    assertEq(res.remaining, 30, '剩 30 条待分析（其余点列表项「分析」）')
     assertEq(gateway.calls.length, 1, '模型只调一次')
     const user = gateway.calls[0].messages[1].content
     const listed = (user.match(/^\[\d+\] 标题：热点编号(\d+)/gm) || []).map((s) => Number(s.match(/热点编号(\d+)/)[1]))
-    assertEq(listed.length, 30, 'user 列了 30 条')
-    assert(listed.includes(34) && listed.includes(5), '含 heat 前 30 边界（5..34）')
-    assert(!listed.some((i) => i <= 4), 'heat 最低的 0..4 不在首批')
+    assertEq(listed.length, 5, 'user 列了 5 条')
+    assertEq(listed.join(','), '0,1,2,3,4', '按平台名次取前 5（rank 1..5 → t00..t04）')
     assert(!user.includes('中秋节节点') && !user.includes('八天前热点'), '日历节点/过期热点不花评分钱')
     const sys = gateway.calls[0].messages[0].content
     assert(sys.includes('光影婚纱摄影'), 'system 注入商家资料（Context Pack 真打包）')
@@ -242,46 +244,55 @@ try {
     assert(sys.includes('小红书'), 'system 标明发布平台')
     assert(gateway.calls[0].temperature === 0.2, '低温求稳定 JSON')
     const rows = await listScores(pid, 'xiaohongshu')
-    assertEq(rows.length, 30, 'project_hot_topics 落 30 行')
+    assertEq(rows.length, 5, 'project_hot_topics 落 5 行')
     const row = rows[0]
     assertEq(row.match_score, 80, 'match_score 落库')
     assertEq(row.scored_at, T0, 'scored_at 用注入时钟')
     assert(row.reason && row.reason.includes('杭州婚纱'), 'reason 落库')
+
+    // 显式 limit 放大：把余下 30 条评完（自动化默认只 5；批量/续评能力仍在，供测试与未来批量入口）
+    const bulk = await manager.scoreBatch(pid, 'xiaohongshu', { limit: 30 })
+    assertEq(bulk.scored, 30, 'limit=30 评余下 30 条')
+    assertEq(bulk.remaining, 0, '本视角全部评完')
+    assertEq(gateway.calls.length, 2, '再调一次模型')
+    // 对抗审查 应修-4：补回「入模编号顺序」覆盖——批量批同样按平台名次排序（名次优先，不按热度）
+    const userBulk = gateway.calls[1].messages[1].content
+    const listedBulk = (userBulk.match(/^\[\d+\] 标题：热点编号(\d+)/gm) || []).map((s) => Number(s.match(/热点编号(\d+)/)[1]))
+    assertEq(listedBulk.length, 30, '批量批列 30 条')
+    assertEq(
+      listedBulk.join(','),
+      Array.from({ length: 30 }, (_, i) => i + 5).join(','),
+      '批量批入模编号按平台名次连续（名次优先）'
+    )
   })
 
-  // ── S2 续批评完 + TTL 短路不调模型 + 今日建议即时返回 ──────────────────────
-  await r.check('S2', '续批 5 条评完；TTL 内再调零模型调用；今日建议返回', async () => {
+  // ── S2 TTL 短路：TTL 内再调零模型调用；今日建议即时返回（v1.34 不再自动续批） ──
+  await r.check('S2', 'TTL 内再调零模型调用；今日建议返回', async () => {
     const second = await manager.scoreBatch(pid, 'xiaohongshu')
-    assertEq(second.scored, 5, '第二批落 5 条')
-    assertEq(second.remaining, 0, '评完了')
-    assertEq(gateway.calls.length, 2, '第二批调一次模型')
-    const user2 = gateway.calls[1].messages[1].content
-    assert(user2.includes('热点编号0') && user2.includes('热点编号4'), '第二批是 heat 最低 5 条')
-
-    const third = await manager.scoreBatch(pid, 'xiaohongshu')
-    assertEq(third.scored, 0, 'TTL 内无待评')
+    assertEq(second.scored, 0, 'TTL 内无待评')
     assertEq(gateway.calls.length, 2, 'TTL 短路：不调模型')
-    assert(third.suggestion, '返回今日建议')
-    assertEq(third.suggestion.topicId, 't34', '80/80 平分看 heat，最高的 t34 主推')
-    assertEq(third.suggestion.timing, '明天发', '时机用模型 lifecycle_advice')
+    assert(second.suggestion, '返回今日建议')
+    assertEq(second.suggestion.topicId, 't34', '80/80 平分看 heat，最高的 t34 主推')
+    assertEq(second.suggestion.timing, '明天发', '时机用模型 lifecycle_advice')
   })
 
-  // ── S3 force：无视 TTL 立即重评 ────────────────────────────────────────────
-  await r.check('S3', '手动重新分析 force=true 无视 24h TTL', async () => {
+  // ── S3 force：无视 TTL，只重评平台名次前 5 ─────────────────────────────────
+  await r.check('S3', '手动重新分析 force=true 只重评平台名次前 5（无视 24h TTL）', async () => {
     clock.t = T0 + 1000
     const res = await manager.scoreBatch(pid, 'xiaohongshu', { force: true })
     assertEq(res.forced, true, 'forced 标记')
-    assertEq(res.scored, 30, 'force 首批仍 30（重评 heat 前 30）')
-    assertEq(res.remaining, 5, 'force 水位下余 5 条由续批补评（复审 1）')
+    assertEq(res.scored, 5, 'force 只重评前 5（平台名次 1..5）')
+    assertEq(res.remaining, 0, '其余已评分，不算待评')
     assertEq(gateway.calls.length, 3, 'TTL 内 force 仍调模型')
     const rows = await listScores(pid, 'xiaohongshu')
     assertEq(rows.length, 35, 'upsert 不产生重复行')
+    assertEq(rows.filter((r) => r.scored_at === clock.t).length, 5, '只有前 5 条 scored_at 被刷新')
   })
 
   // ── S4 双平台隔离：小红书/抖音各评各的缓存，prompt 标明平台 ────────────────
   await r.check('S4', 'platform_fit 按平台分别评分缓存，行不串', async () => {
-    const res = await manager.scoreBatch(pid, 'douyin')
-    assertEq(res.scored, 30, '抖音首批 30')
+    const res = await manager.scoreBatch(pid, 'douyin', { limit: 30 })
+    assertEq(res.scored, 30, '抖音首批 30（显式 limit）')
     assertEq(res.remaining, 5, '抖音剩 5')
     const sysDy = gateway.calls[3].messages[0].content
     assert(sysDy.includes('抖音'), '抖音批 prompt 标明抖音平台')
@@ -425,6 +436,19 @@ try {
     for (const src of [ipcSrc, preloadSrc]) {
       assert(src.includes('marketing:hot:score'), '通道 marketing:hot:score：' + (src === ipcSrc ? 'ipc' : 'preload'))
     }
+    // v1.34：采集排班设置通道（间隔 + 休眠窗）两处一致
+    for (const src of [ipcSrc, preloadSrc]) {
+      assert(src.includes('marketing:hot:settings:save'), '设置通道 marketing:hot:settings:save：' + (src === ipcSrc ? 'ipc' : 'preload'))
+    }
+    const hotMgrSrc = read(mkSrc('hotManager.ts'))
+    for (const token of ['isHotFetchDue', 'normalizeHotSchedule', 'HOT_WAKE_GRACE_MS', 'HOT_SCHEDULE_CONFIG_KEY']) {
+      assert(hotMgrSrc.includes(token), 'hotManager 含排班纯函数/键：' + token)
+    }
+    const mainSrc = readFileSync(join(repoRoot, 'plugins', 'marketing', 'main.ts'), 'utf8')
+    // 排班键唯一真源：main.ts 读域层常量，不自己写 'hotSchedule' 字面量（否则与 IPC 常量漂移会静默失效）
+    assert(mainSrc.includes('getSchedule'), 'main.ts 注入排班 getter（按次读取）')
+    assert(mainSrc.includes('HOT_SCHEDULE_CONFIG_KEY'), 'main.ts 排班键引用共享常量')
+    assert(!/config\?\.get\('hotSchedule'\)/.test(mainSrc), 'main.ts 不硬编码 hotSchedule 字面量')
     const mgrSrc = read(mkSrc('hotScoreManager.ts'))
     assert(!/from 'electron'/.test(mgrSrc), 'scoreManager 不 import electron')
     assert(!/globalThis[.]fetch|child_process|INSERT INTO|prepare[(]/.test(mgrSrc), 'scoreManager 不发裸 HTTP/不 spawn/不直写 SQL')
@@ -445,8 +469,8 @@ try {
     for (const token of ['runHotScoring', 'hotSuggestion', 'hotScoring', 'hotScoreProgress', 'hotScoreError']) {
       assert(storeSrc.includes(token), 'store 含 ' + token)
     }
-    assert(storeSrc.includes('failures >= 2') && storeSrc.includes('delay(3000)'), '单批失败退让 3s 补试一次（真网间歇空闲超时自愈）')
-    assert(storeSrc.includes('delay(1500)'), '批间退让 1.5s，降低网关排队概率')
+    assert(storeSrc.includes('attempt < 2') && storeSrc.includes('delay(3000)'), '单批失败退让 3s 补试一次（真网间歇空闲超时自愈）')
+    assert(storeSrc.includes('analyzeHotTopic') && storeSrc.includes('topicId'), 'v1.34：列表项单条分析入口在 store（topicId 透传）')
     const viewSrc = read('plugins/marketing/ui/pages/HotCenter.vue')
     for (const label of ['值得跟', '观察', '不建议', '待分析', '今日建议', '重新分析']) {
       assert(viewSrc.includes(label), '视图含「' + label + '」')
@@ -459,19 +483,27 @@ try {
     // 复审 6/8：分页/排序单一真相 hotShared
     const sharedSrc = read(mkSrc('hotShared.ts'))
     assert(sharedSrc.includes('listAllRows') && sharedSrc.includes('compareHeatRank'), 'hotShared 导出分页/排序共用件')
+    assert(sharedSrc.includes('compareRankHeat'), 'v1.34 选批排序（平台名次优先）单一真相')
     assert(mgrSrc.includes("from './hotShared'") && hotSrc.includes("from './hotShared'"), '两个 manager 都 import hotShared')
     assert(!mgrSrc.includes('private async listAllRows'), 'scoreManager 不再私藏分页实现')
-    // 复审 1/2/3/4/7/9/10
-    assert(mgrSrc.includes('forceWatermarks') && mgrSrc.includes('isStale'), 'force 水位 + stale 真实重算 remaining')
+    // v1.34：默认前 5 / 单条 topicId / force 只重评前 5；force 水位与续批循环退役
+    assert(mgrSrc.includes('DEFAULT_SCORE_LIMIT'), 'v1.34 默认分析条数常量（5）')
+    assert(mgrSrc.includes('compareRankHeat') && mgrSrc.includes('topicId'), '按平台名次选批 + 单条分析入口')
+    assert(!mgrSrc.includes('forceWatermarks'), 'force 水位退役（重新分析只重评前 5，不再靠水位续批）')
     assert(mgrSrc.includes('cacheTtlMs') && mgrSrc.includes('Promise.all'), '短 TTL 缓存 + 批量并发 upsert')
-    assert(storeSrc.includes('getWindowHours'), '续批循环实时读时间窗 getter（复审 2）')
-    assert(storeSrc.includes('稍后重新打开雷达'), 'guard 耗尽有可见提示（复审 4）')
-    assert(viewSrc.includes('expandedGroups.value = new Set()'), '切商家/平台重置展开态（复审 10）')
+    assert(storeSrc.includes('getWindowHours'), '评分完成按当前时间窗重载榜单')
+    assert(viewSrc.includes('remainingHint') && viewSrc.includes('点条目「分析」继续'), 'v1.34 未分析余量提示（其余点条目分析）')
+    assert(viewSrc.includes('visibleCounts.value = {}') && viewSrc.includes('loadMore'), 'v1.34 分组加载更多（不再一次性展开全部）')
+    assert(viewSrc.includes('sourceRankBadges') && viewSrc.includes('平台名次'), 'v1.34 顺序号 + 平台名次双展示')
+    for (const token of ['analyzeTopic', 'loadHotSettings', 'saveHotSettings', '采集设置']) {
+      assert(viewSrc.includes(token), '视图含 v1.34 token：' + token)
+    }
     assert(viewSrc.includes('a.rank ?? 9999'), '前端排序兜底口径含 rank（复审 8）')
+    assert(viewSrc.includes('cmpRankHeat'), '待分析组按平台名次排序（与后端同口径）')
   })
 
-  // ── S12 force 水位：TTL 内旧分在续批中也必须全部重评（复审 1） ────────────────
-  await r.check('S12', 'force 首批 30 后，非 force 续批仍补评余下 5 条 TTL 内旧分', async () => {
+  // ── S12 v1.34：重新分析只重评平台名次前 5；不再自动续批 ─────────────────────
+  await r.check('S12', 'force 只重评平台名次前 5；其余 TTL 内旧分保持不动、零续批', async () => {
     const p12 = (await projects.createProject({ name: 'C12 十二号店', industry: '餐饮' })).id
     // 预置 35 条「1 小时前评过」的旧评分（TTL 24h 内，非 force 调用本不会重评）
     for (let i = 0; i < 35; i += 1) {
@@ -499,18 +531,22 @@ try {
       now: () => clock12.t,
       cacheTtlMs: 0
     })
-    clock12.t = T0
     const first = await m12.scoreBatch(p12, 'xiaohongshu', { force: true })
-    assertEq(first.scored, 30, 'force 首批重评 30')
-    assertEq(first.remaining, 5, '未入批的 5 条旧分在 force 水位下仍 stale')
-    const second = await m12.scoreBatch(p12, 'xiaohongshu')
-    assertEq(second.scored, 5, '非 force 续批补评低热 5 条')
-    assertEq(second.remaining, 0, '全部重评完成')
-    assertEq(gw12.calls.length, 2, '正好两次模型调用，不多评')
+    assertEq(first.scored, 5, 'force 只重评平台名次前 5')
+    assertEq(first.remaining, 0, '其余 TTL 内不算待评（不再靠水位续批）')
+    assertEq(gw12.calls.length, 1, '只调一次模型')
+    const firstUser = gw12.calls[0].messages[1].content
+    for (const id of [0, 1, 2, 3, 4]) {
+      assert(firstUser.includes('热点编号' + id), '前 5 = 平台名次 1..5（含 t0' + id + '）')
+    }
     const rows = await listScores(p12, 'xiaohongshu')
     assertEq(rows.length, 35, 'upsert 不产生重复行')
-    assert(rows.every((row) => row.scored_at === T0), '35 条 scored_at 全部刷新（含 t00..t04）')
-    assert(rows.every((row) => row.match_score === 80), '旧的 55 分全部被新评分覆盖')
+    assertEq(rows.filter((row) => row.scored_at === T0).length, 5, '只有前 5 条 scored_at 刷新')
+    assertEq(rows.filter((row) => row.match_score === 55).length, 30, '其余 30 条旧分保持不动')
+    // 非 force：无待评 → 零模型调用
+    const second = await m12.scoreBatch(p12, 'xiaohongshu')
+    assertEq(second.scored, 0, 'TTL 内无待评不花钱')
+    assertEq(gw12.calls.length, 1, '零模型调用')
   })
 
   // ── S13 漏回/非法条目计入 remaining：续批补评，好条目不重复花钱（复审 3） ──────
@@ -525,7 +561,7 @@ try {
         assertEq(n, 30, '首批 30 条')
         const arr = []
         for (let i = 0; i < n; i += 1) {
-          // 故意漏回 idx 0/7/29（批内 heat 序对应 t34/t27/t05）
+          // 故意漏回 idx 0/7/29（批内平台名次序对应 t00/t07/t29）
           if (i === 0 || i === 7 || i === 29) continue
           arr.push({ idx: i, match_score: 80, platform_fit: 80, reason: 'ok', content_angle: '图文', lifecycle_advice: '尽快' })
         }
@@ -541,14 +577,14 @@ try {
       now: () => T0,
       cacheTtlMs: 0
     })
-    const first = await m13.scoreBatch(p13, 'xiaohongshu')
+    const first = await m13.scoreBatch(p13, 'xiaohongshu', { limit: 30 })
     assertEq(first.scored, 27, '首批成功 27 条')
     assertEq(first.failed, 0, '整包合法：漏回不计 failed，但也不能算完成')
-    assertEq(first.remaining, 8, '3 漏回 + 5 未入批 = 8（旧实现误报 5 会提前 break）')
+    assertEq(first.remaining, 8, '3 漏回 + 5 未入批 = 8')
     assertEq((await listScores(p13, 'xiaohongshu')).length, 27, '落库 27 行')
 
-    const second = await m13.scoreBatch(p13, 'xiaohongshu')
-    assertEq(second.scored, 8, '续批补完 8 条')
+    const second = await m13.scoreBatch(p13, 'xiaohongshu', { limit: 30 })
+    assertEq(second.scored, 8, '再点/再调补完 8 条')
     assertEq(second.remaining, 0, '本视角全部评完')
     assertEq(modelCalls, 2, '正好两次模型调用')
     assertEq((await listScores(p13, 'xiaohongshu')).length, 35, '合计 35 行无重复')
@@ -557,8 +593,8 @@ try {
     )
     assertEq(
       ids.slice().sort((a, b) => a - b).join(','),
-      '0,1,2,3,4,5,27,34',
-      '续批只含漏回 3 条 + 低热 5 条，27 条好条目不重复评分'
+      '0,7,29,30,31,32,33,34',
+      '补评只含漏回 3 条 + 未入批 5 条，27 条好条目不重复评分'
     )
   })
 
@@ -582,16 +618,22 @@ try {
       logger: () => {},
       now: () => clock14.t
     })
-    const first = await m14.scoreBatch(p14, 'xiaohongshu')
-    assertEq(first.scored, 30, '首批 30')
-    const second = await m14.scoreBatch(p14, 'xiaohongshu')
-    assertEq(second.scored, 5, '续批 5')
-    assertEq(builds, 1, '两批只构建 1 次 Context Pack')
+    const first = await m14.scoreBatch(p14, 'xiaohongshu', { limit: 30 })
+    assertEq(first.scored, 30, '首批 30（显式 limit）')
+    // v1.35：自动入口只盯名次前 5 窗口（已评过 → 零调用），这里用显式 limit 走批量补评，
+    // 继续验证「跨批复用 Pack、评分结果不缓存」这条缓存契约。
+    const second = await m14.scoreBatch(p14, 'xiaohongshu', { limit: 5 })
+    assertEq(second.scored, 5, '显式 limit=5 批量补完余量')
+    assertEq(builds, 1, '两次只构建 1 次 Context Pack')
     assertEq(gw14.calls.length, 2, '模型仍调两次（评分结果不缓存）')
     clock14.t = T0 + 61_000
     const third = await m14.scoreBatch(p14, 'xiaohongshu', { force: true })
-    assertEq(third.scored, 30, 'force 重评 heat 前 30')
+    assertEq(third.scored, 5, 'force 默认只重评前 5')
     assertEq(builds, 2, '缓存过期后重建 Pack')
+    // 对抗审查 应修-4：force 在显式 limit 下也受 batchSize 上限约束（补回被 v1.34 改写删掉的覆盖）
+    const wide = await m14.scoreBatch(p14, 'xiaohongshu', { force: true, limit: 30 })
+    assertEq(wide.scored, 30, 'force + limit=30 重评 30 条（batchSize 上限 30）')
+    assertEq(gw14.calls.length, 4, 'force 重评仍每次调用模型')
   })
 
   // ── S11 接缝：评分写库 → hotManager.listRadar LEFT 关联 + 时间窗 + project/平台隔离 ──
@@ -621,7 +663,8 @@ try {
     const t4dView = v168.board.find((t) => t.id === 't4d')
     assert(t4dView && t4dView.score === null, '新热点尚未评分，视图 score=null（待分析）')
 
-    // 增量评分：35 条 TTL 未过期，只有 t4d 是 pending → 只评 1 条、零重复花钱。
+    // 增量评分：35 条已评，只有 t4d 是 pending → 显式 limit 的批量补评只评 1 条、零重复花钱。
+    // （v1.35：自动入口只盯「名次前 5」窗口，t4d 名次 50 不会被自动评；这里用显式 limit 走批量补评路径。）
     // 用 cacheTtlMs:0 的 manager：采集期缓存为秒级优化，新热点落库后必须能被无缓存路径读到
     const scoreFresh = createHotScoreManager({
       database,
@@ -631,7 +674,7 @@ try {
       now: () => T0,
       cacheTtlMs: 0
     })
-    const inc = await scoreFresh.scoreBatch(pid, 'xiaohongshu')
+    const inc = await scoreFresh.scoreBatch(pid, 'xiaohongshu', { limit: 5 })
     assertEq(inc.scored, 1, '只评新出现的 t4d')
     assertEq(inc.total, 36, '候选总数随在榜热点增长')
     assertEq(inc.remaining, 0, '无剩余')
@@ -644,11 +687,11 @@ try {
     const vOther = await radarOnly.listRadar(other.id, { platform: 'xiaohongshu', skipCollect: true })
     assert(vOther.board.every((t) => t.score === null), '别的商家看不到 pid 的评分')
 
-    // 平台隔离：抖音只续评过首批 30（t05..t34），t00..t04 仍 null
+    // 平台隔离：抖音只续评过首批 30（平台名次 1..30 → t00..t29），t30..t34 仍 null
     const vDy = await radarOnly.listRadar(pid, { platform: 'douyin', skipCollect: true })
     const scoredDy = vDy.board.filter((t) => t.score !== null).length
     assertEq(scoredDy, 30, '抖音视角只关联 30 条抖音评分')
-    assert(vDy.board.find((t) => t.id === 't00').score === null, '未续批的低热条目待分析')
+    assert(vDy.board.find((t) => t.id === 't34').score === null, '未入批的低名次条目待分析（点条目再评）')
   })
 
   // ── S16 AI 聚类：先等网关、分组合法性、同平台拆分、缓存不重复调模型 ─────────
@@ -693,6 +736,99 @@ try {
     assert(meta.size === 1, '聚类结果落 app_meta')
     await clusterer.cluster(rows)
     assertEq(order.join(','), 'ready,chat', '缓存命中不重复调模型')
+
+    // v1.34：新增行只送缺映射的这一行（评分默认前 5，聚类输入同步收敛），旧映射合并保留
+    const extra = row('cd', 'zhihu', '新增热点')
+    const merged = await clusterer.cluster([...rows, extra])
+    assertEq(order.join(','), 'ready,chat,ready,chat', '只为缺映射的新行再调一次模型（调用前仍等网关就绪）')
+    assert(merged.get('ca') === merged.get('cb'), '旧映射保留（ca/cb 仍同 key）')
+    assert(!!merged.get('cd'), '新行补上映射')
+    assertEq(new Set(merged.values()).size, 3, '旧 2 个事件 + 新增 1 个事件')
+    const persisted = JSON.parse(meta.get('hot.event_clusters'))
+    assertEq(Object.keys(persisted.byTopic).length, 4, '合并写回：4 行映射都在 app_meta')
+
+    // 对抗审查 应修-1：超 60min TTL 后再聚类，写回仍必须发生在持久化旧映射上（合并，不能被本批覆盖）。
+    // 旧实现把「base 是否复用」和 TTL 绑死，超 TTL 时 base=null → 只写本批 → 其它行映射丢失。
+    const clockTtl = { t: T0 }
+    const metaTtl = new Map()
+    const fakeDbTtl = {
+      metaGet: async (key) => metaTtl.get(key) ?? null,
+      metaSet: async (key, value) => {
+        metaTtl.set(key, value)
+        return { changes: 1 }
+      },
+      request: async () => {
+        throw new Error('S16 TTL 段不应访问业务表')
+      }
+    }
+    const ttlChatCalls = []
+    const gwTtl = {
+      async ensureReady() {
+        return { ready: true, port: 1, baseUrl: 'http://127.0.0.1:1', endpointsEnabled: true, lastError: null }
+      },
+      async chat(input) {
+        ttlChatCalls.push(input)
+        return { text: '[[0],[1],[2]]', chunks: 1, usage: null, model: null, aborted: false, ms: 1 }
+      }
+    }
+    const ttlClusterer = createHotEventClusterer({
+      database: fakeDbTtl,
+      gateway: gwTtl,
+      now: () => clockTtl.t,
+      cacheTtlMs: 60 * 60 * 1000
+    })
+    await ttlClusterer.cluster([row('ta', 'toutiao', '事件甲'), row('tb', 'baidu', '事件乙'), row('tc', 'zhihu', '事件丙')])
+    const firstPersisted = JSON.parse(metaTtl.get('hot.event_clusters'))
+    assertEq(Object.keys(firstPersisted.byTopic).length, 3, '首批 3 行映射落盘')
+    clockTtl.t = T0 + 61 * 60 * 1000
+    // 第二轮榜单只剩 ta/tb：旧实现超 TTL 后 base=null，会把 tc 的映射覆盖掉；正确行为是合并保留
+    const afterTtl = await ttlClusterer.cluster([row('ta', 'toutiao', '事件甲'), row('tb', 'baidu', '事件乙')])
+    assertEq(ttlChatCalls.length, 2, '超 TTL 后重新聚类（缓存不再短路）')
+    const persistedTtl = JSON.parse(metaTtl.get('hot.event_clusters')).byTopic
+    assertEq(Object.keys(persistedTtl).length, 3, '超 TTL 重聚后旧映射仍在（写回在旧映射上合并，未被本批覆盖）')
+    assertEq(typeof persistedTtl.tc, 'string', '不在本轮榜单的 tc 映射也保留（跨源聚合不丢历史事件）')
+    assert(afterTtl.get('ta') === persistedTtl.ta, '返回的映射与落盘一致')
+
+    // 对抗审查 应修-2：映射上限可注入；淘汰先删「已落榜」的行，不先删仍在榜的活跃行（否则同事件被拆散）。
+    // 夹具：先 3 行在榜（o1/o2/o3），上限 5；下一轮列表只剩 o1/o3 + 新 3 行 → 应删 o2（不在榜），保留 o1。
+    const capMeta = new Map()
+    const fakeDbCap = {
+      metaGet: async (key) => capMeta.get(key) ?? null,
+      metaSet: async (key, value) => {
+        capMeta.set(key, value)
+        return { changes: 1 }
+      },
+      request: async () => {
+        throw new Error('S16 上限段不应访问业务表')
+      }
+    }
+    const gwCap = {
+      async ensureReady() {
+        return { ready: true, port: 1, baseUrl: 'http://127.0.0.1:1', endpointsEnabled: true, lastError: null }
+      },
+      async chat() {
+        return { text: '[[0],[1],[2],[3],[4],[5]]', chunks: 1, usage: null, model: null, aborted: false, ms: 1 }
+      }
+    }
+    const capClusterer = createHotEventClusterer({
+      database: fakeDbCap,
+      gateway: gwCap,
+      now: () => T0,
+      clusterMapMax: 5
+    })
+    await capClusterer.cluster([row('o1', 'toutiao', '旧一'), row('o2', 'baidu', '旧二'), row('o3', 'bilibili', '旧三')])
+    const capMap = await capClusterer.cluster([
+      row('o1', 'toutiao', '旧一'),
+      row('o3', 'bilibili', '旧三'),
+      row('n1', 'zhihu', '新一'),
+      row('n2', 'douyin', '新二'),
+      row('n3', 'xiaohongshu', '新三')
+    ])
+    const persistedCap = JSON.parse(capMeta.get('hot.event_clusters')).byTopic
+    assertEq(Object.keys(persistedCap).length, 5, '映射上限生效（6 行 → 5）')
+    assertEq(typeof persistedCap.o1, 'string', '仍在榜的 o1 映射保留（不按首次插入序淘汰活跃行）')
+    assert(typeof persistedCap.o2 === 'undefined', '已落榜的 o2 先被淘汰')
+    assert(!!capMap.get('o1'), '返回映射包含活跃行 o1')
 
     // 纯函数：越界/重复/非数字编号丢弃；同平台多条被拆开（不破坏同源去重口径）
     assertEq(JSON.stringify(parseEventGroups('xx [[0,1],[2,99],[1]] yy', 3)), '[[0,1],[2]]', '模型分组解析容错')
@@ -754,15 +890,15 @@ try {
       batchSize: 3,
       cacheTtlMs: 0
     })
-    const res = await m16.scoreBatch(p16.id, 'xiaohongshu')
+    const res = await m16.scoreBatch(p16.id, 'xiaohongshu', { limit: 3 })
     assertEq(streamCalls, 1, '同事件只调一次模型')
     assertEq(order[0], 'ready', '先等网关就绪')
     assert(order.join(',').startsWith('ready,stream'), '就绪完成后才发起评分')
-    assertEq(res.scored, 4, '代表 3 组 → 回写 4 行（ev-a+ev-b 一组）')
+    assertEq(res.scored, 3, '前 3 行 → 2 个事件组，回写 3 行（ev-a+ev-b 一组）')
     assertEq(res.total, board.length, '候选行数 = 当前 7 天 board 行数')
-    assertEq(res.remaining, board.length - 4, '剩余行数按真实候选数扣减')
+    assertEq(res.remaining, board.length - 3, '剩余行数按真实候选数扣减')
     const user = calls[0]?.messages?.[1]?.content ?? ''
-    assert(user.includes('摄影棚开业活动') && user.includes('热点编号34') && user.includes('热点编号33'), '三个代表事件入模')
+    assert(user.includes('摄影棚开业活动') && user.includes('热点编号0'), '前 3 行里的代表事件入模')
     assert(!user.includes('百度热搜'), '同事件非代表行（百度标题）不再单独入模')
     const scores = await listScores(p16.id, 'xiaohongshu')
     const evA = scores.find((s) => s.topic_id === 'ev-a')
@@ -847,6 +983,86 @@ try {
     }
     assertEq(caught?.code, 'OPENCLAW_NOT_READY', '聚类阶段的未就绪错误重抛')
     assertEq(streamCalls, 0, '聚类未就绪时零 createChatStream')
+  })
+
+  // ── S20 v1.35：自动入口只补「名次前 5」窗口里从未评分的条目；窗口评过即零调用 ──────
+  await r.check('S20', '自动只评名次前 5 窗口：窗口评过则零调用（不 drain 余量）；超 24h 不重评；新条进窗才评', async () => {
+    const p20 = (await projects.createProject({ name: 'C12 二十号店', industry: '摄影' })).id
+    const clock20 = { t: T0 }
+    const gw20 = fakeGateway(okResponder)
+    const m20 = createHotScoreManager({
+      database,
+      contextEngine,
+      gateway: gw20,
+      logger: () => {},
+      now: () => clock20.t,
+      cacheTtlMs: 0
+    })
+    // 首轮：全候选未评分 → 自动入口只看名次前 5 窗口（total 随全局夹具变化，不写死 35）
+    const first = await m20.scoreBatch(p20, 'xiaohongshu')
+    const total20 = first.total
+    assertEq(first.scored, 5, '首轮自动只评窗口内前 5 条未评分条目')
+    assertEq(first.remaining, total20 - 5, 'remaining 只数仍未评分（含窗口外余量）的条数')
+    assertEq(gw20.calls.length, 1, '首批只调一次模型')
+    // 关键：窗口里都评过 → 再次进雷达必须零调用（即便窗口外还有大量未评分余量，
+    // 否则「每次点进去都在分析中」会持续到几百条余量被逐次烧完）
+    const second = await m20.scoreBatch(p20, 'xiaohongshu')
+    assertEq(second.scored, 0, '窗口已评过不再自动分析（不为补余量再烧一批）')
+    assertEq(second.remaining, total20 - 5, '余量仍在（留给条目「分析」按钮手动补）')
+    assertEq(gw20.calls.length, 1, '再次进入零模型调用')
+    // 名次 6+ 的新条目（从未评分）也不会被自动入口选中：这是「不为了补余量每次进页面都烧模型」
+    // 的直接取舍，显式锁住——防止以后有人把选批口径改回「全部未评分按名次取前 5」而测试仍绿。
+    await seedTopic({ id: 't20low', title: '二十号店低名次新热点', heat: 60, rank: 40, lastSeen: T0 })
+    const low = await m20.scoreBatch(p20, 'xiaohongshu')
+    assertEq(low.scored, 0, '名次 6+ 的新条目不自动分析（留给条目按钮逐条评）')
+    assertEq(low.remaining, total20 - 5 + 1, '低名次新条进入未评分余量，但不触发自动分析')
+    assertEq(gw20.calls.length, 1, '低名次新条不产生模型调用')
+    // 显式 limit 仍是批量补评入口：能把窗口外余量补完（自动化/测试用，不是进页面自动触发的路径）
+    let batchCalls = 1
+    while (true) {
+      const b = await m20.scoreBatch(p20, 'xiaohongshu', { limit: 30 })
+      batchCalls += 1
+      assert(b.scored > 0, '显式 limit 批量补评仍从全部未评分条目里选')
+      if (b.remaining === 0) break
+      assert(batchCalls < 9, '批量补评应在有限批次内补完（全局夹具条数动态）')
+    }
+    assertEq(gw20.calls.length, batchCalls, '每批一次模型调用（评分结果不缓存）')
+    // 时钟推进 25h：旧实现按 24h TTL 会把窗口前 5 重烧一遍；新口径必须零模型调用
+    clock20.t = T0 + 25 * HOUR
+    const again = await m20.scoreBatch(p20, 'xiaohongshu')
+    assertEq(again.scored, 0, '已分析过的条目即使超 24h 也不自动重评')
+    assertEq(gw20.calls.length, batchCalls, 'TTL 过后自动入口零模型调用')
+    // 新采集的条目进入名次前 5 且从未评分 → 自动只补这一条，补完即停
+    await seedTopic({ id: 't20new', title: '二十号店新热点', heat: 888, rank: 3, lastSeen: clock20.t })
+    const inc = await m20.scoreBatch(p20, 'xiaohongshu')
+    assertEq(inc.scored, 1, '新条进窗才自动评这一条')
+    const noop = await m20.scoreBatch(p20, 'xiaohongshu')
+    assertEq(noop.scored, 0, '内容没更新时再进雷达不再分析')
+    assertEq(gw20.calls.length, batchCalls + 1, '新条目一批后不再有模型调用')
+    await database.request('hot_topics.delete', { keys: { id: 't20new' } })
+    await database.request('hot_topics.delete', { keys: { id: 't20low' } })
+  })
+
+  // ── S21 v1.35 UI 接线：在途 busy（立即）与可见「分析中」（延迟）分离 ─────────
+  await r.check('S21', 'UI 接线：按钮用立即置位的 busy 禁用，文案用延迟可见态，杜绝进页面闪「分析中」', () => {
+    const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8')
+    const storeSrc = read('plugins/marketing/ui/store.ts')
+    for (const token of ['hotScoreBusy', 'HOT_SCORE_VISIBLE_AFTER_MS', 'visibleTimer', 'scoreBusyOwner']) {
+      assert(storeSrc.includes(token), 'store 含 v1.35 可见态/busy 接线 token：' + token)
+    }
+    // busy 复位必须按「置位者」判定：analyzeHotTopic 会 ++hotScoreSeq，按 seq 复位会永久卡住按钮
+    assert(
+      /if \(scoreBusyOwner === seq\)[\s\S]{0,160}?hotScoreBusy\.value = false/.test(storeSrc),
+      'busy 复位按置位者令牌判定（不被单条分析的 seq 推进影响）'
+    )
+    // force（用户点按钮）要立即可见，自动入口延迟 ⇒ 两种分支都必须存在
+    assert(/if \(options\.force\)[\s\S]{0,80}?hotScoring\.value = true/.test(storeSrc), 'force 立即亮「分析中」')
+    assert(/visibleTimer = setTimeout\(/.test(storeSrc), '自动入口用定时器延迟亮「分析中」')
+    assert(/}, HOT_SCORE_VISIBLE_AFTER_MS\)/.test(storeSrc), '延迟常量真的作为定时器时长使用')
+    const viewSrc = read('plugins/marketing/ui/pages/HotCenter.vue')
+    assert(/marketing\.hotScoreBusy \|\| marketing\.hotScoringTopicId !== null/.test(viewSrc), '按钮 disabled 用立即置位的 busy')
+    assert(!/:disabled="marketing\.hotScoring \|\|/.test(viewSrc), '不得用延迟可见态做 disabled（延迟窗口内可重复点击）')
+    assert(/v-if="marketing\.hotScoring"/.test(viewSrc), '「AI 分析中」文案仍由延迟可见态驱动')
   })
 
   for (const c of [...clients]) {

@@ -624,6 +624,13 @@ export interface HotTodaySuggestion {
   timing: string
 }
 
+/** 采集排班设置（v1.34：间隔 1–6 小时 + 可选休眠窗 HH:mm；null = 不休眠） */
+export interface HotScheduleSettings {
+  intervalHours: number
+  sleepStart: string | null
+  sleepEnd: string | null
+}
+
 function toHotRadar(data: any): HotRadarView {
   return {
     collected: data?.collected ?? null,
@@ -2118,6 +2125,15 @@ export const useMarketingStore = defineStore('marketing', () => {
   const hotScoreError = ref<string | null>(null)
   const hotSuggestion = ref<HotTodaySuggestion | null>(null)
   const hotScoreProgress = ref<{ scored: number; total: number; remaining: number } | null>(null)
+  // v1.34：列表项「分析」正在评的那一条（同时只允许一条，防连点重复花钱）
+  const hotScoringTopicId = ref<string | null>(null)
+  // v1.35：真正的在途态（立即置位，只用于按钮 disabled），与「可见的分析中」分离：
+  // 雷达页每次挂载都会自动调一次评分，无待评时后端毫秒级短路直接返回；若可见文案也立即置位，
+  // 每次进页面都会闪一帧「AI 分析中」。可见态延迟 HOT_SCORE_VISIBLE_AFTER_MS 再亮，
+  // 只在真跑模型（批量分析/网关等待）时出现。
+  const hotScoreBusy = ref(false)
+  // v1.34：采集排班（间隔 + 休眠窗）；全局设置，不随 project 清空
+  const hotSettings = ref<HotScheduleSettings | null>(null)
   // C6：请求代际令牌。快速切商家 A→B 时，A 的迟到响应不得覆盖 B 的视图
   // （11 评分恒 null 暂无可见症状，12 上线即会「B 页显示 A 的相关度」）。
   let hotCallSeq = 0
@@ -2125,6 +2141,14 @@ export const useMarketingStore = defineStore('marketing', () => {
   let hotScoreSeq = 0
   let scoreInFlight: Promise<void> | null = null
   let scoreInFlightKey = ''
+  /**
+   * v1.35：当前置位 hotScoreBusy 的批次令牌。busy 的复位不能只看 hotScoreSeq——
+   * analyzeHotTopic（单条分析）也会 ++hotScoreSeq，若旧批次按 seq 判定就永远不到复位，
+   * 「重新分析前 5 / 采集设置」会永久禁用。只有真正置位过 busy 的那个批次有权复位。
+   */
+  let scoreBusyOwner = 0
+  /** v1.35：自动评分延迟多久才把「AI 分析中」显示出来（后端短路通常 <1s，正常不进这段） */
+  const HOT_SCORE_VISIBLE_AFTER_MS = 1000
 
   async function loadHotRadar(
     projectId: string,
@@ -2168,13 +2192,13 @@ export const useMarketingStore = defineStore('marketing', () => {
   }
 
   /**
-   * Commit 12：AI 懒评分续批循环。
-   * 后端每批 ≤30 个事件（AI 聚类后同事件跨平台只算一个；行数可更多），
-   * 超量按代表行 heat 取前 30，remaining>0 且本批真评了就续下一批；
-   * 无待评时后端零模型调用直接返回（含今日建议），所以每次打开雷达调一次也不花钱。
-   * 单批失败（真网实测多为网关空闲超时/排队）退让 3s 补试一次，再败才 hotScoreError
-   * 黄条、榜单照常浏览；已落库批次 TTL 内不重评，重试与下次打开都只补未评条目（断点续评）。
-   * 自动评分同 project×平台 single-flight；手动重新分析（force）不复用、立即起一轮。
+   * Commit 12 / v1.34 / v1.35：AI 懒评分（单批）。
+   * 进入雷达自动分析「平台名次前 5」（后端选批），不再循环续批；其余条目由列表项
+   * 「分析」按钮逐条触发（analyzeHotTopic）。后端**只补「平台名次前 5」窗口里从未评分的条目**：
+   * 窗口里都评过就零模型调用直接返回（含今日建议）——所以每次打开调一次也不花钱，也不会重复分析
+   * 已分析过的内容，更不会为了把身后几百条余量评完而每次进页面都再烧一批模型。
+   * 单批失败退让 3s 补试一次，再败才 hotScoreError 黄条、榜单照常浏览。
+   * 自动评分同 project×平台 single-flight；手动重新分析（force）不复用、只重评前 5。
    */
   async function runHotScoring(
     projectId: string,
@@ -2187,80 +2211,78 @@ export const useMarketingStore = defineStore('marketing', () => {
     if (!options.force && scoreInFlight && scoreInFlightKey === key) return scoreInFlight
     const seq = ++hotScoreSeq
     const task = (async (): Promise<void> => {
-      hotScoring.value = true
+      hotScoreBusy.value = true
+      scoreBusyOwner = seq
+      // force 是用户点按钮，立即给可见反馈；自动入口延迟 1s 才亮「AI 分析中」，
+      // 无待评时后端短路通常 <1s，于是完全不出现「分析中」的空转提示。
+      let visibleTimer: ReturnType<typeof setTimeout> | null = null
+      if (options.force) {
+        hotScoring.value = true
+      } else {
+        visibleTimer = setTimeout(() => {
+          visibleTimer = null
+          // 切平台/切商家会让 seq 前进，旧任务的定时器不得把新视角的文案点亮
+          if (seq === hotScoreSeq) hotScoring.value = true
+        }, HOT_SCORE_VISIBLE_AFTER_MS)
+      }
       hotScoreError.value = null
       // 切平台后旧平台建议不得滞留（网关冷启动期间新平台首批未回，宁可不显示也不串台）
       hotSuggestion.value = null
       hotScoreProgress.value = null
-      let force = options.force === true
-      // 真网实测：30 条/批评分偶发在第二、三批撞网关空闲超时（provider 排队，非确定性错误）。
-      // 已落库条目 scored_at 刚刷新、TTL 内不再入选，故重试只会补未评条目，天然断点续评不重复花钱。
-      let failures = 0
       const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
       try {
-        let guard = 0
-        while (guard++ < 20) {
-          if (seq !== hotScoreSeq) return
-          let res: IpcEnvelope<HotScoreBatchResult>
+        let res: IpcEnvelope<HotScoreBatchResult> | null = null
+        // v1.34：进入雷达只自动分析「平台名次前 5」，不再循环续批；其余条目点列表项按钮逐条分析。
+        // 后端无待评时零模型调用直接返回（含今日建议），每次打开调一次也不花钱。
+        for (let attempt = 0; attempt < 2 && !res; attempt += 1) {
           try {
-            res = (await marketingApi().hot.score(
+            const r = (await marketingApi().hot.score(
               projectId,
               platform,
-              force ? { force: true } : {}
+              options.force ? { force: true } : {}
             )) as IpcEnvelope<HotScoreBatchResult>
-            if (!res?.ok) throw envelopeToError(res, '热点 AI 分析失败')
+            if (!r?.ok) throw envelopeToError(r, '热点 AI 分析失败')
+            res = r
           } catch (e) {
-            // 单批失败（多为网关空闲超时/未就绪）：退让后补试一次；再败才显黄条终止，
-            // 已分组的批次不受影响，下次打开雷达仍会从断点续评
-            failures += 1
+            // 单批失败（真网实测多为网关空闲超时/未就绪）：退让 3s 补试一次；再败才显黄条，
+            // 已落库分数不受影响，下次打开雷达 / 点条目仍可重试
             if (seq !== hotScoreSeq) return
-            if (failures >= 2) throw e
+            if (attempt >= 1) throw e
             await delay(3000)
             if (seq !== hotScoreSeq) return
-            continue
           }
-          if (seq !== hotScoreSeq) return
-          failures = 0
-          hotSuggestion.value = toSuggestion(res.data.suggestion)
-          hotScoreProgress.value = {
-            scored: res.data.scored,
-            total: res.data.total,
-            remaining: res.data.remaining
-          }
-          // 分数已落库：skipCollect 重读榜单，分组/建议即时归位，不再触发采集
-          try {
+        }
+        if (!res || seq !== hotScoreSeq) return
+        hotSuggestion.value = toSuggestion(res.data.suggestion)
+        hotScoreProgress.value = {
+          scored: res.data.scored,
+          total: res.data.total,
+          remaining: res.data.remaining
+        }
+        // 分数已落库：skipCollect 重读榜单，分组/建议即时归位，不再触发采集。
+        // scored=0（后端确认无待评）时榜单没有任何变化，跳过这一次全量重读，进页面更快。
+        try {
+          if (res.data.scored > 0) {
             await loadHotRadar(projectId, {
               platform,
               skipCollect: true,
               windowHours: options.getWindowHours ? options.getWindowHours() : undefined
             })
-          } catch {
-            /* 榜单重载失败不杀评分循环：分数已落库，下次 reload/打开页自会带上 */
           }
-          if (seq !== hotScoreSeq) return
-          if (res.data.remaining <= 0 || res.data.scored === 0) break
-          // 续批改回非 force：后端按本轮 force 水位识别未重评条目，TTL 新鲜的不会无限重评
-          force = false
-          // 批间退让：避免背靠背大请求在网关/provider 侧排队触发空闲超时
-          await delay(1500)
-          if (seq !== hotScoreSeq) return
-        }
-        // 复审 4：20 批 guard 耗尽（候选 >600）不能静默结束。保留进度，黄条提示稍后继续；
-        // remaining>0 只可能是耗尽（正常 break 时后端 remaining 已为 0）
-        if (seq === hotScoreSeq) {
-          const progress = hotScoreProgress.value
-          if (progress && progress.total > 0 && progress.remaining > 0) {
-            hotScoreError.value =
-              '热点较多，本轮已分析 ' + Math.max(0, progress.total - progress.remaining) + '/' + progress.total +
-              ' 条；其余 ' + progress.remaining + ' 条稍后重新打开雷达会自动续评。'
-          }
+        } catch {
+          /* 榜单重载失败不杀评分：分数已落库，下次 reload/打开页自会带上 */
         }
       } catch (e) {
         if (seq === hotScoreSeq) {
           hotScoreError.value = messageOf(e, '热点 AI 分析失败，榜单照常浏览')
         }
       } finally {
-        if (seq === hotScoreSeq) hotScoring.value = false
+        if (visibleTimer !== null) clearTimeout(visibleTimer)
+        // 按「置位者」复位，而不是按全局 seq（analyzeHotTopic 会推进 seq，见 scoreBusyOwner 注释）
+        if (scoreBusyOwner === seq) {
+          hotScoring.value = false
+          hotScoreBusy.value = false
+        }
       }
     })()
     if (!options.force) {
@@ -2276,6 +2298,72 @@ export const useMarketingStore = defineStore('marketing', () => {
     return task
   }
 
+  /**
+   * v1.34：列表项「分析 / 重新分析」——只评用户点的那一条（force 无视 TTL）。
+   * 同时只允许一条在途；入口按钮由页面按 hotScoringTopicId 显示「分析中…」并禁用。
+   */
+  async function analyzeHotTopic(
+    projectId: string,
+    platform: 'xiaohongshu' | 'douyin',
+    topicId: string,
+    options: { getWindowHours?: () => number } = {}
+  ): Promise<void> {
+    if (!projectId || !topicId || hotScoringTopicId.value) return
+    const seq = ++hotScoreSeq
+    hotScoreError.value = null
+    hotScoringTopicId.value = topicId
+    try {
+      const res = (await marketingApi().hot.score(projectId, platform, {
+        topicId,
+        force: true
+      })) as IpcEnvelope<HotScoreBatchResult>
+      if (!res?.ok) throw envelopeToError(res, '热点 AI 分析失败')
+      if (seq !== hotScoreSeq) return
+      hotSuggestion.value = toSuggestion(res.data.suggestion)
+      hotScoreProgress.value = {
+        scored: res.data.scored,
+        total: res.data.total,
+        remaining: res.data.remaining
+      }
+      // 分数已落库：skipCollect 重读榜单，分组/建议即时归位
+      try {
+        await loadHotRadar(projectId, {
+          platform,
+          skipCollect: true,
+          windowHours: options.getWindowHours ? options.getWindowHours() : undefined
+        })
+      } catch {
+        /* 榜单重载失败不杀单条分析：分数已落库，下次打开自会带上 */
+      }
+    } catch (e) {
+      if (seq === hotScoreSeq) hotScoreError.value = messageOf(e, '热点 AI 分析失败，榜单照常浏览')
+    } finally {
+      // 不按 seq 判定清空：切平台/切商家的批量评分会让 seq 前进，但这条的「分析中…」状态
+      // 仍挂在当前列表项上，必须按时清掉，否则条目按钮永远卡在「分析中…」
+      if (hotScoringTopicId.value === topicId) hotScoringTopicId.value = null
+    }
+  }
+
+  /** v1.34：读取采集排班（失败不清空旧值，返回 null 让页面用默认 1 小时/不休眠） */
+  async function loadHotSettings(): Promise<HotScheduleSettings | null> {
+    try {
+      const res = (await marketingApi().hot.settings()) as IpcEnvelope<HotScheduleSettings>
+      if (!res?.ok) throw envelopeToError(res, '读取采集设置失败')
+      hotSettings.value = res.data
+      return res.data
+    } catch {
+      return hotSettings.value
+    }
+  }
+
+  /** v1.34：保存采集排班（后端归一化夹紧后回传；保存后下次 tick 即生效，无需重启） */
+  async function saveHotSettings(input: HotScheduleSettings): Promise<HotScheduleSettings> {
+    const res = (await marketingApi().hot.saveSettings(input)) as IpcEnvelope<HotScheduleSettings>
+    if (!res?.ok) throw envelopeToError(res, '保存采集设置失败')
+    hotSettings.value = res.data
+    return res.data
+  }
+
   /** 切商家/离开页面时清掉旧视图，防串 */
   function clearHot(): void {
     hotCallSeq += 1
@@ -2283,9 +2371,11 @@ export const useMarketingStore = defineStore('marketing', () => {
     hotRadar.value = null
     hotError.value = null
     hotScoring.value = false
+    hotScoreBusy.value = false
     hotScoreError.value = null
     hotSuggestion.value = null
     hotScoreProgress.value = null
+    hotScoringTopicId.value = null
     scoreInFlight = null
     scoreInFlightKey = ''
   }
@@ -2392,10 +2482,17 @@ export const useMarketingStore = defineStore('marketing', () => {
     refreshHot,
     // Commit 12：AI 懒评分 + 今日建议
     hotScoring,
+    hotScoreBusy,
     hotScoreError,
     hotSuggestion,
     hotScoreProgress,
     runHotScoring,
+    // v1.34：条目级分析 + 采集排班设置
+    hotScoringTopicId,
+    analyzeHotTopic,
+    hotSettings,
+    loadHotSettings,
+    saveHotSettings,
     clearHot
   }
 })

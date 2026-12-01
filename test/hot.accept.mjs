@@ -11,6 +11,7 @@
 //   H4  采样裁剪 maxSamples（超出留最近 N 条）
 //   H5  生命周期纯函数 + 热度变化积分（new/rising/breaking/long_tail/peak）
 //   H6  时间差：未到点跳过 / 到点采集 / force 恒采集
+//   H6b v1.34 采集排班：间隔 1–6h 夹紧 / 休眠窗跨午夜 / 8:01 首采 / 手动 force 豁免
 //   H7  single-flight：并发 collect 复用同一 Promise，collector 只起一轮
 //   H8  全源失败：HOT_SOURCE_ERROR、不推进 last_fetch、写 error；恢复后清空 error
 //   H9  collector 整体超时 kill 后不留僵尸，下一轮可正常采
@@ -65,7 +66,18 @@ const databasePath = bundleEntry('electron/main/database/database.ts', 'hot-data
 const hotMod = await import(pathToFileURL(hotPath).href)
 const projMod = await import(pathToFileURL(projectPath).href)
 const dbMod = await import(pathToFileURL(databasePath).href)
-const { createHotManager, normalizeTitle, classifyLifecycle, META_LAST_FETCH_AT, META_SOURCE_ERROR } = hotMod
+const {
+  createHotManager,
+  normalizeTitle,
+  classifyLifecycle,
+  META_LAST_FETCH_AT,
+  META_SOURCE_ERROR,
+  normalizeHotSchedule,
+  isHotFetchDue,
+  isInSleepWindow,
+  parseClockMinutes,
+  HOT_WAKE_GRACE_MS
+} = hotMod
 const { DatabaseClient } = dbMod
 
 // ── 日历夹具（3 个在窗、1 个未到窗口） ───────────────────────────────────────
@@ -462,6 +474,60 @@ try {
     return '时间差闸门 + force ✓'
   })
 
+  // ── H6b v1.34 采集排班：间隔 1–6h / 休眠窗 / 醒点后 1 分钟首采 / 手动 force 豁免 ──
+  await r.check('H6b', '采集排班：间隔夹紧、休眠窗跨午夜、8:01 首采、手动 force 豁免', async () => {
+    const at = (day, h, m) => new Date(2026, 8, day, h, m, 0, 0).getTime()
+    // 纯函数：间隔夹紧/取整，坏值回落
+    assertEq(normalizeHotSchedule({ intervalHours: 0 }).intervalHours, 1, '间隔 <1 夹到 1')
+    assertEq(normalizeHotSchedule({ intervalHours: 7 }).intervalHours, 6, '间隔 >6 夹到 6')
+    assertEq(normalizeHotSchedule({ intervalHours: 3.9 }).intervalHours, 3, '间隔取整')
+    assertEq(normalizeHotSchedule({ intervalHours: Number.NaN }).intervalHours, 1, '非法间隔回落默认 1')
+    const sleep = normalizeHotSchedule({ intervalHours: 2, sleepStart: '20:00', sleepEnd: '08:00' })
+    assertEq(sleep.sleepStart, '20:00', '休眠窗归一化保留 HH:mm')
+    assertEq(sleep.sleepEnd, '08:00', '休眠窗结束保留')
+    assertEq(parseClockMinutes('8:01'), null, '非补零 HH:mm 判非法')
+    assertEq(parseClockMinutes('23:59'), 1439, '合法时间转分钟')
+    assertEq(HOT_WAKE_GRACE_MS, 60_000, '醒点后首采宽限 1 分钟')
+    assertEq(isInSleepWindow(at(19, 21, 0), sleep), true, '21:00 处于休眠')
+    assertEq(isInSleepWindow(at(19, 7, 59), sleep), true, '7:59 仍休眠（跨午夜）')
+    assertEq(isInSleepWindow(at(19, 8, 1), sleep), false, '8:01 已醒')
+    assertEq(isInSleepWindow(at(19, 12, 0), sleep), false, '白天不休眠')
+    assertEq(normalizeHotSchedule({ sleepStart: '20:00', sleepEnd: '20:00' }).sleepStart, null, '起止相等 = 不休眠')
+    assertEq(normalizeHotSchedule({ sleepStart: 'xx', sleepEnd: '08:00' }).sleepStart, null, '非法时间 = 不休眠')
+
+    // 到点判定：19:00 上一轮 → 8:00 整不采（醒点后 1 分钟宽限）→ 8:01 首采
+    const lastNight = at(19, 19, 0)
+    assertEq(isHotFetchDue(at(19, 8, 0), lastNight, sleep), false, '8:00 不采')
+    assertEq(isHotFetchDue(new Date(2026, 8, 19, 8, 0, 59).getTime(), lastNight, sleep), false, '8:00:59 不采')
+    assertEq(isHotFetchDue(at(19, 8, 1), lastNight, sleep), true, '8:01 当天首采')
+    assertEq(isHotFetchDue(at(19, 10, 0), at(19, 8, 1), sleep), false, '首采后 2h 内不采')
+    assertEq(isHotFetchDue(at(19, 10, 1), at(19, 8, 1), sleep), true, '满 2h 再采')
+    assertEq(isHotFetchDue(at(19, 20, 30), at(19, 18, 1), sleep), false, '进入休眠窗不采')
+    // 未启休眠：纯间隔（默认 1h）；时钟回拨按到点
+    const plain = normalizeHotSchedule(null)
+    assertEq(plain.intervalHours, 1, '默认 1 小时')
+    assertEq(isHotFetchDue(at(19, 9, 30), at(19, 9, 1), plain), false, '30 分钟未到点')
+    assertEq(isHotFetchDue(at(19, 9, 30), at(19, 8, 30), plain), true, '60 分钟到点')
+    assertEq(isHotFetchDue(at(19, 9, 0), at(19, 9, 30), plain), true, '时钟回拨按到点')
+
+    // manager 级：休眠期自动采集跳过；手动 force 豁免（用户拍板：自动遵守、手动豁免）
+    const sleepMgr = makeManager({
+      getSchedule: () => ({ intervalHours: 1, sleepStart: '20:00', sleepEnd: '08:00' })
+    })
+    clock.t = at(19, 19, 30)
+    await sleepMgr.collect(true)
+    clock.t = at(19, 20, 30)
+    assertEq(await sleepMgr.collect(false), null, '休眠期自动 tick 跳过')
+    const forced = await sleepMgr.collect(true)
+    assert(forced && typeof forced.topicsTotal === 'number', '手动「立即刷新」不受休眠限制')
+    clock.t = new Date(2026, 8, 20, 8, 0, 0).getTime()
+    assertEq(await sleepMgr.collect(false), null, '次日 8:00 整仍不自动采')
+    clock.t = new Date(2026, 8, 20, 8, 1, 0).getTime()
+    const firstMorning = await sleepMgr.collect(false)
+    assert(firstMorning && typeof firstMorning.topicsTotal === 'number', '次日 8:01 自动首采')
+    return '间隔/休眠/醒点+1min/force 豁免 ✓'
+  })
+
   // ── H7 single-flight ─────────────────────────────────────────────────────
   await r.check('H7', '并发 collect 复用同一在途 Promise，collector 只起一轮', async () => {
     clock.t += HOUR + 60_000
@@ -793,6 +859,10 @@ try {
     for (const ch of ['marketing:hot:list', 'marketing:hot:score']) {
       assert(preloadSrc.includes(ch), 'preload 暴露通道 ' + ch)
     }
+    // v1.34：采集设置通道（间隔 + 休眠窗）与 main 注入
+    for (const src of [ipcSrc, preloadSrc]) {
+      assert(src.includes('marketing:hot:settings:save'), 'v1.34 设置通道：' + (src === ipcSrc ? 'ipc' : 'preload'))
+    }
 
     // 4.0 合并：营销域 11 表 schema 独立在 db-worker-marketing.mjs（work 的 db-worker.mjs 只有 8 表）
     const workerSrc = read('resources/database/db-worker-marketing.mjs')
@@ -903,6 +973,11 @@ try {
     assert(!/Date\.UTC/.test(calAdapter), 'A4 日历按本地日历日构造，不用 UTC')
     const collectorSrc = read('resources/collector/index.mjs')
     assert(collectorSrc.includes('fallback || failureDescriptor'), 'A2 dailyhot 失败描述符回退到 host 级身份')
+    // 排班键唯一真源：main.ts 必须 import 域层常量，不能自己重写 'hotSchedule' 字面量（否则改名静默失效）
+    assert(/getSchedule/.test(mainSrc) && /HOT_SCHEDULE_CONFIG_KEY/.test(mainSrc), 'v1.34 main.ts 排班 getter 引用共享配置键常量')
+    assert(!/config\?\.get\('hotSchedule'\)/.test(mainSrc), 'main.ts 不硬编码 hotSchedule 字面量（防与 IPC 常量漂移）')
+    assert(mgrSrc.includes('isHotFetchDue') && mgrSrc.includes('HOT_WAKE_GRACE_MS'), 'v1.34 排班纯函数在 hotManager')
+    assert(viewSrc.includes('采集设置') && viewSrc.includes('saveHotSettings') && viewSrc.includes('loadHotSettings'), 'v1.34 雷达设置弹窗接线')
     return '3 通道/worker 零改/随包/零依赖/真页+payload+复审 12 项修复锁定 ✓'
   })
 } catch (e) {

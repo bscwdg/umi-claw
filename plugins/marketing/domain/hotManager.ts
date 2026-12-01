@@ -4,8 +4,11 @@
 //   - **采集独立于 Gateway**：本模块不调 AI、不发 AI 请求；只 spawn resources/collector/index.mjs
 //     （短命子进程、只 stdout JSONL），解析后经 DB Worker 落库——collector **不写库**（硬规则 8/12）。
 //   - **后台只在应用运行时工作**：每分钟 tick 由主进程定时器触发，但「是否采集」按
-//     \`app_meta.hot_last_fetch_at\` 时间差判断（≥60 分钟才跑），不用 setInterval 直接计时
+//     `app_meta.hot_last_fetch_at` 时间差判断（默认 ≥1 小时才跑），不用 setInterval 直接计时
 //     （防睡眠唤醒漂移/连跑）；系统唤醒(powerResume)/打开雷达页同样看时间差。
+//   - **采集排班可配（v1.34）**：间隔 1–6 小时 + 可选休眠窗（如 20:00–08:00），
+//     由插件配置注入 `getSchedule()`（宿主不传时保持旧默认 1 小时/不休眠）；
+//     休眠结束后 1 分钟做当天首采，之后按间隔采集；手动「立即刷新」走 force，不受排班约束。
 //   - **全局热点共享**：hot_topics 无 project_id（抓一次所有商家共享）；相关性评分
 //     project_hot_topics 是 Commit 12 的事，本提交不写该表，只在雷达视图里 LEFT 关联已缓存的评分。
 //   - **同源内去重**（v1.9 钉死）：fingerprint = source_platform + 标题归一化
@@ -40,8 +43,17 @@ export const META_LAST_FETCH_AT = 'hot_last_fetch_at'
 export const META_SOURCE_STATUS = 'hot_source_status'
 export const META_SOURCE_ERROR = 'hot_source_error'
 
-/** 采集最小间隔（主进程 tick / 唤醒 / 打开页都按这个时间差判断） */
+/** 采集最小间隔（主进程 tick / 唤醒 / 打开页都按这个时间差判断；可被插件设置覆盖） */
 export const FETCH_INTERVAL_MS = 60 * 60 * 1000
+/** 插件配置里的排班键（main.ts 注入 getSchedule、hot IPC 读写同一份） */
+export const HOT_SCHEDULE_CONFIG_KEY = 'hotSchedule'
+/** 采集间隔可配范围（小时）：1–6（v1.34 用户拍板） */
+export const HOT_INTERVAL_HOURS_MIN = 1
+export const HOT_INTERVAL_HOURS_MAX = 6
+/** 休眠结束后的首采延迟：过后一分钟（用户拍板：8:00 醒 → 8:01 首采） */
+export const HOT_WAKE_GRACE_MS = 60 * 1000
+/** 默认排班：1 小时、不休眠（保持 11/12 既有行为；用户可在雷达设置里改） */
+export const HOT_SCHEDULE_DEFAULT: HotSchedule = { intervalHours: 1, sleepStart: null, sleepEnd: null }
 /** collector 子进程总超时（单请求 8s 在 collector 内部；这是整轮所有源的上限） */
 export const COLLECTOR_TIMEOUT_MS = 45 * 1000
 /** 雷达页时间窗：近 24h 在榜 */
@@ -160,6 +172,15 @@ export interface RadarView {
   calendar: RadarTopic[]
 }
 
+/** 采集排班设置（v1.34）：间隔 1–6 小时 + 可选休眠窗（HH:mm，支持跨午夜如 20:00–08:00） */
+export interface HotSchedule {
+  intervalHours: number
+  /** 休眠开始 HH:mm；null = 不休眠 */
+  sleepStart: string | null
+  /** 休眠结束 HH:mm；null = 不休眠 */
+  sleepEnd: string | null
+}
+
 export interface HotManagerOptions {
   database: MarketingDatabase
   /** resources/collector/index.mjs 绝对路径（dev/安装包路径解析在主进程 wiring 里做） */
@@ -167,6 +188,7 @@ export interface HotManagerOptions {
   /** 运行 collector 的 node（便携 Node；与 db worker 同口径） */
   nodePath: string
   logger?: (message: string) => void
+  /** 旧口径间隔（仅未注入 getSchedule 时生效；保留给既有验收/装配） */
   fetchIntervalMs?: number
   collectorTimeoutMs?: number
   radarWindowMs?: number
@@ -174,6 +196,8 @@ export interface HotManagerOptions {
   maxSamples?: number
   /** 每次采集前按次读取 DailyHotApi base URL（v1.22 modelsResolver 同精神：改配置无需重启） */
   getDailyhotBase?: () => string | null
+  /** 每次 tick 按次读取排班（间隔 + 休眠窗）：设置改了不用重启，下次 tick 即生效 */
+  getSchedule?: () => Partial<HotSchedule> | null
   /** 额外 collector 参数/环境（验收指向本地假服务） */
   extraArgs?: string[]
   extraEnv?: Record<string, string>
@@ -406,6 +430,106 @@ export function classifyLifecycle(
   return 'peak'
 }
 
+// ── 采集排班（v1.34：间隔 1–6h + 休眠窗；纯函数，验收直接打真源码） ─────────────
+//
+// 为什么把「到点没到点」拆成纯函数：休眠窗跨午夜、醒点后 1 分钟首采、手动 force 豁免
+// 这些边界只能靠可注入时钟的纯函数验证；isDue 只负责读 meta 再委托。
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const CLOCK_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+/** 'HH:mm' → 当日分钟数；非法/空 → null */
+export function parseClockMinutes(value: unknown): number | null {
+  if (typeof value !== 'string') return null
+  const m = CLOCK_RE.exec(value.trim())
+  if (!m) return null
+  return Number(m[1]) * 60 + Number(m[2])
+}
+
+function formatClock(minutes: number): string {
+  return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0')
+}
+
+/**
+ * 排班归一化（不抛错，只夹紧）：间隔夹到 1–6 整数；休眠窗任一非法/两端相等 → 视为不休眠。
+ * 读取旧值、保存设置、验收造数据都走这一份，避免「UI 存了 7 小时、后端按 7 跑」。
+ */
+export function normalizeHotSchedule(
+  input?: Partial<HotSchedule> | null,
+  fallbackIntervalHours: number = HOT_SCHEDULE_DEFAULT.intervalHours
+): HotSchedule {
+  const raw = input && typeof input === 'object' ? input : {}
+  const rawHours = Number(raw.intervalHours)
+  const fallback = Number.isFinite(fallbackIntervalHours) ? fallbackIntervalHours : HOT_SCHEDULE_DEFAULT.intervalHours
+  const pick = Number.isFinite(rawHours) ? rawHours : fallback
+  const intervalHours = Math.min(
+    HOT_INTERVAL_HOURS_MAX,
+    Math.max(HOT_INTERVAL_HOURS_MIN, Math.trunc(pick))
+  )
+  const start = parseClockMinutes(raw.sleepStart)
+  const end = parseClockMinutes(raw.sleepEnd)
+  if (start === null || end === null || start === end) {
+    return { intervalHours, sleepStart: null, sleepEnd: null }
+  }
+  return { intervalHours, sleepStart: formatClock(start), sleepEnd: formatClock(end) }
+}
+
+/** 本地时区「当日毫秒偏移」（0 点起算） */
+function msOfDay(now: number): number {
+  const d = new Date(now)
+  return d.getHours() * 3600_000 + d.getMinutes() * 60_000 + d.getSeconds() * 1000 + d.getMilliseconds()
+}
+
+/** 是否处于休眠窗（支持跨午夜：start > end 时 now ≥ start 或 now < end 都算） */
+export function isInSleepWindow(now: number, schedule: HotSchedule): boolean {
+  const start = parseClockMinutes(schedule.sleepStart)
+  const end = parseClockMinutes(schedule.sleepEnd)
+  if (start === null || end === null || start === end) return false
+  const ms = msOfDay(now)
+  const startMs = start * 60_000
+  const endMs = end * 60_000
+  if (start < end) return ms >= startMs && ms < endMs
+  return ms >= startMs || ms < endMs
+}
+
+/** 是否在「醒点过后的 1 分钟宽限」内（8:00:00–8:00:59 不采，8:01:00 起才采） */
+function isInWakeGrace(now: number, schedule: HotSchedule): boolean {
+  const end = parseClockMinutes(schedule.sleepEnd)
+  if (end === null) return false
+  return msOfDay(now) >= end * 60_000 && msOfDay(now) < end * 60_000 + HOT_WAKE_GRACE_MS
+}
+
+/**
+ * 最近一次「醒点 + 1 分钟」时刻：休眠结束后首采的时间锚点。
+ * 返回最近一个 ≤ now 的醒点；未配置休眠 → null。
+ */
+export function wakeFetchAt(now: number, schedule: HotSchedule): number | null {
+  const start = parseClockMinutes(schedule.sleepStart)
+  const end = parseClockMinutes(schedule.sleepEnd)
+  if (start === null || end === null || start === end) return null
+  const d = new Date(now)
+  const endAt = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(end / 60), end % 60, 0, 0).getTime()
+  const wakeAt = endAt + HOT_WAKE_GRACE_MS
+  return wakeAt <= now ? wakeAt : wakeAt - DAY_MS
+}
+
+/**
+ * 采集到点判定（纯函数）：
+ *   ① 休眠窗内 → false；② 醒点后 1 分钟内 → false；
+ *   ③ 当天还没在醒点后采过（last < 醒点+1min）→ true（醒点即首采）；
+ *   ④ 其余按「now - last ≥ interval」；时钟回拨（last 在未来）按到点处理。
+ * 手动「立即刷新」走 collect(true)，不经过本函数 → 天然豁免休眠。
+ */
+export function isHotFetchDue(now: number, lastFetchedAt: number, schedule: HotSchedule): boolean {
+  if (isInSleepWindow(now, schedule)) return false
+  if (isInWakeGrace(now, schedule)) return false
+  if (!Number.isFinite(lastFetchedAt) || lastFetchedAt <= 0) return true
+  if (lastFetchedAt > now) return true
+  const wakeAt = wakeFetchAt(now, schedule)
+  if (wakeAt !== null && lastFetchedAt < wakeAt) return true
+  return now - lastFetchedAt >= schedule.intervalHours * 3600_000
+}
+
 // ── Manager ──────────────────────────────────────────────────────────────────
 
 export class HotManager {
@@ -419,6 +543,7 @@ export class HotManager {
   private readonly staleTopicMs: number
   private readonly maxSamples: number
   private readonly getDailyhotBase?: () => string | null
+  private readonly getSchedule?: () => Partial<HotSchedule> | null
   private readonly extraArgs: string[]
   private readonly extraEnv: Record<string, string>
   private readonly now: () => number
@@ -451,6 +576,7 @@ export class HotManager {
     this.staleTopicMs = options.staleTopicMs ?? STALE_TOPIC_MS
     this.maxSamples = options.maxSamples ?? MAX_SAMPLES_PER_TOPIC
     this.getDailyhotBase = options.getDailyhotBase
+    this.getSchedule = options.getSchedule
     this.extraArgs = Array.isArray(options.extraArgs) ? options.extraArgs : []
     this.extraEnv = options.extraEnv || {}
     this.now = options.now ?? (() => Date.now())
@@ -508,14 +634,21 @@ export class HotManager {
     return 1
   }
 
+  /** 当前生效排班：每次 tick 现读 getSchedule（改设置无需重启）；未注入时回落到 fetchIntervalMs */
+  private schedule(): HotSchedule {
+    const fallbackHours =
+      this.fetchIntervalMs > 0 ? this.fetchIntervalMs / 3600_000 : HOT_SCHEDULE_DEFAULT.intervalHours
+    const raw = this.getSchedule ? this.getSchedule() : null
+    return normalizeHotSchedule(raw, fallbackHours)
+  }
+
   private async isDue(): Promise<boolean> {
     const row = await this.database.request<{ value: string } | null>('app_meta.get', {
       keys: { key: META_LAST_FETCH_AT }
     })
     const ts = Number(row?.value)
-    if (!Number.isFinite(ts) || ts <= 0) return true
-    // 未来时间戳（时钟回拨）也按「到点」处理，避免被一个坏值永久卡住
-    return this.now() - ts >= this.fetchIntervalMs || ts > this.now()
+    // 纯函数统一判定：休眠窗 / 醒点后 1 分钟首采 / 间隔 / 时钟回拨（见 isHotFetchDue）
+    return isHotFetchDue(this.now(), ts, this.schedule())
   }
 
   // ── collector 子进程 ───────────────────────────────────────────────────────

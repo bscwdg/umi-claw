@@ -21,6 +21,8 @@ import { createKnowledgeAnalysisStore } from './domain/knowledgeAnalysis'
 import { createKnowledgeAnalyzer } from './domain/knowledgeAnalyzer'
 import { setProjectImagesStore } from './main/ipc/marketing'
 import { registerHotIpc } from './main/ipc/hot'
+// 排班配置键唯一真源在域层常量，main.ts 只读它（IPC 读写用的是同一个）
+import { HOT_SCHEDULE_CONFIG_KEY } from './domain/hotManager'
 import { registerMarketingGatewayIpc } from './main/ipc/gateway'
 import { abortAllAdvisorStreams } from './main/ipc/advisor'
 import { abortAllContentGenerations } from './main/ipc/content'
@@ -133,6 +135,12 @@ export default definePlugin({
         ? () => ctx.services.hostOps!.isMultimodalConfigured()
         : undefined,
       getDailyhotBase: () => ctx.services.config?.get('dailyhotBase') ?? null,
+      // v1.34：采集排班（间隔 1–6h + 休眠窗）走插件配置；每 tick 现读，保存后无需重启。
+      // 键用域层常量（与 main/ipc/hot.ts 的读写同源），别在这里重写字面量，否则改名会静默失效
+      getSchedule: () =>
+        (ctx.services.config?.get(HOT_SCHEDULE_CONFIG_KEY) as
+          | { intervalHours?: number; sleepStart?: string | null; sleepEnd?: string | null }
+          | undefined) ?? null,
       // F1：生成记录默认开（记录 fail-safe，不影响生成）；配置显式 false 时完全静默
       contentRunEnabled: ctx.services.config?.get('contentRunEnabled') !== false,
       // M3a：配图 Key 独立配置优先；没配就复用模型配置页里 ark- 前缀的 Key。
@@ -284,7 +292,7 @@ export default definePlugin({
       registerImageIpc(marketing.images, imageKeyStore)
       // M3c-1：生成成功后把资产索引到内容下（刷新/重开后还能看到历史配图）
       setImageAssetsStore(contentImages)
-      registerHotIpc(marketing.hot, marketing.hotScore)
+      registerHotIpc(marketing.hot, marketing.hotScore, { config: ctx.services.config ?? null })
       // 资料分析：列表/单篇/批量（分析与导入解耦，导入成功由 UI 触发）
       setKnowledgeAnalysis(analysisStore, knowledgeAnalyzer)
       // marketing:gateway:* 也归本插件（宿主不再代劳，停用即摘）

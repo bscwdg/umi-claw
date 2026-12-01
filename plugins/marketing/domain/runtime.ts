@@ -15,7 +15,7 @@ import { createContextEngine, type ContextEngine } from './contextEngine'
 import { createAdvisorManager, type AdvisorManager } from './advisorManager'
 import { createContentManager, type ContentManager } from './contentManager'
 import { createScanRecognizer, type ScanRecognizer } from './scanRecognizer'
-import { createHotManager, type HotManager } from './hotManager'
+import { createHotManager, type HotManager, type HotSchedule } from './hotManager'
 import { createHotScoreManager, type HotScoreManager } from './hotScoreManager'
 import { createHotEventClusterer } from './hotEventClusterer'
 import { createContentRunManager, type ContentRunManager } from './contentRun'
@@ -46,6 +46,8 @@ export interface MarketingRuntimeDeps {
   collectorScriptPath: string
   /** 每次采集前读 DailyHotApi base URL（v1.22 精神：改配置不重启） */
   getDailyhotBase?: () => string | null
+  /** 每次 tick 读采集排班（间隔 1–6h + 休眠窗；改配置无需重启） */
+  getSchedule?: () => Partial<HotSchedule> | null
   /** 多模态是否已配置（扫描件识别用） */
   multimodalConfigured?: () => boolean
   /** 生成任务记录开关（ctx.config 注入；缺省 = 开，记录本身 fail-safe 不影响生成） */
@@ -124,6 +126,7 @@ export function createMarketingRuntime(deps: MarketingRuntimeDeps): MarketingRun
     collectorScriptPath: deps.collectorScriptPath,
     nodePath: deps.nodePath,
     getDailyhotBase: deps.getDailyhotBase,
+    getSchedule: deps.getSchedule,
     logger: log
   })
   // 跨源同事件 AI 聚类：评分前跑一次（结果写 app_meta，hotManager 读取做展示聚合）；
