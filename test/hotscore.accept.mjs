@@ -25,6 +25,7 @@
 //   S20 v1.35：自动入口只补「名次前 5 窗口」里从未评分的条目；窗口评过即零调用（不 drain 余量）；
 //              已分析过的超 24h 也不自动重评；新条进窗才补
 //   S21 v1.35 UI 接线：在途 busy 与可见「分析中」分离（进页面不再闪空转提示）
+//   S22 v1.36 单条批次模型回裸对象/截断数组（不套 []）也落库（真网「每次都在分析中」的直接根因）
 //
 // 用法：node test/hotscore.accept.mjs    （npm run accept:hotscore）
 
@@ -1063,6 +1064,102 @@ try {
     assert(/marketing\.hotScoreBusy \|\| marketing\.hotScoringTopicId !== null/.test(viewSrc), '按钮 disabled 用立即置位的 busy')
     assert(!/:disabled="marketing\.hotScoring \|\|/.test(viewSrc), '不得用延迟可见态做 disabled（延迟窗口内可重复点击）')
     assert(/v-if="marketing\.hotScoring"/.test(viewSrc), '「AI 分析中」文案仍由延迟可见态驱动')
+  })
+
+  // ── S22 v1.36：单条批次模型只回「裸对象/截断数组」也必须落库 ──────────────
+  // 真网实证（2026-12-01 17:52–17:54 的 hot-score 会话，4 次单条评分）：3 次失败 = 1 次截断数组
+  // `[{"idx":0,...}`（17:52:59，缺 `]`）+ 2 次裸对象（17:53:11 / 17:54:09）；旧解析只认 []，
+  // 整批判 score-unparsable → 分数永不落库 → 下次进雷达同一条再评一次（「每次点进去都在 AI 分析中」）。
+  await r.check('S22', '单条批次模型漏写 []（裸对象）仍落库；垃圾对象仍判废；评过后再进零调用', async () => {
+    const p22 = (await projects.createProject({ name: 'C12 二十二号店', industry: '摄影' })).id
+    const gw22 = fakeGateway((callIndex, input) =>
+      callIndex === 1
+        ? okResponder(callIndex, input)
+        : { text: '{"idx":0,"match_score":66,"platform_fit":77,"reason":"单条裸对象兜底","content_angle":"图文清单","lifecycle_advice":"今晚发"}' }
+    )
+    const m22 = createHotScoreManager({
+      database,
+      contextEngine,
+      gateway: gw22,
+      logger: () => {},
+      now: () => T0,
+      cacheTtlMs: 0
+    })
+    const first22 = await m22.scoreBatch(p22, 'xiaohongshu')
+    assertEq(first22.scored, 5, '首批（多条）正常按数组落 5 条')
+    // 新条进名次前 5 且未评分 → 自动入口只补这 1 条（单条批次，正是真网失败场景）
+    await seedTopic({ id: 't22new', title: '二十二号店新热点', heat: 999, rank: 1, lastSeen: T0 })
+    const single = await m22.scoreBatch(p22, 'xiaohongshu')
+    assertEq(single.scored, 1, '裸对象按单条数组收下并落库（旧实现整批判废）')
+    const rows22 = await listScores(p22, 'xiaohongshu')
+    const saved22 = rows22.find((row) => row.topic_id === 't22new')
+    assert(saved22 && saved22.match_score === 66 && saved22.platform_fit === 77, '裸对象的分数真落库')
+    // 分数已落库 → 再进雷达窗口里没有待评条目，必须零模型调用（不再重复分析）
+    const again22 = await m22.scoreBatch(p22, 'xiaohongshu')
+    assertEq(again22.scored, 0, '评过后再进雷达不重复分析')
+    assertEq(gw22.calls.length, 2, '评过后再进雷达零模型调用')
+    // 兜底不能放宽：没有 idx 的对象仍判 score-unparsable（防把 {"error":...} 当评分收下）
+    let garbage22 = null
+    try {
+      parseScoreItems('{"note":"我不是评分结果"}', 1)
+    } catch (e) {
+      garbage22 = e
+    }
+    assert(garbage22 && garbage22.code === 'VALIDATION_ERROR', '无 idx 的对象仍抛校验错误')
+    assertEq(garbage22.details && garbage22.details.reason, 'score-unparsable', '兜底只认带 idx 的对象')
+    // 夹解释文字 / 回声 prompt 格式样例（idx+match_score 都合法）也不得收：摘第一个对象会把样例分数写进库
+    for (const noisy of [
+      '好的，格式如 {"idx":0,"match_score":82,"platform_fit":75} 那样，实际评分如下：',
+      '说明一下：{"idx":0,"match_score":82,"platform_fit":75}'
+    ]) {
+      let noisyCaught = null
+      try {
+        parseScoreItems(noisy, 1)
+      } catch (e) {
+        noisyCaught = e
+      }
+      assert(noisyCaught && noisyCaught.code === 'VALIDATION_ERROR', '夹解释/回声样例时整批判废（不静默写错分）')
+      assertEq(noisyCaught.details && noisyCaught.details.reason, 'score-unparsable', '喧宾夺主仍按 score-unparsable')
+    }
+    // 真网 2026-12-01 17:52:59 原始输出（流截断：有 [ 缺 ]）——按单条收下，不再整批判废
+    const truncated =
+      '[{"idx":0,"match_score":8,"platform_fit":10,"reason":"商家为成都AI教学职场客群，时政外交无关联","content_angle":"不建议跟发，无图文或口播切入点","lifecycle_advice":"新上榜但无关，不建议跟"}'
+    const truncParsed = parseScoreItems(truncated, 1)
+    assertEq(truncParsed.items.length, 1, '截断数组（缺 ]）按单条收下')
+    assertEq(truncParsed.items[0].match, 8, '截断数组取到真分数')
+    // 第三兜底分支（数组文本能解析但 0 条可用：reason 里的 [0] 被 extractJsonArray 切走）→ 退裸对象收下
+    assertEq(
+      parseScoreItems('{"idx":0,"match_score":66,"platform_fit":77,"reason":"见[0]"}', 1).items.length,
+      1,
+      '数组里 0 条可用时退裸对象收下'
+    )
+    // 多条批次不兜底：模型只回单对象时整批判废（宁可重试，不静默漏评其余条目）
+    let multiCaught = null
+    try {
+      parseScoreItems('{"idx":0,"match_score":66,"platform_fit":77}', 5)
+    } catch (e) {
+      multiCaught = e
+    }
+    assert(multiCaught && multiCaught.code === 'VALIDATION_ERROR', '多条批次漏写数组不兜底（整批重试）')
+    // 纯回声 prompt 格式样例（三段占位文案 + 样例分 82/75）不得落库：
+    // 裸对象形态直接判废；数组形态 0 条可用 → scoreBatch 按「整批校验失败」处理（同样不落库）
+    const sampleEcho = {
+      idx: 0,
+      match_score: 82,
+      platform_fit: 75,
+      reason: '30字内依据',
+      content_angle: '25字内角度含形式',
+      lifecycle_advice: '15字内时机'
+    }
+    let echoCaught = null
+    try {
+      parseScoreItems(JSON.stringify(sampleEcho), 1)
+    } catch (e) {
+      echoCaught = e
+    }
+    assert(echoCaught && echoCaught.code === 'VALIDATION_ERROR', '裸对象形态的样例回声判废（不静默写 82/75）')
+    assertEq(parseScoreItems('[' + JSON.stringify(sampleEcho) + ']', 1).items.length, 0, '数组形态的样例回声零可用条目')
+    await database.request('hot_topics.delete', { keys: { id: 't22new' } })
   })
 
   for (const c of [...clients]) {

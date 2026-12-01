@@ -28,7 +28,7 @@
 //     的 LEFT 关联会自动读到这里写的分数，渲染端评分后 skipCollect 重读即可看到分组。
 
 import { AppError, ERROR_CODES } from '../../../plugin-sdk/src/official-errors'
-import { extractJsonArray } from './jsonExtract'
+import { extractJsonArray, extractJsonObject } from './jsonExtract'
 import { randomUUID } from 'node:crypto'
 import type { MarketingDatabase } from './database'
 import type { ContextEngine, Platform } from './contextEngine'
@@ -63,6 +63,13 @@ export const TIER_WATCH_MIN = 40
 const REASON_MAX_CHARS = 200
 const ANGLE_MAX_CHARS = 300
 const ADVICE_MAX_CHARS = 300
+/**
+ * prompt 格式样例里的三段占位文案（buildMessages 与下面的「样例回声」防护共用一份，防改样例后防护失效）。
+ * 模型偶尔把样例原样回声当答案——三段占位同时出现即判样例回声，不落库（否则样例分 82/75 会被静默写库）。
+ */
+const SAMPLE_REASON = '30字内依据'
+const SAMPLE_ANGLE = '25字内角度含形式'
+const SAMPLE_ADVICE = '15字内时机'
 
 // ── 类型 ─────────────────────────────────────────────────────────────────────
 
@@ -176,28 +183,12 @@ interface ParsedScoreItem {
   advice: string | null
 }
 
-/**
- * 解析+校验一批模型评分。成功条目映射到候选下标；坏条目（idx 越界/重复/分数非法）
- * 计入 failed 丢弃，留下批重试；数组整体不可解析抛 VALIDATION_ERROR（整次失败）。
- */
-export function parseScoreItems(raw: string, batchSize: number): { items: ParsedScoreItem[]; failed: number } {
-  const jsonText = extractJsonArray(raw)
-  if (!jsonText) {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '热点评分返回不是 JSON 数组', { reason: 'score-unparsable' })
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(jsonText)
-  } catch {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '热点评分 JSON 解析失败', { reason: 'score-unparsable' })
-  }
-  if (!Array.isArray(parsed)) {
-    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '热点评分返回不是数组', { reason: 'score-unparsable' })
-  }
+/** 逐条解析+校验（数组路径与单条兜底共用）；坏条目计入 failed，成功条目映射到候选下标 */
+function collectScoreItems(entries: unknown[], batchSize: number): { items: ParsedScoreItem[]; failed: number } {
   const items: ParsedScoreItem[] = []
   const seen = new Set<number>()
   let failed = 0
-  for (const entry of parsed) {
+  for (const entry of entries) {
     const obj = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null
     const idx = coerceScore(obj?.idx)
     if (idx === null || idx < 0 || idx >= batchSize || seen.has(idx)) {
@@ -211,16 +202,82 @@ export function parseScoreItems(raw: string, batchSize: number): { items: Parsed
       continue
     }
     seen.add(idx)
-    items.push({
-      idx,
-      match,
-      fit,
-      reason: cleanText(obj?.reason, REASON_MAX_CHARS),
-      angle: cleanText(obj?.content_angle, ANGLE_MAX_CHARS),
-      advice: cleanText(obj?.lifecycle_advice, ADVICE_MAX_CHARS)
-    })
+    const reason = cleanText(obj?.reason, REASON_MAX_CHARS)
+    const angle = cleanText(obj?.content_angle, ANGLE_MAX_CHARS)
+    const advice = cleanText(obj?.lifecycle_advice, ADVICE_MAX_CHARS)
+    // 回声 prompt 格式样例（样例分 82/75 + 三段占位文案）：当坏条目丢弃，不让样例分静默落库
+    if (reason === SAMPLE_REASON && angle === SAMPLE_ANGLE && advice === SAMPLE_ADVICE) {
+      failed += 1
+      continue
+    }
+    items.push({ idx, match, fit, reason, angle, advice })
   }
   return { items, failed }
+}
+
+/**
+ * v1.36 兜底：**单条批次**（batchSize===1）模型没给出可解析数组时，按「只有一条的数组」收下。
+ * 真网实证（2026-12-01 17:52–17:54 hot-score 会话，4 次单条评分）：3 次失败 = 2 次裸对象
+ * `{"idx":0,...}`（17:53:11 / 17:54:09）+ 1 次**截断数组** `[{"idx":0,...}`（17:52:59，缺 `]`）；
+ * 第 4 次（17:54:22）回完整数组才落库。旧解析只认数组 → 整批判 score-unparsable → 分数永不落库
+ * → 下次进雷达同一条再评一次（用户看到的「每次点进去都在 AI 分析中」）。
+ * 收紧边界（宁可整批失败重试，也不静默错）：
+ *   - 只对单条批次生效：多条批次模型漏写数组时摘第一个对象会让其余条目静默漏评（failed 计 0）；
+ *   - 整段输出（剥围栏 + trim）必须恰是「该对象」或「`[` + 该对象」（截断数组）；
+ *   - 夹解释文字 / 回声 prompt 格式样例（见 collectScoreItems 的占位文案判据）/ 无 `idx` 的对象，
+ *     一律仍判 score-unparsable，由调用方整批失败重试。
+ */
+function parseSingleScoreObject(raw: string, batchSize: number): { items: ParsedScoreItem[]; failed: number } | null {
+  if (batchSize !== 1) return null
+  const objectText = extractJsonObject(raw)
+  if (!objectText) return null
+  const cleaned = String(raw ?? '').replace(/```(?:json)?/gi, '').trim()
+  // 只认「整段输出就是对象本身」或「截断的单条数组」（真网流被截断时是 `[{...}`，缺 `]`）；
+  // 夹解释文字/回声样例+解释的文字不会被收，避免把样例分数当成答案写进库。
+  if (cleaned !== objectText && cleaned !== '[' + objectText) return null
+  let obj: unknown
+  try {
+    obj = JSON.parse(objectText)
+  } catch {
+    return null
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
+  if (!('idx' in (obj as Record<string, unknown>))) return null
+  const single = collectScoreItems([obj], batchSize)
+  return single.items.length ? single : null
+}
+
+/**
+ * 解析+校验一批模型评分。成功条目映射到候选下标；坏条目（idx 越界/重复/分数非法/样例回声）
+ * 计入 failed 丢弃，留下批重试；数组整体不可解析抛 VALIDATION_ERROR（整次失败）。
+ * 数组抽不到 / 数组不可解析 / 数组里一条可用都没有时，才退回「单条裸对象/截断数组」兜底（仅单条批次，见上）。
+ */
+export function parseScoreItems(raw: string, batchSize: number): { items: ParsedScoreItem[]; failed: number } {
+  const jsonText = extractJsonArray(raw)
+  if (!jsonText) {
+    const single = parseSingleScoreObject(raw, batchSize)
+    if (single) return single
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '热点评分返回不是 JSON 数组', { reason: 'score-unparsable' })
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(jsonText)
+  } catch {
+    const single = parseSingleScoreObject(raw, batchSize)
+    if (single) return single
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '热点评分 JSON 解析失败', { reason: 'score-unparsable' })
+  }
+  if (!Array.isArray(parsed)) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '热点评分返回不是数组', { reason: 'score-unparsable' })
+  }
+  const result = collectScoreItems(parsed, batchSize)
+  // 数组文本能解析但一条可用都没有：可能是模型回裸对象、而 reason 文本里恰好带方括号
+  // （如「见[0]」）被 extractJsonArray 当成数组切走了——此时同样退回裸对象兜底。
+  if (!result.items.length) {
+    const single = parseSingleScoreObject(raw, batchSize)
+    if (single) return single
+  }
+  return result
 }
 
 /** 跟发时机：优先用模型给的 lifecycle_advice，缺失时按本地生命周期阶段兜底 */
@@ -653,9 +710,11 @@ export class HotScoreManager {
     })
     const user = [
       '请为下面 ' + batch.length + ' 条全网热点逐条评分。只输出 JSON 数组（不要 markdown 围栏、不要解释），',
+      '即使只有 1 条，也必须用 [ ] 包成数组，不要只输出单个对象；',
       '同一事件跨平台已合并为一条（一条代表一个事件），按事件给出分数；',
       '每个输入热点恰好一项，idx 原样带回，格式：',
-      '{"idx":0,"match_score":82,"platform_fit":75,"reason":"30字内依据","content_angle":"25字内角度含形式","lifecycle_advice":"15字内时机"}',
+      '{"idx":0,"match_score":82,"platform_fit":75,"reason":"' + SAMPLE_REASON +
+        '","content_angle":"' + SAMPLE_ANGLE + '","lifecycle_advice":"' + SAMPLE_ADVICE + '"}',
       '资料里没有依据的关联不要脑补，相关度宁给低分，reason 写明「资料不足」。',
       '',
       '热点列表：',
