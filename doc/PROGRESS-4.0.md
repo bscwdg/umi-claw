@@ -3991,3 +3991,30 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **变异（全部转红）**：聊天开关反转（S14）、主动开关反转（S15）、IPC 在 name 后泄漏 filePath（S15）、改回 push 新气泡（S15）、删设置页 checkbox（S14）、删气泡模板 img（S14）、去掉旧冷却回填（S16）。
 
 **登记/边界**：手动测试发送（by id）是显式人工操作，仍绕过冷却与自动开关（UI 按钮语义即「测试发送」）；提示词更新对已被用户改过（非 host-owned）的人格文件不强制覆盖，已有工作区需重新引导/同步一次才生效；真实模型是否稳定输出 `[emotion:*]` 与真实 QQ 并发未 e2e（本机无模型/网络），已用提示词协议 + 后端 mood 回退 + 行为/变异测试兜底。
+
+---
+
+### 5.x 增量 18 · D5 形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）（2026-12-02）
+
+**用户口径**：形象包 = 六态 6 张 + 情绪最多 12 张；单图 ≤8MB；仅 PNG/JPEG/WebP/GIF。桌宠入口暂缓，但设置侧导入/预览/删除/存储必须可用。
+
+**改动（final）**
+- `petAppearance.ts`：新增形象包 v1（`pet-appearance/pack.json`）：
+  - 六态槽位 `idle/happy/sleepy/sulk/eat/caught`（与 FishState 一致），每态最多 1 张；
+  - 情绪槽位：**严格白名单** `^[\w\u4e00-\u9fa5-]{1,12}$`（拒路径分隔符/Windows 非法字符/`.`/`..`/原型键；超长直接 BAD_PAYLOAD，不截断）；最多 12 张，满额拒绝新增、允许替换；
+  - 复用 `decodeAppearanceBase64` + `sniffImageMime`：只认魔数（PNG/JPEG/WebP/GIF，拒 SVG/HTML）、单图 ≤8MB（base64 前后都限）；
+  - **写入纵深防御**：`join(dir,file)` 后再校验 `startsWith(dir + sep)`；pack.json tmp+rename 原子写；pack 写失败回滚新图；
+  - **删槽位原子性**：先写 pack 再删图（pack 写失败不留“meta 指向已删图”）；
+  - **legacy 与 pack 语义分离**：旧单张导入只清理自己的旧文件（不再 `clearPetAppearanceDir` 清目录，保留 pack）；旧单张「恢复默认」只删整体形象、不动 pack；`clearAppearancePack` 只删 pack 引用文件 + pack.json（不动旧单张）；
+  - **懒加载视图**：`loadAppearancePackView` 只返回槽位元数据（name/bytes），不返回 dataUrl/路径；`previewAppearanceSlot` 单槽位按需预览（修“一次 IPC 18×8MB≈192MB”）。
+- `types.ts` / `ipc.ts` / `wiring.ts` / `preload`：新增 `character:pet:appearance:{pack,import-slot,remove-slot,preview-slot}`；宿主校验 slot 形状/情绪合法性；旧单张 get/import/clear 兼容。
+- `CharacterPage.vue`：形象包 UI（六态网格：内置/导入/预览/清除；情绪名 + 导入情绪图，列表 ≤12 可预览/删除）；预览按槽位懒加载；删除走 `ConfirmDialog` + `btn-danger`；旧整体形象按钮/文案明确「不影响形象包」。
+- 新增 `test/character-appearance.accept.mjs`（A1 六态、A2 情绪 ≤12、A3 8MB 合法 PNG/+1/魔数/空/未知槽位、A4 文件生命周期、A5 坏数据降级、A6 旧单张双向兼容、A7 穿越/原型键/非法字符/非法删除、A8 删槽位原子性、A9 读回超限、A10 IPC/preload/UI 六态逐项与懒预览）并注册 run-all；AGENTS/README 计数 102 套 / ACCEPT 97 / 98 个 `.accept.mjs`。
+
+**验收**：`character-appearance` 10/10；`ui` 42/42；`sticker` 17/17；`character.core` 114/114；`character-state` 7/7；`character-content` 20/20；`character-pack` 24/24；`style-tokens` 10/10；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（全部转红）**：情绪键不校验非法字符（A7）、删槽位先删图（A8）、clearPack 删目录全部文件（A4）、情绪上限 12→99（A2/A5）、去掉 8MB（A3）、去掉魔数（A3）、替换不删旧图（A4）、清空不清文件（A4）。
+
+**对抗审查（D5 独立只读子代理）**：首轮判「需修」。
+- 属实→已修：① P1 `ui.accept` U40（删除按钮非 `btn-danger`）→ 危险动作统一 `btn-danger`，ui 42/42；② P1 情绪名路径穿越写文件（`..\..\`、`a:b`/`a/b`/原型键）→ 严格白名单 + `startsWith(dir+sep)` 纵深防御，A7 锁；③ P1 旧单张导入清空 pack /「恢复默认」清 pack → legacy 与 pack 语义分离、只删自己旧文件、文案明确「不影响形象包」，A6 双向 + A10 锁；④ P2 删槽位先删图导致“meta 指向已删图” → 先写 pack 再删图，A8 用只读 pack.json 制造写失败验证；⑤ P2 全量 dataUrl（约 192MB）→ 视图只给元数据 + `previewAppearanceSlot` 按槽位懒加载，A1/A10 锁；⑥ P2 `removeSlot` 非法槽位静默成功 → 一律 BAD_PAYLOAD，A7 锁；⑦ P2 A6/A7 假锁（单向/源码子串）→ 反向顺序、六态逐项、行为校验收紧；⑧ P3 情绪键 `__proto__`/ADS/超长截断 → 严格拒绝不截断；⑨ P3 读回 8MB 防护缺失 → 磁盘超大文件预览 null（A9）；⑩ P3 删除无确认/文案 → ConfirmDialog + danger + 明确文案。
+- 登记/边界：真实 Electron IPC/窗口与生产 dataDir 未跑（无 GUI/未 build）；JPEG 魔数只认 `FF D8 FF`（magic-only，作为 dataUrl 不执行脚本）；pack.json 写失败时可能残留 `.tmp-*`（未专门扫）；形象包暂不进入整包备份（与旧形象文件同属本地引用，backupBundle 现状）。

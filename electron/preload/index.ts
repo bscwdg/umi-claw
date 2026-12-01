@@ -43,6 +43,7 @@ import type {
 import type { BootstrapReport } from '../main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../main/character/chat'
 import type { StickerImportResult, StickerRecord } from '../main/character/stickerStore'
+import type { AppearancePackView, AppearanceSlot } from '../main/character/petAppearance'
 import type { ContentOverview } from '../main/character/contentStore'
 import type { ContentLibraryKind } from '../main/character/contentLibrary'
 import type { ContentDeck } from '../main/character/contentEngine'
@@ -1315,7 +1316,16 @@ const api = {
                 dataUrl: string
               }
           >('character:pet:appearance:import', { name, dataBase64 }),
-        clear: () => call<{ kind: 'builtin' }>('character:pet:appearance:clear')
+        clear: () => call<{ kind: 'builtin' }>('character:pet:appearance:clear'),
+        /** D5 形象包：六态 6 张 + 情绪 ≤12 张（单图 ≤8MB） */
+        pack: () => call<AppearancePackView>('character:pet:appearance:pack'),
+        importSlot: (slot: AppearanceSlot, name: string, dataBase64: string) =>
+          call<AppearancePackView>('character:pet:appearance:import-slot', { slot, name, dataBase64 }),
+        removeSlot: (slot: AppearanceSlot) =>
+          call<AppearancePackView>('character:pet:appearance:remove-slot', slot),
+        /** 单槽位预览 dataUrl（懒加载） */
+        previewSlot: (slot: AppearanceSlot) =>
+          call<string | null>('character:pet:appearance:preview-slot', slot)
       }
     },
     chat: {

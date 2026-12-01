@@ -60,6 +60,11 @@ export interface CharacterIpcDeps {
     get: () => Promise<unknown>
     import: (payload: unknown) => Promise<unknown>
     clear: () => Promise<unknown>
+    /** D5 形象包（六态 + 情绪槽位） */
+    pack: () => Promise<unknown>
+    importSlot: (payload: unknown) => Promise<unknown>
+    removeSlot: (slot: unknown) => Promise<unknown>
+    previewSlot: (slot: unknown) => Promise<unknown>
   }
   /** 记忆/关系管理（4.3 P3）：只读列表 + 单条读取 + 日记编辑 + 单条归档删除 */
   memoryAdmin?: {
@@ -391,6 +396,14 @@ export function registerCharacterIpc(
   handle(CHARACTER_CHANNELS.petAppearanceGet, () => requirePetAppearance().get())
   handle(CHARACTER_CHANNELS.petAppearanceImport, (payload) => requirePetAppearance().import(payload))
   handle(CHARACTER_CHANNELS.petAppearanceClear, () => requirePetAppearance().clear())
+  handle(CHARACTER_CHANNELS.petAppearancePack, () => requirePetAppearance().pack())
+  handle(CHARACTER_CHANNELS.petAppearanceImportSlot, (payload) =>
+    requirePetAppearance().importSlot(payload ?? {})
+  )
+  handle(CHARACTER_CHANNELS.petAppearanceRemoveSlot, (slot) => requirePetAppearance().removeSlot(slot))
+  handle(CHARACTER_CHANNELS.petAppearancePreviewSlot, (slot) =>
+    requirePetAppearance().previewSlot(slot)
+  )
 
   handle(CHARACTER_CHANNELS.memoryList, () => requireMemoryAdmin().list())
   handle(CHARACTER_CHANNELS.memoryRead, (payload) => requireMemoryAdmin().read(payload))

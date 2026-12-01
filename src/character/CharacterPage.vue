@@ -551,8 +551,8 @@
 
     <CollapsibleCard title="桌宠形象" default-collapsed>
       <p class="hint">
-        可以直接导入你自己的图片当形象（PNG / JPEG / WebP / GIF，动图会动；≤8MB）。
-        不支持 SVG；导入后角色页立即预览，桌宠窗口接线恢复后会自动使用这张图；恢复默认则回到内置小鱼。
+        旧版「整体形象」：导入一张图作为所有状态的兜底（PNG / JPEG / WebP / GIF，动图会动；≤8MB；不支持 SVG）。
+        它与下面的「形象包」互不影响：恢复默认只删这张整体图，不会动六态/情绪形象。
       </p>
       <div class="pet-preview">
         <img
@@ -564,14 +564,14 @@
         <FishState v-else state="idle" class="pet-preview-art" />
       </div>
       <div class="row">
-        <button class="btn" :disabled="busy" @click="pickPetAppearance">导入图片</button>
+        <button class="btn" :disabled="busy" @click="pickPetAppearance">导入整体形象</button>
         <button
           v-if="petAppearance && petAppearance.kind === 'image'"
-          class="btn btn-ghost"
+          class="btn btn-danger"
           :disabled="busy"
           @click="clearPetAppearance"
         >
-          恢复默认
+          恢复整体默认
         </button>
         <input
           ref="petAppearanceInput"
@@ -579,6 +579,112 @@
           accept="image/png,image/jpeg,image/webp,image/gif"
           class="hidden"
           @change="onPetAppearancePicked"
+        />
+      </div>
+
+      <!-- D5 形象包：六态 6 张 + 情绪 ≤12 张（单图 ≤8MB） -->
+      <div class="appearance-pack">
+        <p class="hint">
+          形象包：六态各 1 张（留空则用内置小鱼），情绪最多 12 张；单图 ≤8MB，仅 PNG / JPEG / WebP / GIF。
+          桌宠窗口接线恢复后按状态/情绪自动换图；预览按需加载，不会一次拉全部大图。
+        </p>
+        <div class="appearance-grid">
+          <div v-for="slot in APPEARANCE_STATE_SLOTS" :key="slot.key" class="appearance-cell">
+            <img
+              v-if="appearancePreviews[appearanceSlotKey({ kind: 'state', state: slot.key })]"
+              class="appearance-thumb"
+              :src="appearancePreviews[appearanceSlotKey({ kind: 'state', state: slot.key })]"
+              :alt="slot.label"
+            />
+            <FishState v-else :state="slot.key" class="appearance-thumb appearance-art" />
+            <span class="appearance-label">{{ slot.label }}</span>
+            <span class="hint">{{
+              appearancePack?.states[slot.key]
+                ? formatAppearanceBytes(appearancePack.states[slot.key]?.bytes ?? 0)
+                : '内置'
+            }}</span>
+            <div class="row">
+              <button
+                class="btn"
+                :disabled="busy || appearanceSlotBusy"
+                @click="pickAppearanceSlot({ kind: 'state', state: slot.key })"
+              >
+                导入
+              </button>
+              <button
+                v-if="appearancePack?.states[slot.key]"
+                class="btn btn-ghost"
+                :disabled="busy || appearanceSlotBusy"
+                @click="previewAppearanceSlot({ kind: 'state', state: slot.key })"
+              >
+                预览
+              </button>
+              <button
+                v-if="appearancePack?.states[slot.key]"
+                class="btn btn-danger"
+                :disabled="busy || appearanceSlotBusy"
+                @click="removeAppearanceSlot({ kind: 'state', state: slot.key })"
+              >
+                清除
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <input
+            v-model="appearanceEmotion"
+            class="form-input"
+            maxlength="12"
+            placeholder="情绪名（如 开心）"
+          />
+          <button
+            class="btn"
+            :disabled="busy || appearanceSlotBusy || !appearanceEmotion.trim()"
+            @click="pickAppearanceEmotion"
+          >
+            导入情绪图
+          </button>
+          <span class="hint">{{ appearancePack?.emotions.length ?? 0 }} / 12 张</span>
+        </div>
+        <div v-if="appearancePack?.emotions.length" class="appearance-grid">
+          <div
+            v-for="item in appearancePack.emotions"
+            :key="item.emotion"
+            class="appearance-cell"
+          >
+            <img
+              v-if="appearancePreviews[appearanceSlotKey({ kind: 'emotion', emotion: item.emotion })]"
+              class="appearance-thumb"
+              :src="appearancePreviews[appearanceSlotKey({ kind: 'emotion', emotion: item.emotion })]"
+              :alt="item.emotion"
+            />
+            <div v-else class="appearance-thumb appearance-art">🐟</div>
+            <span class="appearance-label">{{ item.emotion }}</span>
+            <span class="hint">{{ formatAppearanceBytes(item.bytes) }}</span>
+            <div class="row">
+              <button
+                class="btn btn-ghost"
+                :disabled="busy || appearanceSlotBusy"
+                @click="previewAppearanceSlot({ kind: 'emotion', emotion: item.emotion })"
+              >
+                预览
+              </button>
+              <button
+                class="btn btn-danger"
+                :disabled="busy || appearanceSlotBusy"
+                @click="removeAppearanceSlot({ kind: 'emotion', emotion: item.emotion })"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+        <input
+          ref="appearanceSlotInput"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          class="hidden"
+          @change="onAppearanceSlotPicked"
         />
       </div>
     </CollapsibleCard>
@@ -966,6 +1072,11 @@ import { deriveCapabilities } from './capabilities'
 import type { BootstrapReport } from '../../electron/main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../../electron/main/character/chat'
 import type { CharacterSettings as CharacterSettingsShape, CharacterSettingsPatch } from '../../electron/main/character/types'
+import type {
+  AppearancePackView,
+  AppearanceSlot,
+  AppearanceState
+} from '../../electron/main/character/petAppearance'
 import type { ContentOverview } from '../../electron/main/character/contentStore'
 
 interface ChatBubble {
@@ -1345,6 +1456,7 @@ onMounted(async () => {
   void refreshKnowledgeHealth()
   void refreshMemories()
   void refreshPetAppearance()
+  void refreshAppearancePack()
   void refreshStickers()
   void refreshChatChannels()
   void refreshContent()
@@ -1620,23 +1732,151 @@ async function onPetAppearancePicked(event: Event): Promise<void> {
   await run(async () => {
     const dataBase64 = await fileToBase64(file)
     petAppearance.value = await window.api.character.pet.appearance.import(file.name, dataBase64)
-    showToast('形象已更新')
+    await refreshAppearancePack()
+    showToast('整体形象已更新（形象包不受影响）')
   })
 }
 
 function clearPetAppearance(): void {
   askConfirm(
     {
-      title: '恢复默认形象',
-      message: '会删除已导入的图片并回到内置小鱼，确定？',
+      title: '恢复整体默认形象',
+      message: '只会删除旧版「整体形象」这张图，不影响六态/情绪形象包。确定？',
       confirmText: '恢复默认',
       danger: true
     },
     async () => {
       await run(async () => {
         petAppearance.value = await window.api.character.pet.appearance.clear()
-        showToast('已恢复默认形象')
+        await refreshAppearancePack()
+        showToast('已恢复整体默认形象')
       })
+    }
+  )
+}
+
+// ── D5 形象包：六态 6 张 + 情绪 ≤12 张（单图 ≤8MB）─────────────────────────────
+const APPEARANCE_STATE_SLOTS = [
+  { key: 'idle', label: '待机' },
+  { key: 'happy', label: '开心' },
+  { key: 'sleepy', label: '困困' },
+  { key: 'sulk', label: '闹别扭' },
+  { key: 'eat', label: '吃饭' },
+  { key: 'caught', label: '被抓包' }
+] as const satisfies ReadonlyArray<{ key: AppearanceState; label: string }>
+
+const appearancePack = ref<AppearancePackView | null>(null)
+/** 预览按槽位懒加载：6+12 张 × 8MB 全量一次拉会把 IPC/渲染端拖爆，只在用户点「预览」/刚导入时取 */
+const appearancePreviews = ref<Record<string, string>>({})
+const appearanceSlotInput = ref<HTMLInputElement | null>(null)
+const appearanceSlot = ref<AppearanceSlot | null>(null)
+const appearanceEmotion = ref('')
+const appearanceSlotBusy = ref(false)
+
+function appearanceSlotKey(slot: AppearanceSlot): string {
+  return slot.kind === 'state' ? `state:${slot.state}` : `emotion:${slot.emotion}`
+}
+
+function formatAppearanceBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0B'
+  if (n < 1024) return `${n}B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}KB`
+  return `${(n / 1024 / 1024).toFixed(1)}MB`
+}
+
+async function refreshAppearancePack(): Promise<void> {
+  try {
+    appearancePack.value = await window.api.character.pet.appearance.pack()
+    // 清掉已不存在的槽位预览（预览仍按需加载，不在这里批量取图）
+    const valid = new Set<string>()
+    for (const state of APPEARANCE_STATE_SLOTS) {
+      if (appearancePack.value?.states[state.key]) valid.add(`state:${state.key}`)
+    }
+    for (const item of appearancePack.value?.emotions ?? []) valid.add(`emotion:${item.emotion}`)
+    appearancePreviews.value = Object.fromEntries(
+      Object.entries(appearancePreviews.value).filter(([key]) => valid.has(key))
+    )
+  } catch {
+    appearancePack.value = null
+    appearancePreviews.value = {}
+  }
+}
+
+async function previewAppearanceSlot(slot: AppearanceSlot): Promise<void> {
+  try {
+    const url = await window.api.character.pet.appearance.previewSlot(slot)
+    if (url) {
+      appearancePreviews.value = { ...appearancePreviews.value, [appearanceSlotKey(slot)]: url }
+    }
+  } catch {
+    error.value = '预览加载失败'
+  }
+}
+
+function pickAppearanceSlot(slot: AppearanceSlot): void {
+  appearanceSlot.value = slot
+  appearanceSlotInput.value?.click()
+}
+
+function pickAppearanceEmotion(): void {
+  const emotion = appearanceEmotion.value.trim()
+  if (!emotion) {
+    error.value = '先填一个情绪名（如 开心）'
+    return
+  }
+  pickAppearanceSlot({ kind: 'emotion', emotion })
+}
+
+async function onAppearanceSlotPicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const slot = appearanceSlot.value
+  appearanceSlot.value = null
+  if (!file || !slot) return
+  if (file.size > 8 * 1024 * 1024) {
+    error.value = '图片过大（最多 8MB）'
+    return
+  }
+  if (file.type && !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+    error.value = '只支持 PNG / JPEG / WebP / GIF（不支持 SVG）'
+    return
+  }
+  appearanceSlotBusy.value = true
+  try {
+    await run(async () => {
+      const dataBase64 = await fileToBase64(file)
+      appearancePack.value = await window.api.character.pet.appearance.importSlot(
+        slot,
+        file.name,
+        dataBase64
+      )
+      if (slot.kind === 'emotion') appearanceEmotion.value = ''
+      await previewAppearanceSlot(slot)
+      showToast('形象包已更新')
+    })
+  } finally {
+    appearanceSlotBusy.value = false
+  }
+}
+
+function removeAppearanceSlot(slot: AppearanceSlot): void {
+  const label = slot.kind === 'state' ? '该六态形象' : `情绪「${slot.emotion}」的形象`
+  askConfirm(
+    { title: '删除形象', message: `确定删除${label}？删除后该槽位回到内置/无图。`, confirmText: '删除', danger: true },
+    async () => {
+      appearanceSlotBusy.value = true
+      try {
+        await run(async () => {
+          appearancePack.value = await window.api.character.pet.appearance.removeSlot(slot)
+          const next = { ...appearancePreviews.value }
+          delete next[appearanceSlotKey(slot)]
+          appearancePreviews.value = next
+          showToast('已删除该形象')
+        })
+      } finally {
+        appearanceSlotBusy.value = false
+      }
     }
   )
 }
@@ -3281,6 +3521,35 @@ h3 + .hint {
 }
 .sticker-name {
   max-width: 220px;
+}
+.appearance-pack {
+  margin-top: var(--space-4);
+}
+.appearance-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+.appearance-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  width: 96px;
+}
+.appearance-thumb {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+.appearance-art {
+  width: 72px;
+  height: 72px;
+}
+.appearance-label {
+  font-size: var(--text-sm);
 }
 .chat-sticker {
   display: block;

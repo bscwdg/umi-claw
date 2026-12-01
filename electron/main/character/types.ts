@@ -37,6 +37,12 @@ export const CHARACTER_CHANNELS = {
   petAppearanceGet: 'character:pet:appearance:get',
   petAppearanceImport: 'character:pet:appearance:import',
   petAppearanceClear: 'character:pet:appearance:clear',
+  /** D5 形象包：六态 + 情绪槽位 */
+  petAppearancePack: 'character:pet:appearance:pack',
+  petAppearanceImportSlot: 'character:pet:appearance:import-slot',
+  petAppearanceRemoveSlot: 'character:pet:appearance:remove-slot',
+  /** 单槽位预览（dataUrl 懒加载，避免一次 IPC 传 6+12 张大图） */
+  petAppearancePreviewSlot: 'character:pet:appearance:preview-slot',
   voiceSend: 'character:voice:send',
   exportData: 'character:export',
   deleteData: 'character:delete',

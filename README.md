@@ -173,7 +173,7 @@ umi-claw/
 │   └── database/ model-presets/ pdfjs/ obsidian/
 ├── tools/                    # 离线评测（eval）/ RAG A/B（rag-ab）/ 审批真机 e2e（approval-e2e）
 ├── services/lab/             # FastAPI + Docker 评测服务样例
-├── test/                     # 101 套验收（accept×96 + e2e×4 + smoke；97 个 .accept.mjs 中 db-client 由 db-worker 子进程串跑；零 npm 依赖）
+├── test/                     # 102 套验收（accept×97 + e2e×4 + smoke；98 个 .accept.mjs 中 db-client 由 db-worker 子进程串跑；零 npm 依赖）
 ├── scripts/                  # 构建 / 验收 / 生成 / 边界门禁
 ├── doc/                      # 计划、施工日志、运维、调研、归档（doc/archive）
 ├── docs/                     # 现行样式规范（ui-style-guide.md）；2.0 历史报告已归档到 doc/archive/docs-2.0/
@@ -236,7 +236,7 @@ npm run dev
 # 类型检查
 npm run typecheck
 
-# 一键跑全部验收（101 个 run-all 单元：accept×96 + e2e×4 + smoke；97 个 accept 文件中 db-client 嵌套在 db-worker 里；另有 node:test 21 条）
+# 一键跑全部验收（102 个 run-all 单元：accept×97 + e2e×4 + smoke；98 个 accept 文件中 db-client 嵌套在 db-worker 里；另有 node:test 21 条）
 npm run accept
 ```
 

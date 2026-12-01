@@ -101,6 +101,8 @@ const ACCEPT = [
   ['character', 'test/character.core.accept.mjs'],
   // D1–D3：关系日上限 / 未回衰减 / 状态历史 + STATE.md（200 条 / 30 天）
   ['character-state', 'test/character-state.accept.mjs'],
+  // D5：形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）
+  ['character-appearance', 'test/character-appearance.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

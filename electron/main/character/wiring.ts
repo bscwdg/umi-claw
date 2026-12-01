@@ -32,9 +32,14 @@ import {
   setChatChannels
 } from './channelBindings'
 import {
+  loadAppearancePackView,
   loadPetAppearance,
+  previewAppearanceSlot,
+  removeAppearanceSlot,
   removePetAppearanceFile,
+  saveAppearanceSlot,
   savePetAppearance,
+  type AppearanceSlot,
   type PetAppearanceMeta
 } from './petAppearance'
 import { PetWindowController, type PetMenuAction } from './petWindow'
@@ -846,19 +851,54 @@ async function registerCharacterInternal(
       // 4.3 P4 桌宠形象：用户直接导入栅格图（PNG/JPEG/WebP/GIF），不提供 SVG
       petAppearance: {
         get: async () => loadPetAppearance(petAppearanceBase, await readPetAppearanceMeta()),
+        // D5 形象包：六态 6 张 + 情绪 ≤12 张（单图 ≤8MB/白名单格式由 petAppearance 校验）
+        pack: async () => loadAppearancePackView(petAppearanceBase),
+        previewSlot: async (slot: unknown) => {
+          const s = slot as AppearanceSlot
+          if (!s || (s.kind !== 'state' && s.kind !== 'emotion')) return null
+          return previewAppearanceSlot(petAppearanceBase, s)
+        },
+        importSlot: async (payload) => {
+          const p = payload as { slot?: AppearanceSlot; name?: unknown; dataBase64?: unknown }
+          const slot = p?.slot
+          if (!slot || (slot.kind !== 'state' && slot.kind !== 'emotion')) {
+            throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '缺少形象槽位')
+          }
+          saveAppearanceSlot(petAppearanceBase, {
+            slot,
+            name: String(p?.name ?? 'pet-image'),
+            dataBase64: String(p?.dataBase64 ?? ''),
+            now: deps.now ? deps.now() : Date.now()
+          })
+          broadcastPetAppearance()
+          return loadAppearancePackView(petAppearanceBase)
+        },
+        removeSlot: async (rawSlot: unknown) => {
+          const slot = rawSlot as AppearanceSlot
+          if (!slot || (slot.kind !== 'state' && slot.kind !== 'emotion')) {
+            throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '缺少形象槽位')
+          }
+          removeAppearanceSlot(petAppearanceBase, slot)
+          broadcastPetAppearance()
+          return loadAppearancePackView(petAppearanceBase)
+        },
         import: async (payload) => {
           const p = payload as { name?: unknown; dataBase64?: unknown }
+          const previous = await readPetAppearanceMeta()
           const meta = savePetAppearance(petAppearanceBase, {
             name: String(p?.name ?? 'pet-image'),
             dataBase64: String(p?.dataBase64 ?? ''),
             now: deps.now ? deps.now() : Date.now()
           })
+          // 只删旧的整体形象文件：不会动形象包（pack.json/六态/情绪图）
+          if (previous?.file && previous.file !== meta.file) removePetAppearanceFile(petAppearanceBase, previous)
           await deps.kv.set(FISH_KEYS.petAppearance, JSON.stringify(meta))
           broadcastPetAppearance()
           return loadPetAppearance(petAppearanceBase, meta)
         },
         clear: async () => {
           const meta = await readPetAppearanceMeta()
+          // 只清旧版「整体形象」；六态/情绪形象包由各槽位单独删除，互不误伤
           removePetAppearanceFile(petAppearanceBase, meta)
           await deps.kv.set(FISH_KEYS.petAppearance, null)
           broadcastPetAppearance()
