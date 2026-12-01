@@ -186,6 +186,8 @@ try {
     assertEq(pack.knowledge.length, 2, '2 条知识')
     const text = renderContextPackText(pack)
     assert(text.includes('【任务】'), '渲染含任务段')
+    assert(text.includes('【工作资料库】'), '渲染段名应为【工作资料库】（改名后新段名）')
+    assert(!text.includes('【工作知识库】'), '不应再出现旧段名【工作知识库】')
     assert(text.includes('报销规范'), '渲染含知识')
     assert(!text.includes('未确认的候选记录'), '渲染事实层不含 candidate')
     return `七段齐；confirmed-only 生效`

@@ -1,4 +1,4 @@
-// test/knowledge.accept.mjs —— Commit 08 验收：工作知识库（导入/检索/重导入）
+// test/knowledge.accept.mjs —— Commit 08 验收：工作资料库（导入/检索/重导入）
 //
 // **打真实源码**：真 knowledgeManager + parsers（bundle，mammoth/exceljs external），
 // 真 DatabaseClient（真 db-worker）。文件样本现造（docx 用 docx 包、xlsx 用 exceljs、
@@ -59,7 +59,7 @@ const pdfjsAssets = {
 }
 
 const logger = () => {}
-const r = new Recorder('Commit 08 · 工作知识库')
+const r = new Recorder('Commit 08 · 工作资料库')
 let database = null
 
 async function outcome(p) {
