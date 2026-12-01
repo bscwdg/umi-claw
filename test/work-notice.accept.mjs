@@ -17,6 +17,10 @@ import { Recorder, __dirname, assert, assertEq, bundleEntry, printResult, repoRo
 
 const mod = await import(pathToFileURL(bundleEntry('plugins/work/domain/noticeManager.ts', 'work-notice-manager.mjs')).href)
 const { createWorkNoticeManager, WORK_NOTICE_META } = mod
+const runtimeMod = await import(
+  pathToFileURL(bundleEntry('plugins/work/domain/noticeGate.ts', 'work-notice-gate.mjs')).href
+)
+const { createNoticeGatedAutoTasks } = runtimeMod
 
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
 
@@ -121,23 +125,30 @@ await r.check('W6', '门禁接线：renderer 贡献 content.overlay、App 渲染
 
   const app = read('src/App.vue')
   assert(/pluginSlots\['content\.overlay'\]/.test(app), 'App.vue 应在内容区渲染 content.overlay 插槽')
+  assert(/class="content-view"/.test(app), 'App.vue 内容区应有稳定包裹层 .content-view（inert 作用点）')
   // A1：向导会写 work 数据，打开前必须先过「工作须知」（首启/同意协议两处共用同一守卫）
   assert(/await continueOnboardingIfAllowed\(\)/.test(app), 'App 首启/同意协议后应走统一向导守卫')
   assert(/api\.work\.notice\.status\(\)/.test(app), '向导守卫必须读工作须知状态')
   assert(/if \(!notice\?\.agreed\) return/.test(app), '未同意工作须知时不得打开向导')
+  assert(/const consent = await api\.consent\.status\(\)/.test(app), '向导守卫必须同时判应用协议')
+  assert(/if \(!consent\.consent\) return/.test(app), '应用协议撤销后不得打开向导')
 
   const setup = read('src/views/Setup.vue')
   assert(/window\.api\.work\.notice\.status\(\)/.test(setup), 'Setup「进入控制台」也必须先判工作须知')
+  assert(/window\.api\.consent\.status\(\)/.test(setup), 'Setup「进入控制台」还必须判应用协议（向导入口一次判全）')
 
   const gate = read('plugins/work/ui/components/WorkNoticeGate.vue')
   assert(/startsWith\('\/work'\)/.test(gate), '遮罩只对 /work 路由生效（侧栏离开不受影响）')
   assert(/position:\s*fixed/.test(gate), '遮罩固定定位（不随内容滚动漂移）')
   assert(/left:\s*var\(--sidebar-w\)/.test(gate) && /top:\s*var\(--titlebar-h\)/.test(gate), '遮罩按侧栏/标题栏 token 贴内容区，不盖侧栏')
   assert(/if \(!noticeLoaded\.value\) return true/.test(gate), '状态未读到先挡住工作区（避免首帧可操作）')
-  assert(/applyInert\(v\)/.test(gate) && /el\.inert = on/.test(gate), '遮罩出现时内容区节点 inert（键盘/读屏不可穿透）')
+  // inert 必须作用在稳定包裹层（.content-view），否则 transition(out-in) 换节点会漏
+  assert(/querySelector\('\.content-view'\)/.test(gate), 'inert 作用在 App 稳定包裹层 .content-view')
+  assert(/view as HTMLElement\)\.inert = on/.test(gate), '包裹层被设 inert（键盘/读屏不可穿透）')
   assert(/role="dialog"/.test(gate) && /aria-modal="true"/.test(gate), '遮罩具备 dialog 语义（读屏可感知）')
   assert(/正在读取工作须知状态/.test(gate) && /返回控制台/.test(gate), '加载态可离开工作区（不锁死应用）')
   assert(/openWizard\(\)/.test(gate) && /isOnboardingCompleted\(\)/.test(gate), '同意须知后接续首启向导')
+  assert(/consentGranted\.value/.test(gate), '接续向导前必须仍持有应用协议同意')
 
   // 遮罩定位依赖的布局 token 必须真实存在（否则 left:auto，左侧可操作）
   const style = read('src/assets/style.css')
@@ -202,14 +213,56 @@ await r.check('W8', '应用协议仍在：UserAgreementModal 保留阻断式「�
   return '应用协议与宿主单源保持 ✓'
 })
 
-// ── W9 自动任务门禁：撤销后不得再调模型/外发渠道（本地通知不受影响） ──
-await r.check('W9', '自动任务门禁：pusher / 日报自动生成 / 当日总结都必须先读工作须知', async () => {
+// ── W9 自动任务门禁（行为级）：未同意/读失败不发外发、不调模型；同意才放行 ──
+await r.check('W9', '自动任务门禁（行为级）：未同意时不外发/不自动生成/不总结，同意后各放行一次', async () => {
+  const calls = { pusher: 0, draft: 0, summary: 0 }
+  const deps = {
+    pusher: async () => { calls.pusher += 1; return { ok: true } },
+    generateDailyDraft: async () => { calls.draft += 1; return { status: 'generated', reportId: 'r1' } },
+    summarizeDaily: async () => {
+      calls.summary += 1
+      return { status: 'done', date: '2026-12-01', proposed: 1 }
+    }
+  }
+  const noticeOf = (mode) => ({
+    async status() {
+      if (mode === 'throw') throw new Error('db down')
+      return { agreed: mode === 'agreed', agreedAt: mode === 'agreed' ? 123 : null, revokedAt: null }
+    }
+  })
+  const dest = { channel: 'feishu', target: 't1' }
+
+  // 未同意：三处都必须短路，零调用
+  let gated = createNoticeGatedAutoTasks(noticeOf('denied'), deps)
+  assertEq((await gated.pusher('report', { title: 'x', body: 'y' }, dest)).ok, false, '未同意外发应被跳过')
+  assertEq((await gated.generateDailyDraft()).status, 'error', '未同意自动生成应被跳过')
+  assertEq((await gated.summarizeDaily()).status, 'skipped', '未同意当日总结应被跳过')
+  assertEq(calls.pusher + calls.draft + calls.summary, 0, '未同意时三处依赖零调用')
+
+  // 读状态抛错：按未同意（宁严勿松）
+  gated = createNoticeGatedAutoTasks(noticeOf('throw'), deps)
+  await gated.pusher('report', { title: 'x', body: 'y' }, dest)
+  await gated.generateDailyDraft()
+  await gated.summarizeDaily()
+  assertEq(calls.pusher + calls.draft + calls.summary, 0, '读失败按未同意，仍零调用')
+
+  // 同意后：三处各放行一次（证明不是一刀切屏蔽）
+  gated = createNoticeGatedAutoTasks(noticeOf('agreed'), deps)
+  assertEq((await gated.pusher('report', { title: 'x', body: 'y' }, dest)).ok, true, '同意后外发放行')
+  assertEq((await gated.generateDailyDraft()).status, 'generated', '同意后自动生成放行')
+  assertEq((await gated.summarizeDaily()).status, 'done', '同意后当日总结放行')
+  assertEq(calls.pusher, 1, 'pusher 恰一次')
+  assertEq(calls.draft, 1, '自动生成恰一次')
+  assertEq(calls.summary, 1, '当日总结恰一次')
+
+  // runtime 必须使用该门禁件注入（不得内联重建、不得先调后用）
   const runtime = read('plugins/work/domain/runtime.ts')
-  assert(/const noticeAgreed = async/.test(runtime), 'runtime 应有 noticeAgreed 判据（读失败按未同意）')
-  assert(/pusher: async[\s\S]*?if \(!\(await noticeAgreed\(\)\)\)[\s\S]*?已跳过外发/.test(runtime), '外发前必须先过须知')
-  assert(/generateDailyDraft: async[\s\S]*?if \(!\(await noticeAgreed\(\)\)\)[\s\S]*?已跳过自动生成/.test(runtime), '日报自动生成前必须先过须知')
-  assert(/summarizeDaily: async[\s\S]*?if \(!\(await noticeAgreed\(\)\)\)[\s\S]*?skipped/.test(runtime), '当日总结前必须先过须知')
-  return '自动任务（模型/外发）受须知门禁；本地通知不受影响 ✓'
+  assert(/createNoticeGatedAutoTasks\(notice,/.test(runtime), 'runtime 应构造门禁件')
+  assert(/pusher:\s*autoTasks\.pusher/.test(runtime), 'reminder.pusher 必须走门禁件')
+  assert(/generateDailyDraft:\s*autoTasks\.generateDailyDraft/.test(runtime), '日报自动生成必须走门禁件')
+  assert(/summarizeDaily:\s*autoTasks\.summarizeDaily/.test(runtime), '当日总结必须走门禁件')
+  assert(!/pusher:\s*async/.test(runtime), '不得内联重建 pusher（防止「先外发后判」写法）')
+  return '自动任务（模型/外发）门禁行为级通过；本地通知不经过该门禁 ✓'
 })
 
 const result = r.toJSON({})
