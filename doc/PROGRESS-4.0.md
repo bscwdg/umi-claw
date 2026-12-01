@@ -6799,3 +6799,133 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 上述归因修复会静默失效——改 store 写法时需同步复查。
 ③ 仍登记：`null` 态在生产不可达（`main.ts` getter 恒返回对象），该分支只守 API 契约（advisor 未注入时
 默认 `() => null`），不按线上 bug 计。
+### 5.x 增量 5 · 热点雷达 v1.34：默认前 5 + 单条分析 + 采集排班 + 序号/加载更多（2026-12-01）
+
+**用户拍板口径**：① 进入雷达自动只分析「平台名次前 5」，其余条目点列表项「分析」逐条触发；②「重新分析」只重评前 5；
+③ 采集间隔可设 1–6 小时 + 可选休眠窗（如 20:00–08:00），休眠结束后 1 分钟做当天首采、之后按间隔；
+④ 自动采集遵守休眠、手动「立即刷新 / 分析」豁免；⑤ 列表左侧显示组内顺序号，平台名次保留为来源徽标
+（`头条 #4`）；⑥ 分组「加载更多」（不再一次性渲染整榜）。
+
+**根因修复（真网日志实证）**：原聚类把整榜 500+ 条标题一次性送**非流式** chat，网关 120s 请求超时前
+95–119s 被客户端断开（openclaw 日志 `hot-cluster ... ClientDisconnectError`），`project_hot_topics` 长期 0 行、
+每次进入都从零重试——这也是「每次点进去都在分析」的真因。v1.34 聚类只送「本次入选的 ≤5 行（缺映射的行）」，
+结果**合并**进 app_meta 旧映射（上限 2000 条防无界增长，新事件编号接既有最大 `ev:N` 之后防撞号）；
+评分选批按 `compareRankHeat`（平台名次优先）取前 `limit`（默认 5、上限 batchSize=30；`topicId` 支持单条）。
+
+**改动落点**：
+- `hotScoreManager.ts`：`scoreBatch({force?,limit?,topicId?})`；force=无视 TTL 只重评前 5（force 水位与 20 批
+  续批循环退役）；单条分析不跑聚类；remaining 仍按落库后真实 stale 计数。
+- `hotEventClusterer.ts`：增量合并映射 + 只送缺映射行 + `normalizeEventGroups(..., startEventNo)` + 上限淘汰
+  （合并/淘汰口径按 2026-12-01 复审修正：写回恒在持久化旧映射上合并、淘汰先删已落榜行；上限可注入）。
+- `hotManager.ts`：`HotSchedule` + `normalizeHotSchedule` / `isInSleepWindow` / `isHotFetchDue`（醒点后 1 分钟首采、
+  跨午夜休眠、时钟回拨按到点）；`getSchedule()` 每 tick 现读，改设置无需重启；手动 `collect(true)` 天然豁免。
+- `ipc/hot.ts` + preload + `main.ts`：新增 `marketing:hot:settings:get|save`（落插件配置 `hotSchedule`，**无新表**）、
+  score 透传 limit/topicId；main 注入 `getSchedule`。
+- `store.ts` / `HotCenter.vue`：进入自动分析前 5（单批，失败退让 3s 补试一次），条目「分析 / 重新分析」按钮
+  （同时一条在途），「重新分析前 5」，采集设置弹窗（间隔 1–6h + 休眠启停/时段），状态条动态排班文案，
+  组内顺序号 + 平台名次徽标，待分析组按名次排序，分组「加载更多（还剩 N 条）/ 收起」（默认 10、每次 +20）。
+
+**契约变更登记**：PLAN-2.0 Commit 12 的「每批 30 条、每次打开续评直到评完、force 水位」被本增量替代为
+「默认前 5 + 单条分析 + force 只重评前 5」；对应断言已按 §11.3 单独改写并写明理由（真网聚类超时使旧契约在
+500+ 候选下不可用）：`hotscore.accept` S1/S3/S11/S12/S13/S14/S16/S17，`hot.accept` 新增 H6b 与 H12 静态接线。
+
+**验收（实测）**：`typecheck:node/web/vue` 0 错；`accept:hot` **18/18**、`accept:hotscore` **19/19**、`accept:ui` **41/41**；
+`check:boundary` 0/0/0（扫描目录非空）；style-tokens 老文件零新增；plugin-api ratchet 4/14 持平；
+`npm run build` 通过；全量 `npm run accept` **96 套全绿**（accept×91 + e2e×4 + smoke，`UMI_ALLOW_PACKAGE_SKIP=1`；
+环境前提：短 `TEMP` + 便携 Node，`UMI_ACCEPT_NODE` 指系统 Node v24 会让 collector 子进程崩 `0xC0000409`）。
+
+**对抗审查（2026-12-01 补跑，runId `d18d829e-7990-4128-8589-c8998760c057`）**：独立子代理只读审查 v1.34 增量，
+结论「4 条应修，无纯功能阻断」，逐条处置如下：
+- **属实→已修**：
+  - 应修-1（聚类合并 base 与 60min TTL 绑死：超 TTL 一次聚类就把 app_meta 整份映射覆盖为本批 ≤5 条，
+    跨源同事件旧映射丢失、展示退回标题兜底）→ `cluster()` 改为「covers() 自带 TTL 只决定短路，写回恒在
+    持久化旧映射上合并」；S16 新增「超 TTL 重聚后不在本轮榜单的旧行映射仍在」断言，变异（重新绑 TTL）可红。
+  - 应修-2（上限淘汰按首次插入序删最旧，会优先删连续在榜的活跃热点；`CLUSTER_MAP_MAX` 不可注入、无覆盖）→
+    新增 `clusterMapMax` 注入项；淘汰先删「不在本次榜单」的行、再按插入序兜底，且本批写入前先删再设以刷新顺序；
+    S16 新增「上限 3/5 时活跃行保留、落榜行先删」断言，变异（退回插入序）可红。
+  - 应修-3（排班配置键双真源：`main.ts` 硬编码 `'hotSchedule'`、IPC 用常量）→ `main.ts` 改 import
+    `HOT_SCHEDULE_CONFIG_KEY`；`hotscore` S10 与 `hot` H12 断言改为「引用常量 + 不再出现字面量 get」。
+  - 应修-4（v1.34 测试改写删掉了「入模编号顺序」「force 条数」覆盖且无补测；PROGRESS 说明与 diff 不符）→
+    S1 补回「批量批 30 条按平台名次连续入模」断言；S14 补回「force + limit=30 受 batchSize 上限」断言；
+    本条 PROGRESS 明确登记 S1/S14 的断言改写属于 v1.34 契约变更（见上「契约变更登记」），不是「断言值未变」。
+- **建议（登记不修）**：旧装配 `fetchIntervalMs` < 1h 会被 `normalizeHotSchedule` 夹到 1h；`settingsSave` 传
+  `null` 会覆写默认排班；设置落盘 300ms 合并写失败只在 `onError` 上报而 UI 已提示成功——均属既有边界/基础设施，
+  不改行为，登记待后续。
+
+**未提交说明**：本增量改动留在工作区，未 commit；按 AGENTS §12.1 提交前须走独立子代理对抗审查（已补跑，见上）。
+
+### 5.x 增量 6 · 编辑锁首次设 PIN 二次确认 + 热点雷达「不重复分析」（2026-12-01）
+
+**用户口径**：① 提示词管理编辑锁**第一次设置 PIN**必须二次输入并一致；同时把「开了怎么关、开了还能不能编辑」
+在弹窗里直接说清；② 热点雷达「每次点进去都在 AI 分析中」——**内容没更新且已分析过就不要再分析**。
+
+**A. 提示词编辑锁（首次设 PIN 二次确认 + 关闭/可编辑说明）**
+- `plugins/marketing/ui/promptEditor.ts`：新增纯函数 `decideLockAction`（与主进程 `promptLock.ts` 的 `PIN_RE`
+  /setPin/clearPin 契约对齐）：未锁必须设新 PIN 且两次**逐字**一致（尾随空格不算一致，防手滑设出解不开的锁）；
+  已锁填新 PIN = 改 PIN（要当前 PIN + 两次一致，旧 PIN 交主进程 secrets 校验）；已锁新 PIN 留空 = 解除（要当前 PIN）。
+  主进程契约未改（`prompt.ts` 的 save/rollback/reset 才 `requireUnlocked`，optimize 只产草稿不落库）。
+- `plugins/marketing/ui/pages/PromptCenter.vue`：弹窗新增「确认 PIN」输入（首次开启必填；已锁时填了新 PIN 才出现，
+  留空解除不打扰）；提交按钮随意图变「开启锁定 / 修改 PIN / 解除锁定」；决策拦截时留在弹窗里 toast，不先关窗；
+  补三句提示——锁只挡「保存/回滚/还原」（查看正文、试写草稿、AI 优化不受影响）、关闭方式（当前 PIN + 新 PIN
+  留空 + 点「解除锁定」）、PIN 加密保存且忘记无自助找回。
+- 断言：`test/prompt-editor.accept.mjs` 新增 **E10**（决策分支穷举 + 页面真接线静态断言：二次确认输入框、值
+  真进决策、拦截不关窗）。
+
+**B. 热点雷达（自动入口不再重复分析）**
+- 根因（对既有 v1.34 未提交改动的复核）：雷达页每次挂载都无条件调 `marketing:hot:score`；而自动选批是
+  「未评分里名次前 5」——生产 7 天候选几百条时余量永远补不完，于是每次进页面都真烧一批模型（UI 又在 IPC
+  前就把 `hotScoring=true`，于是每次都看到「AI 分析中」）。
+- `plugins/marketing/domain/hotScoreManager.ts`：自动入口（无 force、无显式 limit、无 topicId）只看「平台名次
+  前 limit（默认 5）」窗口，只补窗口里 `score` 为空的条目；窗口都评过 → **零模型调用短路**（不再为了补身后余量
+  每次进页面都再评一批）。删除 24h TTL 自动重评（`SCORE_TTL_MS`/`ttlMs` 选项退役）：已有分数只由手动
+  「重新分析前 5」（force）或单条「重新分析」刷新。显式 `limit` 保留批量补评语义（自动化/测试用，不是进页面
+  自动触发路径）。
+- `plugins/marketing/ui/store.ts`：把「在途」与「可见文案」拆开——`hotScoreBusy` 立即置位（按钮 disabled/重入
+  判定用），可见态 `hotScoring` 自动入口**延迟 1s**才亮、force 立即亮；`scored===0` 时跳过冗余榜单重读。
+- `plugins/marketing/ui/pages/HotCenter.vue`：按钮 disabled/`rescore`/`analyzeTopic` 重入判定改用 `hotScoreBusy`；
+  「AI 分析中」文案仍由 `hotScoring` 驱动；更新「重新分析前 5」与条目按钮 title、待分析组 hint（说明自动只评
+  名次前 5 窗口、其余点条目分析）。
+- 断言：`test/hotscore.accept.mjs` 新增 **S20**（窗口评过即零调用/不 drain 余量；超 24h 不重评；名次 6+ 新条
+  不自动评；进窗前 5 的新条才补）与 **S21**（busy 与可见态接线、按钮禁用口径、busy 复位按置位者令牌）。
+  说明：`hotscore.accept` 相对 HEAD 的改动包含增量 5（v1.34）与增量 6（v1.35）两部分；**增量 5 已按 §11.3 改写
+  S1/S3/S11/S12/S13/S14/S16/S17 的断言（见增量 5「契约变更登记」）**；增量 6 部分对既有断言只改了 S11/S14 的
+  第二次/增量调用路径（默认入口现在会短路，改用显式 `{ limit: 5 }` 才测得到缓存复用/增量补评），断言值未变；
+  「低名次新条不再自动分析」这一 v1.35 语义变化由 S20 新增的直接断言锁定（不是靠换调用路径掩盖）。
+  S1/S3/S5/S12/S13/S16/S17 在增量 6 后保持通过（其中 S1/S14 的覆盖按增量 5 复审补回）。
+
+**验收（实测，本会话）**：`typecheck:node/web` 0 错、`typecheck:vue` 52 = 基线 52；`accept:prompt-editor`
+**11/11**（含 E10）、`accept:prompt-ipc` **14/14**、`accept:prompt-registry` **18/18**、
+`accept:prompt-optimize` **7/7**；`accept:hotscore` **21/21**（含 S20/S21；`TEMP/TMP` 用短路径 `D:\t` +
+便携 Node，长 TEMP 路径会让 DB Worker `ping` 崩）；`accept:ui` **41/41**；
+`accept:style-tokens` **10/10**；`check:boundary` 0/0/0（扫描 2 个域目录）；`npm run build` 通过。
+`accept:hot` **18/18**（短 `TEMP/TMP` + 便携 Node；`UMI_ACCEPT_NODE` 指系统 Node 会让 collector 子进程崩）。
+
+**对抗审查**（独立子代理 adversarial-reviewer，runId `babde190-7825-4e8b-9438-bf0efa6c6bc9`；审查快照
+10:47:22 的文件，结论 **无阻断项**，可放行；其建议已逐条处置）：
+- **属实→已修**：
+  - A-1：未锁时也显示「输入当前 PIN → 点解除锁定」，指向不存在的控件 → 该说明改为 `v-if="lock.locked"`。
+  - A-2：E10 只匹配模板串，`showPinConfirm` 显隐零断言（把确认框改坏首次永远设不了 PIN 仍绿）→ E10 补
+    `showPinConfirm` 定义、`v-if="showPinConfirm"`、12 位/中文/前导空格/仅空格新 PIN 等决策分支。
+  - A-3：旧 PIN 打错仍先关窗丢表单 → 关窗改到 IPC 成功后；失败分支保留弹窗与已填内容，提交按钮 busy 禁用。
+  - A-4：`loadAll` 中 list 抛错会跳过 `lockStatus`，锁状态退化为「未锁」（弹窗没有当前 PIN 框，用户卡死）→
+    list 与 lockStatus 拆成两个独立 try/catch，list 失败也照常读回锁状态。
+  - A-6/A-7：E10 增加「UI 与主进程 `promptLock.ts` 的 PIN 正则字面量一致」与「成功路径才关窗」断言。
+  - B-3：S11 改显式 `limit` 后「低名次新条不会被自动评」缺少直指断言 → S20 增加 rank 40 新条「自动评 0 条」
+    断言，并用变异测试确认会红。
+  - B-5：busy 复位按全局 seq，`analyzeHotTopic` 推进 seq 会让旧批次永不复位（潜在永久禁用）→ 改为按置位者
+    令牌 `scoreBusyOwner === seq` 复位；S21 增加对应断言。
+  - B-4/B-6/B-7（`remaining` 大数提示、IPC 无超时兜底、「平台名次」实为来源榜名次）：属实但属既有边界/文案
+    口径，登记为后续增强，不阻塞本次提交。
+- **前提不成立→不改**：
+  - B-1（`needsScore = !score` 不判断商家资料/提示词是否变更，旧分可能长期不重算）：属实，但用户本次口径是
+    「内容没更新且已分析过就不要再分析」，按资料变更自动重算会重新引入「每次进页面分析」；若要「资料变更后
+    重算」需产品拍板（可选项：UI 显示分析时间 + 批量重算入口，不动表结构），本次不做。
+  - B-2（名次 6+ 无批量重算入口）：属实，但沿袭 v1.34「force 只重评前 5」的用户拍板；后端 `limit` 已支持
+    批量补评，登记为后续可加入口，不在本次范围。
+- **变异测试（自行验证断言有牙齿）**：共注入 14 处变异（自动窗口退化为 drain 全部、24h TTL 回退、确认框隐藏、
+  「关闭方式」无条件渲染、失败先关窗丢表单、主进程放宽 PIN 正则、busy 按 seq 复位、pool 退回全部 pending、
+  聚类合并重新绑 TTL（超 TTL 覆盖写）、淘汰退回插入序、`main.ts` 排班键退回字面量等），对应 E10/S20/S21/S16
+  全部转红；每次变异后按 SHA-256 校验源文件恢复（备份在 `test/.tmp/mut/`）。
+
+**提交**：与增量 5 按 AGENTS §8.2 拆分提交（热点雷达 v1.34+v1.35 / 提示词编辑锁二次确认 / 施工记录），
+提交信息写清本审查 runId 与「属实→已修 / 前提不成立→不改」处置。
