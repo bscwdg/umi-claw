@@ -84,6 +84,24 @@ export interface VoiceSettings {
   cloneModel: 'seed-tts-2.0-standard' | 'seed-tts-2.0-expressive'
   cloneMode: 'postpaid' | 'prepaid'
   cloneSpeakerId: string
+  /** 入站语音转文字（所有渠道共用；豆包单向流式） */
+  sttEnabled: boolean
+  /** 豆包 ASR 单向流式 WebSocket 地址 */
+  sttEndpoint: string
+  /** 资源 ID（模型 2.0 小时版默认 volc.seedasr.sauc.duration） */
+  sttResourceId: string
+}
+
+export interface VoiceTranscribeInput {
+  /** PCM s16le 单声道 base64（QQ 语音条解码后） */
+  pcmBase64: string
+  sampleRate?: number
+  language?: string
+}
+
+export interface VoiceTranscribeResult {
+  text: string
+  durationMs: number
 }
 
 export interface VoiceKeyStatus {
@@ -97,6 +115,8 @@ export interface VoiceSettingsView extends VoiceSettings {
   ttsKeyTail: string | null
   cloneKeyTail: string | null
   encryptionAvailable: boolean
+  /** STT 就绪 = 开关打开且已存 TTS Key（复用同一把火山 Key） */
+  sttReady: boolean
 }
 
 export interface VoiceSpeakOptions {

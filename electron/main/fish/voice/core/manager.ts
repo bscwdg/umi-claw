@@ -12,6 +12,7 @@ import {
   withVoiceKeyStatus
 } from './settings'
 import { splitVoiceText } from './text'
+import { transcribeDoubaoPcm } from './stt'
 import type { VoiceStorage } from './storage'
 import type {
   VoiceAudioPayload,
@@ -85,6 +86,8 @@ export interface VoiceManagerOptions {
   externalServices?: ExternalServiceStore
   externalSecrets?: ExternalVoiceSecretStore
   externalAvailability?: ExternalAvailabilityTracker
+  /** 测试注入口：STT WebSocket 连接器；缺省用内置 https upgrade 实现 */
+  sttConnect?: import('./stt').SttConnect
 }
 
 function mergeUsage(
@@ -139,6 +142,7 @@ export class VoiceManager {
   private readonly externalSecrets: ExternalVoiceSecretStore | undefined
   private readonly externalAvailability: ExternalAvailabilityTracker
   private readonly fetchImpl: FetchLike
+  private readonly sttConnect?: import('./stt').SttConnect
   private settingsCache: VoiceSettings | null = null
   /**
    * 同步快照：openclaw.json 的注入器是**同步**回调（配置写入路径不能 await），
@@ -170,6 +174,7 @@ export class VoiceManager {
     this.budget = new VoiceBudget(this.storage, this.now)
     const fetchImpl = options.fetchImpl ?? fetch
     this.fetchImpl = fetchImpl
+    this.sttConnect = options.sttConnect
     this.ttsProvider = new VolcengineTtsProvider(fetchImpl)
     this.cloneProvider = new VolcengineCloneProvider(fetchImpl)
     this.logger = options.logger ?? ((message) => console.log(message))
@@ -975,6 +980,57 @@ export class VoiceManager {
     const status = await this.secrets.status()
     await this.refreshOpenClawTtsSnapshot(settings)
     return withVoiceKeyStatus(settings, status)
+  }
+
+  /** 同步就绪态（角色 statusCapabilities 用）：开关打开且有 TTS Key */
+  isSttReady(): boolean {
+    const snapshot = this.openClawTtsSnapshot
+    return Boolean(snapshot?.settings.sttEnabled && snapshot.hasTtsKey)
+  }
+
+  /**
+   * 入站语音转文字（所有渠道共用）：豆包 ASR 2.0 单向流式。
+   * Key 复用语音页的 TTS Key；开关关闭/未配 Key 都抛可降级的 VoiceError。
+   */
+  async transcribe(input: {
+    pcmBase64?: unknown
+    sampleRate?: unknown
+    language?: unknown
+  }): Promise<{ text: string; durationMs: number }> {
+    const settings = await this.loadSettings()
+    if (!settings.sttEnabled) {
+      throw new VoiceError(VOICE_ERROR_CODES.STT_DISABLED, '入站语音转文字未开启')
+    }
+    const apiKey = await this.secrets.get('tts')
+    if (!apiKey) {
+      throw new VoiceError(VOICE_ERROR_CODES.KEY_REQUIRED, 'STT 需要先在语音页保存 Key')
+    }
+    const raw = typeof input?.pcmBase64 === 'string' ? input.pcmBase64 : ''
+    if (!raw) throw new VoiceError(VOICE_ERROR_CODES.INVALID_INPUT, '缺少音频数据')
+    const pcm = Buffer.from(raw, 'base64')
+    if (pcm.length === 0) throw new VoiceError(VOICE_ERROR_CODES.INVALID_INPUT, '缺少音频数据')
+    // 入站语音条一般 ≤60s：2MB PCM≈65s，避免「20MB 音频 + 30s 超时」自相矛盾
+    if (pcm.length > 2 * 1024 * 1024) {
+      throw new VoiceError(VOICE_ERROR_CODES.INVALID_INPUT, '音频过大（最多 2MB，约 65 秒）')
+    }
+    // 豆包当前只支持 16k/16bit/单声道；传其它采样率会被服务端 45000151 拒绝，这里固定 16k
+    const sampleRate = 16000
+    // 超时按音频时长给足（16k/16bit = 32B/ms），至少 30s，避免长语音被固定预算误杀
+    const timeoutMs = Math.max(30_000, Math.ceil(pcm.length / 32) + 10_000)
+    const language = typeof input.language === 'string' && input.language.trim() ? input.language.trim() : undefined
+    const startedAt = this.now()
+    const text = await transcribeDoubaoPcm({
+      apiKey,
+      endpoint: settings.sttEndpoint,
+      resourceId: settings.sttResourceId,
+      pcm,
+      sampleRate,
+      timeoutMs,
+      ...(language ? { language } : {}),
+      ...(this.sttConnect ? { connect: this.sttConnect } : {}),
+      logger: (message) => this.logger?.(`[voice] ${message}`)
+    })
+    return { text, durationMs: this.now() - startedAt }
   }
 
   private async validateExternalSettings(settings: VoiceSettings): Promise<void> {

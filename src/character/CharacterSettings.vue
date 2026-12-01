@@ -112,9 +112,9 @@
             <input v-model="draft.voice.requestAllowed" type="checkbox" />
             <span>她说「发条语音」时允许直接发</span>
           </label>
-          <label class="check-row disabled">
-            <input v-model="draft.voice.sttEnabled" type="checkbox" disabled />
-            <span>接收语音消息时转文字（入站语音尚未接线，暂不生效）</span>
+          <label class="check-row" :class="{ disabled: !capabilities.sttReady }">
+            <input v-model="draft.voice.sttEnabled" type="checkbox" :disabled="!capabilities.sttReady" />
+            <span>接收语音消息时转文字（需先在「语音」页保存 Key 并开启 STT）</span>
           </label>
           <div class="row">
             <label class="lab">每天语音条上限</label>
@@ -471,7 +471,8 @@ function save(): void {
     voice: {
       enabled: draft.voice.enabled,
       requestAllowed: draft.voice.requestAllowed,
-      dailyCap: draft.voice.dailyCap
+      dailyCap: draft.voice.dailyCap,
+      sttEnabled: draft.voice.sttEnabled
     },
     group: {
       replyEnabled: draft.group.replyEnabled,

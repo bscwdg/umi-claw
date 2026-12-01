@@ -18,6 +18,8 @@ export interface VoiceCapabilitySource {
   hasTtsKey: boolean
   /** 克隆管理 Key 是否已保存（VoiceSettingsView.hasCloneKey） */
   hasCloneKey: boolean
+  /** 入站 STT 是否就绪（VoiceSettingsView.sttReady：开关开 + Key 已存） */
+  sttReady?: boolean
 }
 
 /** 角色侧能力位推导输入：全部是既有配置/状态事实，不是能力位 */
@@ -52,6 +54,8 @@ export interface CharacterAbilities {
   ttsReady: boolean
   cloneReady: boolean
   qqVoiceReady: boolean
+  /** 入站 STT 就绪 = 语音页开关打开且已存 Key（所有渠道共用） */
+  sttReady: boolean
 }
 
 /** 营销能力位：videoGen 恒 false（生成视频功能尚未提供，配置开不出来） */
@@ -113,7 +117,9 @@ function deriveCharacter(input: CharacterCapabilityInput | undefined): Character
     ttsReady: hasTtsKey,
     // 克隆要同时具备「管理/合成 Key」和「已转正的克隆声线」：只训练未转正不可用
     cloneReady: hasCloneKey && cloneCount > 0,
-    qqVoiceReady: channels.some((key) => VOICE_CHANNEL_KEYS.includes(key))
+    qqVoiceReady: channels.some((key) => VOICE_CHANNEL_KEYS.includes(key)),
+    // STT 与 TTS 共用 Key：就绪由语音页设置（开关 + Key）推导，不在这里重复判断 Key
+    sttReady: voice?.sttReady === true
   }
 }
 

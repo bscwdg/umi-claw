@@ -4078,3 +4078,27 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（D7 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① F1 停用 gate 只覆盖 manager，手动知识/归档导入/UI 仍可写 vault → `knowledge.import` 与 `importPackPlan` 加 `manager.isEnabled()` 门、UI 5 个写 vault 按钮停用态禁用，C8 行为+静态锁；`deleteData` 归档属用户显式删除，NOTICE 收窄表述并登记；② F2 C2 只是源码文本扫描、二进制/中文/BY-NC 可漏，S7 不扫包 → C2 改为全文件（含二进制 ASCII）扫描并补模式，NOTICE 仅剔政策行；S7 增加真实安装包 character 目录 NC 扫描；③ F3 C6 可被换行/块注释/副作用 import/require 绕过 → 去注释压平 + 多模式（副作用 import、动态 import/require、database）；④ F4 C4 立绘 `art/*.svg` 文件不存在 → emotions.note 说明内联 SVG、C4 校验 `FishState.vue` 实际状态分支（idle 默认分支）；⑤ C3 漏 .md/协议相对/data:/整行豁免 → 逐 URL 校验并覆盖所有文本/脚本/样式；⑥ C5 `files` 断言过窄 → 任何 `resources` 前缀都红；⑦ C7 宿主 database 盲区 → 纳入扫描并匹配 `character|fish_`；⑧ C9 字符串可骗/package 无别名 → 去注释解析 ACCEPT 精确项 + 补 8 个 package 别名；⑨ README 陈旧 97 套 → 修为 104/99。
 - 登记/边界：C2 是随包来源扫描，真实安装包扫描在 S7（需 build；本次未 build，仅以 UMI_ALLOW_PACKAGE_SKIP=1 验证脚本结构）；图片内容不做 OCR/哈希核对；`deleteData` 的 vault 归档属显式删除；根 NOTICE 未在 build.files/extraResources（登记）；§13.5 入站 STT 两条用例属 D8，不在本增量。
+
+---
+
+### 5.x 增量 21 · D8 入站语音 STT（豆包 ASR 2.0 单向流式 + 大肥鱼首个消费方）（2026-12-02）
+
+**用户冻结口径**：STT = 豆包 `volc.seedasr.sauc.duration` 单向流式 `wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream`；放「语音设置」供所有渠道；大肥鱼首个消费方；`character.voice.accept` 覆盖转写成功/失败降级。
+
+**改动（final）**
+- 新增 `electron/main/fish/voice/core/stt.ts`（零第三方依赖）：
+  - 豆包二进制协议编解码：`encodeFullClientRequest`（JSON + payload size 大端）、`encodeAudioFrame`（audio-only，最后一包 flags=2 负包）、`parseServerFrame`（full server response 的 sequence/size 偏移、flags=0 无 sequence、result 数组、error frame code/size）；
+  - 最小 WebSocket：`node:https` 的 `upgrade` 事件握手 + 手写帧（客户端 mask/126/127、ping→pong、close），无 `ws` 依赖；**校验 `Sec-WebSocket-Accept`（RFC6455 向量有单测）**；监听普通 HTTP 响应（401/403/429 立即失败，不再永久挂起）；握手 `req.setTimeout` + **总超时提前覆盖 connect**；
+  - `transcribeDoubaoPcm`：连接（`X-Api-Key` 复用语音 Key + `X-Api-Resource-Id` + `X-Api-Connect-Id`）→ full client request → 200ms 分片（默认 10ms 包间让步）→ 负包 → 等最终文本；无法解析的 final 帧立即收口；错误码 KEY_REQUIRED/INVALID_INPUT/TIMEOUT/PROVIDER_ERROR/STT_NO_SPEECH。
+- 语音设置/服务：`VoiceSettings` 增 `sttEnabled/sttEndpoint/sttResourceId`（默认关；端点白名单 `wss://openspeech.bytedance.com/api/v3/plan/...`；严格 patch）；`VoiceSettingsView.sttReady = 开关 && hasTtsKey`；`VoiceManager.transcribe({pcmBase64})`（复用 TTS Key、**2MB≈65s 上限**、固定 16k/16bit/单声道、**超时按音频时长给足**、注入 `sttConnect` 便于单测）与 `isSttReady()`；IPC `fish:voice:transcribe` + preload `voice.transcribe`。
+- VoicePage：新增「语音转文字（入站 STT）」卡片（开关/端点/Resource/保存/就绪提示，复用同一 Key）。
+- 大肥鱼消费方：通道 `character:voice:transcribe`；wiring 注入 `deps.stt`（先判 `settings.voice.sttEnabled`，**文本非空守卫之后**才 `recordSttInbound`）；IPC 失败返回 `toSttDegrade`（新增 `character/stt.ts`：白名单 reason `^[A-Z0-9_]{3,64}$` + 统一「没听清，能用文字再说一遍吗？」，不透传供应商 message）；capabilities 增 `sttReady`；CharacterSettings STT 开关由 `capabilities.sttReady` 控制并纳入 save；characterHost 注入 `sttReady`/`transcribe`；status provider 增 `sttReady`；角色页自检失败项 `sttReady` 改用能力位并把链接从 `/config` 修到 `/voice`。
+- 新增 `test/character.voice.accept.mjs`（V1 协议编解码含 flags=0/result 数组/RFC6455 向量、V2 成功+鉴权头+负包、V3 服务端错误/超时/连接挂起/空结果/缺 Key/空音频、V4 设置默认/严格 patch/非法端点/sttReady、V5 VoiceManager 开关/缺 Key/成功/clearKey、V6 降级对象+recordSttInbound 真实 touched、V7 接线锁（含 recordSttInbound 守卫顺序）、V8 能力位推导、V9 WebSocket 帧编解码（mask/126/粘包/半帧））并注册 run-all；`capabilities.accept` 契约变更（CharacterAbilities 增 sttReady：9 处表驱动 + C1-16/17 期望更新、C1-24 defineProps 正则允许可选 prop、新增 C1-32）；ui.accept 契约变更（sttEnabled 从「未接线禁用」改为「能力位控制的可编辑字段」）；AGENTS/README 计数 105 套 / ACCEPT 100 / 101 个 `.accept.mjs`。
+
+**验收**：`character.voice` 9/9；`capabilities` 27/27；`voice` 25/25；`ui` 42/42；`character.core` 114/114；state 7/7；content 20/20；pack 24/24；sticker 17/17；appearance 10/10；usage 9/9；compliance 9/9；style-tokens 10/10；typecheck node/web/vue 通过；check:boundary 0/0/0。
+
+**变异（全部转红）**：header 字节错、负包 flag 错、error code 偏移错、去掉 X-Api-Key、无语音不报错、manager 不校验开关、degrade 透传 message、sttReady 恒 true、hasSequence 恒 true、result 数组分支禁用、recordSttInbound 提前、capabilities sttReady 恒 true。
+
+**对抗审查（D8 独立只读子代理，首轮判「需修 P1×2」）**：
+- 属实→已修：① P1 401/403/429 时 `connectDoubaoStt` 永不 settle（只等 upgrade/error，无 `response`；总超时在 connect 之后才启动）→ 增加 `req.on('response')` 立即失败 + 握手 `req.setTimeout` + **总超时 Promise.race 覆盖 connect**，V3 新增「连接永不 settle → TIMEOUT 且 <500ms」；② P1 `capabilities.accept` 14/26 红（CharacterAbilities 增 sttReady 未更新 11 处期望 + C1-24 正则既有债务）→ 更新 9 处表驱动 + C1-16/17 期望、正则允许 capabilities 后可选 prop、新增 C1-32，27/27；③ P2 角色页 `sttReady` 自检误报/错链 `/config` → 改用 `capabilities.character.sttReady` 覆盖 + 链接 `/voice`；④ P2 变异存活（hasSequence/result 数组/recordSttInbound 无条件）→ V1 补 flags=0 与 result 数组、V7 改索引顺序锁、V9 补帧编解码/粘包/RFC6455 向量；⑤ 20MB 与 30s 超时不自洽 → 上限 2MB≈65s + 超时按音频时长；⑥ chunkDelay=0 无背压 → 默认 10ms 让步；⑦ 无法解析的 final 帧等到超时 → 立即收口；⑧ sampleRate 三元恒 16000 → 明确固定 16k 并注释原因；⑨ V5 用 getSettings 刷快照 → 改真实 `clearKey`；⑩ V6 假断言 `touched || state` → 真实 `touched===true` + lastInteractionAt 严格前进。
+- 登记/边界：无有效豆包 Key，真实端点仅验证「假 Key → 401」（plan 端点 + X-Api-Key 口径正确）；`req.on('response')` 路径未用本地 TLS 服务做单测（用连接挂起用例覆盖超时兜底）；真实网络分片背压/长时间音频未 e2e；协议按官方文档实现，若上游改字段需跟随。

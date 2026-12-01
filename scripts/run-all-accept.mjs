@@ -107,6 +107,8 @@ const ACCEPT = [
   ['character-usage', 'test/character-usage.accept.mjs'],
   // D7：§13.5 合规与边界（素材许可/打包来源/知识库边界/停用 gate/套件注册）
   ['character-compliance', 'test/character-compliance.accept.mjs'],
+  // D8：入站语音 STT（豆包单向流式 + 大肥鱼首个消费方；成功/失败降级）
+  ['character.voice', 'test/character.voice.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

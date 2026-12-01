@@ -5,6 +5,7 @@
 
 import { BrowserWindow, dialog, ipcMain, nativeImage, screen } from 'electron'
 import { readFileSync, statSync } from 'node:fs'
+import { toSttDegrade } from './stt'
 import {
   CHARACTER_CHANNELS,
   CharacterError,
@@ -38,6 +39,8 @@ export interface CharacterIpcDeps {
   pet?: PetWindowController | null
   chat?: CharacterChatService | null
   /** 语音条发送（C08；由 wiring 组装 TTS→SILK→QQ，失败降级文字） */
+  /** 入站语音转文字（D8）：由 wiring 注入；失败返回降级对象而不是抛给渲染端 */
+  stt?: { transcribe: (payload: unknown) => Promise<unknown> }
   deliverVoice?: (
     text: string,
     requested: boolean
@@ -438,6 +441,20 @@ export function registerCharacterIpc(
     const result = await deps.deliverVoice(text, decision.requested)
     if (!result.delivered) await manager.releaseVoiceSlot()
     return { ...result, reason: decision.reason }
+  })
+  handle(CHARACTER_CHANNELS.voiceTranscribe, async (payload) => {
+    if (!manager.isEnabled()) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.DISABLED, '大肥鱼未启用')
+    }
+    if (!deps.stt) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '入站语音转文字未接线')
+    }
+    try {
+      return await deps.stt.transcribe(payload ?? {})
+    } catch (error) {
+      // 转写失败诚实降级：只回安全兜底文案 + 机器可读 reason（不透传供应商原文）
+      return toSttDegrade(error)
+    }
   })
   handle(CHARACTER_CHANNELS.exportData, () => manager.exportData())
   handle(CHARACTER_CHANNELS.personaExport, () => {

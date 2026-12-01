@@ -410,6 +410,40 @@
       <article class="card">
         <div class="section-head">
           <div>
+            <h2>语音转文字（入站 STT）</h2>
+            <p>
+              收到语音消息时转成文字（所有渠道共用）。豆包 ASR 2.0 单向流式；与上面的 TTS 复用同一把火山 Key。
+            </p>
+          </div>
+        </div>
+        <label class="check-row">
+          <input v-model="sttForm.enabled" type="checkbox" />
+          <span>开启入站语音转文字</span>
+        </label>
+        <div class="form-group">
+          <label class="form-label">STT 接口（wss）</label>
+          <input v-model="sttForm.endpoint" class="form-input" :placeholder="VOICE_DEFAULTS.sttEndpoint" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">STT Resource</label>
+          <input v-model="sttForm.resourceId" class="form-input" :placeholder="VOICE_DEFAULTS.sttResourceId" />
+        </div>
+        <p class="field-hint">
+          {{
+            settings?.sttReady
+              ? '已就绪：Key 已配置，角色收到语音条会转文字。'
+              : '尚未就绪：先在上方保存语音 Key，再开启此开关。'
+          }}
+          失败会诚实回「没听清」，不假装听懂；域名固定为火山官方，避免 Key 外发。
+        </p>
+        <div class="actions">
+          <button class="btn btn-primary" :disabled="busy" @click="saveSttSettings">保存 STT 设置</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="section-head">
+          <div>
             <h2>本地 TTS 服务</h2>
             <p>
               接入本机或局域网里自部署的 OpenAI Audio Speech 兼容服务。应用只保存连接信息，
@@ -899,7 +933,9 @@ import type {
 import {
   VOICE_ENDPOINTS,
   VOICE_RESOURCES,
-  VOICE_RESOURCE_SUGGESTIONS
+  VOICE_RESOURCE_SUGGESTIONS,
+  VOICE_STT_ENDPOINT,
+  VOICE_STT_RESOURCE
 } from '../../../electron/main/fish/voice/core/settings'
 import {
   VOICE_CLONE_LANGUAGES,
@@ -915,7 +951,9 @@ const VOICE_DEFAULTS = {
   cloneEndpoint: VOICE_ENDPOINTS.clonedTts,
   cloneResourceId: VOICE_RESOURCES.cloned,
   cloneTrainEndpoint: VOICE_ENDPOINTS.cloneTrain,
-  cloneStatusEndpoint: VOICE_ENDPOINTS.cloneStatus
+  cloneStatusEndpoint: VOICE_ENDPOINTS.cloneStatus,
+  sttEndpoint: VOICE_STT_ENDPOINT,
+  sttResourceId: VOICE_STT_RESOURCE
 } as const
 
 type TabId = 'overview' | 'keys' | 'voices' | 'budget'
@@ -1010,6 +1048,13 @@ const voiceForm = reactive({
   conversationChannel: 'auto' as 'auto' | 'bridge' | 'volcengine' | 'local-external',
   conversationFallback: 'volcengine' as 'volcengine' | 'fail',
   cloneModel: 'seed-tts-2.0-standard' as 'seed-tts-2.0-standard' | 'seed-tts-2.0-expressive'
+})
+
+/** 入站 STT 编辑态（与 voiceForm 分开：保存互不影响） */
+const sttForm = reactive({
+  enabled: false,
+  endpoint: VOICE_STT_ENDPOINT,
+  resourceId: VOICE_STT_RESOURCE
 })
 
 /** 接口/模型高级配置的编辑态：与 settings 分开，取消不脏数据。 */
@@ -1159,6 +1204,9 @@ async function refreshSettings(): Promise<void> {
   voiceForm.conversationChannel = next.conversationChannel
   voiceForm.conversationFallback = next.conversationFallback
   voiceForm.cloneModel = next.cloneModel
+  sttForm.enabled = next.sttEnabled
+  sttForm.endpoint = next.sttEndpoint
+  sttForm.resourceId = next.sttResourceId
   budgetLimit.value = next.dailyCharLimit
   syncAdvancedForm(next)
 }
@@ -1590,6 +1638,9 @@ async function load(): Promise<void> {
     voiceForm.conversationChannel = nextSettings.conversationChannel
     voiceForm.conversationFallback = nextSettings.conversationFallback
     voiceForm.cloneModel = nextSettings.cloneModel
+    sttForm.enabled = nextSettings.sttEnabled
+    sttForm.endpoint = nextSettings.sttEndpoint
+    sttForm.resourceId = nextSettings.sttResourceId
     budgetLimit.value = nextSettings.dailyCharLimit
     syncAdvancedForm(nextSettings)
     void refreshOpenClawStatus()
@@ -1721,6 +1772,25 @@ async function saveVoiceSettings(): Promise<void> {
   }
 }
 
+async function saveSttSettings(): Promise<void> {
+  busy.value = true
+  error.value = ''
+  try {
+    settings.value = await api.settings.set({
+      sttEnabled: sttForm.enabled,
+      sttEndpoint: sttForm.endpoint.trim(),
+      sttResourceId: sttForm.resourceId.trim()
+    })
+    sttForm.enabled = settings.value.sttEnabled
+    sttForm.endpoint = settings.value.sttEndpoint
+    sttForm.resourceId = settings.value.sttResourceId
+    showNotice(settings.value.sttReady ? 'STT 设置已保存，入站语音会转文字' : 'STT 设置已保存；配置语音 Key 后生效')
+  } catch (e) {
+    showError(e)
+  } finally {
+    busy.value = false
+  }
+}
 function syncAdvancedForm(from: VoiceSettingsView): void {
   advancedForm.ttsEndpoint = from.ttsEndpoint
   advancedForm.ttsResourceId = from.ttsResourceId

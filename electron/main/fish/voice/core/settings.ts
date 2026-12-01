@@ -23,6 +23,11 @@ export const VOICE_RESOURCES = {
   cloned: 'seed-icl-2.0'
 } as const
 
+/** 入站语音转文字：豆包 ASR 2.0 单向流式（plan 通道，与 TTS 共用同一把 Key） */
+export const VOICE_STT_ENDPOINT = 'wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream'
+export const VOICE_STT_RESOURCE = 'volc.seedasr.sauc.duration'
+const VOICE_STT_PATH_PREFIX = '/api/v3/plan/'
+
 /**
  * endpoint / resource 只放开到「火山 openSpeech 官方域名 + /api/v3/ 路径」这一层。
  * 这样用户升级模型只改 resource id，不必等发版；而 Key 无论如何都只会发往官方域名，
@@ -62,7 +67,10 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   cacheLimitMB: 500,
   cloneMode: 'postpaid',
   cloneModel: 'seed-tts-2.0-standard',
-  cloneSpeakerId: ''
+  cloneSpeakerId: '',
+  sttEnabled: false,
+  sttEndpoint: VOICE_STT_ENDPOINT,
+  sttResourceId: VOICE_STT_RESOURCE
 }
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -98,6 +106,41 @@ function sanitizeEndpoint(value: unknown, fallback: string): string {
   }
 }
 
+/** STT 端点只允许 wss 官方域名 + /api/v3/plan/ 路径：Key 只发往官方域名，避免变成外发通道。 */
+function sanitizeSttEndpoint(value: unknown, fallback: string): string {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (!raw) return fallback
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'wss:') return fallback
+    if (url.hostname !== 'openspeech.bytedance.com') return fallback
+    if (!url.pathname.startsWith(VOICE_STT_PATH_PREFIX)) return fallback
+    if (url.search || url.hash) return fallback
+    return `wss://${url.hostname}${url.pathname}`
+  } catch {
+    return fallback
+  }
+}
+
+function strictSttEndpoint(value: unknown, label: string): string {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  const sanitized = sanitizeSttEndpoint(raw, '')
+  if (!sanitized) {
+    throw new VoiceError(
+      VOICE_ERROR_CODES.INVALID_INPUT,
+      `${label}必须是 wss://openspeech.bytedance.com/api/v3/plan/... 的官方地址`
+    )
+  }
+  return sanitized
+}
+
+function strictSttResourceId(value: unknown): string {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (!id || !RESOURCE_ID_RE.test(id)) {
+    throw new VoiceError(VOICE_ERROR_CODES.INVALID_INPUT, 'STT Resource ID 不合法')
+  }
+  return id
+}
 function sanitizeResourceId(value: unknown, fallback: string): string {
   const id = typeof value === 'string' ? value.trim() : ''
   if (!id) return fallback
@@ -222,7 +265,10 @@ export function normalizeVoiceSettings(
     cloneMode: src.cloneMode === 'prepaid' ? 'prepaid' : 'postpaid',
     cloneModel: normalizeCloneModel(src.cloneModel),
     cloneSpeakerId:
-      typeof src.cloneSpeakerId === 'string' ? src.cloneSpeakerId.trim().slice(0, 256) : ''
+      typeof src.cloneSpeakerId === 'string' ? src.cloneSpeakerId.trim().slice(0, 256) : '',
+    sttEnabled: src.sttEnabled === true,
+    sttEndpoint: sanitizeSttEndpoint(src.sttEndpoint, VOICE_STT_ENDPOINT),
+    sttResourceId: sanitizeResourceId(src.sttResourceId, VOICE_STT_RESOURCE)
   }
 }
 
@@ -319,7 +365,17 @@ export function applyVoiceSettingsPatch(
         ? current.cloneSpeakerId
         : typeof src.cloneSpeakerId === 'string'
           ? src.cloneSpeakerId.trim().slice(0, 256)
-          : ''
+          : '',
+    sttEnabled:
+      src.sttEnabled === undefined ? current.sttEnabled : src.sttEnabled === true,
+    sttEndpoint:
+      src.sttEndpoint === undefined
+        ? current.sttEndpoint
+        : strictSttEndpoint(src.sttEndpoint, 'STT 接口'),
+    sttResourceId:
+      src.sttResourceId === undefined
+        ? current.sttResourceId
+        : strictSttResourceId(src.sttResourceId)
   }
   return normalizeVoiceSettings(merged, catalog)
 }
@@ -338,7 +394,9 @@ export function withVoiceKeyStatus(
     hasCloneKey: status.clone.hasKey,
     ttsKeyTail: status.tts.tail,
     cloneKeyTail: status.clone.tail,
-    encryptionAvailable: status.encryptionAvailable
+    encryptionAvailable: status.encryptionAvailable,
+    // STT 与 TTS 共用同一把火山 Key；开关打开且 Key 存在才 ready
+    sttReady: settings.sttEnabled && status.tts.hasKey
   }
 }
 

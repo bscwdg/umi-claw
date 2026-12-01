@@ -147,6 +147,16 @@ export interface CharacterWiringDeps {
   gatewayReady?: () => boolean
   qqReady?: () => boolean
   ttsReady?: () => boolean
+  /** 入站语音转文字（豆包单向流式）：由宿主注入，角色只消费并记账 */
+  stt?: {
+    transcribe: (input: {
+      pcmBase64: string
+      sampleRate?: number
+      language?: string
+    }) => Promise<{ text: string; durationMs?: number }>
+  }
+  /** STT 是否就绪（语音页开关 + Key）；缺省按未就绪 */
+  sttReady?: () => boolean
   memorySearchReady?: () => boolean
   /**
    * 群聊策略同步（4.5）：把 settings.group 编译成 OpenClaw 配置（qqbot groups + guard 插件）。
@@ -621,6 +631,7 @@ async function registerCharacterInternal(
       ...(deps.gatewayReady ? { gatewayReady: deps.gatewayReady } : {}),
       ...(deps.qqReady ? { qqReady: deps.qqReady } : {}),
       ...(deps.ttsReady ? { ttsReady: deps.ttsReady } : {}),
+      ...(deps.sttReady ? { sttReady: deps.sttReady } : {}),
       ...(deps.memorySearchReady ? { memorySearchReady: deps.memorySearchReady } : {}),
       agentReady: isAgentConfigured,
       obsidianReady: () => {
@@ -861,6 +872,39 @@ async function registerCharacterInternal(
       pet,
       chat: chatService,
       deliverVoice: deliverVoiceFn,
+      // 入站语音转文字：所有渠道共用；失败在 IPC 层转成「没听清」降级文案
+      stt: deps.stt
+        ? {
+            transcribe: async (payload) => {
+              const input = (payload ?? {}) as {
+                pcmBase64?: unknown
+                sampleRate?: unknown
+                language?: unknown
+              }
+              const settings = await manager.getSettings()
+              if (!settings.voice.sttEnabled) {
+                throw new CharacterError(
+                  CHARACTER_ERROR_CODES.NOT_READY,
+                  '入站语音转文字未开启（设置里打开后重试）'
+                )
+              }
+              const result = await deps.stt!.transcribe({
+                pcmBase64: String(input.pcmBase64 ?? ''),
+                ...(typeof input.sampleRate === 'number' ? { sampleRate: input.sampleRate } : {}),
+                ...(typeof input.language === 'string' ? { language: input.language } : {})
+              })
+              const text = String(result?.text ?? '').trim()
+              if (!text) {
+                throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '没有识别到语音内容')
+              }
+              // 转写成功才记关系（失败不伪造互动）
+              void manager.recordSttInbound(text).catch((error) =>
+                logger(`[character] STT 关系记账失败: ${(error as Error)?.message ?? String(error)}`)
+              )
+              return { ...result, text }
+            }
+          }
+        : undefined,
       // 4.3：外部渠道聊天（OpenClaw bindings）；渠道配置只经官方 CLI，不直接写 openclaw.json
       chatChannels: {
         list: () => listChatChannels(runner),

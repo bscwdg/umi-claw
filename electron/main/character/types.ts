@@ -44,6 +44,7 @@ export const CHARACTER_CHANNELS = {
   /** 单槽位预览（dataUrl 懒加载，避免一次 IPC 传 6+12 张大图） */
   petAppearancePreviewSlot: 'character:pet:appearance:preview-slot',
   voiceSend: 'character:voice:send',
+  voiceTranscribe: 'character:voice:transcribe',
   usageGet: 'character:usage:get',
   exportData: 'character:export',
   deleteData: 'character:delete',

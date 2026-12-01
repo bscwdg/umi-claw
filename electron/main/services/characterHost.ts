@@ -32,7 +32,7 @@ export interface CharacterHostSources {
   resourcesPath: string
   configManager: Pick<ConfigManager, 'getConfig' | 'getOpenClawChannels'>
   obsidianManager: ObsidianManager | null
-  voiceManager: Pick<VoiceManager, 'speak' | 'readAudio'> | null
+  voiceManager: Pick<VoiceManager, 'speak' | 'readAudio' | 'transcribe' | 'isSttReady'> | null
   /** 全应用唯一的网关客户端（缺省则聊天/日记不可用） */
   gateway: GatewayClient | null
   gatewayReady: () => boolean
@@ -268,6 +268,16 @@ export function buildCharacterDeps(src: CharacterHostSources): CharacterWiringDe
       }
     },
     ttsReady: () => src.voiceManager !== null,
+    // 入站语音转文字：语音页开关 + Key 决定就绪；角色只消费，不重复判 Key
+    sttReady: () => src.voiceManager?.isSttReady?.() ?? false,
+    ...(src.voiceManager
+      ? {
+          stt: {
+            transcribe: (input: { pcmBase64: string; sampleRate?: number; language?: string }) =>
+              src.voiceManager!.transcribe(input)
+          }
+        }
+      : {}),
     // 记忆检索就绪 = Obsidian 集成开启 + MCP 已注入 + 索引有数据 + vault 存在 + embedding 真的可用
     memorySearchReady: () => {
       try {

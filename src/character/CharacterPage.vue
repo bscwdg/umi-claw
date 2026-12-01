@@ -1130,9 +1130,10 @@ const state = ref({
 })
 // 能力位输入：语音 Key / 已转正克隆 / 已配置渠道都是别的页面能改的配置事实，
 // 进页时重取一次；任何一步读失败按「未配置」降级（fail-closed），绝不沿用旧值假装就绪。
-const voiceFacts = ref<{ hasTtsKey: boolean; hasCloneKey: boolean }>({
+const voiceFacts = ref<{ hasTtsKey: boolean; hasCloneKey: boolean; sttReady: boolean }>({
   hasTtsKey: false,
-  hasCloneKey: false
+  hasCloneKey: false,
+  sttReady: false
 })
 const activatedCloneCount = ref(0)
 const configuredChannelKeys = ref<string[]>([])
@@ -1439,7 +1440,7 @@ const FLAG_FIX: Record<string, { label: string; to: string }> = {
   obsidianReady: { label: 'Obsidian', to: '/obsidian' },
   qqReady: { label: '渠道', to: '/channelsPage' },
   ttsReady: { label: '语音', to: '/voice' },
-  sttReady: { label: '语音识别', to: '/config' },
+  sttReady: { label: '语音识别', to: '/voice' },
   memorySearchReady: { label: '记忆检索', to: '/obsidian' }
 }
 const failedFlags = computed(() => {
@@ -1447,7 +1448,8 @@ const failedFlags = computed(() => {
   // 唯一例外是 TTS：status.ttsReady 只看语音模块是否初始化，真实可用性以能力位为准（Key 删掉就 false）
   const flags = {
     ...(status.value as unknown as Record<string, unknown>),
-    ttsReady: capabilities.value.character.ttsReady
+    ttsReady: capabilities.value.character.ttsReady,
+    sttReady: capabilities.value.character.sttReady
   }
   return Object.entries(FLAG_FIX)
     .filter(([key]) => flags[key] === false)
@@ -1501,10 +1503,12 @@ onBeforeUnmount(() => {
 async function refreshCapabilities(): Promise<void> {
   let hasTtsKey = false
   let hasCloneKey = false
+  let sttReady = false
   try {
     const voiceSettings = await window.api.fish.voice.settings.get()
     hasTtsKey = voiceSettings?.hasTtsKey === true
     hasCloneKey = voiceSettings?.hasCloneKey === true
+    sttReady = voiceSettings?.sttReady === true
   } catch {
     // 语音模块未初始化（IPC 未注册）→ 按未配置
   }
@@ -1526,7 +1530,7 @@ async function refreshCapabilities(): Promise<void> {
   } catch {
     // 渠道模块未接线 → 按未配置
   }
-  voiceFacts.value = { hasTtsKey, hasCloneKey }
+  voiceFacts.value = { hasTtsKey, hasCloneKey, sttReady }
   activatedCloneCount.value = activatedCount
   configuredChannelKeys.value = channelKeys
 }

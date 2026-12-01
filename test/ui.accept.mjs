@@ -1654,6 +1654,7 @@ await r.check('U21', '二次确认弹窗统一：插件管理/角色页不再用
     ['voice.enabled', /v-model="draft\.voice\.enabled"/],
     ['voice.requestAllowed', /v-model="draft\.voice\.requestAllowed"/],
     ['voice.dailyCap', /v-model\.number="draft\.voice\.dailyCap"/],
+    ['voice.sttEnabled', /v-model="draft\.voice\.sttEnabled"[^>]*:disabled="!capabilities\.sttReady"/],
     ['memory.autoEnabled', /v-model="draft\.memory\.autoEnabled"/],
     ['relationship.mode', /v-model="draft\.relationship\.mode"/],
     ['relationship.userName', /v-model="draft\.relationship\.userName"/],
@@ -1663,9 +1664,8 @@ await r.check('U21', '二次确认弹窗统一：插件管理/角色页不再用
   for (const [field, re] of activeFields) {
     assert(re.test(settingsSrc), `设置页应有可编辑字段 ${field}`)
   }
-  // 未接线字段必须显式 disabled + 文案提示，不能做成假开关
+  // 真正未接线的字段必须显式 disabled + 文案提示，不能做成假开关
   for (const [field, re] of [
-    ['voice.sttEnabled', /v-model="draft\.voice\.sttEnabled"[^>]*disabled/],
     ['memory.confirmImportant', /v-model="draft\.memory\.confirmImportant"[^>]*disabled/],
     ['pet.visible', /v-model="draft\.pet\.visible"[^>]*disabled/],
     ['pet.size', /v-model="draft\.pet\.size"[^>]*disabled/],
@@ -1683,7 +1683,7 @@ await r.check('U21', '二次确认弹窗统一：插件管理/角色页不再用
   const saveStart = settingsSrc.indexOf('function save()')
   assert(saveStart >= 0, '设置页应有 save()')
   const saveSlice = settingsSrc.slice(saveStart, saveStart + 1600)
-  for (const omitted of ['sttEnabled', 'confirmImportant', 'contentTypes', 'pet', 'safety']) {
+  for (const omitted of ['confirmImportant', 'contentTypes', 'pet', 'safety']) {
     assert(!saveSlice.includes(omitted), 'save() 不应提交未接线字段 ' + omitted)
   }
   assert(/!settings/.test(settingsSrc), '设置未加载时保存按钮应禁用')

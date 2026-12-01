@@ -69,7 +69,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 1,
       configuredChannelKeys: ['qqbot', 'feishu']
     },
-    expected: { ttsReady: true, cloneReady: true, qqVoiceReady: true }
+    expected: { ttsReady: true, cloneReady: true, qqVoiceReady: true, sttReady: false }
   },
   {
     id: 'C1-02',
@@ -79,7 +79,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 0,
       configuredChannelKeys: []
     },
-    expected: { ttsReady: false, cloneReady: false, qqVoiceReady: false }
+    expected: { ttsReady: false, cloneReady: false, qqVoiceReady: false, sttReady: false }
   },
   {
     id: 'C1-03',
@@ -89,7 +89,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 2,
       configuredChannelKeys: ['qqbot']
     },
-    expected: { ttsReady: false, cloneReady: true, qqVoiceReady: true }
+    expected: { ttsReady: false, cloneReady: true, qqVoiceReady: true, sttReady: false }
   },
   {
     id: 'C1-04',
@@ -99,7 +99,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 2,
       configuredChannelKeys: ['qqbot']
     },
-    expected: { ttsReady: true, cloneReady: false, qqVoiceReady: true }
+    expected: { ttsReady: true, cloneReady: false, qqVoiceReady: true, sttReady: false }
   },
   {
     id: 'C1-05',
@@ -109,7 +109,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 0,
       configuredChannelKeys: ['qqbot']
     },
-    expected: { ttsReady: true, cloneReady: false, qqVoiceReady: true }
+    expected: { ttsReady: true, cloneReady: false, qqVoiceReady: true, sttReady: false }
   },
   {
     id: 'C1-06',
@@ -119,7 +119,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: -1,
       configuredChannelKeys: ['qqbot']
     },
-    expected: { ttsReady: true, cloneReady: false, qqVoiceReady: true }
+    expected: { ttsReady: true, cloneReady: false, qqVoiceReady: true, sttReady: false }
   },
   {
     id: 'C1-07',
@@ -129,7 +129,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 1,
       configuredChannelKeys: ['feishu', 'wecom']
     },
-    expected: { ttsReady: true, cloneReady: true, qqVoiceReady: false }
+    expected: { ttsReady: true, cloneReady: true, qqVoiceReady: false, sttReady: false }
   },
   {
     id: 'C1-08',
@@ -139,7 +139,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 1,
       configuredChannelKeys: []
     },
-    expected: { ttsReady: true, cloneReady: true, qqVoiceReady: false }
+    expected: { ttsReady: true, cloneReady: true, qqVoiceReady: false, sttReady: false }
   },
   {
     id: 'C1-09',
@@ -149,7 +149,7 @@ const CHARACTER_CASES = [
       activatedCloneCount: 1,
       configuredChannelKeys: ['qqbot']
     },
-    expected: { ttsReady: false, cloneReady: false, qqVoiceReady: true }
+    expected: { ttsReady: false, cloneReady: false, qqVoiceReady: true, sttReady: false }
   }
 ]
 
@@ -222,7 +222,7 @@ for (const item of MARKETING_CASES) {
 }
 
 // ── 机制约束 1：能力位必须推导，入参夹带的能力位字段不得被采信 ────────────────
-await r.check('C1-16', '模型约束 · 入参夹带 ttsReady/cloneReady/qqVoiceReady 一律忽略（不允许手填）', async () => {
+await r.check('C1-16', '模型约束 · 入参夹带 ttsReady/cloneReady/qqVoiceReady/sttReady 一律忽略（不允许手填）', async () => {
   const out = deriveCapabilities({
     character: {
       voice: { hasTtsKey: false, hasCloneKey: false },
@@ -231,11 +231,12 @@ await r.check('C1-16', '模型约束 · 入参夹带 ttsReady/cloneReady/qqVoice
       // 故意夹带「手填能力位」（JS 运行时对象不受类型约束）
       ttsReady: true,
       cloneReady: true,
-      qqVoiceReady: true
+      qqVoiceReady: true,
+      sttReady: true
     },
     marketing: { providers: [], imageGen: true, videoGen: true }
   })
-  assertDeepEq(out.character, { ttsReady: false, cloneReady: false, qqVoiceReady: false }, '角色能力位不得从入参采信')
+  assertDeepEq(out.character, { ttsReady: false, cloneReady: false, qqVoiceReady: false, sttReady: false }, '角色能力位不得从入参采信')
   assertDeepEq(out.marketing, { imageGen: false, videoGen: false }, '营销能力位不得从入参采信')
   return '手填能力位被忽略，全部由配置推导 ✓'
 })
@@ -251,7 +252,7 @@ await r.check('C1-17', '纯函数 · 输入深冻结仍可推导（不修改入�
     marketing: { providers: [seedreamProvider] }
   })
   const out = deriveCapabilities(input)
-  assertDeepEq(out.character, { ttsReady: true, cloneReady: true, qqVoiceReady: true }, '冻结输入下角色能力位')
+  assertDeepEq(out.character, { ttsReady: true, cloneReady: true, qqVoiceReady: true, sttReady: false }, '冻结输入下角色能力位')
   assertDeepEq(out.marketing, { imageGen: true, videoGen: false }, '冻结输入下营销能力位')
   return '深冻结入参可推导 ✓'
 })
@@ -355,9 +356,38 @@ await r.check('C1-23', '接线 · 「发一条语音」入口按能力位 v-if �
   return 'v-if 能力位 + 双条件 ✓'
 })
 
+await r.check('C1-32', 'STT 能力位：只认语音设置 sttReady，不恒真/不误判', async () => {
+  const on = deriveCapabilities({
+    character: {
+      voice: { hasTtsKey: true, hasCloneKey: false, sttReady: true },
+      activatedCloneCount: 0,
+      configuredChannelKeys: []
+    }
+  })
+  assertEq(on.character.sttReady, true, '语音设置就绪 → 能力位 true')
+  const off = deriveCapabilities({
+    character: {
+      voice: { hasTtsKey: true, hasCloneKey: false },
+      activatedCloneCount: 0,
+      configuredChannelKeys: []
+    }
+  })
+  assertEq(off.character.sttReady, false, '缺 sttReady 事实 → false')
+  const explicitOff = deriveCapabilities({
+    character: {
+      voice: { hasTtsKey: true, hasCloneKey: false, sttReady: false },
+      activatedCloneCount: 0,
+      configuredChannelKeys: []
+    }
+  })
+  assertEq(explicitOff.character.sttReady, false, 'sttReady=false → false')
+  assert(pageSrc.includes('voiceSettings?.sttReady === true'), '能力位输入来自语音设置 sttReady')
+  return 'STT 能力位 ✓'
+})
+
 await r.check('C1-24', '接线 · 设置页语音/群聊语音开关只读能力位（缺配置时收起）', async () => {
   assert(
-    /defineProps<\{\s*settings: CharacterSettings \| null\s*enabled: boolean[\s\S]*?capabilities: CharacterAbilities\s*\}>/.test(
+    /defineProps<\{\s*settings: CharacterSettings \| null\s*enabled: boolean[\s\S]*?capabilities: CharacterAbilities[\s\S]*?\}>\(\)/.test(
       settingsSrc
     ),
     '设置组件必须接收能力位 prop'

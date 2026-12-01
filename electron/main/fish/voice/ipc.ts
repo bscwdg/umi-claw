@@ -31,6 +31,7 @@ export const VOICE_CHANNELS = {
   openclawStatus: 'fish:voice:openclaw:status',
   openclawTest: 'fish:voice:openclaw:test',
   speak: 'fish:voice:speak',
+  transcribe: 'fish:voice:transcribe',
   audio: 'fish:voice:audio',
   budgetGet: 'fish:voice:budget:get',
   budgetSet: 'fish:voice:budget:set',
@@ -95,6 +96,9 @@ export function registerVoiceIpc(manager: VoiceManager, clone: VoiceCloneManager
   )
   handle(VOICE_CHANNELS.openclawStatus, () => wrap(() => manager.getOpenClawStatus()))
   handle(VOICE_CHANNELS.openclawTest, () => wrap(() => manager.testOpenClawChannel()))
+  handle(VOICE_CHANNELS.transcribe, (input: unknown) =>
+    wrap(() => manager.transcribe((input ?? {}) as Record<string, unknown>))
+  )
   handle(VOICE_CHANNELS.speak, (input: VoiceSpeakInput) =>
     wrap(() => manager.speak(input))
   )

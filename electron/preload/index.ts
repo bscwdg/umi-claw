@@ -17,6 +17,8 @@ import type {
   VoiceSettingsView,
   VoiceSpeakInput,
   VoiceSpeakResult,
+  VoiceTranscribeInput,
+  VoiceTranscribeResult,
   VoiceTestResult,
   VoiceUsageDay,
   VoiceOpenClawStatus,
@@ -984,6 +986,9 @@ const api = {
       },
       speak: (input: VoiceSpeakInput) =>
         call<VoiceSpeakResult>('fish:voice:speak', input),
+      /** 入站语音转文字（所有渠道共用；豆包单向流式） */
+      transcribe: (input: VoiceTranscribeInput) =>
+        call<VoiceTranscribeResult>('fish:voice:transcribe', input),
       audio: (audioId: string) =>
         call<VoiceAudioPayload>('fish:voice:audio', audioId),
       cancel: (jobId: string) =>
@@ -1120,7 +1125,13 @@ const api = {
         call<{ delivered: boolean; channel: 'qq' | 'text'; reason?: string; error?: string }>(
           'character:voice:send',
           text ? { text } : {}
-        )
+        ),
+      /** 入站语音转文字（D8）：主进程返回 { text } 或降级对象；不抛安全原文 */
+      transcribe: (input: { pcmBase64: string; sampleRate?: number; language?: string }) =>
+        call<
+          | { text: string; durationMs?: number }
+          | { text: ''; degraded: true; reason: string; fallbackText: string }
+        >('character:voice:transcribe', input)
     },
     persona: {
       export: () =>
