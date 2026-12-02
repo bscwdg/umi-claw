@@ -86,6 +86,7 @@
     "accept:plugin-db-restore": "node test/plugin-db-restore.accept.mjs",
     "accept:plugin-log-sink": "node test/plugin-log-sink.accept.mjs",
     "accept:plugin-openclaw-stream": "node test/plugin-openclaw-stream.accept.mjs",
+    "accept:plugin-crash-count": "node test/plugin-crash-count.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",
     "e2e:startup": "node test/startup.e2e.mjs",
     "smoke": "node test/packaged.smoke.mjs",

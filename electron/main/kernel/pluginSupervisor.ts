@@ -61,6 +61,11 @@ export class PluginSupervisor extends EventEmitter {
   private heartbeatId = 0
   private restartTimer: NodeJS.Timeout | null = null
   private readonly crashAt: number[] = []
+  /** C8 运营：累计崩溃次数与最近一次异常退出归因（supervisor 实例生命周期内；stop/重启归零） */
+  private totalCrashes = 0
+  private lastExit: { code: number; at: number; reason: 'startup' | 'heartbeat' | 'crash' } | null = null
+  /** 非进程自身退出（心跳 hang）时补归因，onExit 读取后清空 */
+  private pendingCrashReason: 'heartbeat' | null = null
   private stoppedResolve: (() => void) | null = null
 
   constructor(options: PluginSupervisorOptions) {
@@ -90,6 +95,14 @@ export class PluginSupervisor extends EventEmitter {
 
   get pid(): number | undefined {
     return this.child?.pid
+  }
+
+  get crashCount(): number {
+    return this.totalCrashes
+  }
+
+  get lastExitInfo(): { code: number; at: number; reason: 'startup' | 'heartbeat' | 'crash' } | null {
+    return this.lastExit
   }
 
   private setState(next: PluginProcessState): void {
@@ -306,9 +319,14 @@ export class PluginSupervisor extends EventEmitter {
     this.opts.logger?.(`[plugin-process] ${this.spec?.pluginId ?? '?'} 异常退出 code=${code}`)
     // 启动阶段就退出（入口不存在/权限 allowlist 配错/语法错误）→ 直接 disabled，不重启
     if (wasStarting) {
+      // 启动/激活失败不重试也不计入崩溃预算，但保留归因供排障
+      this.lastExit = { code, at: Date.now(), reason: 'startup' }
       this.setState('disabled')
       return
     }
+    this.totalCrashes += 1
+    this.lastExit = { code, at: Date.now(), reason: this.pendingCrashReason ?? 'crash' }
+    this.pendingCrashReason = null
     this.setState('crashed')
     if (this.exceededCrashBudget()) {
       this.setState('disabled')
@@ -346,6 +364,7 @@ export class PluginSupervisor extends EventEmitter {
       } catch (e) {
         this.opts.logger?.(`[plugin-process] 心跳发送失败：${(e as Error).message}，按 hang 处理`)
         this.intentionalExit = false
+        this.pendingCrashReason = 'heartbeat'
         this.killChild()
         return
       }

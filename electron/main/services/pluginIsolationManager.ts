@@ -39,6 +39,9 @@ export interface IsolatedPluginStatus {
   name: string
   version: string
   state: PluginProcessState
+  /** C8 运营：累计崩溃次数 / 最近异常退出归因（supervisor 实例内；stop 后清空） */
+  crashCount: number
+  lastExit: { code: number; at: number; reason: 'startup' | 'heartbeat' | 'crash' } | null
 }
 
 export interface PluginIsolationManagerOptions {
@@ -153,7 +156,9 @@ export function createPluginIsolationManager(
           pluginId,
           name: spec?.name ?? pluginId,
           version: spec?.version ?? '',
-          state: supervisor.state
+          state: supervisor.state,
+          crashCount: supervisor.crashCount,
+          lastExit: supervisor.lastExitInfo
         }
       })
     }

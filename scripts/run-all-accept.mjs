@@ -151,6 +151,8 @@ const ACCEPT = [
   ['plugin-log-sink', 'test/plugin-log-sink.accept.mjs'],
   // B/A3a：第三方事件流 RPC（openclaw.stream start/poll/cancel）
   ['plugin-openclaw-stream', 'test/plugin-openclaw-stream.accept.mjs'],
+  // C8：隔离插件崩溃计数/退出归因
+  ['plugin-crash-count', 'test/plugin-crash-count.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

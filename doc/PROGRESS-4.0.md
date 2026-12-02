@@ -4641,3 +4641,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **F1 中**：口径偏乐观（只按文件 mtime、仅启动清一次；持续写入的旧内容可长期留盘）→ 代码注释与 PLAN 改为明确限定，不宣称「7 天后必消失」；② **F3 低**：默认 7 天无断言（变异改默认仍绿）→ L9 改不传 `retentionDays`，3 天文件保留/8 天文件删除同时断言；runtime 接线断言改精确调用串。
 - 前提不成立/已另登记：F2 `0` 回落默认 7、F4 未来 mtime 不删/目录不可读静默——当前无调用方传 0，风险低，保留现状并在注释写明 `0/NaN` 回落默认。
 - 登记/边界：仅启动时清理，长驻进程不中途清理；C8 整项仍缺崩溃计数/安全模式/吊销归因；全量 126 套 accept 未跑。
+
+---
+
+### 5.x 增量 48 · C8 崩溃计数/退出归因（2026-12-02）
+
+**计划口径**：C8 运营最小集——崩溃计数、崩溃归因（承接增量 47）。
+
+**改动**
+- `PluginSupervisor`：`totalCrashes` + `lastExit{code,at,reason:'startup'|'heartbeat'|'crash'}`；运行期异常退出计数，启动期退出只记归因不计预算，心跳 hang 归因 heartbeat；主动 stop 保持不计。
+- `IsolatedPluginStatus` 增加 `crashCount/lastExit`，`plugin:kill-switch:get` 的 isolated 状态可见（运行期、supervisor 实例内；stop/重启/kill-switch stopAll 后清零，未落盘）。
+- 新增 `test/plugin-crash-count.accept.mjs` C1–C5 并注册 run-all：计数/归因、熔断封顶、主动 stop 不计数、statuses 接线、启动期归因不计预算；counts 127/ACCEPT122/123。
+
+**验收**：`plugin-crash-count` 5/5；`plugin` 74/74；`plugin-runtime-isolation` 18/18；`plugin-kill-switch` 6/6；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **中**：启动期退出不写 `lastExit`（child 启动失败无法归因）→ 记 `reason:'startup'`、不计崩溃预算，补 C5；② **中**：注释「本进程会话内」不成立（stop/重启清空）→ 改为「supervisor 实例生命周期内」并写 PLAN 限定；③ **中**：PLAN 称 kill-switch isolated「直接可见」但 stopAll 清表 → 文案限定并注明未落盘；④ **低**：`lastExit` 实为「最近异常退出」、心跳 hang 归因不可区分 → 增加 `reason`（startup/heartbeat/crash）；⑤ **测试**：C1 只验 number、C2 未验 disabled 后不增、C3 依赖 3s 超时 → C1 加 `at>0`/reason、C2 等待后计数不变、C3 `stopTimeoutMs:50`、新增 C5。
+- 前提不成立/已覆盖：新增字段无仓内字面量消费者，不 breaking；`lastExit` 只含 code/at/reason，不泄漏路径。
+- 登记/边界：计数不持久化（应用/插件重启归零）；渲染端尚无消费新字段（PluginManager 仅展示状态）；C8 仍缺安全模式、吊销归因；全量 127 套 accept 未跑。
