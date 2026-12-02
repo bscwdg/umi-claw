@@ -4459,3 +4459,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① `openClawConfig` 路径派生零用例（改成错误路径仍绿）→ 新增 H2b 写真实 `openclaw.json` 断言 `openclaw/main`；② `clawJsPath` 只 includes+endsWith → 精确断言 `openclaw/node_modules/openclaw/dist/index.js`；③ 类型用 `unknown + as never` 脱离 tsc → 改 `Pick<ResolveGatewayModelsInput,...>` 并删 cast；④ H3 只锁 wrapper 形状、调用点内联仍绿 → 断言终端 runtime / hostOps 两处调用点；⑤ H4 弱析取 → 精确「第四刀 + gatewayConfig.ts」并锁 AGENTS/README 计数；⑥ PROGRESS 缺第四刀 → 本条补记。
 - 前提不成立/已覆盖：生产行为逐字段等价（审查方旧实现独立重算 deep-equal；多 agent/真实预设/改 openclaw.json 后重算一致）；旧 import 清理无副作用。
 - 登记/边界：`targetConfigDir` 目前无消费方（保留用于既有契约字段）；`typecheck:vue` ratchet 49<52；全量 119 套 accept 未跑。
+
+---
+
+### 5.x 增量 38 · C 小债：index.ts 拆分第五刀（启动期 E2E 探针）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（目标 ≤1,800 行）。
+
+**改动**
+- 新增 `electron/main/startup/probes.ts`：`runStartupProbes(deps)` 依次处理 `UMI_STARTUP_PROBE` / `UMI_INSTALL_PROBE` / `UMI_ISOLATION_PROBE`；命中写 marker + quit 返回 true，否则 false。deps 显式注入 app/env/utilityProcess/路径，模块不 import electron。
+- `index.ts` 删除三段探针实现（约 215 行），改一次调用并清理不再使用的 import；**2,285 → 2,070 行**。
+- 新增 `test/startup-probes.accept.mjs` P1–P6 并注册 run-all：无探针、startup marker、install 缺包错误 marker、isolation 缺 main 错误 marker、**三 env 同设 startup 优先**、index 单次调用/旧块移出/行数 ratchet；counts 120/ACCEPT115/116。
+
+**验收**：`startup-probes` 6/6；`startup-gateway-config` 5/5；`startup-user-data` 5/5；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，结论「无行为回退，可提交」）**：
+- 属实→已修：① 探针顺序未咬合（install→isolation→startup 变异仍绿）→ 新增 P6 三 env 同设断言 startup 优先且不写其它 marker；② `return true`/闭合 `}` 缩进 6/4 空格不符 §3.1 → 统一 4/2；③ PROGRESS 缺第五刀 → 本条补记；④ 同步 `startup-gateway-config` H4 的 AGENTS/README 计数（2,285/119/114 → 2,070/120/115），提交信息明示。
+- 行为等价强证据：旧块 214 行与新模块归一化后逐行一致（仅 3 处 `return`→`return true`）；`process.*`/`UMI_`/旧符号残留 0；探针在单实例守卫后、窗口/DB 前。
+- 登记/边界：install/isolation 的 utilityProcess 真实启动、更新/回滚、security 五方法仍只靠 e2e（纯 Node 只验证分支与 marker）；`typecheck:vue` ratchet 49<52；全量 120 套 accept 未跑。

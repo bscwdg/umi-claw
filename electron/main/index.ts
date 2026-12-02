@@ -25,18 +25,12 @@ import { ObsidianManager } from './obsidian/obsidianManager'
 import { OFFICIAL_MODEL_PRESETS, describeImageModelFromConfig, pickArkApiKeyFromConfig } from './modelConfig'
 import { openClawPaths, buildOpenClawEnv, toPosix, GATEWAY_TOKEN } from './openClawPaths'
 import { shouldSpeakInApp } from './fish/voice/core/openclawTts'
-import { readFileSync, existsSync, readdirSync, mkdirSync, appendFileSync, writeFileSync } from 'fs'
+import { readFileSync, existsSync, readdirSync, mkdirSync, appendFileSync } from 'fs'
 import { spawn, execFile } from 'child_process'
 import { createTerminalSessionRegistry } from './terminalSessions'
 
 // ── 4.0 插件内核（Phase 0/1）──────────────────────────────────────────────────
 import { createPluginRuntime, type PluginRuntime } from './services/pluginRuntime'
-import { createUtilityProcessFork } from './kernel'
-import { createPluginIsolationManager } from './services/pluginIsolationManager'
-import { installPlugin as installPluginPackage, rollbackPlugin as rollbackInstalledPlugin } from './services/pluginInstaller'
-import { buildPluginPermissionEnv } from './services/pluginPermissions'
-import { createPermissionAudit, createPermissionBroker, createPermissionStore } from './services/pluginPermissions'
-import { createPluginServiceBridge } from './services/pluginServiceBridge'
 import {
   createHostOpsService,
   createNotificationsService,
@@ -68,6 +62,7 @@ import { applyApprovalGateConfig, approvalGateTarget } from './services/approval
 import { createLogForwarding } from './startup/logForwarding'
 import { configureUserDataPaths } from './startup/userData'
 import { readActualGatewayPort } from './startup/gatewayPort'
+import { runStartupProbes } from './startup/probes'
 import { getOpenClawRuntimeConfig as getOpenClawRuntimeConfigFrom, resolveGatewayModelsFromConfig } from './startup/gatewayConfig'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
@@ -1529,229 +1524,19 @@ app.whenReady().then(async () => {
   if (!singleInstanceLock) return
   electronApp.setAppUserModelId('com.clawdesktop.app')
 
-  // Phase 0 启动级 E2E：只验证真实 Electron app 能走到 whenReady 并正常退出。
-  // 放在窗口/DB/网关初始化之前，避免测试把用户真实 dataDir 或网关拉起来。
-  // 打包版不设这个 env 就完全无行为；它只服务 `test/startup.e2e.mjs`。
-  if (process.env.UMI_STARTUP_PROBE === '1') {
-    const probeDir = process.env.CLAW_DATA_DIR || app.getPath('userData')
-    mkdirSync(probeDir, { recursive: true })
-    writeFileSync(
-      join(probeDir, 'startup-probe.json'),
-      JSON.stringify({ ok: true, version: app.getVersion(), at: Date.now() })
-    )
-    app.quit()
+  if (
+    await runStartupProbes({
+      app,
+      env: process.env,
+      utilityProcess,
+      resourcesPath: process.resourcesPath,
+      dirname: __dirname,
+      cwd: process.cwd()
+    })
+  ) {
     return
   }
 
-  // C5 真机探针：真实 .umi-plugin 安装 → staging child → utilityProcess 启动 → invoke。
-  if (!app.isPackaged && process.env.UMI_INSTALL_PROBE === '1') {
-    const probeDir = process.env.UMI_INSTALL_PROBE_DIR || process.env.CLAW_DATA_DIR || app.getPath('userData')
-    mkdirSync(probeDir, { recursive: true })
-    const packageFile = process.env.UMI_INSTALL_PACKAGE
-    let serviceBridge: any = null
-    const manager = createPluginIsolationManager({
-      fork: createUtilityProcessFork(utilityProcess),
-      hostVersion: app.getVersion(),
-      buildEnv: (spec) =>
-        buildPluginPermissionEnv({
-          pluginDir: spec.packageDir,
-          dataDir: spec.dataDir,
-          cwd: dirname(spec.entry),
-          permissions: spec.permissions ?? {},
-          extraReadDirs: [dirname(spec.entry), process.resourcesPath, app.getAppPath()]
-        }),
-      logger: (line) => console.error('[install-probe]', line),
-      serviceCall: (id, service, method, args) => serviceBridge!.call(id, service, method, args)
-    })
-    try {
-      if (!packageFile) throw new Error('缺少 UMI_INSTALL_PACKAGE')
-      const installed = installPluginPackage({
-        dataDir: probeDir,
-        packageFile,
-        allowSelfSigned: true,
-        stagingChildSource: join(__dirname, 'pluginProcessChild.js'),
-        hostChildEntry: join(__dirname, 'pluginProcessChild.js'),
-        hostVersion: app.getVersion()
-      })
-      if (!installed.ok) throw new Error(`${installed.code}: ${installed.message}`)
-      const permStore = createPermissionStore(join(probeDir, 'permissions.json'))
-      permStore.grant(installed.record.id, installed.record.permissions ?? {})
-      const broker = createPermissionBroker({
-        store: permStore,
-        audit: createPermissionAudit(join(probeDir, 'permission-audit.log')),
-        rootsFor: () => ({ pluginDir: installed.record.packageDir, dataDir: installed.record.dataDir })
-      })
-      serviceBridge = createPluginServiceBridge({
-        broker,
-        resolveService: (_id, name) => (name === 'kv' ? { get: async () => 'host-value', set: async () => true } : undefined)
-      })
-      const startRecord = async (record) => {
-        await manager.start({
-          pluginId: record.id,
-          name: record.name,
-          version: record.version,
-          entry: record.entry,
-          mainPath: join(record.packageDir, 'main.js'),
-          packageDir: record.packageDir,
-          dataDir: record.dataDir,
-          services: record.permissions?.services ?? [],
-          permissions: record.permissions,
-          config: {}
-        })
-      }
-      await startRecord(installed.record)
-      const envResult = await manager.invoke(installed.record.id, 'env')
-      const serviceResult = await manager.invoke(installed.record.id, 'read')
-      const versions = [installed.record.version]
-      let uninstalled = false
-      const updateFile = process.env.UMI_INSTALL_UPDATE_PACKAGE
-      if (updateFile) {
-        await manager.stopAll()
-        const updated = installPluginPackage({
-          dataDir: probeDir,
-          packageFile: updateFile,
-          allowSelfSigned: true,
-          stagingChildSource: join(__dirname, 'pluginProcessChild.js'),
-          hostChildEntry: join(__dirname, 'pluginProcessChild.js'),
-          hostVersion: app.getVersion()
-        })
-        if (!updated.ok) throw new Error(`update ${updated.code}: ${updated.message}`)
-        versions.push(updated.record.version)
-        await startRecord(updated.record)
-        await manager.invoke(updated.record.id, 'env')
-        await manager.stopAll()
-        const rolled = rollbackInstalledPlugin(probeDir, updated.record.id)
-        if (!rolled.ok) throw new Error(`rollback ${rolled.code}: ${rolled.message}`)
-        versions.push(rolled.record.version)
-        await startRecord(rolled.record)
-        await manager.invoke(rolled.record.id, 'env')
-        await manager.stopAll()
-        uninstalled = false
-      }
-      writeFileSync(
-        join(probeDir, 'install-probe.json'),
-        JSON.stringify({
-          ok: true,
-          id: installed.record.id,
-          version: installed.record.version,
-          versions,
-          uninstalled,
-          entry: installed.record.entry,
-          state: 'running',
-          env: envResult,
-          serviceResult,
-          at: Date.now()
-        })
-      )
-    } catch (e) {
-      writeFileSync(
-        join(probeDir, 'install-probe.json'),
-        JSON.stringify({ ok: false, error: (e as Error)?.message ?? String(e), at: Date.now() })
-      )
-    } finally {
-      await manager.stopAll()
-      app.quit()
-    }
-    return
-  }
-
-  // Phase 1 B3 真机探针：真实 utilityProcess + permission NODE_OPTIONS + 服务桥。
-  // 只给 e2e 用；正常启动不设 env 就完全无行为。
-  if (!app.isPackaged && process.env.UMI_ISOLATION_PROBE === '1') {
-    const probeDir = process.env.CLAW_DATA_DIR || app.getPath('userData')
-    mkdirSync(probeDir, { recursive: true })
-    const pluginDir = process.env.UMI_ISOLATION_PLUGIN_DIR || process.cwd()
-    const mainPath = process.env.UMI_ISOLATION_MAIN
-    const dataDir = join(probeDir, 'plugin-data')
-    const hostSecretPath = join(probeDir, 'host-secret.txt')
-    writeFileSync(hostSecretPath, 'host-only', 'utf8')
-    // 走真实权限 broker + service bridge（不是 stub）：E2E 要证明 B2/B3 串联
-    const permStore = createPermissionStore(join(probeDir, 'permissions.json'))
-    permStore.grant('probe', { services: ['kv'] })
-    const broker = createPermissionBroker({
-      store: permStore,
-      audit: createPermissionAudit(join(probeDir, 'plugin-audit.log')),
-      rootsFor: () => ({ pluginDir, dataDir })
-    })
-    const serviceBridge = createPluginServiceBridge({
-      broker,
-      resolveService: (_id, name) =>
-        name === 'kv' ? { get: async () => 'host-value', set: async () => true } : undefined
-    })
-    const manager = createPluginIsolationManager({
-      fork: createUtilityProcessFork(utilityProcess),
-      hostVersion: app.getVersion(),
-      buildEnv: (spec) =>
-        buildPluginPermissionEnv({
-          pluginDir: spec.packageDir,
-          dataDir: spec.dataDir,
-          cwd: dirname(spec.entry),
-          permissions: {},
-          extraReadDirs: [
-            dirname(spec.entry),
-            process.resourcesPath,
-            dirname(process.resourcesPath),
-            app.getAppPath()
-          ]
-        }),
-      logger: (line) => console.error('[isolation-probe]', line),
-      serviceCall: (id, service, method, args) => serviceBridge.call(id, service, method, args)
-    })
-    try {
-      if (!mainPath) throw new Error('缺少 UMI_ISOLATION_MAIN')
-      const entry = join(__dirname, 'pluginProcessChild.js')
-      await manager.start({
-        pluginId: 'probe',
-        entry,
-        mainPath,
-        packageDir: dirname(mainPath),
-        dataDir,
-        services: ['kv'],
-        config: {
-          secretPath: hostSecretPath,
-          nativePath: join(
-            app.getAppPath(),
-            'node_modules',
-            '@rollup',
-            'rollup-win32-x64-msvc',
-            'rollup.win32-x64-msvc.node'
-          )
-        }
-      })
-      const result = await manager.invoke('probe', 'read')
-      const security: Record<string, unknown> = {}
-      for (const method of ['escape', 'spawn', 'worker', 'native', 'env']) {
-        try {
-          security[method] = { ok: true, value: await manager.invoke('probe', method) }
-        } catch (e) {
-          security[method] = {
-            ok: false,
-            code: (e as { code?: string })?.code,
-            message: (e as Error)?.message
-          }
-        }
-      }
-      writeFileSync(
-        join(probeDir, 'isolation-probe.json'),
-        JSON.stringify({
-          ok: true,
-          result,
-          security,
-          state: 'running',
-          at: Date.now()
-        })
-      )
-    } catch (e) {
-      writeFileSync(
-        join(probeDir, 'isolation-probe.json'),
-        JSON.stringify({ ok: false, error: (e as Error)?.message ?? String(e), at: Date.now() })
-      )
-    } finally {
-      await manager.stopAll()
-      app.quit()
-    }
-    return
-  }
   protocol.handle('app', async (request) => {
     let urlPath = request.url.replace('app://', '')
 
