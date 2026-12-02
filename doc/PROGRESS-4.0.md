@@ -4724,3 +4724,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1**：`redirect:'follow'` 后不校验最终 URL，https→http 可绕过 → 加 `res.url` 协议校验（D7）；② **P1/P2**：提前 return 不取消连接、`arrayBuffer` 全量入内存才限流 → 流式 reader 累计、超限 abort+cancel（D8/D9）；③ **P2**：`installPluginFromUrl` 一步安装绕过 inspect/TOFU → 删除该入口，测试锁「不提供」；④ **P2 测试假绿**：D3 CL 用例 body 也超限 → body 改 `'abc'`、CL=5 分离；⑤ **P3**：sha 大小写、finally rmSync 覆盖返回值、mkdir 抛错、空 target 死代码 → sha 不敏感比较、清理包 try、mkdir 转 code、空串先判；⑥ 下载上限 256MB 与 PLAN 64MB 不一致 → 硬上限 64MB。
 - 前提不成立/已覆盖：`127.0.0.1.evil.com`/`localhost.` 拒绝；重定向循环 fetch 抛错被 catch；abort 在真实 body 阶段有效（审查方实测）；`download.expectedSha256` 与顶层不冲突（一步安装已删）。
 - 登记/边界：无 IP allowlist（SSRF 待接线）；下载目录不进 backup/诊断、崩溃残留无清理；安装 IPC/UI 未接；全量 130 套 accept 未跑。
+
+---
+
+### 5.x 增量 52 · C2 URL 侧载 SSRF/重定向加固（2026-12-02）
+
+**计划口径**：B/C2「侧载文件/URL」——承接增量 51 下载 API 的安全审查。
+
+**改动**
+- `downloadPluginPackage`：`redirect:'manual'` 手写重定向循环（≤5），**每一跳**校验协议 + SSRF；3xx 响应体 cancel；DNS 解析也纳入超时；最终 `res.url` 同时校验协议与私网。
+- `isPrivateAddress` 重写：IPv4 私网/loopback/link-local/CGNAT；IPv6 `::1`/`fe80::/10`/`fec0::/10`/`fc00::/7`/NAT64/6to4/Teredo/`::ffff:` 映射；**先剥 `[]` 且仅对含 `:` 的字面量做 IPv6 判断**（修 `fdroid.org`/`fcc.gov` 误杀）。
+- `test/plugin-download.accept.mjs` D1–D15：新增中间跳 http 拒绝、公网域名不误杀 + IPv6 字面量零 DNS 拒绝、最终 URL 私网拒绝、`isPrivateAddress` 网段矩阵；counts 不变 130/ACCEPT125/126。
+
+**验收**：`plugin-download` 15/15；`plugin-installer` 13/13；`plugin` 74/74（并行首跑 73/74 为既有时序 flake，单独复跑 74/74）；`plugin-export-data` 4/4；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P1**：`startsWith('fc'/'fd')` 作用于 hostname，误杀 `fdroid.org`/`fcc.gov` → 仅对含 `:` 的 IPv6 字面量判断，D13 锁；② **P2**：IPv6 覆盖不全（fe81/fec0/NAT64/6to4/Teredo）、`URL.hostname` 带 `[]` → 重写网段判断 + 剥方括号，D13/D15；③ **P2**：删「重定向中间跳协议校验」变异仍绿 → D12 断言只对 https 发一次请求；④ **P3**：最终 `res.url` 不查私网、3xx body 未 cancel、DNS 不受 timeout → 全补；⑤ **P2 文档**：PLAN/PROGRESS 旧描述（`installPluginFromUrl`/D1–D6/SSRF 待接线）→ 本增量同步。
+- 前提不成立/已登记：DNS rebinding（解析后未 pin IP）、`allowInsecureLocalhost` 下远程 302→localhost（dev-only）作为已知边界写入 PLAN；多地址任一私网即拒绝（过严但 fail-closed）。
+- 登记/边界：安装 IPC/UI 未接；全量 130 套 accept 未跑。

@@ -5,6 +5,7 @@
 
 import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
@@ -113,9 +114,58 @@ export interface DownloadPluginPackageOptions {
   /** 仅本地开发：允许 http://127.0.0.1|localhost（默认 false，生产只走 https） */
   allowInsecureLocalhost?: boolean
   expectedSha256?: string
+  /** 测试注入；默认 node:dns */
+  lookup?: (hostname: string) => Promise<Array<{ address: string; family: number }>>
+  /** 最大重定向次数（默认 5） */
+  maxRedirects?: number
 }
 
 const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+
+/** 拒绝 SSRF：loopback/私网/链路本地/保留地址（IPv4 与 IPv6） */
+export function isPrivateAddress(address: string): boolean {
+  let ip = String(address ?? '').toLowerCase().trim()
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1)
+  if (!ip) return true
+
+  // IPv6 字面量：hostname 不含 ':' 时绝不能按 'fc'/'fd' 前缀判断（会误杀 fdroid.org）
+  if (ip.includes(':')) {
+    if (ip === '::1' || ip === '::' || ip === '0:0:0:0:0:0:0:1') return true
+    if (ip.startsWith('::ffff:')) {
+      const rest = ip.slice(7)
+      if (rest.includes('.')) return isPrivateAddress(rest)
+      // ::ffff:7f00:1 → 127.0.0.1
+      const hex = rest.split(':')
+      if (hex.length === 2) {
+        const hi = parseInt(hex[0], 16)
+        const lo = parseInt(hex[1], 16)
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          return isPrivateAddress(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
+        }
+      }
+      return false
+    }
+    // fe80::/10
+    if (/^fe[89ab]/.test(ip)) return true
+    // fec0::/10 site-local
+    if (/^fe[c-f]/.test(ip)) return true
+    // fc00::/7 unique local
+    if (/^f[cd]/.test(ip)) return true
+    // NAT64 / 6to4 / Teredo
+    if (ip.startsWith('64:ff9b:') || ip.startsWith('2002:') || ip.startsWith('2001:0')) return true
+    return false
+  }
+
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b] = parts
+  if (a === 10 || a === 127 || a === 0) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
 
 function isAllowedPluginUrl(raw: string, allowInsecureLocalhost: boolean): boolean {
   let parsed: URL
@@ -200,15 +250,91 @@ export async function downloadPluginPackage(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   const staging = `${target}.tmp-${process.pid}-${Date.now()}`
-  try {
-    const res = await fetchImpl(rawUrl, { signal: controller.signal, redirect: 'follow' })
-    if (!res || typeof res.ok !== 'boolean') {
-      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '下载响应不合法' }
+  const lookupFn =
+    options.lookup ?? ((hostname: string) => dnsLookup(hostname, { all: true, verbatim: true }))
+  const lookupWithTimeout = (hostname: string): Promise<Array<{ address: string; family: number }>> =>
+    Promise.race([
+      lookupFn(hostname),
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error('DNS 解析超时')), timeoutMs)
+      })
+    ])
+  const maxRedirects = Math.max(0, Math.min(10, options.maxRedirects ?? 5))
+
+  /** 解析并拒绝内网/loopback 目标（localhost 仅在 allowInsecure 时放行 loopback） */
+  const resolveAllowed = async (u: URL): Promise<string | null> => {
+    const localhost = u.hostname === '127.0.0.1' || u.hostname === 'localhost'
+    if (localhost && allowInsecure) return null
+    if (isPrivateAddress(u.hostname)) return `不允许访问内网地址：${u.hostname}`
+    try {
+      const addresses = await lookupWithTimeout(u.hostname)
+      if (!addresses.length) return `域名解析失败：${u.hostname}`
+      if (addresses.some((item) => isPrivateAddress(item.address))) {
+        return `域名解析到内网地址：${u.hostname}`
+      }
+    } catch (e) {
+      return `域名解析失败：${u.hostname}（${(e as Error)?.message ?? e}）`
     }
+    return null
+  }
+
+  try {
+    let current = new URL(rawUrl)
+    let res: Response | null = null
+    let redirects = 0
+    while (true) {
+      const blocked = await resolveAllowed(current)
+      if (blocked) {
+        controller.abort()
+        return { ok: false, code: 'VALIDATION_ERROR', message: blocked }
+      }
+      res = await fetchImpl(current.toString(), { signal: controller.signal, redirect: 'manual' })
+      if (!res || typeof res.ok !== 'boolean') {
+        return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '下载响应不合法' }
+      }
+      const status = Number(res.status) || 200
+      if (status >= 300 && status < 400 && status !== 304) {
+        const location = res.headers?.get?.('location')
+        if (!location) {
+          controller.abort()
+          return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '重定向缺少 Location' }
+        }
+        if (redirects >= maxRedirects) {
+          controller.abort()
+          return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '重定向次数过多' }
+        }
+        try {
+          await (res as unknown as { body?: { cancel?: () => Promise<void> } }).body?.cancel?.()
+        } catch {
+          /* 响应体取消失败不阻断 */
+        }
+        redirects++
+        current = new URL(String(location), current)
+        if (!isAllowedPluginUrl(current.toString(), allowInsecure)) {
+          controller.abort()
+          return { ok: false, code: 'VALIDATION_ERROR', message: `重定向后 URL 不允许：${current.toString()}` }
+        }
+        continue
+      }
+      break
+    }
+    if (!res) return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '下载响应不合法' }
     // 跟随重定向后必须重新校验最终 URL（防 https→http 降级）
-    if (typeof res.url === 'string' && res.url && !isAllowedPluginUrl(res.url, allowInsecure)) {
-      controller.abort()
-      return { ok: false, code: 'VALIDATION_ERROR', message: `重定向后 URL 不允许：${res.url}` }
+    if (typeof res.url === 'string' && res.url) {
+      if (!isAllowedPluginUrl(res.url, allowInsecure)) {
+        controller.abort()
+        return { ok: false, code: 'VALIDATION_ERROR', message: `重定向后 URL 不允许：${res.url}` }
+      }
+      let finalHost = ''
+      try {
+        finalHost = new URL(res.url).hostname
+      } catch {
+        finalHost = ''
+      }
+      if (finalHost && isPrivateAddress(finalHost)) {
+        controller.abort()
+        return { ok: false, code: 'VALIDATION_ERROR', message: `最终 URL 指向内网地址：${finalHost}` }
+      }
     }
     if (!res.ok) {
       controller.abort()

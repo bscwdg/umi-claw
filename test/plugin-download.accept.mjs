@@ -19,6 +19,9 @@ const mod = await import(
   ).href
 )
 const r = new Recorder('plugin-download')
+const PUBLIC_DNS = async () => [{ address: '93.184.216.34', family: 4 }]
+const dl = (url, target, opts = {}) =>
+  mod.downloadPluginPackage(url, target, { lookup: PUBLIC_DNS, ...opts })
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8')
 
 function response(body, { status = 200, headers = {} } = {}) {
@@ -35,7 +38,7 @@ await r.check('D1', 'https 下载成功并落盘', async () => {
   const root = mkdtempSync(join(tmpdir(), 'umi-download-'))
   try {
     const target = join(root, 'pkg.umi-plugin')
-    const out = await mod.downloadPluginPackage('https://example.com/p.umi-plugin', target, {
+    const out = await dl('https://example.com/p.umi-plugin', target, {
       fetchImpl: async () => response('PK-package')
     })
     assertEq(out.ok, true, '下载成功')
@@ -56,12 +59,12 @@ await r.check('D2', 'http 拒绝；localhost 显式放行', async () => {
       calls++
       return response('ok')
     }
-    const denied = await mod.downloadPluginPackage('http://example.com/p', target, { fetchImpl })
+    const denied = await dl('http://example.com/p', target, { fetchImpl })
     assertEq(denied.ok, false, '外网 http 拒绝')
     assertEq(calls, 0, '不发起请求')
-    const localDenied = await mod.downloadPluginPackage('http://127.0.0.1/p', target, { fetchImpl })
+    const localDenied = await dl('http://127.0.0.1/p', target, { fetchImpl })
     assertEq(localDenied.ok, false, 'localhost http 默认拒绝')
-    const allowed = await mod.downloadPluginPackage('http://127.0.0.1/p', target, {
+    const allowed = await dl('http://127.0.0.1/p', target, {
       fetchImpl,
       allowInsecureLocalhost: true
     })
@@ -77,12 +80,12 @@ await r.check('D3', '超过上限拒绝（声明/实际 body）', async () => {
   const root = mkdtempSync(join(tmpdir(), 'umi-download-size-'))
   try {
     const target = join(root, 'pkg')
-    const byLength = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const byLength = await dl('https://example.com/p', target, {
       maxBytes: 4,
       fetchImpl: async () => response('abc', { headers: { 'content-length': '5' } })
     })
     assertEq(byLength.ok, false, 'content-length 超限拒绝')
-    const byBody = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const byBody = await dl('https://example.com/p', target, {
       maxBytes: 4,
       fetchImpl: async () => response('12345')
     })
@@ -98,12 +101,12 @@ await r.check('D4', 'HTTP 非 2xx / fetch 抛错 / 超时', async () => {
   const root = mkdtempSync(join(tmpdir(), 'umi-download-fail-'))
   try {
     const target = join(root, 'pkg')
-    const http = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const http = await dl('https://example.com/p', target, {
       fetchImpl: async () => response('nope', { status: 404 })
     })
     assertEq(http.ok, false, '404 拒绝')
     assert(/HTTP 404/.test(http.message), '错误含状态码')
-    const boom = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const boom = await dl('https://example.com/p', target, {
       fetchImpl: async () => {
         throw new Error('net down')
       }
@@ -111,7 +114,7 @@ await r.check('D4', 'HTTP 非 2xx / fetch 抛错 / 超时', async () => {
     assertEq(boom.ok, false, '网络错误拒绝')
     assert(/net down/.test(boom.message), '透传原因')
 
-    const timeout = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const timeout = await dl('https://example.com/p', target, {
       timeoutMs: 1000,
       fetchImpl: (_url, init) =>
         new Promise((_resolve, reject) => {
@@ -132,12 +135,12 @@ await r.check('D5', 'expectedSha256 匹配/不匹配', async () => {
     const target = join(root, 'pkg')
     const body = 'package-bytes'
     const sha = createHash('sha256').update(body).digest('hex')
-    const ok = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const ok = await dl('https://example.com/p', target, {
       expectedSha256: sha,
       fetchImpl: async () => response(body)
     })
     assertEq(ok.ok, true, '哈希匹配通过')
-    const bad = await mod.downloadPluginPackage('https://example.com/p', join(root, 'p2'), {
+    const bad = await dl('https://example.com/p', join(root, 'p2'), {
       expectedSha256: '0'.repeat(64),
       fetchImpl: async () => response(body)
     })
@@ -161,7 +164,7 @@ await r.check('D7', '跟随后最终 URL 不是 https → 拒绝（防 https→h
   const root = mkdtempSync(join(tmpdir(), 'umi-download-redirect-'))
   try {
     const target = join(root, 'pkg')
-    const out = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const out = await dl('https://example.com/p', target, {
       fetchImpl: async () => ({ ...response('evil'), url: 'http://evil.example.com/p' })
     })
     assertEq(out.ok, false, '重定向到 http 拒绝')
@@ -196,7 +199,7 @@ await r.check('D8', '流式读取超限立即 abort，不读完整包', async ()
         })
       }
     }
-    const out = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const out = await dl('https://example.com/p', target, {
       maxBytes: 15,
       fetchImpl: async () => streamRes
     })
@@ -215,7 +218,7 @@ await r.check('D9', 'content-length 超限 / sha 不匹配时 abort 连接', asy
   try {
     const target = join(root, 'pkg')
     let signal = null
-    const out = await mod.downloadPluginPackage('https://example.com/p', target, {
+    const out = await dl('https://example.com/p', target, {
       maxBytes: 2,
       fetchImpl: async (_url, init) => {
         signal = init.signal
@@ -225,7 +228,7 @@ await r.check('D9', 'content-length 超限 / sha 不匹配时 abort 连接', asy
     assertEq(out.ok, false, '超限拒绝')
     assert(signal && signal.aborted === true, '提前拒绝时 abort 连接')
 
-    const shaRes = await mod.downloadPluginPackage('https://example.com/p', join(root, 'p2'), {
+    const shaRes = await dl('https://example.com/p', join(root, 'p2'), {
       expectedSha256: '0'.repeat(64),
       fetchImpl: async () => response('abc')
     })
@@ -234,6 +237,156 @@ await r.check('D9', 'content-length 超限 / sha 不匹配时 abort 连接', asy
     rmSync(root, { recursive: true, force: true })
   }
   return 'abort 连接 ✓'
+})
+
+await r.check('D10', 'SSRF：直连私网/解析到私网/重定向到私网都拒绝', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-ssrf-'))
+  try {
+    const target = join(root, 'pkg')
+    const direct = await dl('https://127.0.0.1/p', target)
+    assertEq(direct.ok, false, '直连 loopback 拒绝')
+    assert(/内网地址/.test(direct.message), '原因=内网')
+
+    const resolved = await dl('https://evil.example.com/p', target, {
+      lookup: async () => [{ address: '10.0.0.7', family: 4 }]
+    })
+    assertEq(resolved.ok, false, '解析到私网拒绝')
+    assert(/解析到内网/.test(resolved.message), '原因=解析内网')
+
+    const redirected = await dl('https://example.com/p', target, {
+      lookup: async (host) =>
+        host === 'example.com' ? [{ address: '93.184.216.34', family: 4 }] : [{ address: '10.0.0.7', family: 4 }],
+      fetchImpl: async (url) =>
+        url.includes('example.com')
+          ? { ok: false, status: 302, headers: { get: () => 'https://internal.example.com/p' }, url }
+          : response('should-not-fetch')
+    })
+    assertEq(redirected.ok, false, '重定向到私网拒绝')
+    assert(/内网/.test(redirected.message), '原因=重定向内网')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return 'SSRF 防护 ✓'
+})
+
+await r.check('D11', '重定向次数上限拒绝', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-loop-'))
+  try {
+    const target = join(root, 'pkg')
+    let hops = 0
+    const out = await dl('https://example.com/p', target, {
+      maxRedirects: 2,
+      fetchImpl: async (url) => {
+        hops++
+        return {
+          ok: false,
+          status: 302,
+          headers: { get: () => 'https://example.com/p' },
+          url
+        }
+      }
+    })
+    assertEq(out.ok, false, '超过重定向上限拒绝')
+    assert(/重定向次数过多/.test(out.message), '原因=次数')
+    assertEq(hops, 3, '只请求 maxRedirects+1 次')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '重定向上限 ✓'
+})
+
+await r.check('D12', '重定向中间跳 http 立即拒绝，不对 http 发起请求', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-http-hop-'))
+  try {
+    const target = join(root, 'pkg')
+    const urls = []
+    const out = await dl('https://example.com/p', target, {
+      fetchImpl: async (url) => {
+        urls.push(url)
+        return {
+          ok: false,
+          status: 302,
+          headers: { get: () => 'http://example.com/p' },
+          url
+        }
+      }
+    })
+    assertEq(out.ok, false, '重定向到 http 拒绝')
+    assert(/重定向后 URL 不允许/.test(out.message), '原因=重定向协议')
+    assertEq(urls.length, 1, '未对 http 发起请求')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '中间跳协议 ✓'
+})
+
+await r.check('D13', '公网域名不误杀；IPv6 私网字面量拒绝且不查 DNS', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-v6-'))
+  try {
+    const target = join(root, 'pkg')
+    const publicDomain = await dl('https://fdroid.org/p.umi-plugin', target, {
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchImpl: async () => response('ok')
+    })
+    assertEq(publicDomain.ok, true, 'fdroid.org 不误杀')
+
+    let lookups = 0
+    const noLookup = async () => {
+      lookups++
+      throw new Error('不应查 DNS')
+    }
+    for (const url of ['https://[::1]/p', 'https://[fec0::1]/p', 'https://[64:ff9b::a9fe:a9fe]/p', 'https://[::ffff:7f00:1]/p']) {
+      const out = await dl(url, target, { lookup: noLookup, fetchImpl: async () => response('x') })
+      assertEq(out.ok, false, `${url} 拒绝`)
+      assert(/内网地址/.test(out.message), `${url} 原因=内网`)
+    }
+    assertEq(lookups, 0, 'IPv6 字面量不查 DNS')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return 'IPv6/误杀 ✓'
+})
+
+await r.check('D14', '最终 res.url 指向私网 → 拒绝', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-final-'))
+  try {
+    const target = join(root, 'pkg')
+    const out = await dl('https://example.com/p', target, {
+      fetchImpl: async () => ({ ...response('x'), url: 'https://127.0.0.1/secret' })
+    })
+    assertEq(out.ok, false, '最终私网拒绝')
+    assert(/最终 URL 指向内网/.test(out.message), '原因=最终内网')
+    assert(!existsSync(target), '不落盘')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '最终 URL ✓'
+})
+
+await r.check('D15', 'isPrivateAddress 网段判定', () => {
+  const cases = [
+    ['10.0.0.1', true],
+    ['172.16.0.1', true],
+    ['172.31.255.255', true],
+    ['172.32.0.1', false],
+    ['169.254.169.254', true],
+    ['127.0.0.1', true],
+    ['192.168.1.1', true],
+    ['100.64.0.1', true],
+    ['93.184.216.34', false],
+    ['fdroid.org', false],
+    ['fcc.gov', false],
+    ['[::1]', true],
+    ['::ffff:7f00:1', true],
+    ['fec0::1', true],
+    ['64:ff9b::a9fe:a9fe', true],
+    ['2002:a9fe:a9fe::1', true],
+    ['2001:db8::1', false]
+  ]
+  for (const [address, expected] of cases) {
+    assertEq(mod.isPrivateAddress(address), expected, `${address} => ${expected}`)
+  }
+  return '网段判定 ✓'
 })
 
 const result = r.toJSON()
