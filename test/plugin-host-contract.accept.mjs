@@ -213,6 +213,51 @@ await r.check('H5', '第三方 child 运行时：ctx.host 精确两字段、ctx.
   }
 })
 
+await r.check('H8', '第三方授权 config：ctx.config 是启动快照（普通对象，无 get/set）', async () => {
+  const childBundle = bundleCjs('electron/main/kernel/pluginProcessChild.ts', 'a3a-host-child-cfg.cjs')
+  const dir = mkdtempSync(join(tmpdir(), 'umi-host-cfg-'))
+  const wrapper = join(dir, 'wrapper.cjs')
+  writeFileSync(wrapper, `const { startPluginProcessChild } = require(${JSON.stringify(childBundle)})\nstartPluginProcessChild()\n`, 'utf8')
+  const outFile = join(dir, 'seen.json')
+  const fixture = join(dir, 'plugin.cjs')
+  writeFileSync(
+    fixture,
+    `const fs = require('node:fs')\nmodule.exports = { activate(ctx) { fs.writeFileSync(${JSON.stringify(outFile)}, JSON.stringify({\n  config: ctx.config ?? null,\n  configGet: typeof ctx.config?.get,\n  configSet: typeof ctx.config?.set,\n  configKeys: ctx.config ? Object.keys(ctx.config).sort() : null\n})) } }\n`,
+    'utf8'
+  )
+  const node = resolveNodePath() ?? process.execPath
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
+  const child = spawn(node, [wrapper], { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+  const messages = []
+  child.on('message', (m) => messages.push(m))
+  const waitMessage = (type) => waitFor(() => messages.find((m) => m.type === type), { timeout: 8000 })
+  try {
+    child.send({
+      type: 'init',
+      pluginId: 'cfg',
+      pluginVersion: '1.0.0',
+      mainPath: fixture,
+      hostVersion: '5.0.0',
+      services: ['config'],
+      config: { interval: 1000, mode: 'safe' }
+    })
+    await waitMessage('ready')
+    child.send({ type: 'activate' })
+    await waitMessage('activated')
+    const seen = JSON.parse(readFileSync(outFile, 'utf8'))
+    assertDeepEq(seen.config, { interval: 1000, mode: 'safe' }, 'ctx.config 等于 init 快照')
+    assertEq(seen.configGet, 'undefined', '快照没有 get（不是 config 服务代理）')
+    assertEq(seen.configSet, 'undefined', '快照没有 set')
+    assertDeepEq(seen.configKeys, ['interval', 'mode'], '快照键完整')
+    return '授权 config 快照 ✓'
+  } finally {
+    child.send({ type: 'shutdown' })
+    await new Promise((resolve) => child.once('exit', resolve)).catch(() => undefined)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 await r.check('H6', '服务错误不漏宿主绝对路径：db.migrate 无 migrations 只给插件 id', () => {
   const db = read('electron/main/services/pluginDb.ts')
   assert(!/没有可用的 migrations（期望 \$\{join\(dir/.test(db), '错误文案不拼 migrations 绝对路径')

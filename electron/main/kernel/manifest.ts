@@ -8,6 +8,7 @@
 //   - 未知字段一律保留（向前兼容），不做白名单拒绝。
 
 import { isSafeCommandId, isSafeSettingsPath } from './contributions'
+import { PUBLIC_SERVICE_NAMES } from './serviceAllowlist'
 
 export type PluginId = string
 
@@ -221,17 +222,7 @@ function isSafePermissionPath(value: string): boolean {
 }
 
 /** 第三方可申请的宿主服务 allowlist（consent/abort/hostOps/legacyDb 属内部能力，永不对第三方开放） */
-export const PUBLIC_SERVICE_NAMES = [
-  'db',
-  'openclaw',
-  'notifications',
-  'config',
-  'kv',
-  'secrets',
-  'voice',
-  'http',
-  'dialog'
-] as const
+export { PUBLIC_SERVICE_NAMES }
 
 function parsePermissions(raw: unknown, pluginId: string): PluginPermissions | undefined {
   if (raw === undefined) return undefined

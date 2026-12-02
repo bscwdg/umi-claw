@@ -4328,3 +4328,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（A3a 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① F1 公开面可被加字段绕过（H1 只查 !dataDir/!paths）→ 改为**精确字段集** `['version','platform']` + 负向字段；② F2 H3 切片漏运行时注入 → 新增 **真实 child fork 探针**：ctx.host keys 精确 `['platform','version']`，并断言 init 载荷无 dataDir；③ F3 H4 hostEvents 形状错误、未调用 onResume → 改为 `{onResume}` 并实际触发/取消；④ F5 db.migrate 错误 message 带宿主绝对路径 → 固定安全文案；⑤ F6 child 缺 `ctx.id/version`（SDK 公开契约有）→ child 补 id/version，init 补 pluginVersion；⑥ F7 未授权 config 仍可见 → 只在 services 含 config 时赋值；⑦ F8 init 仍带 dataDir → 协议/supervisor 全删；⑧ F9 DB 公开面 path/request/backup 无断言 → H2 负向断言；⑨ F10 注释/CRLF/PROGRESS → 更新。
 - 登记/边界：F4 `process.cwd()` 位于 dataDir/plugin-runtime 下（既有隔离设计，非本批引入），文档已从「第三方不可见 dataDir/paths」收窄为「ctx.host 不含」并标注 cwd 前缀为已知边界，cwd 收窄留后续；`typecheck:vue` 仍 ratchet 49<52（非 0 错）。
+
+---
+
+### 5.x 增量 31 · B / A3a 小批：第三方可见面 async 化 + config 旁路收口（2026-12-02）
+
+**计划口径**：A3a「第三方可见面 async 化（config/notifications）」。**结论**：notifications 走 Promise；config 定为只读启动快照并关闭 config 服务；事件/流式 RPC 仍余。
+
+**改动**
+- SDK public：`ctx.config` 改为 `PluginConfigSnapshot = Readonly<Record<string, unknown>>`（启动快照，不再冒充同步 get/set）；`NotificationsApi.show` 返回 `Promise<void>`；文件头/文档明确 public 只描述第三方 isolated 语义，官方用 `@umi/plugin-sdk/official`。
+- hello 改为从 official 引入（官方 in-process 同步 context）。
+- **config 旁路收口（审查高优先）**：`PUBLIC_SERVICE_NAMES` 移除 `config`（单一真源新文件 `kernel/serviceAllowlist.ts`，manifest 与 capabilityConsistency 共用）；`pluginServiceBridge` 对 config get/set/all 兜底拒绝（旧 grant/旧安装态也走不通）；权限文案删除“读写本插件配置”；文档写清 `host.config.v1` 仅官方 internal。
+- `readInstalledConfig(record, dataDir)` 支持 fallback 目录：老安装态缺 `dataDir` 时按最终目录读 `config.json`，不再回落 `record.config`。
+- 新增 `test/plugin-api-async.accept.mjs` A1–A4 并注册：public 快照/notifications Promise、官方 kernel 同步 config、hello official/模板 public、bridge 返回 Promise、runtime 快照传递、文档接口块与 §七；host-contract 增 H8（**真实 child**：授权 config 时 ctx.config 是普通快照、无 get/set）。
+- PLAN-5.0 async 项标完成（事件/流式仍剩余）；counts 113/ACCEPT108/109。
+
+**验收**：`plugin-api-async` 4/4；`plugin-host-contract` 8/8；`plugin-permissions` 14/14；`plugin-http-dialog` 8/8；`plugin-capabilities` 5/5；`plugin` 74/74；`plugin-contract` 3/3；`plugin-api` 4/4；`plugin-runtime-isolation` 18/18；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（A3a async 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① 高 F1 第三方仍可经 `ctx.services.config` async 读写、绕过 configSchema/stop→start → 公开 allowlist 移除 config（单一真源 serviceAllowlist）+ bridge 对 config get/set/all 兜底拒绝 + 权限文案/文档同步；② F2 新测试自证（删 runtime 快照/改 bridge/child 换代理仍绿）→ host-contract 新增 H8 真实 child 授权 config 断言（普通快照、无 get/set），A4 增加接口块/§七断言；③ F3 文档接口块仍写 `PluginConfigApi` → 改 `PluginConfigSnapshot` 并加断言；④ F4 PLAN 三处 async 状态矛盾 → 统一为「visible async done、事件/流式剩余」；⑤ F5 AGENTS 同句 108/107 不一致 → 修正；⑥ F6 public 声称官方+第三方共用 → 文件头/文档明确 public 仅第三方 isolated，官方用 official；⑦ F9 测试解构 type-only 死变量 → 删除；⑧ F10 缺 dataDir 时 config 快照回落 record.config → 解析最终 dataDir 后读盘。
+- 登记/边界：事件/流式 RPC 仍 ❌（依赖 B1）；`typecheck:vue` ratchet 49<52（非 0 错）。

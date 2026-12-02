@@ -4,6 +4,8 @@
 // - 声明 host.db.v1 却没 inject db → 插件以为能用 DB，实际 ctx.db 不存在；
 // - inject 里写未知/内部服务 → 注册期才发现或运行期静默 undefined；
 // 这里把映射集中一份，注册期/安装期共用；官方插件与第三方只在「是否允许内部服务」上不同。
+
+import { PUBLIC_SERVICE_NAMES } from './serviceAllowlist'
 //
 // 能力分两类：
 // - 服务能力：host.db.v1 → db、host.openclaw.v1 → openclaw …，必须 inject 对应服务；
@@ -25,18 +27,7 @@ export const CAPABILITY_SERVICE_MAP: Record<string, string> = {
 export const CAPABILITY_SURFACE = new Set(['host.ipc.v1', 'host.jobs.v1', 'host.ui.slot.v1'])
 
 /** 第三方可注入的服务（与 manifest PUBLIC_SERVICE_NAMES 同一口径；内部能力永不对第三方开放） */
-export const PUBLIC_INJECT = new Set([
-  'host',
-  'db',
-  'openclaw',
-  'notifications',
-  'config',
-  'kv',
-  'secrets',
-  'voice',
-  'http',
-  'dialog'
-])
+export const PUBLIC_INJECT = new Set<string>(['host', ...PUBLIC_SERVICE_NAMES])
 const INTERNAL_INJECT = new Set(['consent', 'abort', 'hostOps', 'legacyDb'])
 
 export type CapabilityIssueKind = 'missing-inject' | 'inject-unknown' | 'inject-internal' | 'inject-not-allowed'

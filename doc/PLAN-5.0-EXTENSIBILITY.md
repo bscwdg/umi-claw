@@ -132,7 +132,7 @@ renderer
 
 ### 3.1 A3a 明细（v1.1 修订）
 
-1. **async 化**：**第三方可见面** async（`config`/`notifications`/`hostOps` 的 public 包装）；官方 in-process internal 可保留同步，Phase 0 不强制迁移；Phase 1 前再决定是否统一。同步面至少 4 API/6 调用点。
+1. **async 化**：✅ A3a — 第三方 visible 面 `notifications.show` 返回 Promise；`ctx.config` 明确为只读启动快照（无 get/set，保存走 host）；官方 in-process 保留同步。事件/流式 RPC 仍剩余。
 2. **事件/流式 RPC**：9 处 `handleEvent` 依赖 `event.sender`；第三方不得拿 Electron event；插件流通过 supervisor 的事件通道投递。
 3. **`onDemand`**：✅ A3a 删除（懒激活入口未实现；manifest 声明即 `MANIFEST_INVALID`）。
 4. **`contributes.settings` / `commands`**：✅ A3a 宿主收集并在插件管理页展示（设置页入口 + 命令列表；命令只做可发现性）。
@@ -161,7 +161,7 @@ renderer
 - 验收：47 套 / 854 项 + node:test 21（当时基线，全绿）
 
 未完成（下次 A3a 续）：
-- 第三方可见面 async 化 + 事件/流式 RPC（依赖 B1）
+- 事件/流式 RPC（依赖 B1）；第三方 visible 面 async 化已落地（notifications Promise + config 只读快照）
 - ~~`onDemand` 真懒激活~~（A3a 删除）；`contributes.settings/commands` 消费（A3a 已做可发现性）
 - ~~`capabilities` 与 `inject` 合并~~（A3a 已做）；~~`ctx.host` 公开/内部拆分~~（A3a 已做）
 - `hostBridge` 收窄与 UI 宿主 import 收敛（23 处）
@@ -205,7 +205,7 @@ Phase 0 出口评审：B0 ADR 通过 → API v1-final 冻结（后续不兼容�
 Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；以下计划项**未在 Phase 0 完成**，明确移交 Phase 1，不阻塞 4.3.0：
 
 - A2（2026-12-02 已落地）：`@umi/plugin-sdk/*` alias 在 tsconfig/vite/esbuild 统一；仓内插件/模板全部迁移，`pluginSdkLegacy=0` ratchet 锁死；第三方 pack 把 public SDK 静态打进 main.js（official/client 拒绝）。
-- A3a 剩余：async/事件流 RPC、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分已于 2026-12-02 落地。
+- A3a 剩余：事件/流式 RPC、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、第三方 visible 面 async 化已于 2026-12-02 落地。
 - A6：host import 0；UI 仅 4 处 ConfirmDialog `.vue` 直连（`.ts` SDK 无法 re-export SFC；由 ratchet 锁死，不再新增）。
 - A7：文档/PLAN/AGENTS 已评审；4.3.0 **只升版本号，未生成 tag/安装包**（发布产物待用户真机验收后出）。
 - 门禁扩容（`plugins/**` 的 node:fs/child_process、templates/plugin-sdk typecheck）与 SDK 内部 host import 白名单已部分落地；完整负向门禁随 Phase 1 B2/B4。

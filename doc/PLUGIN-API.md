@@ -7,7 +7,9 @@
 > Phase 1 增量（不改已冻结签名）：permissions allowlist、configSchema、async/事件流 RPC、第三方 UI；这些条目在冻结时标 ❌（5.0 实现进度见下表），**不阻塞 Phase 0 出口**。`onDemand` 已在 A3a 删除（声明即 `MANIFEST_INVALID`）。
 > 原则：**第三方可见面 = 显式 allowlist；官方 internal 不等于公开 API。**
 
-> ⚠️ **实现状态（2026-12-02 release/5.0 实测）**：官方插件统一 `@umi/plugin-sdk/*`（A2）；第三方 permissions/configSchema/隔离/安装已在 5.0 GA 落地；`onDemand` 已删除（A3a）；`contributes.settings/commands` 已由宿主收集并在插件管理页展示。逐项状态见下表。
+> ⚠️ **实现状态（2026-12-02 release/5.0 实测）**：官方插件统一 `@umi/plugin-sdk/*`（A2）；第三方 permissions/configSchema/隔离/安装已在 5.0 GA 落地；`onDemand` 已删除（A3a）；`contributes.settings/commands` 已由宿主收集并在插件管理页展示。
+>
+> **SDK 入口分工**：`@umi/plugin-sdk/public` 的类型描述**第三方 isolated** 语义（config 只读快照、notifications Promise、host 仅 version/platform）；官方 in-process 插件用 `@umi/plugin-sdk/official`（同步 config 等）。逐项状态见下表。
 
 | 能力 | 当前 | 目标 WP |
 | --- | --- | --- |
@@ -17,7 +19,7 @@
 | `ctx.services` 子进程代理（JSON RPC → 宿主服务） | ✅ B3 原型（serviceFactories；权限 broker 前置） | B3 |
 | migrations DDL 白名单 / 禁 ATTACH/VACUUM | ✅ A3a | A3a |
 | `ctx.db.request` 收窄（官方 `<table>.<op>`） | ✅ A3a（禁 migrate/maintenance/shutdown） | A3a |
-| async 第三方可见面 / 事件流 RPC | ⚠️ B3 同步 request/response；事件流仍 ❌ | A3a/A1 |
+| async 第三方可见面 / 事件流 RPC | ✅ 第三方 visible 面 async 化（notifications Promise、config 只读快照；A3a）；事件流 RPC 仍 ❌ | A3a/A1 |
 | configSchema / config.onChange | ✅ configSchema（manifest 校验 + 安装/运行期按 schema 校验 + 设置页渲染；`required`/`min-max`/`minLength-maxLength`/`items`/`additionalProperties:false` 均已实现，见 `pluginConfigSchema.ts`）；config.onChange ❌ 未实现（第三方 `ctx.config` 是启动快照，保存走宿主 `plugin:config:set`） | A4/B2 |
 | 插件 IPC 统一 `{ok,data}` 信封 | ⚠️ 官方插件手工包 | A3a |
 | `test/plugin-contract.accept.mjs` | ✅ A5（templates/plugin） | A5 |
@@ -91,11 +93,11 @@ export interface PluginModule {
   - `fs` 只允许插件目录/数据目录内的相对路径，禁绝对路径、`..`、盘符、空白/控制字符；未知键 fail-closed。
   - `network` 为域名 allowlist；`*.` 只匹配子域，不匹配裸域。
   - `http` 为 `ctx.services.http.fetch` 的域名 allowlist（同样支持 `*.` 子域）；**只认显式 http，不回退 network**。
-  - `services` 只允许公开服务清单（`db/openclaw/notifications/config/kv/secrets/voice/http/dialog`）。
+  - `services` 只允许公开服务清单（`db/openclaw/notifications/kv/secrets/voice/http/dialog`）；`config` 不对第三方开放——第三方 `ctx.config` 是启动快照，保存走宿主 `plugin:config:set`。
   - 未知键/未知服务 **fail-closed**，不做静默忽略。
 - `configSchema` 仅 JSON Schema 子集（见 §七）；超限拒绝。
 - `capabilities` 与 `inject` 必须一致（A3a 合并校验）：
-  - 服务能力映射：`host.db.v1`→`db`、`host.config.v1`→`config`、`host.openclaw.v1`→`openclaw`、`host.notifications.v1`→`notifications`、`host.kv.v1`→`kv`、`host.secrets.v1`→`secrets`、`host.voice.v1`→`voice`、`host.http.v1`→`http`、`host.dialog.v1`→`dialog`；声明了服务能力就**必须**把对应服务放进 `inject`，否则注册期 `MANIFEST_INVALID`（field=inject）。
+  - 服务能力映射：`host.db.v1`→`db`、`host.openclaw.v1`→`openclaw`、`host.notifications.v1`→`notifications`、`host.kv.v1`→`kv`、`host.secrets.v1`→`secrets`、`host.http.v1`→`http`、`host.dialog.v1`→`dialog`；声明了服务能力就**必须**把对应服务放进 `inject`，否则注册期 `MANIFEST_INVALID`（field=inject）。`host.config.v1` 仅官方 internal（第三方 config 走只读快照）。
   - 表面能力 `host.ipc.v1` / `host.jobs.v1` / `host.ui.slot.v1` 由 `ctx`/renderer 直接提供，不需要 inject 服务。
   - **第三方运行期注入的是 `permissions.services`（不是 `inject`）**：声明服务能力时，对应服务必须出现在 `permissions.services`；`inject` 只做格式/公开 allowlist 校验。官方内置仍按 `inject` 注入。
   - 第三方校验只在**预览/安装时**执行一次：`InstallRecord` 不存 capabilities/inject，启动不再重读清单；若未来把 inject 变成第三方生效字段，必须在启动时从包目录重校验。
@@ -116,8 +118,8 @@ interface PluginContextV1 {
   readonly host: { version: string; platform: string }
   readonly logger: PluginLogger
   readonly jobs: PluginJobs
-  /** 官方：仅 manifest.inject 含 config 时存在；第三方：仅 permissions.services 含 config 时存在 */
-  readonly config?: PluginConfigApi
+  /** 官方：仅 manifest.inject 含 config 时存在（同步 API）；第三方：启动配置快照（只读，不暴露 get/set） */
+  readonly config?: PluginConfigSnapshot // 第三方启动快照；官方见 @umi/plugin-sdk/official
   readonly services: {
     db?: PluginDbApiV1
     kv?: PluginKvApi
@@ -138,11 +140,11 @@ interface PluginContextV1 {
 | --- | --- | --- |
 | `logger` | `info/warn/error(message, meta?)` | 不写密钥；日志带插件 id |
 | `jobs` | `every(ms, fn, {name?})`、`timeout(ms, fn, {name?})`、`count()` | 返回取消函数；停用清理；回调 async |
-| `config` | 只读快照（启动时注入；保存经宿主 `plugin:config:set`） | 受 `configSchema` 校验；第三方不提供 async `get/set/all/onChange`；变更后宿主 stop→start 重建以刷新快照 |
+| `config` | 第三方：**只读快照**（`PluginConfigSnapshot`，启动时注入；保存经宿主 `plugin:config:set`）。官方 in-process：同步 `get/set/all` | 受 `configSchema` 校验；变更后宿主 stop→start 重建以刷新快照；第三方无 `onChange` |
 | `db` | `list/get/create/update/remove/metaGet/metaSet/migrate` | 参数化；表白名单；无 `path/request/backup`；无裸 SQL |
 | `kv` | `get/set/keys`（async） | 本插件命名空间 |
 | `secrets` | `get/set/clear/keys/available` | 仅本插件 `plugin:<id>:*`；不可读宿主密钥 |
-| `notifications` | `show({title, body, silent?})` | 仅标题/正文 |
+| `notifications` | `show({title, body, silent?}): Promise<void>`（第三方经 JSON RPC，A3a async 化） | 仅标题/正文 |
 | `openclaw` | `status()`、`chat()`（`stream` 预留） | 仅模型调用；会话键强制 `conv:plugin:<id>:*` 且剥离 `projectId`；不返回 port/baseUrl/token；错误 message 为固定安全文案；第三方 v1 不支持流式；不可发渠道 |
 | `http` | `fetch(request)` | 仅 manifest `permissions.http` 域名；经宿主代理；超时/大小上限 |
 | `dialog` | `pickFile(options)` | 仅文件选择；不暴露窗口对象 |

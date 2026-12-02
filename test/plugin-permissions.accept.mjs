@@ -47,7 +47,7 @@ await r.check('P1', 'manifest permissions：合法申请可解析；未知键/�
       permissions: {
         fs: { read: ['docs'], write: ['cache/tmp'] },
         network: ['api.example.com', '*.trusted.test'],
-        services: ['config', 'notifications']
+        services: ['kv', 'notifications']
       }
     },
     '<test>'
@@ -55,7 +55,7 @@ await r.check('P1', 'manifest permissions：合法申请可解析；未知键/�
   assertEq(parsed.permissions.fs.read[0], 'docs', 'fs.read')
   assertEq(parsed.permissions.fs.write[0], 'cache/tmp', 'fs.write')
   assertEq(parsed.permissions.network[0], 'api.example.com', 'network')
-  assertEq(parsed.permissions.services.includes('config'), true, 'services')
+  assertEq(parsed.permissions.services.includes('kv'), true, 'services')
 
   for (const bad of [
     { permissions: { unknown: true } },
@@ -121,7 +121,7 @@ await r.check('P3', '授权后 allowlist 生效：fs read/write、network 通配
     store.grant('p1', {
       fs: { read: ['docs'], write: ['cache'] },
       network: ['*.example.com'],
-      services: ['config']
+      services: ['kv']
     })
 
     assertEq(broker.check('p1', { type: 'fs.read', path: join(pluginDir, 'main.js') }).allowed, true, '插件目录默认可读')
@@ -134,7 +134,7 @@ await r.check('P3', '授权后 allowlist 生效：fs read/write、network 通配
     assertEq(broker.check('p1', { type: 'network', host: 'example.com' }).allowed, false, '*. 不匹配裸域')
     assertEq(broker.check('p1', { type: 'network', host: 'evil-example.com' }).allowed, false, '后缀伪装拒绝')
     assertEq(broker.check('p1', { type: 'network', host: 'evil.test' }).allowed, false, '未申请域名拒绝')
-    assertEq(broker.check('p1', { type: 'service', name: 'config' }).allowed, true, '已申请服务')
+    assertEq(broker.check('p1', { type: 'service', name: 'kv' }).allowed, true, '已申请服务')
     assertEq(broker.check('p1', { type: 'service', name: 'secrets' }).allowed, false, '未申请服务')
 
     store.revoke('p1')

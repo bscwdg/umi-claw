@@ -808,10 +808,10 @@ function loadInstallKeyring(dataDir: string): PluginKeyring {
   const local = readKeyring(join(dataDir, 'plugin-keys.json'))
   return { schema: 1, keys: { ...bundled.keys, ...local.keys } }
 }
-function readInstalledConfig(record: { dataDir?: string; config?: unknown }): unknown {
-  if (record.dataDir) {
+function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dataDir = record.dataDir): unknown {
+  if (dataDir) {
     try {
-      return JSON.parse(readFileSync(join(record.dataDir, 'config.json'), 'utf8'))
+      return JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'))
     } catch {
       // 未保存过配置
     }
@@ -819,6 +819,9 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
   return record.config
 }
   async function startInstalledRecord(record: InstallRecord): Promise<void> {
+    // 老安装态/手工写状态可能缺 dataDir：先解析最终目录，再据此读 config.json，
+    // 否则会回落到 record.config（盘上新配置读不到）。
+    const dataDir = record.dataDir ?? join(deps.dataDir(), 'plugin-data', record.id)
     const blocked = isPluginBlockedByPolicy(deps.dataDir(), record)
     if (blocked) {
       // 必须带 code 上抛：IPC 层用 errorCodeOf(e) 翻译信封，裸 message 会显示成
@@ -852,10 +855,10 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
       packageDir: record.packageDir,
       // 老安装态/手工写状态可能缺 dataDir：走与 init 自动启动一致的兜底，
       // 否则 buildPluginPermissionEnv 收到 undefined 会报「无法检查 reparse point」。
-      dataDir: record.dataDir ?? join(deps.dataDir(), 'plugin-data', record.id),
+      dataDir,
       services: record.permissions?.services ?? [],
       permissions: record.permissions,
-      config: readInstalledConfig(record)
+      config: readInstalledConfig(record, dataDir)
     })
   }
 
@@ -965,7 +968,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }): un
                       dataDir: record.dataDir ?? join(dataDir, 'plugin-data', pluginId),
                       services: record.permissions?.services ?? [],
                       permissions: record.permissions,
-                      config: readInstalledConfig(record)
+                      config: readInstalledConfig(record, record.dataDir ?? join(dataDir, 'plugin-data', pluginId))
                     })
                   } catch (e) {
                     deps.logger(`[plugin:${pluginId}] 隔离启动失败：${(e as Error)?.message ?? e}`)

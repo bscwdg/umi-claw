@@ -20,6 +20,9 @@ export interface PluginServiceBridge {
 const FORBIDDEN_METHODS = new Set(['constructor', '__proto__', 'prototype', 'toString', 'valueOf', 'hasOwnProperty'])
 /** 服务级危险方法：第三方不得触达宿主路径/生命周期内部能力 */
 const SERVICE_DENY: Record<string, Set<string>> = {
+  // 第三方 ctx.config 是启动快照（只读）；config 服务（get/set/all）会绕过 configSchema 与 stop→start。
+  // manifest allowlist 已不含 config，这里再拦旧 grant/旧安装态的调用。
+  config: new Set(['get', 'set', 'all']),
   db: new Set(['backup', 'forPlugin', 'dispose', 'shutdown', 'maintenance']),
   // status/chat 已由 adapter 在第三方（isolated）侧脱敏/强制会话隔离；
   // getStatus 是宿主内部全量状态；ensureReady 会触发网关拉起并回全量状态；

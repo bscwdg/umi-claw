@@ -28,7 +28,6 @@ const SERVICE_LABELS: Record<string, string> = {
   db: '读写本插件数据库',
   openclaw: '调用模型（会话键由宿主隔离）',
   notifications: '发系统通知',
-  config: '读写本插件配置',
   kv: '读写本插件键值存储',
   secrets: '读取/写入/清除本插件保存的密钥',
   voice: '使用语音合成',

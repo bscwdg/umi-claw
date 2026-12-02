@@ -4,7 +4,7 @@
 // （config 配置 + db 独立库）、停用时全部回收。
 // 只从 SDK 取 definePlugin（A2 骨架），不 import electron / 任何 manager。
 
-import { definePlugin } from '@umi/plugin-sdk/public'
+import { definePlugin } from '@umi/plugin-sdk/official'
 
 export default definePlugin({
   activate: async (ctx) => {
@@ -12,8 +12,9 @@ export default definePlugin({
     const config = ctx.config
     const db = ctx.services.db
 
-    const activations = (config?.get<number>('activations', 0) ?? 0) + 1
-    config?.set('activations', activations)
+    // A3a：SDK 公开面 async（第三方 isolated 是 JSON RPC 代理）；官方 in-process 返回普通值，await 兼容两者
+    const activations = ((await config?.get<number>('activations', 0)) ?? 0) + 1
+    await config?.set('activations', activations)
 
     // 插件自己的库：迁移幂等，库文件在 <dataDir>/plugins/hello/data.db
     if (db) {
@@ -33,7 +34,7 @@ export default definePlugin({
       version: ctx.version,
       hostVersion: ctx.host.version,
       jobs: ctx.jobs.count(),
-      activations: config?.get<number>('activations', 0) ?? null,
+      activations: (await config?.get<number>('activations', 0)) ?? null,
       services: Object.keys(ctx.services).sort(),
       notes: db ? (await db.list('notes')).length : null
     }))

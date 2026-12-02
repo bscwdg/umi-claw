@@ -1,4 +1,7 @@
-// plugin-sdk/src/public.ts —— 插件公开 API（官方与第三方共用；v1-RC）
+// plugin-sdk/src/public.ts —— 第三方 isolated 插件公开 API（v1-RC）
+//
+// 注意：本文件类型描述的是**第三方 isolated** 语义（config 只读快照、notifications Promise、
+// ctx.host 仅 version/platform）。官方内置插件请用 @umi/plugin-sdk/official（in-process 同步面）。
 //
 // 为什么在 SDK 里重新定义窄类型，而不是直接 re-export kernel：
 // kernel 的 PluginContext 含 host.dataDir/paths、registerChannelIpc、hostOps/legacyDb
@@ -6,21 +9,24 @@
 // 官方插件需要 internal 时从 ./official 显式引入（A3b 迁移期间）。
 
 import type {
-  PluginConfigApi as KernelConfigApi,
   PluginDbApi as KernelDbApi,
   PluginJobs as KernelJobs,
   PluginKvApi as KernelKvApi,
   PluginLogger as KernelLogger,
   PluginModule as KernelPluginModule,
   PluginSecretsApi as KernelSecretsApi,
-  NotificationsApi as KernelNotificationsApi,
   OpenClawApi as KernelOpenClawApi,
   PluginHostPublicInfo as KernelPluginHostPublicInfo
 } from '../../electron/main/kernel'
 
 export type PluginLogger = KernelLogger
 export type PluginJobs = KernelJobs
-export type PluginConfigApi = KernelConfigApi
+
+/**
+ * 第三方 ctx.config 是**启动快照**（只读）；保存走宿主 plugin:config:set，
+ * 宿主 stop→start 重建进程让新快照生效（与 PLUGIN-API §七/R8 一致）。
+ */
+export type PluginConfigSnapshot = Readonly<Record<string, unknown>>
 
 /** 第三方可见 DB：无 path / request / backup / 裸 SQL */
 export type PluginDbApiV1 = Pick<
@@ -31,7 +37,11 @@ export type PluginDbApiV1 = Pick<
 /** 第三方可见 KV / Secrets / 通知 / OpenClaw（仅模型） */
 export type PluginKvApi = KernelKvApi
 export type PluginSecretsApi = KernelSecretsApi
-export type NotificationsApi = KernelNotificationsApi
+
+/** A3a async 化：第三方通知也走 JSON RPC，返回 Promise。 */
+export interface NotificationsApi {
+  show(input: { title: string; body: string; silent?: boolean }): Promise<void>
+}
 
 /** 第三方可见状态：不含 port/baseUrl/token */
 export interface OpenClawStatusV1 {
@@ -67,7 +77,7 @@ export interface PluginContextV1 {
   readonly logger: PluginLogger
   readonly jobs: PluginJobs
   /** 仅 manifest.inject 含 config 时存在；未声明时为 undefined（与 kernel 一致） */
-  readonly config?: PluginConfigApi
+  readonly config?: PluginConfigSnapshot
   readonly services: {
     db?: PluginDbApiV1
     kv?: PluginKvApi
