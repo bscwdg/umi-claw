@@ -7,7 +7,7 @@
 // - 按大小轮转 `*.log.1..N`，默认 1MB × 3 份；
 // - 纯 Node、无 electron 依赖，可单测；写盘失败静默（日志不能拖垮插件），首次失败回调告警。
 
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 export interface PluginLogSinkOptions {
@@ -32,6 +32,37 @@ const DEFAULT_MAX_FILES = 3
 const MAX_LINE = 2000
 // CSI（含 SGR）/ OSC / 单字符 ESC
 const ANSI_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\)?|[@-_])/g
+
+/**
+ * PII 保留期清理：删除超过 retentionDays 的插件日志（含轮转 .log.N）。
+ * 口径说明：按**文件 mtime** 判定、默认 7 天、只在插件子系统启动时执行一次；
+ * 持续写入的文件 mtime 会一直更新，所以不保证「7 天后旧内容一定消失」。
+ * retentionDays 夹在 1–90；0/NaN 回落默认 7。
+ */
+export function purgeOldPluginLogs(logDir: string, retentionDays = 7, now = Date.now()): number {
+  const days = Math.max(1, Math.min(90, Number(retentionDays) || 7))
+  const cutoff = now - days * 24 * 60 * 60 * 1000
+  let removed = 0
+  let names: string[] = []
+  try {
+    names = readdirSync(logDir)
+  } catch {
+    return 0
+  }
+  for (const name of names) {
+    if (!/\.log(?:\.\d+)?$/i.test(name)) continue
+    const file = join(logDir, name)
+    try {
+      if (statSync(file).mtimeMs < cutoff) {
+        unlinkSync(file)
+        removed++
+      }
+    } catch {
+      /* 单个文件失败不影响其余清理 */
+    }
+  }
+  return removed
+}
 
 /** 插件 id 只允许安全字符；`../`、空格、盘符等一律归到 host.log */
 export function safeLogId(raw: string): string {

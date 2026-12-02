@@ -9,7 +9,7 @@
 //
 // 用法：node test/plugin-log-sink.accept.mjs
 
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -149,6 +149,32 @@ await r.check('L8', '生产接线：子进程输出、卸载清理、诊断包�
   const bundle = read('electron/main/services/supportBundle.ts')
   assert(bundle.includes('walk(dir, 1)') && bundle.includes('.log(?:'), '诊断包递归收 logs/plugins 与 .log.N')
   return '接线 ✓'
+})
+
+await r.check('L9', 'PII 保留期：过期日志清理，新日志保留', () => {
+  const { root, sink } = tmpSink()
+  try {
+    sink.append('[plugin:alpha] old')
+    sink.append('[plugin:beta] fresh')
+    const day = 24 * 60 * 60 * 1000
+    const old = new Date(Date.now() - 8 * day)
+    const recent = new Date(Date.now() - 3 * day)
+    utimesSync(sink.filePath('alpha'), old, old)
+    writeFileSync(sink.filePath('alpha') + '.1', 'old-rotated')
+    utimesSync(sink.filePath('alpha') + '.1', old, old)
+    utimesSync(sink.filePath('beta'), recent, recent)
+    // 不传 retentionDays：锁默认 7 天（3 天保留、8 天删除）
+    const removed = mod.purgeOldPluginLogs(join(root, 'logs'))
+    assertEq(removed, 2, '过期当前+轮转都删')
+    assert(!existsSync(sink.filePath('alpha')), '过期文件删除')
+    assert(existsSync(sink.filePath('beta')), '新日志保留')
+    const src = read('electron/main/services/pluginRuntime.ts')
+    assert(src.includes('purgeOldPluginLogs(join(deps.dataDir(), \'logs\', \'plugins\'))'), 'runtime 启动时按默认保留期清理')
+    assert(src.includes("join(deps.dataDir(), 'logs', 'plugins')"), '按 dataDir 日志目录清理')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '保留期清理 ✓'
 })
 
 const result = r.toJSON()

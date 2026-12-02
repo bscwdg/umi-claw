@@ -56,7 +56,7 @@ import {
 import { buildPluginPermissionEnv } from './pluginPermissions'
 import { describePermissions } from './pluginPermissionText'
 import { createPluginServiceBridge, type PluginServiceBridge } from './pluginServiceBridge'
-import { createPluginLogger, createPluginLogSink } from './pluginLogSink'
+import { createPluginLogger, createPluginLogSink, purgeOldPluginLogs } from './pluginLogSink'
 import { ERROR_CODES, errorCodeOf } from './errors'
 import { collectPluginContributions, type PluginContributions } from '../kernel/contributions'
 import { traceIpcCall } from './trace'
@@ -244,6 +244,9 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     }
   })
   const pluginLogger = createPluginLogger(rawDeps.logger, pluginLogSink)
+  // C8 PII 保留期：插件子系统启动时清理过期日志（默认 7 天）
+  const purgedLogs = purgeOldPluginLogs(join(deps.dataDir(), 'logs', 'plugins'))
+  if (purgedLogs > 0) pluginLogger(`[plugin:host] 已清理 ${purgedLogs} 个过期插件日志`)
 
   let host: PluginHost | null = null
   let registry: PluginRegistry | null = null

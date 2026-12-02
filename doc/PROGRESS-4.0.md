@@ -4623,3 +4623,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **高**：iterator 抛错时 `session.result` 派生拒绝无人接 → 建 session 即 `.catch` + pump 内 catch；② **高**：无并发上限/无停用清理 → 每插件 4/全局 64 上限、`cancelOpenClawStreams` + pluginRuntime 停用接线；③ **中**：poll/start 原始错误泄漏 URL/端口 → `safeOpenClawErrorMessage` + code；④ **中**：cancel 删 session 导致 result 抛「流不存在」→ 保留到 pump 结束，`aborted:true`；⑤ **中**：SDK 声明同步、运行时 Promise → 子进程代理改同步返回，S3 按类型用；⑥ **中**：TTL 用 createdAt 误杀活跃流 → `lastActiveAt` 刷新；⑦ **低**：poll waiter 超时不移除/error session 不删 → 清理 + 删除；⑧ **测试缺口**：TTL/cancel 跨插件/scope/child break 无断言 → S4 会话键+上限+清理、S5 cancel→aborted。
 - 前提不成立/已覆盖：bridge 权限面仍先过 broker；token 为 UUID 且按 pluginId 校验。
 - 登记/边界：子进程 `iterator.return()` 取消尚无专门断言（S3 正常结束不 cancel）；`waiting:true` 空转分支未单测；全量 126 套 accept 未跑。
+
+---
+
+### 5.x 增量 47 · C8 PII 保留期：插件日志过期清理（2026-12-02）
+
+**计划口径**：C8 运营最小集——PII 保留期（承接增量 45 日志落盘）。
+
+**改动**
+- `pluginLogSink.ts`：新增 `purgeOldPluginLogs(logDir, retentionDays=7, now?)`，删除 mtime 超期的 `.log`/`.log.N`；夹紧 1–90，单文件失败跳过；注释明确口径「**按文件 mtime、默认 7 天、仅启动时一次**」。
+- `pluginRuntime`：插件子系统创建时执行一次清理，删除数 >0 写 `[plugin:host] 已清理 N 个过期插件日志`。
+- `test/plugin-log-sink` L9：默认参数锁 7 天（3 天保留、8 天删除含轮转）、runtime 接线；9/9。
+
+**验收**：`plugin-log-sink` 9/9；`plugin` 74/74；`plugin-runtime-isolation` 18/18；`support-bundle` 7/7；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，结论「可提交，无阻断项」）**：
+- 属实→已修：① **F1 中**：口径偏乐观（只按文件 mtime、仅启动清一次；持续写入的旧内容可长期留盘）→ 代码注释与 PLAN 改为明确限定，不宣称「7 天后必消失」；② **F3 低**：默认 7 天无断言（变异改默认仍绿）→ L9 改不传 `retentionDays`，3 天文件保留/8 天文件删除同时断言；runtime 接线断言改精确调用串。
+- 前提不成立/已另登记：F2 `0` 回落默认 7、F4 未来 mtime 不删/目录不可读静默——当前无调用方传 0，风险低，保留现状并在注释写明 `0/NaN` 回落默认。
+- 登记/边界：仅启动时清理，长驻进程不中途清理；C8 整项仍缺崩溃计数/安全模式/吊销归因；全量 126 套 accept 未跑。
