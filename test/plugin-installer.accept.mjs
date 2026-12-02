@@ -377,7 +377,7 @@ await r.check('C2-13', 'TOFU 更新换 keyId：自签插件拒绝静默换 key',
   }
 })
 
-await r.check('C2-12', '安装态：installed → broken 落盘；更新恢复 installed', async () => {
+await r.check('C2-14', '安装态：installed → broken 落盘；更新恢复 installed', async () => {
   const root = mkdtempSync(join(tmpdir(), 'umi-inst-status-'))
   try {
     const src = join(root, 'src')
@@ -400,11 +400,18 @@ await r.check('C2-12', '安装态：installed → broken 落盘；更新恢复 i
     assertEq(broken.lastError, '隔离进程退出', 'lastError')
     assertEq(mod.markPluginRuntimeStatus(dataDir, 'missing', 'broken'), false, '未知插件返回 false')
 
-    // lastError 脱敏：绝对路径不展示在 UI title
-    mod.markPluginRuntimeStatus(dataDir, 'demo', 'broken', 'C:\\secret\\plugin.js 启动失败')
-    const sanitized = mod.readInstallState(dataDir).plugins.demo.lastError
-    assert(!sanitized.includes('secret'), 'lastError 不含绝对路径')
-    assert(sanitized.includes('<path>'), 'lastError 用占位符')
+    // lastError 脱敏：盘符/含空格盘符/UNC/POSIX（含全角冒号后）一律替换，不能漏
+    for (const raw of [
+      'C:\\secret\\plugin.js 启动失败',
+      'C:\\Program Files\\Umi\\x\\y 启动失败',
+      '\\\\srv\\share\\plugin.js 启动失败',
+      '无法检查 reparse point：/home/alice/.config/umi/plugins/x'
+    ]) {
+      mod.markPluginRuntimeStatus(dataDir, 'demo', 'broken', raw)
+      const value = mod.readInstallState(dataDir).plugins.demo.lastError
+      assert(value.includes('<path>'), `脱敏 ${raw} → ${value}`)
+      assert(!/secret|srv|share|alice|Program Files/i.test(value), `不泄漏 ${raw} → ${value}`)
+    }
 
     const second = await pack(root, src, '2.0.0', first.kp)
     const updated = mod.installPlugin({

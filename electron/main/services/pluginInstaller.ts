@@ -505,6 +505,18 @@ function writeInstallState(dataDir: string, state: InstallState): void {
   renameSync(tmp, file)
 }
 
+/**
+ * 安装态 lastError 只给排查线索，不落宿主路径。
+ *
+ * 为什么按「含分隔符的 token」整体替换，而不是精确解析路径：错误文案可能来自
+ * NODE_OPTIONS 注入、realpath、PowerShell 等多种来源，形如 `C:\Program Files\...`、
+ * `\\srv\share\...`、`/home/alice/...`；精确匹配容易漏（引号/空格/中文冒号都是坑）。
+ * 这里宁可过度脱敏：任何含 `\` 或 `/` 的非空白 token 一律换成 `<path>`。
+ */
+function redactPathLike(text: string): string {
+  return String(text).replace(/[^\s\\/]*[\\/][^\s]*/g, '<path>')
+}
+
 /** C2 安装态：记录第三方插件启动失败（broken），UI/运维可据此提示 */
 export function markPluginRuntimeStatus(
   dataDir: string,
@@ -515,17 +527,12 @@ export function markPluginRuntimeStatus(
   const state = readInstallState(dataDir)
   const current = state.plugins[pluginId]
   if (!current) return false
+  // 不改 updatedAt：它表示「安装/更新时间」，状态写盘不应该篡改这个语义
+  // （当前无消费者；若将来要展示「最近状态变化」，另加 statusUpdatedAt）。
   const next: InstallRecord = {
     ...current,
     status,
-    lastError:
-      status === 'broken'
-        ? String(message ?? '启动失败')
-            .replace(/[A-Za-z]:\\[^\s:;'"]+/g, '<path>')
-            .replace(/(?:^|\s)\/[^\s:;'"]+/g, ' <path>')
-            .slice(0, 300)
-        : undefined,
-    updatedAt: Date.now()
+    lastError: status === 'broken' ? redactPathLike(String(message ?? '启动失败')).slice(0, 300) : undefined
   }
   writeInstallState(dataDir, { schema: 1, plugins: { ...state.plugins, [pluginId]: next } })
   return true

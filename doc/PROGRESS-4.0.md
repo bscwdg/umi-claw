@@ -4869,14 +4869,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **计划口径**：B/C2 安装态 `installed/broken`（`installing` 与崩溃恢复仍未做）。
 
 **改动**
-- `pluginInstaller.ts`：`InstallRecord.status?: 'installed'|'broken'` + `lastError?`；安装/更新/回滚写 `installed`；`markPluginRuntimeStatus`（未知 id 返回 false；`lastError` 脱敏绝对路径并截 300）。
+- `pluginInstaller.ts`：`InstallRecord.status?: 'installed'|'broken'` + `lastError?`；安装/更新/回滚写 `installed`；`markPluginRuntimeStatus`（未知 id 返回 false；`lastError` 把含 `/`/`\` 的 token 一律脱敏为 `<path>` 并截 300）。
 - `pluginRuntime.ts`：**init 自动启动改走 `startInstalledRecord`**（统一策略/状态/入口检查；入口不存在也落 broken）；启动失败写 broken，成功且原 broken 时恢复 installed；两处 mark 各自 try/catch，不让状态写失败改写 start 结果。
 - `PluginManager.vue`：安装列表 `status==='broken'` 显示「运行失败」徽标（title=脱敏 lastError）。
-- 测试：`plugin-installer` C2-12（installed→broken→更新/回滚恢复、未知 id、lastError 脱敏）；`plugin-runtime-isolation` R20（init 启动失败落 broken）/R21（init 成功清 broken），20/20。
+- 测试：`plugin-installer` C2-14（installed→broken→更新/回滚恢复、未知 id、lastError 脱敏）；`plugin-runtime-isolation` R20（init 启动失败落 broken）/R21（init 成功清 broken），20/20。
 
 **验收**：`plugin-installer` 14/14；`plugin-runtime-isolation` 20/20；`plugin` 74/74；`plugin-download` 27/27；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
 
 **对抗审查（独立只读子代理，首轮判「需修」）**：
-- 属实→已修：① **高**：init 自动启动绕过 `startInstalledRecord`，失败不落 broken、成功不清 broken → init 改走统一函数，R20/R21 覆盖；② **中**：成功分支 mark 抛错被同一 catch 吞成「启动失败」→ 两处 mark try/catch + log；③ **中**：runtime 分支零断言（删 broken/恢复仍全绿）→ R20/R21；④ **低**：`lastError` 含绝对路径且直接进 UI title → 脱敏 `<path>`，C2-12 断言；⑤ **低**：测试 id 重复 → 新增改 C2-12。
+- 属实→已修：① **高**：init 自动启动绕过 `startInstalledRecord`，失败不落 broken、成功不清 broken → init 改走统一函数，R20/R21 覆盖；② **中**：成功分支 mark 抛错被同一 catch 吞成「启动失败」→ 两处 mark try/catch + log；③ **中**：runtime 分支零断言（删 broken/恢复仍全绿）→ R20/R21；④ **低**：`lastError` 含绝对路径且直接进 UI title → 脱敏 `<path>`，C2-14 断言；⑤ **低**：测试 id 重复 → **首轮误记为「新增改 C2-12」，实际 C2-12 已被 C8 失败审计占用（见下方补修）**。
 - 前提不成立/已覆盖：update/rollback 显式 `installed` 覆盖 broken；`previous` 不带 status；kill switch/安全模式/吊销在 try 外抛不标 broken；`enabled=false`/无 manager 不标；tmp+rename 原子。
 - 登记/边界：start await 期间若完成更新，旧快照失败可能把新记录标 broken（单进程窄窗口，未加锁）；徽标只看记录不看运行态（stop 后保持 broken）；`installing`/崩溃恢复扫描未做；全量 131 套 accept 未跑。
+
+**补修（2026-12-02，follow-up 提交）**：首轮审查在 0316d35 提交后又发现两类问题，已补；本批不动仍被并发 export-data 任务占用的文件（`pluginRuntime.ts`/`PluginManager.vue`），相关项登记。
+
+- **P1｜审查记录失实**：⑤ 原记「新增改 C2-12」，但 `test/plugin-installer.accept.mjs:339` 已有 C2-12（C8 失败审计），撞车并未真正修复。已改 **C2-14**（当前最大 C2-13），重跑 installer 14/14；本条与提交信息同步更正。
+- **P3｜`lastError` 脱敏不全**：原正则只覆盖盘符与「行首/空白后的 `/`」，`\\srv\share\...`、含空格盘符（`C:\Program Files\...`）、全角冒号后的 POSIX 路径会漏。已改为「含 `/` 或 `\` 的非空白 token 一律 `<path>`」（宁可过度脱敏），断言扩为 4 组；`markPluginRuntimeStatus` 不再改写 `updatedAt`（保持「安装/更新时间」语义）。
+- **P2｜徽标口径决策**：当前「运行失败」徽标只代表**上次启动失败**（`startInstalledRecord` 失败落盘），**不等价于运行中崩溃**；崩溃/熔断（supervisor `disabled`）落 broken 需要 supervisor 暴露 `onDisabled/onCrash` 回调，登记为 C2 后续（与「崩溃恢复扫描」同批）。补上之前，徽标文案不得被读成全运行期状态（下一次动 `PluginManager.vue` 时把 title 收窄为「上次启动失败」）。
+- **P3 登记（不在本批修）**：① `plugin:isolated:start` 失败后 UI 不 `loadInstalled`（徽标要手刷）；② 安全模式/kill switch 窗口下 init 入口检查先于策略拦截，可能误标 broken；③ install/update/rollback IPC 返回的 `record.status` 可能是过期 `installed`；④ 手动 start、`config:set` 重启、卸载重装的 broken 断言缺口；⑤ 旧安装态缺 `name/version` 时无兜底；⑥ 双 IPC 并发 start 的「进程 running + 磁盘 broken」窄窗口；⑦ `enabled=false` 无写入方（预留或删）；⑧ PLAN §5.0/§5.1 的 `installing` 口径需标注「暂不做」。
