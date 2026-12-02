@@ -5117,3 +5117,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **中**：R26 咬不住「验签前落盘」→ 加坏签名探针，断言不落盘；② **中**：无 canonical golden → C4-6 锁旧索引字节与新 revoked 排序/字段；③ **中低**：verify 只查 id 非空，record 另限 200/控制符/`__proto__` → 共用 `revocationId.ts`，验签阶段拒绝；④ **中低**：`at` 接受 `'11/30/2026'`/数组 → 严格 ISO 正则 + Date.parse；⑤ **低**：reason 空/缺省 canonical 二义、签名后加 `admin:true` 不被覆盖 → 固定字段完整写入，重复 kind:id 拒绝；⑥ 文档 C4/C8 口径失实 → 更新。
 - 前提不成立/已覆盖：旧索引字节兼容实测通过（C4-6 锁）；`source:'index'` 与 union 匹配；R26 确走真 handler。
 - 登记/边界：`plugin-index.json` 无写入者/`resources/plugin-keys` 仍缺（发布注入）；preload `indexEntries` 无 UI 消费；索引资产/更新检查未做；坏 revocations 文件 fail-open 与 fingerprint 只拦安装属既有边界，未改。
+
+---
+
+### 5.x 增量 71 · C6 设置页 schema 默认值播种（2026-12-02）
+
+**背景**：收口审计 C6 缺口「schema `default` 未渲染」——设置页只取 title/type/enum，默认值不显示且保存会丢。本轮补顶层标量默认值播种并做纯函数行为测试。
+
+**改动**
+- `src/views/pluginConfigDefaults.ts`（新）：`schemaDefaults` 只播种**顶层 string/number/boolean**，且必须本身通过 enum/minimum/maximum/minLength/maxLength 子集校验（跳过 null/undefined/对象/数组/类型不符/越界默认）；`mergeConfigValues` 已保存值优先、默认补缺（空串/0/false 正常覆盖）。
+- `src/views/PluginManager.vue`：`loadInstalled` 改用 `mergeConfigValues(record.configSchema, saved)`，设置页不再空输入框、不改表单点保存不会因坏默认必失败。
+- `test/plugin-config-schema` C6-D：纯函数行为断言（合法标量/空串/0/false/坏 enum/越界/类型不符/对象数组/null/undefined + 合并优先级 + UI 接线），17/17。
+- `doc/PLUGIN-API.md`：写明默认值播种范围、保存会落盘冻结默认（插件后续改默认老用户不跟随）。
+
+**验收**：`npm run accept`（TEMP=D:\t3、`UMI_ALLOW_PACKAGE_SKIP=1`）→ **132 套全绿（accept×127 + e2e×4 + smoke）**；`plugin-config-schema` 17/17、`ui` 42/42、`plugin` 75/75；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P2**：`default:null` 被播种（与声明不符），enum/minimum 非法默认会让「不改表单直接保存」必失败 → 跳过 null、加字段子集自校验；② **P2**：UI 断言仅源码正则、merge 顺序变异仍绿 → 抽 `mergeConfigValues` 纯函数做行为断言；③ **P3**：空串/undefined/null/坏 enum 无断言 → C6-D 全覆盖；④ **P3**：默认值会随首次保存落盘冻结 → PLUGIN-API 写明；⑤ **P4**：`'default' in field` 走原型链 → 改 `hasOwnProperty`。
+- 前提不成立/已覆盖：noSeed/reverseOrder/falsy/dropZero/allowObjectsArrays 变异均红；安全探针无原型污染、record 异常不崩。
+- 登记/边界：只播顶层标量，object/array 默认不播（第三方 required object 默认时设置页仍无法保存，属 schema 子集边界）；未执行真 SFC，C6-D 为纯函数 + 源码接线双锁；全量 accept 为最终树实测。

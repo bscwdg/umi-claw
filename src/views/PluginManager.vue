@@ -349,6 +349,7 @@ import { useRouter } from 'vue-router'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import type { PluginStatus } from '../../electron/main/kernel/lifecycle'
 import type { CharacterStatus } from '../../electron/main/character/types'
+import { mergeConfigValues } from './pluginConfigDefaults'
 import {
   errorSummary,
   normalizeListPayload,
@@ -880,8 +881,10 @@ async function loadIsolated(): Promise<void> {
 async function loadInstalled(): Promise<void> {
   try {
     installed.value = await window.api.plugins.installed()
-    for (const [id] of Object.entries(installed.value.plugins ?? {})) {
-      configValues.value[id] = await window.api.plugins.getConfig(id).catch(() => ({}))
+    for (const [id, record] of Object.entries(installed.value.plugins ?? {})) {
+      const saved = await window.api.plugins.getConfig(id).catch(() => ({}))
+      // C6：schema default 先播种，磁盘上已保存的值覆盖默认（避免空输入框丢默认）
+      configValues.value[id] = mergeConfigValues(record?.configSchema, saved)
     }
   } catch {
     installed.value = { schema: 1, plugins: {} }

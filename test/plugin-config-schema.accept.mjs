@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot } from './_lib.mjs'
+import { Recorder, assert, assertDeepEq, assertEq, bundleEntry, printResult, repoRoot } from './_lib.mjs'
 
 const mod = await import(
   pathToFileURL(bundleEntry('electron/main/services/pluginConfigSchema.ts', 'plugin-config-schema.mjs')).href
@@ -242,6 +242,49 @@ await r.check('P16', '畸形 schema 拒绝且裁剪不误删；元组 items 拒�
   assert(stripped && validatePluginConfig(matrix, stripped).ok, '数组套数组旧键可裁剪后保存')
   assert(!('old' in stripped.m[0][0]), '数组套数组旧键被丢弃')
 })
+await r.check('C6-D', '设置页默认值播种：仅合法标量、已保存值覆盖、空串保留', async () => {
+  const defaultsMod = await import(
+    pathToFileURL(bundleEntry('src/views/pluginConfigDefaults.ts', 'plugin-config-defaults.mjs')).href
+  )
+  const schema = {
+    properties: {
+      text: { type: 'string', default: 'hello' },
+      empty: { type: 'string', default: '' },
+      count: { type: 'number', default: 0 },
+      flag: { type: 'boolean', default: false },
+      mode: { type: 'string', enum: ['a', 'b'], default: 'a' },
+      badEnum: { type: 'string', enum: ['a', 'b'], default: 'c' },
+      nullish: { type: 'string', default: null },
+      undef: { type: 'string', default: undefined },
+      low: { type: 'number', minimum: 10, default: 5 },
+      wrongType: { type: 'number', default: '5' },
+      obj: { type: 'object', default: { a: 1 } },
+      arr: { type: 'array', default: [1] },
+      none: { type: 'string' }
+    }
+  }
+  assertDeepEq(defaultsMod.schemaDefaults(schema), {
+    text: 'hello',
+    empty: '',
+    count: 0,
+    flag: false,
+    mode: 'a'
+  }, '只播种合法标量默认值')
+  assertDeepEq(defaultsMod.schemaDefaults({}), {}, '无 properties 返回空')
+
+  // 已保存值（含空串/0/false）优先于默认
+  const merged = defaultsMod.mergeConfigValues(schema, { text: 'saved', empty: '', count: 7, flag: true })
+  assertEq(merged.text, 'saved', '已保存字符串覆盖默认')
+  assertEq(merged.empty, '', '已保存空串不被默认覆盖')
+  assertEq(merged.count, 7, '已保存 0/数字覆盖默认')
+  assertEq(merged.flag, true, '已保存 false/布尔覆盖默认')
+  assertEq(merged.mode, 'a', '缺失字段用默认')
+
+  const ui = readFileSync(join(repoRoot, 'src', 'views', 'PluginManager.vue'), 'utf8')
+  assert(/mergeConfigValues\(record\?\.configSchema, saved\)/.test(ui), '设置页加载时用 mergeConfigValues')
+  return '默认值播种 ✓'
+})
+
 const result = r.toJSON()
 const ok = printResult(result)
 console.log(`----- ${result.suite}: ${result.passed}/${result.total}，失败 ${result.failed} -----`)

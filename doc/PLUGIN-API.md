@@ -256,7 +256,7 @@ interface PluginDbApiV1 {
 
 ## 七、配置与 configSchema
 
-- JSON Schema 子集：`type`（object/string/number/integer/boolean/array）、`properties`、`required`、`default`、`enum`、`minimum/maximum`、`minLength/maxLength`、`items`、`additionalProperties`（仅 `false` 生效）。`default` 仅作设置页渲染初值，宿主不自动填充。
+- JSON Schema 子集：`type`（object/string/number/integer/boolean/array）、`properties`、`required`、`default`、`enum`、`minimum/maximum`、`minLength/maxLength`、`items`、`additionalProperties`（仅 `false` 生效）。`default` 由设置页播种为初值：仅顶层 string/number/boolean、且通过 enum/minimum/maximum/minLength/maxLength 子集校验时才播种；宿主不自动填充。设置页保存会把当前草稿落盘，默认值会随首次保存冻结（之后插件改默认，老用户不跟随）。
 - 限制：总大小 ≤ 64KB、深度 ≤ 8、字段/元素总数 ≤ 200、单个字符串 ≤ 8KB；不支持 `pattern`/`$ref`/`oneOf`（出现即忽略）。超限/类型不符拒绝（`VALIDATION_ERROR`），拒绝时不落盘。
 - 设置页只渲染 schema，不执行任意 HTML/JS；label/description 经过转义。
 - 第三方 `ctx.config` 是启动快照（只读）；没有 async `get/set/all/onChange`。保存一律走宿主 `plugin:config:set`：先按 `configSchema` 校验（旧字段可裁剪），落盘后 stop→start 重建隔离进程让新快照生效；失败不落盘。
