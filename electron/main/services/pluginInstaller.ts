@@ -102,6 +102,158 @@ function sha256File(file: string): string {
   }
 }
 
+export type DownloadResult =
+  | { ok: true; file: string; bytes: number }
+  | { ok: false; code: string; message: string }
+
+export interface DownloadPluginPackageOptions {
+  fetchImpl?: typeof fetch
+  maxBytes?: number
+  timeoutMs?: number
+  /** 仅本地开发：允许 http://127.0.0.1|localhost（默认 false，生产只走 https） */
+  allowInsecureLocalhost?: boolean
+  expectedSha256?: string
+}
+
+const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+
+function isAllowedPluginUrl(raw: string, allowInsecureLocalhost: boolean): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return false
+  }
+  const localhost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'
+  return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && localhost && allowInsecureLocalhost)
+}
+
+async function readBodyLimited(
+  res: Response,
+  maxBytes: number,
+  controller: AbortController
+): Promise<{ ok: true; body: Buffer } | { ok: false; message: string }> {
+  const stream = (res as unknown as { body?: { getReader?: () => ReadableStreamDefaultReader<Uint8Array> } }).body
+  const reader = typeof stream?.getReader === 'function' ? stream.getReader() : null
+  if (reader) {
+    const chunks: Buffer[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value) {
+          total += value.byteLength
+          if (total > maxBytes) {
+            controller.abort()
+            try {
+              await reader.cancel()
+            } catch {
+              /* 取消失败也要拒绝 */
+            }
+            return { ok: false, message: `安装包超过下载上限（${maxBytes} 字节）` }
+          }
+          chunks.push(Buffer.from(value))
+        }
+      }
+      return { ok: true, body: Buffer.concat(chunks) }
+    } catch (e) {
+      controller.abort()
+      return { ok: false, message: controller.signal.aborted ? '下载超时' : `下载失败：${(e as Error)?.message ?? e}` }
+    }
+  }
+  // 测试/旧 fetch 兜底：没有可读流时只能全量读取后再限流
+  const body = Buffer.from(await res.arrayBuffer())
+  if (body.byteLength > maxBytes) {
+    controller.abort()
+    return { ok: false, message: `安装包超过下载上限（${maxBytes} 字节）` }
+  }
+  return { ok: true, body }
+}
+
+/**
+ * C2 侧载 URL：只允许 https（localhost 可显式放行 http），**跟随重定向后校验最终 URL**，
+ * 下载上限 64MB（流式累计，超限立即 abort），超时 AbortController；
+ * 先写临时文件再 rename；expectedSha256 大小写不敏感比较。
+ */
+export async function downloadPluginPackage(
+  url: string,
+  targetFile: string,
+  options: DownloadPluginPackageOptions = {}
+): Promise<DownloadResult> {
+  const rawUrl = String(url ?? '').trim()
+  if (!rawUrl) return { ok: false, code: 'VALIDATION_ERROR', message: '缺少下载 URL' }
+  const allowInsecure = options.allowInsecureLocalhost === true
+  if (!isAllowedPluginUrl(rawUrl, allowInsecure)) {
+    return { ok: false, code: 'VALIDATION_ERROR', message: '只允许 https 下载（localhost 可显式放行 http）' }
+  }
+  const targetInput = String(targetFile ?? '').trim()
+  if (!targetInput) return { ok: false, code: 'VALIDATION_ERROR', message: '缺少下载目标路径' }
+  const target = resolve(targetInput)
+  const maxBytes = Math.max(1, Math.min(MAX_DOWNLOAD_BYTES, options.maxBytes ?? MAX_DOWNLOAD_BYTES))
+  const timeoutMs = Math.max(1000, Math.min(5 * 60_000, options.timeoutMs ?? 60_000))
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '当前环境没有 fetch，无法下载' }
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const staging = `${target}.tmp-${process.pid}-${Date.now()}`
+  try {
+    const res = await fetchImpl(rawUrl, { signal: controller.signal, redirect: 'follow' })
+    if (!res || typeof res.ok !== 'boolean') {
+      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '下载响应不合法' }
+    }
+    // 跟随重定向后必须重新校验最终 URL（防 https→http 降级）
+    if (typeof res.url === 'string' && res.url && !isAllowedPluginUrl(res.url, allowInsecure)) {
+      controller.abort()
+      return { ok: false, code: 'VALIDATION_ERROR', message: `重定向后 URL 不允许：${res.url}` }
+    }
+    if (!res.ok) {
+      controller.abort()
+      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `下载失败：HTTP ${res.status}` }
+    }
+    const declared = Number(res.headers?.get?.('content-length') ?? NaN)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      controller.abort()
+      return { ok: false, code: 'VALIDATION_ERROR', message: `安装包超过下载上限（${maxBytes} 字节）` }
+    }
+    const read = await readBodyLimited(res, maxBytes, controller)
+    if (!read.ok) return { ok: false, code: read.message.includes('超时') ? 'PLUGIN_OPERATION_FAILED' : 'VALIDATION_ERROR', message: read.message }
+    const body = read.body
+    if (options.expectedSha256) {
+      const actual = createHash('sha256').update(body).digest('hex')
+      if (actual.toLowerCase() !== String(options.expectedSha256).toLowerCase()) {
+        controller.abort()
+        return { ok: false, code: 'VALIDATION_ERROR', message: '安装包 sha256 与预期不一致' }
+      }
+    }
+    try {
+      mkdirSync(dirname(target), { recursive: true })
+    } catch (e) {
+      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `创建下载目录失败：${(e as Error)?.message ?? e}` }
+    }
+    writeFileSync(staging, body)
+    rmSync(target, { force: true })
+    renameSync(staging, target)
+    return { ok: true, file: target, bytes: body.byteLength }
+  } catch (e) {
+    return {
+      ok: false,
+      code: 'PLUGIN_OPERATION_FAILED',
+      message: controller.signal.aborted ? '下载超时' : `下载失败：${(e as Error)?.message ?? e}`
+    }
+  } finally {
+    clearTimeout(timer)
+    try {
+      rmSync(staging, { force: true })
+    } catch {
+      /* 临时文件清理失败不覆盖真实结果 */
+    }
+  }
+}
+
 export type InstallResult =
   | { ok: true; record: InstallRecord; updated: boolean }
   | { ok: false; code: string; message: string }

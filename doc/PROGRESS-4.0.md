@@ -4700,3 +4700,27 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **高**：IPC/preload 未接 `exportPath`、UI 固定 keepData=true → runtime/preload 透传，PLAN 改 `[~]` 明示 UI 未接；② **高**：目标在源目录内判定可被 Windows 大小写/junction 绕过（zip 写进源后又被卸载删掉）→ realpath+大小写归一、目标必须绝对路径；③ **中**：源根是 junction 会把外部文件导出 → 拒绝重解析点源根；④ **低**：相对路径写 cwd、空串死代码、非原子写、无数据视为失败 → 绝对路径校验、临时文件+rename、空包成功；⑤ **低**：卸载硬编码 dataDir → 用 `current.dataDir`；⑥ **测试**：symlink 拒绝/keepData 真删零咬合、E2 恒真断言 → E4 补 symlink/源根 junction/大小写/真删，E2 改真实断言。
 - 前提不成立/已覆盖：zip 内容由 E1 自研解析校验（变异写错内容会红）；导出失败保留安装态与数据。
 - 登记/边界：UI 导出按钮未接（C2 该项 `[~]`）；`exportPluginDataFromDir` 的 `pluginId` 仅占位（保留调用签名）；全量 129 套 accept 未跑。
+
+---
+
+### 5.x 增量 51 · C2 URL 侧载下载（https/重定向/流式上限/abort）（2026-12-02）
+
+**计划口径**：B/C2「侧载文件/URL」。
+
+**改动**
+- `pluginInstaller.downloadPluginPackage(url,target,opts)`：
+  - 只允许 https（localhost 可显式放行 http），**跟随重定向后校验最终 `res.url`**（防 https→http 降级）；
+  - 64MB 上限：content-length 预检 + **流式 reader 累计**，超限立即 `abort`+`reader.cancel`；无 stream 时 arrayBuffer 兜底；
+  - 超时 AbortController；提前拒绝（content-length 超限/非 2xx/redirect/sha）都 abort；
+  - `expectedSha256` 大小写不敏感；临时文件 + rename，清理失败不覆盖真实结果；
+  - 目标空串/非绝对/创建目录失败都有明确 code。
+- **删除 `installPluginFromUrl`**：一步下载安装会绕过 `inspectPluginPackage`/TOFU/权限确认，当前无调用方，保留 `downloadPluginPackage` 供「inspect→确认→install」流程使用。
+- 新增 `test/plugin-download.accept.mjs` D1–D9 并注册 run-all：https 成功、http 拒绝/localhost 放行、CL/body/流式超限、HTTP/网络/超时、sha 匹配、无一步安装入口、重定向降级拒绝、abort 连接；counts 130/ACCEPT125/126。
+- PLAN C2 标 `[~]`：下载 API 完成，安装 IPC/UI 未接。
+
+**验收**：`plugin-download` 9/9；`plugin-installer` 13/13；`plugin` 74/74；`plugin-export-data` 4/4；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P1**：`redirect:'follow'` 后不校验最终 URL，https→http 可绕过 → 加 `res.url` 协议校验（D7）；② **P1/P2**：提前 return 不取消连接、`arrayBuffer` 全量入内存才限流 → 流式 reader 累计、超限 abort+cancel（D8/D9）；③ **P2**：`installPluginFromUrl` 一步安装绕过 inspect/TOFU → 删除该入口，测试锁「不提供」；④ **P2 测试假绿**：D3 CL 用例 body 也超限 → body 改 `'abc'`、CL=5 分离；⑤ **P3**：sha 大小写、finally rmSync 覆盖返回值、mkdir 抛错、空 target 死代码 → sha 不敏感比较、清理包 try、mkdir 转 code、空串先判；⑥ 下载上限 256MB 与 PLAN 64MB 不一致 → 硬上限 64MB。
+- 前提不成立/已覆盖：`127.0.0.1.evil.com`/`localhost.` 拒绝；重定向循环 fetch 抛错被 catch；abort 在真实 body 阶段有效（审查方实测）；`download.expectedSha256` 与顶层不冲突（一步安装已删）。
+- 登记/边界：无 IP allowlist（SSRF 待接线）；下载目录不进 backup/诊断、崩溃残留无清理；安装 IPC/UI 未接；全量 130 套 accept 未跑。

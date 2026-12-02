@@ -157,6 +157,8 @@ const ACCEPT = [
   ['plugin-snapshot-verify', 'test/plugin-snapshot-verify.accept.mjs'],
   // C2：卸载前导出插件数据
   ['plugin-export-data', 'test/plugin-export-data.accept.mjs'],
+  // C2：URL 侧载下载（https/上限/hash）
+  ['plugin-download', 'test/plugin-download.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],
