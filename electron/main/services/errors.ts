@@ -15,7 +15,7 @@
 // （没有 traceId 键），老调用方/老断言不受影响。
 
 
-/** §14.2 错误码表（唯一的 code 真相来源，共 23 项） */
+/** §14.2 错误码表（唯一的 code 真相来源，共 24 项） */
 export const ERROR_CODES = {
   /** 参数不合法 */
   VALIDATION_ERROR: 'VALIDATION_ERROR',
@@ -27,6 +27,8 @@ export const ERROR_CODES = {
   PLUGIN_OPERATION_FAILED: 'PLUGIN_OPERATION_FAILED',
   /** 第三方插件总开关（kill switch）开启：拒绝安装/更新/回滚/启动 */
   PLUGIN_KILL_SWITCH: 'PLUGIN_KILL_SWITCH',
+  /** 安全模式（C8，UMI_PLUGIN_SAFE_MODE）：拒绝第三方插件安装/更新/启动 */
+  PLUGIN_SAFE_MODE: 'PLUGIN_SAFE_MODE',
   /** 插件未授权（PLAN-5.0 B2 权限 broker） */
   PLUGIN_PERMISSION_DENIED: 'PLUGIN_PERMISSION_DENIED',
   /** 插件权限配置无法安全落地（路径含空白/引号、NODE_OPTIONS 注入失败） */

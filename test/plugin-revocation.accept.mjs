@@ -137,6 +137,45 @@ await r.check('R5', '保留 id / reason 清洗 / 非法 source', () => {
   return '边界 id/reason ✓'
 })
 
+await r.check('R6', 'C8 安全模式：环境变量总闸 + policy 阻断 + kill-switch 可见', () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-revoke-safe-'))
+  try {
+    assertEq(mod.isPluginSafeModeEnabled({ UMI_PLUGIN_SAFE_MODE: '1' }), true, '1 开启')
+    assertEq(mod.isPluginSafeModeEnabled({ UMI_PLUGIN_SAFE_MODE: 'true' }), true, 'true 开启')
+    assertEq(mod.isPluginSafeModeEnabled({ UMI_SAFE_MODE: 'on' }), true, 'UMI_SAFE_MODE on')
+    assertEq(mod.isPluginSafeModeEnabled({ UMI_PLUGIN_SAFE_MODE: '0' }), false, '0 关闭')
+    assertEq(mod.isPluginSafeModeEnabled({}), false, '缺省关闭')
+
+    mod.setPluginKillSwitch(root, true)
+    const both = mod.isPluginBlockedByPolicy(root, { keyId: 'k' }, { UMI_PLUGIN_SAFE_MODE: '1' })
+    assertEq(both, 'PLUGIN_SAFE_MODE', '安全模式优先于 kill switch')
+    mod.setPluginKillSwitch(root, false)
+    assertEq(mod.isPluginBlockedByPolicy(root, { keyId: 'k' }), null, '正常放行')
+    assertEq(
+      mod.isPluginBlockedByPolicy(root, { keyId: 'k' }, { UMI_PLUGIN_SAFE_MODE: '1' }),
+      'PLUGIN_SAFE_MODE',
+      '安全模式阻断'
+    )
+    const prev = process.env.UMI_PLUGIN_SAFE_MODE
+    process.env.UMI_PLUGIN_SAFE_MODE = '1'
+    try {
+      const install = mod.installPlugin({ dataDir: root, packageFile: join(root, 'missing.umi-plugin') })
+      assertEq(install.ok, false, '安全模式禁止安装')
+      assertEq(install.code, 'PLUGIN_SAFE_MODE', '安装返回安全模式码')
+    } finally {
+      if (prev === undefined) delete process.env.UMI_PLUGIN_SAFE_MODE
+      else process.env.UMI_PLUGIN_SAFE_MODE = prev
+    }
+    const errors = read('electron/main/services/errors.ts')
+    assert(/PLUGIN_SAFE_MODE: 'PLUGIN_SAFE_MODE'/.test(errors), '错误码已登记')
+    const runtime = read('electron/main/services/pluginRuntime.ts')
+    assert(/safeMode: isPluginSafeModeEnabled\(\)/.test(runtime), 'kill-switch:get 暴露 safeMode')
+    return '安全模式 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 const result = r.toJSON()
 writeJson(`${process.cwd()}/test/accept-result-plugin-revocation.json`, result)
 const ok = printResult(result)

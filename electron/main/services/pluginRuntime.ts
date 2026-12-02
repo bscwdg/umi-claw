@@ -66,6 +66,7 @@ import {
   inspectPluginPackage,
   installPlugin as installPluginPackage,
   isPluginBlockedByPolicy,
+  isPluginSafeModeEnabled,
   readPluginKillSwitch,
   setPluginKillSwitch,
   stripUnknownPluginConfig,
@@ -447,7 +448,11 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     deps.ipc.removeHandler('plugin:kill-switch:get')
     deps.ipc.handle('plugin:kill-switch:get', () => ({
       ok: true,
-      data: { state: readPluginKillSwitch(deps.dataDir()), isolated: isolationManager?.statuses() ?? [] }
+      data: {
+        state: readPluginKillSwitch(deps.dataDir()),
+        isolated: isolationManager?.statuses() ?? [],
+        safeMode: isPluginSafeModeEnabled()
+      }
     }))
 
     deps.ipc.removeHandler('plugin:kill-switch:set')
@@ -888,6 +893,9 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
 
   return {
     async init() {
+      if (isPluginSafeModeEnabled()) {
+        pluginLogger('[plugin:host] 安全模式已开启：第三方插件安装/更新/启动全部阻断（官方内置不受影响）')
+      }
       try {
         const dataDir = deps.dataDir()
         const stateStore = createJsonStateStore(join(dataDir, 'plugins-state.json'))

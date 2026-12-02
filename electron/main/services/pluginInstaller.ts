@@ -923,7 +923,22 @@ function isSubsetPermissions(next: PluginPermissions | undefined, previous: Plug
 }
 
 /** 启动/安装前策略检查：kill switch 与吊销对已安装插件同样生效 */
-export function isPluginBlockedByPolicy(dataDir: string, record: Pick<InstallRecord, 'keyId'>): string | null {
+/**
+ * C8 安全模式：进程级总闸（出事故时用环境变量启动，不依赖 UI）。
+ *
+ * 只影响第三方插件（安装/启动统一走 isPluginBlockedByPolicy），官方内置插件不受影响。
+ */
+export function isPluginSafeModeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env.UMI_PLUGIN_SAFE_MODE ?? env.UMI_SAFE_MODE ?? '').trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
+}
+
+export function isPluginBlockedByPolicy(
+  dataDir: string,
+  record: Pick<InstallRecord, 'keyId'>,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  if (isPluginSafeModeEnabled(env)) return 'PLUGIN_SAFE_MODE'
   if (isPluginKillSwitchEnabled(dataDir)) return 'PLUGIN_KILL_SWITCH'
   if (record.keyId) {
     try {
@@ -1116,6 +1131,13 @@ export function installPlugin(options: InstallOptions): InstallResult {
 }
 
 function installPluginImpl(options: InstallOptions): InstallResult {
+  if (isPluginSafeModeEnabled()) {
+    return {
+      ok: false,
+      code: 'PLUGIN_SAFE_MODE',
+      message: '安全模式已开启，禁止安装/更新第三方插件（重启并移除 UMI_PLUGIN_SAFE_MODE 后重试）'
+    }
+  }
   if (isPluginKillSwitchEnabled(options.dataDir)) {
     return { ok: false, code: 'PLUGIN_KILL_SWITCH', message: '第三方插件安装已停用（kill switch）' }
   }

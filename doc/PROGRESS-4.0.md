@@ -4764,3 +4764,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **中**：旧 truthy 非布尔值不再吊销（fail-open）→ 字符串/数字 truthy 归一为 legacy，R2 覆盖；② **中**：并发 record 丢更新/rename EPERM → 文件锁 + 重试，锁内读改写；③ **中**：坏 JSON 被 record 覆盖丢旧吊销 → 先备份 `corrupt-<ts>` 再写；④ **中**：测试咬合不足（默认 at/保留 id/清洗无断言）→ R1 默认 at、R5 边界 id/reason；⑤ **低**：`__proto__` 原型污染、无文件时 `constructor` 误命中 → 安全 id + null-proto map，R5 锁；⑥ **文档**：PROGRESS/PLAN 旧口径（原子落盘/C4 共用）→ 本增量与 PLAN 边界同步。
 - 前提不成立/已覆盖：`isPluginBlockedByPolicy` 每次只读一次（审查方复核）；`isRevoked` 仅安装期，非高频；keys/fingerprints 分表不冲突。
 - 登记/边界：C4 索引/吊销列表未实现，record 暂无生产调用方；fingerprint 吊销不阻断已装插件启动；插件进程 fs 权限可改吊销文件（B2 allowlist 待接）；R4 仍为源码/IPC 接线断言（runtime 行为测法未复用）；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 54 · C8 安全模式（环境变量总闸）（2026-12-02）
+
+**计划口径**：C8 运营最小集——安全模式。
+
+**改动**
+- `pluginInstaller.ts`：`isPluginSafeModeEnabled(env)`（`UMI_PLUGIN_SAFE_MODE`/`UMI_SAFE_MODE`，1/true/yes/on）；`isPluginBlockedByPolicy` **安全模式优先于 kill switch**，返回 `PLUGIN_SAFE_MODE`；`installPluginImpl` 安装/更新（update 复用）同样先挡安全模式。
+- `errors.ts`：登记 `PLUGIN_SAFE_MODE`（第 24 项），IPC 信封不再被兜底成 `PLUGIN_OPERATION_FAILED`。
+- `pluginRuntime`：`kill-switch:get` 暴露 `safeMode`；init 落一条全局告警日志（无已装插件也能发现）。
+- `preload`：`killSwitch` 返回类型加 `safeMode?`。
+- `test/plugin-revocation` R6：环境变量矩阵、安全模式优先于 kill switch、`installPlugin` 返回 `PLUGIN_SAFE_MODE`、错误码登记、safeMode 暴露；6/6。
+- PLAN C8 五分项说明：安全模式为**环境闸**，无 UI 开关；整项仍不标 ✅。
+
+**验收**：`plugin-revocation` 6/6；`plugin-installer` 13/13；`plugin` 74/74；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **高**：安装/更新未受安全模式约束（真 runtime 实测 `plugin:install`/`plugin:update` 仍成功）→ `installPluginImpl` 首先挡 `PLUGIN_SAFE_MODE`，R6 断言；② **中**：`PLUGIN_SAFE_MODE` 未登记 `ERROR_CODES`（被兜底成 `PLUGIN_OPERATION_FAILED`）→ 登记第 24 项，AGENTS 同步；③ **中**：R6 咬合不足（优先级未测、安装未测）→ 补安全模式优先 + 安装阻断 + 错误码断言；④ **低**：无全局启动日志 → init 加一条；⑤ **低**：preload `safeMode` 类型未加 → 补；⑥ **文档**：PLAN「R1–R5」与「安装/启动统一阻断」不实/重复 → 同步为 R1–R6 并写清安装也阻断、无 UI。
+- 前提不成立/已覆盖：init/start/rollback/config 重启已在安全模式阻断（审查方实测 forks=0）；官方内置不受影响；插件子进程 env allowlist 不含 `UMI_*`；env 每次调用读取（无需重启已有进程）。
+- 登记/边界：**无 UI 开关/事故演练**；测试不隔离 `UMI_SAFE_MODE` 全局（跑 kill-switch 套件需清 env）；全量 131 套 accept 未跑。
