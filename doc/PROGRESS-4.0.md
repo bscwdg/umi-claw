@@ -4348,3 +4348,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（A3a async 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① 高 F1 第三方仍可经 `ctx.services.config` async 读写、绕过 configSchema/stop→start → 公开 allowlist 移除 config（单一真源 serviceAllowlist）+ bridge 对 config get/set/all 兜底拒绝 + 权限文案/文档同步；② F2 新测试自证（删 runtime 快照/改 bridge/child 换代理仍绿）→ host-contract 新增 H8 真实 child 授权 config 断言（普通快照、无 get/set），A4 增加接口块/§七断言；③ F3 文档接口块仍写 `PluginConfigApi` → 改 `PluginConfigSnapshot` 并加断言；④ F4 PLAN 三处 async 状态矛盾 → 统一为「visible async done、事件/流式剩余」；⑤ F5 AGENTS 同句 108/107 不一致 → 修正；⑥ F6 public 声称官方+第三方共用 → 文件头/文档明确 public 仅第三方 isolated，官方用 official；⑦ F9 测试解构 type-only 死变量 → 删除；⑧ F10 缺 dataDir 时 config 快照回落 record.config → 解析最终 dataDir 后读盘。
 - 登记/边界：事件/流式 RPC 仍 ❌（依赖 B1）；`typecheck:vue` ratchet 49<52（非 0 错）。
+
+---
+
+### 5.x 增量 32 · C 宿主契约债：hostOps 拆细（2026-12-02）
+
+**计划口径**：C「hostOps 拆细」——把过渡聚合服务按能力拆工厂/拆文件，契约不变。
+
+**改动**
+- `services/hostOps.ts`：`HostOpsAdapterDeps` + 四个子工厂 `createHostNotificationOps` / `createHostChannelOps` / `createHostLegacyDbOps` / `createHostImageModelOps` + 聚合 `createHostOpsService`（返回方法集与行为不变，resolver 仍由 pluginRuntime 注入）。
+- `services/notificationsService.ts`、`services/openclawService.ts`：原通知/OpenClaw 脱敏工厂独立成文件（代码逐字节搬移，仅加文件头/import）。
+- `services/pluginServiceAdapters.ts` 收成兼容 barrel（`index.ts` 与既有测试 import 不变）。
+- 新增 `test/plugin-service-split.accept.mjs` S1–S4 并注册 run-all：barrel 导出、四子工厂方法集、**聚合逐方法转发** + 可选键缺省、openclaw isolated 脱敏/stream 拒绝、文档；counts 114/ACCEPT109/110。
+
+**验收**：`plugin-service-split` 4/4；`plugin` 74/74；`plugin-runtime-isolation` 18/18；`plugin-service-bridge` 18/18；`plugin-api-async` 4/4；`plugin-host-contract` 8/8；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，结论「可提交」）**：
+- 属实→已修：① S2 标题大于断言（聚合转发 push/listPushChannels/listPushTargets/locateOldDbs/readOldDb/resolveImageApiKey/describeImageModel 未被调用）→ 补逐方法转发断言 + 缺省可选键断言；② `notificationsService.ts` 缺「为什么」段 → 补；③ barrel 注释误称 pluginRuntime 为消费者 → 改为 index.ts；④ S1 的 `!includes('class ')` 无证明力 → 改为「无函数实现」断言。
+- 前提不成立/已覆盖：ensureReady 脱敏由既有 `plugin-service-bridge` S14 覆盖（实测变异红）；通知 `Notification.isSupported` 行为无独立断言，登记为后续（代码逐字节搬移无回归）。
+- 登记/边界：`typecheck:vue` ratchet 49<52（非 0 错）；全量 114 套 accept 未跑（只跑相关套件）。

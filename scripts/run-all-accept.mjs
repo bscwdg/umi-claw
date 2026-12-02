@@ -125,6 +125,8 @@ const ACCEPT = [
   ['plugin-host-contract', 'test/plugin-host-contract.accept.mjs'],
   // A3a：第三方可见面 async（notifications / config 快照）
   ['plugin-api-async', 'test/plugin-api-async.accept.mjs'],
+  // C：hostOps 拆细（兼容 barrel + 子工厂）
+  ['plugin-service-split', 'test/plugin-service-split.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],
