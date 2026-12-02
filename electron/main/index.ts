@@ -55,7 +55,6 @@ import {
   type GatewayModels,
   type GatewayStarterResult
 } from './gatewayClient'
-import { resolveGatewayModelsFrom } from './gatewayModels'
 import { registerWorkGatewayIpc } from './ipc/gateway'
 import { registerMiscIpc } from './ipc/host/misc'
 import { registerSkillsIpc } from './ipc/host/skills'
@@ -69,6 +68,7 @@ import { applyApprovalGateConfig, approvalGateTarget } from './services/approval
 import { createLogForwarding } from './startup/logForwarding'
 import { configureUserDataPaths } from './startup/userData'
 import { readActualGatewayPort } from './startup/gatewayPort'
+import { getOpenClawRuntimeConfig as getOpenClawRuntimeConfigFrom, resolveGatewayModelsFromConfig } from './startup/gatewayConfig'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
 import {
@@ -183,47 +183,19 @@ export function getMarketingGatewayClient(): GatewayClient {
 // 终端/PTY 会话注册表（J1：实现细节抽到 terminalSessions.ts，index.ts 只保留装配）
 const terminalSessions = createTerminalSessionRegistry()
 
-/**
- * 获取 OpenClaw 运行所需的环境变量和路径配置
- * 统一提取重复逻辑，确保环境一致性
- */
 function getOpenClawRuntimeConfig() {
-  const dataDir = configManager.getDataDir()
-  const nodePath = configManager.getNodePath() // D:\...\data\runtime\node-win32-x64\node.exe
-  const clawJsPath = openClawPaths.clawJs(dataDir)
-  const targetConfigDir = openClawPaths.portableHome(dataDir)
-
-  const env = buildOpenClawEnv(dataDir, nodePath, {
-    LANG: 'zh_CN.UTF-8',
-    LC_ALL: 'zh_CN.UTF-8',
-    PYTHONIOENCODING: 'utf-8'
+  return getOpenClawRuntimeConfigFrom({
+    dataDir: configManager.getDataDir(),
+    nodePath: configManager.getNodePath()
   })
-
-  return {
-    nodePath,
-    clawJsPath,
-    cwd: openClawPaths.installDir(dataDir),
-    env,
-    targetConfigDir
-  }
 }
 
-// ─── Gateway Client wiring（Commit 01） ───────────────────────────────────────
-
-/**
- * 解析当前配置下的 Gateway 模型选择。**每次调用都重读配置**（不做启动快照）：
- * 全新安装时客户端先于 Setup 构造（providers 为空），用户在 Setup 里选了支持图片的模型后
- * 只走渲染端 reload（主进程不重启）；启动快照会让 `multimodal` 一直停在 null，
- * 含图请求会被明确拒掉，直到用户完全重启 App。运行中切 provider / 换模型同理。
- */
 function resolveGatewayModels(): Partial<GatewayModels> {
   const config = configManager.getConfig()
-  // 装配逻辑抽到 gatewayModels.ts（纯函数、可注入路径），这样「多 agent → openclaw/<agent>」
-  // 才有行为用例能锁住；这里只负责把真实配置/路径喂进去。
-  return resolveGatewayModelsFrom({
+  return resolveGatewayModelsFromConfig({
     activeProvider: config.activeProvider,
     providers: config.providers,
-    openClawConfigPath: openClawPaths.openClawConfig(configManager.getDataDir()),
+    dataDir: configManager.getDataDir(),
     presets: OFFICIAL_MODEL_PRESETS
   })
 }

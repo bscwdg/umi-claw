@@ -78,6 +78,7 @@
     "accept:startup-log-forwarding": "node test/startup-log-forwarding.accept.mjs",
     "accept:startup-user-data": "node test/startup-user-data.accept.mjs",
     "accept:startup-gateway-port": "node test/startup-gateway-port.accept.mjs",
+    "accept:startup-gateway-config": "node test/startup-gateway-config.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",
     "e2e:startup": "node test/startup.e2e.mjs",
     "smoke": "node test/packaged.smoke.mjs",

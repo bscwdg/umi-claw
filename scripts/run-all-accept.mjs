@@ -135,6 +135,8 @@ const ACCEPT = [
   ['startup-user-data', 'test/startup-user-data.accept.mjs'],
   // C：index.ts 拆分（Gateway 实例锁端口）
   ['startup-gateway-port', 'test/startup-gateway-port.accept.mjs'],
+  // C：index.ts 拆分（OpenClaw 运行配置 / Gateway 模型）
+  ['startup-gateway-config', 'test/startup-gateway-config.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

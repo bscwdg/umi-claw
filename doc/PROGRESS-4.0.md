@@ -4441,3 +4441,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① G6 只断言 dataDir、真正使用的 configDir 未锁（改成 portableHome 仍绿）→ 精确断言 `configDir: openClawPaths.configDir(configManager.getDataDir())`；② state.lock 的 startTime 低于实例锁，删排除条件仍绿 → 改为最新 startTime；③ 默认 `isProcessAlive` 零覆盖（恒 true/false 仍绿）→ 增加不注入用例（死 PID undefined、当前 PID 认）；④ 缺 stateDir 放行分支无用例 → 新增 G2b；⑤ `deps.dataDir` 必填但未读取 → 删除，仅保留 configDir；⑥ 测试头注释/PLAN 标题/PROGRESS → 修正/补记。
 - 前提不成立/已覆盖：原实现逐条件（regex、toPosix、pid/port 过滤、stateDir、startTime、外层 catch）等价；全仓 isProcessAlive 仅此一处；getDataDir 纯字段、client 初始化晚于调用，无时序回归。
 - 登记/边界：`typecheck:vue` ratchet 49<52；全量 118 套 accept 未跑。
+
+---
+
+### 5.x 增量 37 · C 小债：index.ts 拆分第四刀（OpenClaw 运行配置 / Gateway 模型）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（目标 ≤1,800 行）。
+
+**改动**
+- 新增 `electron/main/startup/gatewayConfig.ts`：`getOpenClawRuntimeConfig({dataDir,nodePath})`（clawJs/cwd/env/targetConfigDir 集中）与 `resolveGatewayModelsFromConfig({activeProvider,providers,dataDir,presets})`（每次调用重读配置，不做快照；多 agent 解析沿用 gatewayModels）。
+- `index.ts` 删除原两函数实现，改薄包装（`getOpenClawRuntimeConfig` / `resolveGatewayModels`）；**2,313 → 2,285 行**。
+- 新增 `test/startup-gateway-config.accept.mjs` H1/H2/H2b/H3/H4 并注册 run-all：运行配置逐字段（clawJs 精确 spawn 入口、HOME/USERPROFILE、PATH 前置 node、LANG）、模型默认/多模态、**多 agent 读真实 openclaw.json → openclaw/main**、index 薄包装与调用点不内联、计数/文档；counts 119/ACCEPT114/115。
+
+**验收**：`startup-gateway-config` 5/5；`startup-gateway-port` 7/7；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① `openClawConfig` 路径派生零用例（改成错误路径仍绿）→ 新增 H2b 写真实 `openclaw.json` 断言 `openclaw/main`；② `clawJsPath` 只 includes+endsWith → 精确断言 `openclaw/node_modules/openclaw/dist/index.js`；③ 类型用 `unknown + as never` 脱离 tsc → 改 `Pick<ResolveGatewayModelsInput,...>` 并删 cast；④ H3 只锁 wrapper 形状、调用点内联仍绿 → 断言终端 runtime / hostOps 两处调用点；⑤ H4 弱析取 → 精确「第四刀 + gatewayConfig.ts」并锁 AGENTS/README 计数；⑥ PROGRESS 缺第四刀 → 本条补记。
+- 前提不成立/已覆盖：生产行为逐字段等价（审查方旧实现独立重算 deep-equal；多 agent/真实预设/改 openclaw.json 后重算一致）；旧 import 清理无副作用。
+- 登记/边界：`targetConfigDir` 目前无消费方（保留用于既有契约字段）；`typecheck:vue` ratchet 49<52；全量 119 套 accept 未跑。
