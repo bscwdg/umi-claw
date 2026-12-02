@@ -16,7 +16,7 @@
 // 宁可少一个字段，也不让路径/正文顺着"诊断标识"混进包里。
 
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync } from 'node:fs'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import AdmZip from 'adm-zip'
 
 export interface SupportBundleDeps {
@@ -216,16 +216,27 @@ function lastLines(text: string, maxLines: number): string[] {
 }
 
 function listLogFiles(dir: string, maxFiles: number): string[] {
-  try {
-    return readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === '.log')
-      .map((entry) => ({ path: join(dir, entry.name), mtime: statSync(join(dir, entry.name)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime)
-      .slice(0, maxFiles)
-      .map((item) => item.path)
-  } catch {
-    return []
+  const found: string[] = []
+  const walk = (current: string, depth: number): void => {
+    try {
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const full = join(current, entry.name)
+        if (entry.isDirectory()) {
+          if (depth > 0) walk(full, depth - 1)
+        } else if (/\.log(?:\.\d+)?$/i.test(entry.name)) {
+          found.push(full)
+        }
+      }
+    } catch {
+      /* 目录不可读时跳过 */
+    }
   }
+  walk(dir, 1)
+  return found
+    .map((path) => ({ path, mtime: statSync(path).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)
+    .slice(0, maxFiles)
+    .map((item) => item.path)
 }
 
 /** entry 名白名单：只留字母数字点下划线横线与 /，防跨平台解压器把反斜杠当目录 */

@@ -210,9 +210,9 @@ await r.check('L4', 'index 接线：薄包装 + 行数下降 + PLAN/AGENTS 计�
   assert(/第八刀/.test(plan) && /startup\/lifecycle\.ts/.test(plan), 'PLAN 记录第八刀 + 模块名')
   const agents = read('AGENTS.md')
   assert(agents.includes('1,930 行'), 'AGENTS 行数 1,930')
-  assert(agents.includes('124 套验收（ACCEPT 119') && agents.includes('120 个 `.accept.mjs`、run-all `ACCEPT` 119 项'), 'AGENTS 计数 124/119/120')
+  assert(agents.includes('125 套验收（ACCEPT 120') && agents.includes('121 个 `.accept.mjs`、run-all `ACCEPT` 120 项'), 'AGENTS 计数 125/120/121')
   const readme = read('README.md')
-  assert(readme.includes('124 套（accept×119'), 'README 计数 124/119')
+  assert(readme.includes('125 套（accept×120'), 'README 计数 125/120')
   return `index 第八刀（${lines} 行）✓`
 })
 

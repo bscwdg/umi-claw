@@ -12,6 +12,7 @@ import type { PluginPermissions } from '../kernel/manifest'
 import { describePermissions, diffPermissions, normalizePermissionList } from './pluginPermissionText'
 import { parsePluginPermissions, satisfiesHostRange } from '../kernel/manifest'
 import { validateCapabilityConsistency } from '../kernel/capabilityConsistency'
+import { removePluginLogs } from './pluginLogSink'
 
 export interface PluginTrustEntry {
   fingerprint: string
@@ -815,6 +816,7 @@ export function uninstallPlugin(dataDir: string, pluginId: string, keepData = tr
   }
   if (!keepData) {
     try {
+      removePluginLogs(join(dataDir, 'logs', 'plugins'), pluginId)
       rmSync(join(dataDir, 'plugin-data', pluginId), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     } catch {
       // 数据目录删失败不影响卸载完成（下次可手动清理）

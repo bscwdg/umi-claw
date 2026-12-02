@@ -36,6 +36,8 @@ export interface PluginProcessSpec {
   env?: Record<string, string>
   /** 绝对路径权限参数（execArgv 数组，避免 NODE_OPTIONS 空格/非 ASCII 限制） */
   execArgv?: string[]
+  /** host-only：子进程 stdout/stderr 转发（不进 init 消息） */
+  onLog?: (line: string) => void
 }
 
 export interface PluginInitMessage {

@@ -147,6 +147,8 @@ const ACCEPT = [
   ['startup-lifecycle', 'test/startup-lifecycle.accept.mjs'],
   // C：插件库备份/恢复（PLAN-4.0 §9 备份恢复可用）
   ['plugin-db-restore', 'test/plugin-db-restore.accept.mjs'],
+  // C8：插件日志落盘（脱敏/轮转）
+  ['plugin-log-sink', 'test/plugin-log-sink.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

@@ -55,6 +55,7 @@ import {
 import { buildPluginPermissionEnv } from './pluginPermissions'
 import { describePermissions } from './pluginPermissionText'
 import { createPluginServiceBridge, type PluginServiceBridge } from './pluginServiceBridge'
+import { createPluginLogger, createPluginLogSink } from './pluginLogSink'
 import { ERROR_CODES, errorCodeOf } from './errors'
 import { collectPluginContributions, type PluginContributions } from '../kernel/contributions'
 import { traceIpcCall } from './trace'
@@ -230,6 +231,19 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       return tracedIpc
     }
   })
+  // C8 运营最小集：插件日志落盘（按 [plugin:<id>] 路由、脱敏、轮转）
+  const pluginLogSink = createPluginLogSink({
+    logDir: join(deps.dataDir(), 'logs', 'plugins'),
+    onError: (message) => {
+      try {
+        rawDeps.logger(message)
+      } catch {
+        /* 告警失败不影响插件 */
+      }
+    }
+  })
+  const pluginLogger = createPluginLogger(rawDeps.logger, pluginLogSink)
+
   let host: PluginHost | null = null
   let registry: PluginRegistry | null = null
   let configStore: ReturnType<typeof createPluginConfigStore> | null = null
@@ -257,7 +271,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     retry: (id) => host?.retry(id) ?? Promise.resolve(),
     afterEnable: deps.afterEnable ? (id) => deps.afterEnable!(id) : undefined,
     broadcast: broadcastStatus,
-    logger: deps.logger
+    logger: pluginLogger
   })
 
   /**
@@ -392,7 +406,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       started = true
     } catch (e) {
       warning = (e as Error)?.message ?? String(e)
-      deps.logger(`[plugin:${result.record.id}] 安装后启动失败：${warning}`)
+      pluginLogger(`[plugin:${result.record.id}] 安装后启动失败：${warning}`)
     }
     return { ok: true, record: result.record, updated: result.updated, started, warning }
   }
@@ -595,7 +609,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
           }
         }
       }
-      const result = await (async () => { await isolationManager?.stop(rollbackId); const r = rollbackInstalledPlugin(deps.dataDir(), rollbackId); if (r.ok) { try { await startInstalledRecord(r.record) } catch (e) { deps.logger(`[plugin:${rollbackId}] 回滚后启动失败：${(e as Error)?.message ?? e}`) } } return r })()
+      const result = await (async () => { await isolationManager?.stop(rollbackId); const r = rollbackInstalledPlugin(deps.dataDir(), rollbackId); if (r.ok) { try { await startInstalledRecord(r.record) } catch (e) { pluginLogger(`[plugin:${rollbackId}] 回滚后启动失败：${(e as Error)?.message ?? e}`) } } return r })()
       return result.ok
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '回滚失败' } }
@@ -606,7 +620,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       try {
         await isolationManager?.stop(pluginId)
       } catch (e) {
-        deps.logger(`[plugin:${pluginId}] 卸载前停止失败（继续尝试卸载）：${(e as Error)?.message ?? e}`)
+        pluginLogger(`[plugin:${pluginId}] 卸载前停止失败（继续尝试卸载）：${(e as Error)?.message ?? e}`)
       }
       const result = uninstallInstalledPlugin(deps.dataDir(), pluginId, payload?.keepData !== false)
       // 卸载成功必须撤销权限 grant：否则同 id 重装会继承旧授权（可能比新 manifest 宽）
@@ -614,7 +628,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         try {
           permissionStore?.revoke(pluginId)
         } catch (e) {
-          deps.logger(`[plugin:${pluginId}] 撤销权限失败：${(e as Error)?.message ?? e}`)
+          pluginLogger(`[plugin:${pluginId}] 撤销权限失败：${(e as Error)?.message ?? e}`)
         }
       }
       return result.ok
@@ -703,7 +717,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
           if (retried.ok) {
             checked = retried
             cleaned = true
-            deps.logger(`[plugin:${id}] 配置已按 schema 丢弃未声明字段后保存`)
+            pluginLogger(`[plugin:${id}] 配置已按 schema 丢弃未声明字段后保存`)
           }
         }
       }
@@ -745,7 +759,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         // 配置已经落盘成功；重启失败只意味着「本次变更未生效」，不能把保存本身
         // 报成失败（否则 UI 显示保存失败，用户既不知道文件已写、也没有重试出口）。
         const warning = `${(e as Error)?.message ?? String(e)}；插件已停止，可点「启动」用新配置恢复`
-        deps.logger(`[plugin:${id}] 配置保存后重启失败：${warning}`)
+        pluginLogger(`[plugin:${id}] 配置保存后重启失败：${warning}`)
         return { ok: true, data: { ...checked.value, restarted: false, warning } }
       }
     })
@@ -787,7 +801,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
           try {
             await deps.afterEnable(id)
           } catch (e) {
-            deps.logger(`[plugin:${id}] afterEnable 失败（不影响启用）: ${(e as Error)?.message ?? e}`)
+            pluginLogger(`[plugin:${id}] afterEnable 失败（不影响启用）: ${(e as Error)?.message ?? e}`)
           }
         }
         return { ok: true, data: statuses() }
@@ -884,7 +898,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
           dataDir,
           nodePath: deps.nodePath(),
           workerScriptPath: join(deps.resourcesRoot(), 'database', 'db-worker.mjs'),
-          logger: deps.logger
+          logger: pluginLogger
         })
 
         const serviceFactories = buildServiceFactories(dataDir)
@@ -898,7 +912,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
             const dir = installed?.packageDir ?? join(deps.resourcesRoot(), 'plugins', pluginId)
             return factory({ id: pluginId, dir })
           },
-          logger: deps.logger
+          logger: pluginLogger
         })
 
         // P1：生产 runtime 管理隔离插件；flag off 或未注入 utilityProcess 时保持 4.3 行为
@@ -920,7 +934,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
                 extraReadDirs: [dirname(spec.entry), info.resourcesPath, dirname(info.resourcesPath), info.appPath]
               })
             },
-            logger: deps.logger
+            logger: pluginLogger
           })
 
           // C2 之前的产品接线：安装器写入 plugin-install-state.json 后，runtime 启动
@@ -947,14 +961,14 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
                   if (record.enabled === false || !record.packageDir) continue
                   const policyBlocked = isPluginBlockedByPolicy(dataDir, { keyId: record.keyId } as InstallRecord)
                   if (policyBlocked) {
-                    deps.logger('策略阻止启动：' + policyBlocked)
+                    pluginLogger('策略阻止启动：' + policyBlocked)
                     continue
                   }
                   const entry =
                     record.entry ??
                     join(dataDir, 'plugin-runtime', deps.appInfo().version, 'pluginProcessChild.js')
                   if (!existsSync(entry)) {
-                    deps.logger(`[plugin:${pluginId}] 隔离入口不存在，跳过：${entry}`)
+                    pluginLogger(`[plugin:${pluginId}] 隔离入口不存在，跳过：${entry}`)
                     continue
                   }
                   try {
@@ -971,12 +985,12 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
                       config: readInstalledConfig(record, record.dataDir ?? join(dataDir, 'plugin-data', pluginId))
                     })
                   } catch (e) {
-                    deps.logger(`[plugin:${pluginId}] 隔离启动失败：${(e as Error)?.message ?? e}`)
+                    pluginLogger(`[plugin:${pluginId}] 隔离启动失败：${(e as Error)?.message ?? e}`)
                   }
                 }
               }
             } catch (e) {
-              deps.logger(`读取 plugin-install-state.json 失败：${(e as Error)?.message ?? e}`)
+              pluginLogger(`读取 plugin-install-state.json 失败：${(e as Error)?.message ?? e}`)
             }
           }
         }
@@ -989,7 +1003,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
         const discovered = discoverPlugins({
           root: join(deps.resourcesRoot(), 'plugins'),
           entries: PLUGIN_MAIN_ENTRIES,
-          logger: deps.logger
+          logger: pluginLogger
         })
 
         let registered = 0
@@ -1034,7 +1048,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
               },
               { dir: item.dir, source: item.source }
             )
-            deps.logger(`[plugin:${item.id}] 注册失败：${err.message ?? String(e)}`)
+            pluginLogger(`[plugin:${item.id}] 注册失败：${err.message ?? String(e)}`)
           }
         }
 
@@ -1071,7 +1085,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
           services: serviceFactories,
           // work 激活要 spawn 便携 node + 建库/迁移，5s 在慢机上会误判超时（审查 P1-4）
           activationTimeoutMs: 20000,
-          logger: deps.logger,
+          logger: pluginLogger,
           onStatusChange: () => broadcastStatus()
         })
 
@@ -1083,7 +1097,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
         broadcastStatus()
 
         const activated = statuses().filter((s) => s.state === 'activated').length
-        deps.logger(
+        pluginLogger(
           `[plugin] 就绪：登记 ${registered}/${Object.keys(PLUGIN_MAIN_ENTRIES).length}，激活 ${activated}`
         )
       } catch (e) {
@@ -1155,7 +1169,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
       try {
         await startInstalledRecord(result.record)
       } catch (e) {
-        deps.logger(`[plugin:${result.record.id}] 安装后启动失败：${(e as Error)?.message ?? e}`)
+        pluginLogger(`[plugin:${result.record.id}] 安装后启动失败：${(e as Error)?.message ?? e}`)
       }
       return { ok: true, record: result.record, updated: result.updated }
     },
@@ -1167,7 +1181,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
       try {
         await startInstalledRecord(result.record)
       } catch (e) {
-        deps.logger(`[plugin:${pluginId}] 回滚后启动失败：${(e as Error)?.message ?? e}`)
+        pluginLogger(`[plugin:${pluginId}] 回滚后启动失败：${(e as Error)?.message ?? e}`)
       }
       return { ok: true }
     },

@@ -4584,3 +4584,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **F1 中**：`?? null` 与 `create<T>(): Promise<T>` 契约不一致（带触发器库可返回 null → 插件读 `.id` TypeError）→ row 空抛 DB_ERROR；② **F2**：R4 只断言入参已有字段 → 省略 created_at 并断言回填 number；③ **F3**：create 形状只在 restore 套件覆盖 → plugin.accept P26 同步锁。
 - 前提不成立/已覆盖：旧包装无生产消费者（typed create 仅 hello/main.ts:47；`request('*.create')` 消费方均读 `.row`）；update/remove/get 形状与 worker 一致。
 - 登记/边界：`doc/PLUGIN-API.md` 的 `services/pluginSchema.ts` 路径漂移是既有问题；全量 124 套 accept 未跑。
+
+---
+
+### 5.x 增量 45 · C8 日志分项：插件日志落盘（脱敏/轮转/子进程输出）（2026-12-02）
+
+**计划口径**：B「C1–C8 运营最小集」中的 C8 分项——插件日志落盘/脱敏/保留期；**C8 整项未完成**（崩溃计数/安全模式/吊销归因仍缺）。
+
+**改动**
+- 新增 `electron/main/services/pluginLogSink.ts`：按 `[plugin:<id>]` 路由 `<dataDir>/logs/plugins/<id>.log`；`safeLogId` 白名单防路径穿越；去 CSI/OSC/ESC；逐行时间戳（防伪造行首）；JSON/引号/`access_token`/`sk-`/Bearer 值脱敏；单行 2000 截断；1MB×3 轮转；首次失败 `onError` 告警；`createPluginLogger` 双写 helper；`listPluginLogFiles`/`removePluginLogs`。
+- `pluginRuntime`：sink + `createPluginLogger(rawDeps.logger, sink)`；`pluginSupervisor` 子进程 stdout/stderr 经 `spec.onLog` 进 logger（不再直写宿主 stdout）；`pluginInstaller` uninstall(keepData=false) 清日志；`supportBundle` 递归收 `logs/plugins/*.log*`。
+- `test/plugin-log-sink.accept.mjs` L1–L8：写入/读取、JSON/引号/短 sk/空格值脱敏、逐行时间戳、截断、轮转、非法 id、双写行为、日志清理、生产接线；counts 125/ACCEPT120/121。
+
+**验收**：`plugin-log-sink` 8/8；`plugin` 74/74；`plugin-runtime-isolation` 18/18；`plugin-kill-switch` 6/6；`plugin-installer` 13/13；`plugin-package` 7/7；`plugin-permissions` 14/14；`support-bundle` 7/7；`host-dead-code` 4/4；`plugin-db-restore` 8/8；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **高**：JSON/引号/`access_token`/`GITHUB_TOKEN`/带空格值/短 `sk-` 原样落盘 → 加 JSON 引号 + key=value 两轮脱敏与 `sk-` 短值规则，L2 补 8 组秘钥；② **高**：子进程 stdout/stderr 直写宿主、不进 sink → `PluginProcessSpec.onLog` + supervisor 转发；③ **中**：多行只拆不逐行时间戳，可伪造行首 → append 逐行加 ISO，L2 断言每行时间戳；④ **中**：C8 整项误标 ✅、卸载残留、诊断包不收 `logs/plugins`/`.log.N` → PLAN 改「C8 日志分项（整项未完成）」+ installer 清理 + supportBundle 递归；⑤ **中**：写失败全静默 → `onError` 首次告警；⑥ **中**：L6 只文本断言（`if(false)` 仍绿）→ 用 `createPluginLogger` 真跑双写 + L8 生产接线断言。
+- 前提不成立/已覆盖：safeLogId 路径穿越已挡（M1 红）；Windows 保留名 CON/NUL 实测正常建文件；manifest id 限小写；`deps.dataDir()` 创建时可用。
+- 登记/边界：ANSI 已覆盖 CSI/OSC/单字符 ESC；logDir 未 realpath（本地用户可写目录，风险有限）；C8 保留期清理/崩溃计数/安全模式仍未做；全量 125 套 accept 未跑。

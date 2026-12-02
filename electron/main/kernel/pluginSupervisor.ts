@@ -110,7 +110,7 @@ export class PluginSupervisor extends EventEmitter {
     this.spec = spec
     this.setState('starting')
     this.intentionalExit = false
-    const child = this.opts.fork(spec)
+    const child = this.opts.fork({ ...spec, onLog: (line: string) => this.opts.logger?.(line) })
     this.child = child
     // 监听器闭包绑定本次 fork 的 child：旧 generation 的迟到 exit/message 一律忽略
     child.on('message', (message: unknown) => {
@@ -488,8 +488,17 @@ export function createUtilityProcessFork(utilityProcess: UtilityProcessForkApi):
       stdout?: NodeJS.ReadableStream
       stderr?: NodeJS.ReadableStream
     }
-    proc.stdout?.on('data', (chunk) => process.stdout.write(`[plugin:${spec.pluginId}] ${String(chunk)}`))
-    proc.stderr?.on('data', (chunk) => process.stderr.write(`[plugin:${spec.pluginId}] ${String(chunk)}`))
+    const forward = (stream: 'out' | 'err', chunk: unknown): void => {
+      const text = `[plugin:${spec.pluginId}] ${String(chunk)}`.trimEnd()
+      if (spec.onLog) {
+        spec.onLog(text)
+        return
+      }
+      if (stream === 'err') process.stderr.write(text + '\n')
+      else process.stdout.write(text + '\n')
+    }
+    proc.stdout?.on('data', (chunk) => forward('out', chunk))
+    proc.stderr?.on('data', (chunk) => forward('err', chunk))
     return child
   }
 }
