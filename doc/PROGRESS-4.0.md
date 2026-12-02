@@ -5176,3 +5176,30 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **中**：只校验 id，索引 `sha256` 无消费者、无版本比对，同 id 旧包可静默降级 → 安装前校验 `inspected.version===entry.version`、`packageSha256===entry.sha256`；② **中**：复用 CharacterPage scoped 类导致索引卡无样式 → 改本页 `.index-*` + `.plugin-card`；③ **中/低**：预发布比较反向（`1.0.0-beta` > `1.0.0`）→ semver 预发布规则，C4-7 覆盖；④ **低**：C4-8 纯静态、id 校验/onMounted/刷新变异仍绿 → 加对应断言；⑤ **低**：失败只写上方手动安装卡错误、无就地提示/清理 → 索引卡就地 error/notice + cleanupDownload；按钮全局 busy。
 - 前提不成立/已覆盖：inspectUrl 仍走 https/SSRF/重定向校验；install 会重验签并重算 sha；expectedSha256 防本地换包；M 删 inspectUrl/expectedSha256 → 红。
 - 登记/边界：无 UI 行为测试（纯函数 + 静态接线双锁）；self 索引条目因未传 allowSelfSigned 会失败（签名索引面向 official/partner）；索引资产生成/自动更新提示仍缺。
+
+---
+
+### 5.x 增量 75 · 范围调整：B=自签自用插件 + 开发规范/Runbook（2026-12-03）
+
+**决策**：当前只发布自己开发的插件，以 `.umi-plugin` 自签 + TOFU 侧载分发；不做官方/伙伴市场。据此调整计划，并把「未做项 + 原因」写入 PLAN 0.5，避免后续误判为欠账。
+
+**移出范围（已记录原因）**
+- C1 官方/伙伴根公钥/keyring：无官方/伙伴发布者，自签 TOFU 覆盖；根密钥属发布资产，仓内伪造无意义。
+- C4 市场型索引资产/自动更新运营、`plugin-index.json` 入库：不做市场；索引 schema/验签/吊销/UI 已实现，自建更新通道时复用。
+- C5 打包 smoke S6/S7/正式发布闭环：发布闭环按计划不做；自签改为真包干净机验收（P0）。
+- C8 真机 UI 演练：服务层演练 + 安全模式/吊销/日志已覆盖，降级手动。
+- C2 `installing`：staging 原子写 + 事务日志覆盖崩溃恢复，无可观察窗口。
+- typed IPC 域通道/`defineIpc`：插件域已有 `*_CHANNELS`，生成器属工程优化。
+- C6 object/array 默认值：规范约束 configSchema 用顶层标量；需要时再补。
+- 桌宠入口、发布闭环：既定不做。
+
+**保留（B 重点）**
+- P0：`doc/PLUGIN-DEV-GUIDE.md` 插件开发规范；RUNBOOK 自签发布章节；TOFU 安装/升级验收；自签真包干净机验收。
+- P1：自己的静态签名索引（可选）、模板补齐、宿主升级兼容、自己的 key 泄露吊销预案。
+
+**本轮交付（文档）**
+- 新增 `doc/PLUGIN-DEV-GUIDE.md`：分发模型、目录/manifest、生命周期/disposer、SDK 边界、ctx 能力、权限、configSchema（顶层标量）、migrations、构建/自签（keygen→pack→verify）、安装/升级/回滚/卸载、测试命令、发布 checklist。
+- `doc/RUNBOOK-4.0.md` 新增「自签插件发布（B）」：key 生成/保管、打包签名、验签、安装升级、回滚卸载、key 泄露处置、干净机自查。
+- `doc/PLAN-5.0-EXTENSIBILITY.md` 新增 §0.5 范围调整 + 原因表；实现状态标注 B=自签自用。
+
+**验收**：纯文档（零源码/测试改动），`git diff --check` 通过；CLI 用法与 `scripts/umi-plugin.mjs` 实际命令一致（keygen/pack --include-public-key/verify --allow-self-signed）。

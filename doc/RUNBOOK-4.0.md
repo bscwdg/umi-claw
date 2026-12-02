@@ -463,3 +463,21 @@ node node_modules/openclaw/openclaw.mjs plugins reload openclaw-qqbot
 - [x] 已知限制登记：空格 dataDir/用户名、Windows 卸载 e2e、无在线市场/第三方 UI（Phase 3）
 - [x] 两次独立终检（事实核对 + 对抗复核）通过后打 `v5.0.0` tag（最后一轮会话键 scoping 修复由 R6 + final7 覆盖，未再第三轮复核，已披露）
 - [x] `release/5.0` 合并到 GA 提交并推送
+
+---
+
+## 自签插件发布（B：自签自用）
+
+> 适用：只发布自己开发的插件，不做官方/伙伴市场。详细规范见 [PLUGIN-DEV-GUIDE.md](PLUGIN-DEV-GUIDE.md)。
+
+1. **keygen（仅一次）**：`node scripts/umi-plugin.mjs keygen --out D:\release\umi-plugin-key.json`；私钥只放发布机/CI secret，不入库、不随包发。
+2. **构建 main.js**：按插件构建方式产出 `main.js`（pack 只接受已存在的 main.js）。
+3. **签名打包**：
+   ```powershell
+   node scripts/umi-plugin.mjs pack --source plugins\<id> --out D:\release\<id>-<version>.umi-plugin --key-file D:\release\umi-plugin-key.json --include-public-key
+   ```
+4. **验签**：`node scripts/umi-plugin.mjs verify --file D:\release\<id>-<version>.umi-plugin --allow-self-signed`。
+5. **安装/升级**：设置页选择包/URL → 首次确认 TOFU 指纹（trust=self）→ 安装；同 keyId 升级免确认；换 key/指纹会被拒。
+6. **回滚/卸载**：管理页回滚上一版本（带数据快照）；卸载默认保留数据，删数据需显式选择。
+7. **key 泄露处置**：用 `recordPluginRevocation` 吊销 key/fingerprint → 开安全模式/总开关停用 → 通知用户卸载/重装新 key 包；已装插件不会因吊销自动停，需配合安全模式。
+8. **发布后自查**：干净数据目录跑「安装→启用→升级→回滚→卸载」，覆盖空格/中文路径、代理/断网。
