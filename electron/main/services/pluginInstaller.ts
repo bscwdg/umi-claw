@@ -6,6 +6,9 @@
 import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { Readable } from 'node:stream'
 import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
@@ -106,6 +109,58 @@ function sha256File(file: string): string {
 export type DownloadResult =
   | { ok: true; file: string; bytes: number }
   | { ok: false; code: string; message: string }
+
+type PinnedInit = { signal?: AbortSignal; pinnedAddress?: { address: string; family: number } }
+
+/** node:https lookup 回调：Node20+ autoSelectFamily 会传 {all:true} 并要求数组 */
+export function createPinnedLookup(pinned: { address: string; family: number }) {
+  return (
+    _hostname: string,
+    options: unknown,
+    callback: (err: NodeJS.ErrnoException | null, address: string | Array<{ address: string; family: number }>, family?: number) => void
+  ): void => {
+    if ((options as { all?: boolean } | undefined)?.all) {
+      callback(null, [{ address: pinned.address, family: pinned.family }])
+    } else {
+      callback(null, pinned.address, pinned.family)
+    }
+  }
+}
+
+/**
+ * 默认下载 fetch：把已校验的 IP 传给 node:https 的 lookup（连接 pin 到该地址），
+ * 消除「DNS 校验 → fetch 重新解析」的 rebinding 窗口。TLS SNI 仍用 hostname。
+ */
+function pinnedNodeFetch(url: string, init?: PinnedInit): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url)
+    const requestFn = parsed.protocol === 'https:' ? httpsRequest : httpRequest
+    const pinned = init?.pinnedAddress
+    const req = requestFn(
+      parsed,
+      {
+        method: 'GET',
+        headers: { 'user-agent': 'umi-claw-plugin-download/1', 'accept-encoding': 'identity' },
+        signal: init?.signal,
+        ...(pinned ? { lookup: createPinnedLookup(pinned) } : {})
+      },
+      (res) => {
+        resolve({
+          ok: (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300,
+          status: res.statusCode ?? 0,
+          statusText: res.statusMessage ?? '',
+          url: parsed.toString(),
+          headers: { get: (name: string) => res.headers[String(name).toLowerCase()]?.toString() ?? null },
+          body: Readable.toWeb(res),
+          // 3xx 时 node:stream 在 Node20 上 cancel web stream 会抛 ERR_INVALID_STATE，保留原流改为 resume
+          __rawResponse: res
+        } as unknown as Response)
+      }
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
 
 export interface DownloadPluginPackageOptions {
   fetchImpl?: typeof fetch
@@ -242,7 +297,7 @@ export async function downloadPluginPackage(
   const target = resolve(targetInput)
   const maxBytes = Math.max(1, Math.min(MAX_DOWNLOAD_BYTES, options.maxBytes ?? MAX_DOWNLOAD_BYTES))
   const timeoutMs = Math.max(1000, Math.min(5 * 60_000, options.timeoutMs ?? 60_000))
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const fetchImpl = options.fetchImpl ?? ((input: string, init?: RequestInit) => pinnedNodeFetch(input, init as PinnedInit))
   if (typeof fetchImpl !== 'function') {
     return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '当前环境没有 fetch，无法下载' }
   }
@@ -262,20 +317,21 @@ export async function downloadPluginPackage(
   const maxRedirects = Math.max(0, Math.min(10, options.maxRedirects ?? 5))
 
   /** 解析并拒绝内网/loopback 目标（localhost 仅在 allowInsecure 时放行 loopback） */
-  const resolveAllowed = async (u: URL): Promise<string | null> => {
+  const resolveAllowed = async (
+    u: URL
+  ): Promise<{ error: string } | { address?: { address: string; family: number } }> => {
     const localhost = u.hostname === '127.0.0.1' || u.hostname === 'localhost'
-    if (localhost && allowInsecure) return null
-    if (isPrivateAddress(u.hostname)) return `不允许访问内网地址：${u.hostname}`
+    if (localhost && allowInsecure) return {}
+    if (isPrivateAddress(u.hostname)) return { error: `不允许访问内网地址：${u.hostname}` }
     try {
       const addresses = await lookupWithTimeout(u.hostname)
-      if (!addresses.length) return `域名解析失败：${u.hostname}`
-      if (addresses.some((item) => isPrivateAddress(item.address))) {
-        return `域名解析到内网地址：${u.hostname}`
-      }
+      if (!addresses.length) return { error: `域名解析失败：${u.hostname}` }
+      const blocked = addresses.find((item) => isPrivateAddress(item.address))
+      if (blocked) return { error: `域名解析到内网地址：${u.hostname}` }
+      return { address: addresses[0] }
     } catch (e) {
-      return `域名解析失败：${u.hostname}（${(e as Error)?.message ?? e}）`
+      return { error: `域名解析失败：${u.hostname}（${(e as Error)?.message ?? e}）` }
     }
-    return null
   }
 
   try {
@@ -283,12 +339,16 @@ export async function downloadPluginPackage(
     let res: Response | null = null
     let redirects = 0
     while (true) {
-      const blocked = await resolveAllowed(current)
-      if (blocked) {
+      const resolved = await resolveAllowed(current)
+      if ('error' in resolved) {
         controller.abort()
-        return { ok: false, code: 'VALIDATION_ERROR', message: blocked }
+        return { ok: false, code: 'VALIDATION_ERROR', message: resolved.error }
       }
-      res = await fetchImpl(current.toString(), { signal: controller.signal, redirect: 'manual' })
+      res = await fetchImpl(current.toString(), {
+        signal: controller.signal,
+        redirect: 'manual',
+        ...(resolved.address ? { pinnedAddress: resolved.address } : {})
+      } as RequestInit)
       if (!res || typeof res.ok !== 'boolean') {
         return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '下载响应不合法' }
       }
@@ -303,11 +363,10 @@ export async function downloadPluginPackage(
           controller.abort()
           return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '重定向次数过多' }
         }
-        try {
-          await (res as unknown as { body?: { cancel?: () => Promise<void> } }).body?.cancel?.()
-        } catch {
-          /* 响应体取消失败不阻断 */
-        }
+        // Node20 对 Readable.toWeb 的 cancel 会 ERR_INVALID_STATE；3xx 直接 drain/destroy 原 IncomingMessage
+        const rawResponse = (res as unknown as { __rawResponse?: { resume?: () => void; destroy?: () => void } }).__rawResponse
+        if (rawResponse?.resume) rawResponse.resume()
+        else if (rawResponse?.destroy) rawResponse.destroy()
         redirects++
         current = new URL(String(location), current)
         if (!isAllowedPluginUrl(current.toString(), allowInsecure)) {

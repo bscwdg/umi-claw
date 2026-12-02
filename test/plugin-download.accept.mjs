@@ -8,6 +8,7 @@
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -439,6 +440,142 @@ await r.check('D17', 'purgePluginDownloads：按 mtime 清过期临时包', () =
     rmSync(root, { recursive: true, force: true })
   }
   return 'TTL 清理 ✓'
+})
+
+await r.check('D18', '真实本地 HTTP 下载（默认 pinned fetch 路径）', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-real-'))
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': '11' })
+    res.end('real-bytes!')
+  })
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    const target = join(root, 'pkg.umi-plugin')
+    const out = await dl(`http://localhost:${port}/p.umi-plugin`, target, {
+      allowInsecureLocalhost: true,
+      timeoutMs: 5000
+    })
+    assertEq(out.ok, true, '真实下载成功')
+    assertEq(readFileSync(target, 'utf8'), 'real-bytes!', '内容一致')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '真实 HTTP ✓'
+})
+
+await r.check('D19', '真实重定向到内网被 SSRF 拦截（只请求一次）', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-real-redir-'))
+  let hits = 0
+  const server = createServer((req, res) => {
+    hits++
+    res.writeHead(302, { location: 'https://10.0.0.7/p.umi-plugin' })
+    res.end()
+  })
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    const out = await dl(`http://localhost:${port}/p.umi-plugin`, join(root, 'pkg'), {
+      allowInsecureLocalhost: true,
+      timeoutMs: 5000
+    })
+    assertEq(out.ok, false, '拒绝内网重定向')
+    assert(/内网/.test(out.message), '原因=内网')
+    assertEq(hits, 1, '未请求第二跳')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '真实重定向 ✓'
+})
+
+await r.check('D20', '真实流式下载超限（默认 pinned fetch 的 Readable.toWeb）', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-real-size-'))
+  const server = createServer((req, res) => {
+    res.writeHead(200)
+    res.end('1234567890')
+  })
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    const out = await dl(`http://localhost:${port}/p.umi-plugin`, join(root, 'pkg'), {
+      allowInsecureLocalhost: true,
+      maxBytes: 4,
+      timeoutMs: 5000
+    })
+    assertEq(out.ok, false, '超限拒绝')
+    assert(/下载上限/.test(out.message), '原因=上限')
+    assert(!existsSync(join(root, 'pkg')), '不落盘')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '真实流式上限 ✓'
+})
+
+await r.check('D21', 'pinned lookup 兼容 autoSelectFamily 的 {all:true} 回调', () => {
+  const lookup = mod.createPinnedLookup({ address: '127.0.0.1', family: 4 })
+  let allResult = null
+  let singleAddress = null
+  let singleFamily = null
+  lookup('example.com', { all: true }, (_err, address) => {
+    allResult = address
+  })
+  lookup('example.com', {}, (_err, address, family) => {
+    singleAddress = address
+    singleFamily = family
+  })
+  assert(Array.isArray(allResult), '{all:true} 必须回数组')
+  assertEq(allResult.length, 1, '数组一个地址')
+  assertEq(allResult[0].address, '127.0.0.1', '地址')
+  assertEq(allResult[0].family, 4, 'family')
+  assertEq(singleAddress, '127.0.0.1', '非 all 回字符串地址')
+  assertEq(singleFamily, 4, '非 all family')
+  return 'lookup 形状 ✓'
+})
+
+await r.check('D22', '3xx 不用 Readable.toWeb cancel（Node20 ERR_INVALID_STATE）', () => {
+  const src = read('electron/main/services/pluginInstaller.ts')
+  const redirectStart = src.indexOf('if (status >= 300')
+  const redirectEnd = src.indexOf('break', redirectStart)
+  const block = src.slice(redirectStart, redirectEnd)
+  assert(/__rawResponse/.test(block), '3xx 取原始 IncomingMessage')
+  assert(/rawResponse\?\.resume/.test(block), '3xx 用 resume drain')
+  assert(!/body\?\.cancel/.test(block), '3xx 不调用 web stream cancel')
+  assert(/accept-encoding': 'identity'/.test(src), '不请求 gzip（自定义 fetch 不解压）')
+  return 'Node20 重定向 ✓'
+})
+
+await r.check('D23', '每跳把已校验 IP 作为 pinnedAddress 传给 fetch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-pinarg-'))
+  try {
+    let captured = null
+    const out = await dl('https://example.com/p.umi-plugin', join(root, 'pkg'), {
+      fetchImpl: async (_url, init) => {
+        captured = init?.pinnedAddress
+        return response('ok')
+      },
+      lookup: async () => [
+        { address: '93.184.216.34', family: 4 },
+        { address: '93.184.216.35', family: 4 }
+      ]
+    })
+    assertEq(out.ok, true, '下载成功')
+    assertEq(captured?.address, '93.184.216.34', 'pin 第一个已校验地址')
+    assertEq(captured?.family, 4, 'pin family')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return 'pinnedAddress 传递 ✓'
+})
+
+await r.check('D24', '默认 fetch 使用 createPinnedLookup（连接 pin）', () => {
+  const src = read('electron/main/services/pluginInstaller.ts')
+  assert(/lookup: createPinnedLookup\(pinned\)/.test(src), 'request 使用 pinned lookup')
+  assert(src.includes('.all'), '兼容 autoSelectFamily {all:true}')
+  assert(/accept-encoding/.test(src), 'identity 编码')
+  return '默认 fetch pin ✓'
 })
 
 const result = r.toJSON()

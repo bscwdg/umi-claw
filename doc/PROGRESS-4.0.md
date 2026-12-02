@@ -4825,3 +4825,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1**：`safe-mode:set` 返回请求值，环境闸开启时点关闭导致 UI 谎报「未开启」→ 返回 `isPluginSafeModeEnabledFor` 生效值；② **P2**：`inspect-url`/init 告警仍用 env-only → 改文件态；③ **P2**：坏文件 fail-open（安全闸反向）→ 存在即 fail-closed，R7 锁；④ **P2**：文案称总开关「即时」、两卡同名 → 改文案说明两者都落盘、都 stopAll、任一阻断；⑤ **P2**：R7 UI 只查文本（删整卡仍绿）→ 断言卡片标题 + ConfirmDialog + handler `stopAll` + 返回生效值；⑥ **P3**：安装提示仍说「重启并移除环境变量」→ 改；start/rollback 补 `PLUGIN_SAFE_MODE` 文案；读取失败同步 safeModeError。
 - 前提不成立/已覆盖：环境闸不可被 UI 覆盖（合规，改为如实显示）；内置插件不受影响；审计 action 只增行数/byAction 桶，不影响 diagnostics 计数。
 - 登记/边界：关闭安全模式不自动重启插件；事故演练未做；`stopAll` 吞失败仍回 ok（与 kill switch 同构既有问题）；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 57 · C2 URL 下载 pin IP（消除 DNS rebinding）+ 真实本地 HTTP 测试（2026-12-02）
+
+**计划口径**：B/C2「侧载 URL」——收掉审查登记的最后安全边界（DNS rebinding）。
+
+**改动**
+- `pluginInstaller`：默认下载 fetch 改为 `pinnedNodeFetch`（node:https/http request，**把已校验 IP 通过 lookup pin 到连接**，TLS SNI/Host 仍用 hostname；`accept-encoding: identity`；`body: Readable.toWeb`）；`createPinnedLookup` 兼容 Node20+ `autoSelectFamily` 的 `{all:true}` 数组回调；`resolveAllowed` 返回 `{error}|{address}`，每跳把地址作 `pinnedAddress` 传 fetch；3xx 不再 `Readable.toWeb.cancel`（Node20 ERR_INVALID_STATE），改 resume 原始 `IncomingMessage`。
+- `test/plugin-download` D18–D24：真实本地 HTTP 下载/重定向 SSRF/流式超限（默认 fetch）、pinned lookup 形状、pin 参数传递、默认 fetch 接线；**24/24**。
+- 真实 `https://example.com/` 手工验证：`{ok:true, bytes:577}`（修复 lookup 前报 `Invalid IP address: undefined`）。
+
+**验收**：`plugin-download` 24/24；`plugin-installer` 13/13；`plugin` 74/74；`plugin-revocation` 7/7；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」，报 2 个 P0）**：
+- 属实→已修：① **P0**：lookup 只回 `(err,address,family)`，Node20+ autoSelectFamily 传 `{all:true}` 要求数组 → 真实 https 全部 `Invalid IP address: undefined`；改 `createPinnedLookup` 分支回数组，D21/D24 锁，真实 https 手工验证；② **P0**：3xx `Readable.toWeb.cancel` 在 Electron Node20 抛 `ERR_INVALID_STATE` 崩溃 → 改 resume/destroy 原始 `IncomingMessage`，D22 锁；③ **P1**：pin 未进测试（localhost 不走 pin，删 pin 仍全绿）→ D23 锁 `pinnedAddress`、D24 锁 `createPinnedLookup`；④ **P2**：PLAN 声称与实测不符 → 行重写并登记「只 pin 首地址/不读 proxy/无 https e2e」边界。
+- 前提不成立/已覆盖：修正后本地 TLS 实测 SNI/Host=hostname、证书按 hostname 校验；每跳重新 resolve+pin；IP 字面量直连；`headers.get`/content-length 可用；gzip 用 identity 规避；Node20 全局 fetch 本不读 env proxy。
+- 登记/边界：多 A/AAAA 只 pin 第一个（无回退）；`fetchImpl` 注入可绕过 pin（仅测试路径）；全量 131 套 accept 未跑。
