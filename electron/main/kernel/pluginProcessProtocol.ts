@@ -21,6 +21,8 @@ export interface PluginProcessSpec {
   mainPath: string
   /** 插件自己的数据目录（不是宿主 dataDir） */
   dataDir: string
+  /** 插件版本（传给 child ctx.version） */
+  version?: string
   hostVersion: string
   /** 子进程 cwd（权限 NODE_OPTIONS 用相对路径，避开空格） */
   cwd?: string
@@ -39,8 +41,9 @@ export interface PluginProcessSpec {
 export interface PluginInitMessage {
   type: 'init'
   pluginId: string
+  /** 插件版本（ctx.version；缺省 0.0.0） */
+  pluginVersion?: string
   mainPath: string
-  dataDir: string
   hostVersion: string
   config?: unknown
   services?: string[]

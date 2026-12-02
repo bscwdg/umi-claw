@@ -4306,3 +4306,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（A3a 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① F1 高：第三方校验字段错位（运行期由 permissions.services 注入，却校验 inject）→ 校验改为 `authorizedServices = permissions.services`，inject 只做格式/公开 allowlist；Q1/Q4 覆盖「inject 有 db 但未授权拒绝、inject 空但已授权通过」；② F2 映射/HOST_CAPABILITIES 脱节 → 补 kv/secrets/http/dialog 能力、移除无工厂 voice 映射、Q2 双向全量对齐（map⊆HOST、HOST⊆map∪surface）；③ F3 无映射完整性门禁 → Q1 遍历全部映射双向断言，Q2 反向校验 HOST_CAPABILITIES，删映射/新能力漏映射会红；④ F4 Q4 未覆盖安装器接线 → 真实签名包 `packPlugin` + `installPlugin` 端到端（含预览 inspect 拒绝），不再只静态 grep；⑤ F5 安装器畸形类型静默归一 → `capabilities/inject` 非数组/非字符串/格式非法 fail-closed；⑥ F6 失败文案误导 + 预览不校验 → message 按 code 区分，inspect 同口径；⑦ F7 文档口径漂移 → 写明单向规则、第三方权限生效字段、inspect 一次校验边界；⑧ F8 Q5 可被回退绕过 → 精确断言 PLAN `✅ A3a — 服务能力必须 inject 对应服务`；⑨ F9 PUBLIC_INJECT 手抄 → Q1 断言与 `PUBLIC_SERVICE_NAMES` 相等；⑩ F10 第三方不走 registry → 文档登记「仅预览/安装一次，启动不重读」。
 - 登记/边界：官方 builtin 与第三方校验入口不同（registry vs installer）；voice 服务/能力仍为契约预留，无生产工厂，故不提供映射；`typecheck:vue` 仍 ratchet 49<52（非 0 错）。
+
+---
+
+### 5.x 增量 30 · B / A3a 小批：ctx.host 公开/内部拆分 + child 初始化收口（2026-12-02）
+
+**计划口径**：A3a「`ctx.host` 拆分：公开 `version/platform`；`dataDir/paths` 仅官方 internal」。
+
+**改动**
+- `kernel/plugin.ts`：新增 `PluginHostPublicInfo {version,platform}`；`PluginHostInternalInfo extends` 公开面并加 `dataDir/paths/onResume`；`PluginHostInfo` 保留 internal 别名；`PluginContext.host` 用 internal。
+- `kernel/index.ts` 导出两类型；`plugin-sdk/src/public.ts` 的 `PluginContextV1.host` 改为 `PluginHostPublicInfo`。
+- **isolated child 收口**：
+  - `PluginInitMessage` **删除 `dataDir`**（child 从未使用），新增 `pluginVersion`；supervisor init 不再发送 dataDir。
+  - child ctx 补 `id/version`（与 SDK 公开契约一致）；`ctx.config` 只在 `services` 含 config 时赋值（修权限旁路）。
+- `pluginDb.forPlugin` 的「无 migrations」错误不再拼接宿主绝对路径（只给插件 id + `migrations/*.sql`）。
+- 新增 `test/plugin-host-contract.accept.mjs` H1–H7 并注册 run-all：公开面**精确字段集**、internal 继承、SDK 公开面负向字段（含 DB path/request/backup）、child host 字面量/init 无 dataDir、官方运行时 host 与 onResume 订阅/取消、**真实 child fork 运行时**（ctx.host keys 精确、ctx.id/version、未授权 config undefined）、服务错误脱敏、文档。
+- PLAN-5.0 A3a 标 `ctx.host` 完成；PLUGIN-API 登记 cwd 前缀泄露为已知边界；counts 112/ACCEPT107/108。
+
+**验收**：`plugin-host-contract` 7/7；`plugin` 74/74；`plugin-contract` 3/3；`plugin-api` 4/4；`plugin-sdk-alias` 6/6；`plugin-isolation` 18/18；`plugin-service-bridge` 18/18；`plugin-isolation-manager` 5/5；`plugin-permissions` 14/14；`boundary` 10/10；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（A3a 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① F1 公开面可被加字段绕过（H1 只查 !dataDir/!paths）→ 改为**精确字段集** `['version','platform']` + 负向字段；② F2 H3 切片漏运行时注入 → 新增 **真实 child fork 探针**：ctx.host keys 精确 `['platform','version']`，并断言 init 载荷无 dataDir；③ F3 H4 hostEvents 形状错误、未调用 onResume → 改为 `{onResume}` 并实际触发/取消；④ F5 db.migrate 错误 message 带宿主绝对路径 → 固定安全文案；⑤ F6 child 缺 `ctx.id/version`（SDK 公开契约有）→ child 补 id/version，init 补 pluginVersion；⑥ F7 未授权 config 仍可见 → 只在 services 含 config 时赋值；⑦ F8 init 仍带 dataDir → 协议/supervisor 全删；⑧ F9 DB 公开面 path/request/backup 无断言 → H2 负向断言；⑨ F10 注释/CRLF/PROGRESS → 更新。
+- 登记/边界：F4 `process.cwd()` 位于 dataDir/plugin-runtime 下（既有隔离设计，非本批引入），文档已从「第三方不可见 dataDir/paths」收窄为「ctx.host 不含」并标注 cwd 前缀为已知边界，cwd 收窄留后续；`typecheck:vue` 仍 ratchet 49<52（非 0 错）。

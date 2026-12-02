@@ -90,6 +90,8 @@ export function createChildRuntime(options: ChildRuntimeOptions): ChildRuntime {
 
   const ctx = {
     pluginId: '',
+    id: '',
+    version: '',
     host: { version: options.hostVersion ?? '0.0.0', platform: process.platform },
     config: options.config,
     logger: {
@@ -141,7 +143,10 @@ export function createChildRuntime(options: ChildRuntimeOptions): ChildRuntime {
   async function handleInit(message: Extract<HostToChildMessage, { type: 'init' }>): Promise<void> {
     if (plugin) throw new Error('重复 init')
     ctx.pluginId = message.pluginId
-    ctx.config = message.config
+    ctx.id = message.pluginId
+    ctx.version = message.pluginVersion ?? '0.0.0'
+    // 第三方 ctx.config 只在 permissions.services 含 config 时存在（与文档一致，不能靠 init 载荷绕过）
+    ctx.config = (message.services ?? []).includes('config') ? message.config : undefined
     ctx.host.version = message.hostVersion
     ctx.services = Object.fromEntries((message.services ?? []).map((name) => [name, serviceProxy(name)]))
     if (typeof message.serviceTimeoutMs === 'number' && message.serviceTimeoutMs > 0) {

@@ -139,7 +139,7 @@ renderer
 5. **`capabilities` 与 `inject` 合并**：✅ A3a — 服务能力必须 inject 对应服务（官方按 inject、第三方按 permissions.services）、表面能力免注入；第三方 inject 仅公开 allowlist；work 已移除未 inject 的 notifications 能力。
 6. **`voice`**：补工厂或移除类型；不留给第三方。
 7. **`migrations`**：字段与实现对齐；第三方迁移只允许 `CREATE TABLE/INDEX`、`ALTER TABLE ADD COLUMN`，禁 `ATTACH/PRAGMA/VACUUM/INSERT` 等；宿主执行前白名单校验。
-8. **`ctx.host` 拆分**：公开 `version/platform`；`dataDir/paths` 仅官方 internal。
+8. **`ctx.host` 拆分**：✅ A3a — 公开 `version/platform`（`PluginHostPublicInfo`）；`dataDir/paths/onResume` 仅官方 internal（`PluginHostInternalInfo`）；isolated child 只有公开面。
 9. **`hostBridge` 收窄**：只暴露按插件 id 的 `invoke`；`hostUi.ts` 的裸 `ipcMain`/`dialog` 收 internal；SDK 提供 `dialog.pickFile`（写入 §2.2 allowlist 与附录 A）。
 10. **删原始 `ipcMain` 兜底**：`work.ts` 的 `defaultRegistrar` 仅测试可用。
 11. **`ctx.db.request`**：第三方不可见；官方只允许 `<table>.<op>` 白名单（**必须含 `<table>.upsert`**，`pluginDataImport` 在用），禁 `migrate`/`maintenance.vacuumInto` 任意路径。
@@ -163,7 +163,7 @@ renderer
 未完成（下次 A3a 续）：
 - 第三方可见面 async 化 + 事件/流式 RPC（依赖 B1）
 - ~~`onDemand` 真懒激活~~（A3a 删除）；`contributes.settings/commands` 消费（A3a 已做可发现性）
-- `capabilities` 与 `inject` 合并；`ctx.host` 公开/内部拆分
+- ~~`capabilities` 与 `inject` 合并~~（A3a 已做）；~~`ctx.host` 公开/内部拆分~~（A3a 已做）
 - `hostBridge` 收窄与 UI 宿主 import 收敛（23 处）
 - consent 的 host→work 插件库反向读（登记，A3b 处理）
 - `knowledge.search` 在 marketing 插件库的 pre-existing 缺口（单独修）
@@ -205,7 +205,7 @@ Phase 0 出口评审：B0 ADR 通过 → API v1-final 冻结（后续不兼容�
 Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；以下计划项**未在 Phase 0 完成**，明确移交 Phase 1，不阻塞 4.3.0：
 
 - A2（2026-12-02 已落地）：`@umi/plugin-sdk/*` alias 在 tsconfig/vite/esbuild 统一；仓内插件/模板全部迁移，`pluginSdkLegacy=0` ratchet 锁死；第三方 pack 把 public SDK 静态打进 main.js（official/client 拒绝）。
-- A3a 剩余：async/事件流 RPC、`ctx.host` 公开/内部拆分、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并已于 2026-12-02 落地。
+- A3a 剩余：async/事件流 RPC、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分已于 2026-12-02 落地。
 - A6：host import 0；UI 仅 4 处 ConfirmDialog `.vue` 直连（`.ts` SDK 无法 re-export SFC；由 ratchet 锁死，不再新增）。
 - A7：文档/PLAN/AGENTS 已评审；4.3.0 **只升版本号，未生成 tag/安装包**（发布产物待用户真机验收后出）。
 - 门禁扩容（`plugins/**` 的 node:fs/child_process、templates/plugin-sdk typecheck）与 SDK 内部 host import 白名单已部分落地；完整负向门禁随 Phase 1 B2/B4。

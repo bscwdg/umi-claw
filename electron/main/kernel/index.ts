@@ -60,6 +60,7 @@ export {
   type PluginHostOptions,
   type PluginStatus
 } from './lifecycle'
+export type { PluginHostPublicInfo, PluginHostInternalInfo } from './plugin'
 export { discoverPlugins, type DiscoveredPlugin, type DiscoverOptions } from './discovery'
 export {
   collectPluginContributions,

@@ -14,7 +14,8 @@ import type {
   PluginModule as KernelPluginModule,
   PluginSecretsApi as KernelSecretsApi,
   NotificationsApi as KernelNotificationsApi,
-  OpenClawApi as KernelOpenClawApi
+  OpenClawApi as KernelOpenClawApi,
+  PluginHostPublicInfo as KernelPluginHostPublicInfo
 } from '../../electron/main/kernel'
 
 export type PluginLogger = KernelLogger
@@ -62,7 +63,7 @@ export interface PluginDialogApi {
 export interface PluginContextV1 {
   readonly id: string
   readonly version: string
-  readonly host: { readonly version: string; readonly platform: string }
+  readonly host: KernelPluginHostPublicInfo
   readonly logger: PluginLogger
   readonly jobs: PluginJobs
   /** 仅 manifest.inject 含 config 时存在；未声明时为 undefined（与 kernel 一致） */

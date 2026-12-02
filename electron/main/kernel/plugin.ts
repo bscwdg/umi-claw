@@ -27,12 +27,21 @@ export interface PluginConfigApi {
   all(): Record<string, unknown>
 }
 
-export interface PluginHostInfo {
+/** 公开面：第三方/公开 SDK 只能看到版本与平台（A3a ctx.host 拆分） */
+export interface PluginHostPublicInfo {
   /** 宿主版本（4.x.y） */
   version: string
+  platform: string
+}
+
+/**
+ * 官方 internal：额外暴露数据目录/宿主路径/系统事件。
+ * 只有宿主内置插件（可信）通过 kernel PluginContext 拿到；第三方 isolated 的 ctx.host
+ * 是 PluginHostPublicInfo，不含路径（child 里根本没有这些字段）。
+ */
+export interface PluginHostInternalInfo extends PluginHostPublicInfo {
   /** 数据目录（插件自己的数据应放 `<dataDir>/plugins/<id>/`） */
   dataDir: string
-  platform: string
   /** 宿主路径（dev / 打包双路径由宿主解析，插件不要自己摸 app 对象） */
   paths: {
     appPath: string
@@ -48,6 +57,9 @@ export interface PluginHostInfo {
   onResume?(callback: () => void): () => void
 }
 
+/** 兼容别名：历史上的 PluginHostInfo = 官方 internal */
+export type PluginHostInfo = PluginHostInternalInfo
+
 /**
  * 通道处理函数。第二个参数是**原始 IPC 事件**（Electron 的 IpcMainInvokeEvent）。
  * 之所以透传：work/marketing 的流式通道需要 event.sender 往渲染端推增量，
@@ -62,7 +74,7 @@ export type PluginIpcHandler = (
 export interface PluginContext {
   readonly id: PluginId
   readonly version: string
-  readonly host: PluginHostInfo
+  readonly host: PluginHostInternalInfo
   readonly logger: PluginLogger
   readonly jobs: PluginJobs
   /**

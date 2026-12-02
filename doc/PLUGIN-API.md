@@ -157,7 +157,7 @@ interface PluginContextV1 {
 | `abort` | 宿主退出中止登记；第三方用 `onDispose` |
 | `hostOps` | 通知/外发/旧库定位等宿主副作用 |
 | `legacyDb` | 旧库只读迁移入口 |
-| `ctx.host.dataDir` / `paths` | 宿主路径；第三方不可见 |
+| `ctx.host.dataDir` / `paths` | 宿主路径；第三方 `ctx.host` 只有 version/platform（A3a）。**已知边界**：isolated child 的 `process.cwd()` 仍在 dataDir 下（`plugin-runtime/<hostVersion>`），可通过 `../..` 推出 dataDir 前缀；init 载荷已不含 dataDir，cwd 收窄为后续隔离项 |
 | `registerChannelIpc` | 历史命名空间租约；仅官方 |
 | `db.path/request/backup` | 逃生门；仅官方 internal，第三方禁止 |
 

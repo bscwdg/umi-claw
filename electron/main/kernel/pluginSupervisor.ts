@@ -158,8 +158,8 @@ export class PluginSupervisor extends EventEmitter {
       child.postMessage({
         type: 'init',
         pluginId: spec.pluginId,
+        pluginVersion: spec.version,
         mainPath: spec.mainPath,
-        dataDir: spec.dataDir,
         hostVersion: spec.hostVersion,
         config: spec.config,
         services: spec.services ?? [],

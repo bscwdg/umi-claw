@@ -53,7 +53,7 @@ export function createPluginDbService(opts: PluginDbServiceOptions): PluginDbSer
 
       const schemaDef = loadPluginSchema(join(dir, 'migrations'))
       if (!schemaDef.steps.length) {
-        throw new Error(`插件 ${id} 没有可用的 migrations（期望 ${join(dir, 'migrations', '*.sql')}）`)
+        throw new Error(`插件 ${id} 没有可用的 migrations（migrations/*.sql）`)
       }
 
       const tablesPath = join(pluginDataDir, 'tables.json')
