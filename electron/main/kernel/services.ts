@@ -65,6 +65,8 @@ export interface PluginDbApi {
   metaSet(key: string, value: string | null): Promise<{ changes: number }>
   /** 迁移前快照 */
   backup(reason: string): Promise<{ path: string }>
+  /** 从本库 backupDir 内的备份恢复整库（C「备份恢复」；宿主内部，第三方不可见） */
+  restore(backupPath: string): Promise<{ restored: true; safetyBackup: string | null }>
   /**
    * 释放该服务占用的资源（停用插件时由宿主调用）。
    *

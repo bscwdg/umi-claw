@@ -14,8 +14,21 @@
 // import 并用 esbuild bundle 后直接测试（test/db-client.accept.mjs）。
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync
+} from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
 import { AppError, ERROR_CODES, type ErrorCode } from '../services/errors'
 import { resolveDbSchema, type DbSchemaProfile, type SchemaId } from './schemas'
 
@@ -158,6 +171,40 @@ function statusFiles(dir: string): string[] {
   }
 }
 
+/** 轻量校验 SQLite 文件头（避免把损坏备份换入主库） */
+function isSqliteFile(file: string): boolean {
+  try {
+    const fd = openSync(file, 'r')
+    try {
+      const buf = Buffer.alloc(16)
+      const n = readSync(fd, buf, 0, 16, 0)
+      return n === 16 && buf.toString('latin1') === 'SQLite format 3\u0000'
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
+
+/** 按前缀保留最近 keep 份（pre-restore 安全快照用；不参与 work-* 的备份保留策略） */
+function prunePrefixedBackups(dir: string, prefix: string, keep: number): void {
+  try {
+    const files = readdirSync(dir)
+      .filter((f) => f.startsWith(prefix) && f.endsWith('.db'))
+      .sort()
+    for (let i = 0; i < files.length - keep; i++) {
+      try {
+        unlinkSync(join(dir, files[i]))
+      } catch {
+        /* 清理失败不影响恢复结果 */
+      }
+    }
+  } catch {
+    /* 目录不可读时忽略 */
+  }
+}
+
 function backupStamp(d = new Date()): string {
   const p = (n: number, w = 2): string => String(n).padStart(w, '0')
   return (
@@ -192,6 +239,8 @@ export class DatabaseClient {
   private unregisterSubprocess: (() => void) | null = null
   private disposed = false
   private lastExit: { code: number | null; signal: string | null; at: number } | null = null
+  /** restore 进行中：拒绝新请求/并发恢复，且禁止 handleExit 自动重拉旧库 */
+  private restoring = false
 
   constructor(options: DatabaseClientOptions) {
     if (!options || typeof options !== 'object') {
@@ -254,6 +303,9 @@ export class DatabaseClient {
   async ensureReady(): Promise<void> {
     if (this.disposed) {
       throw new AppError(ERROR_CODES.DB_ERROR, 'DatabaseClient 已 dispose，不能继续使用')
+    }
+    if (this.restoring) {
+      throw new AppError(ERROR_CODES.DB_ERROR, '数据库正在恢复，请稍后重试')
     }
     if (this.ready && this.child) return
     if (this.readyPromise) return this.readyPromise
@@ -602,6 +654,14 @@ export class DatabaseClient {
     const pendings = [...this.pending.values()]
     this.pending.clear()
     for (const p of pendings) if (p.timer) clearTimeout(p.timer)
+    // 恢复流程主动停 Worker：不自动重拉旧库，把在途请求全部拒绝
+    if (this.restoring) {
+      for (const p of pendings) {
+        p.reject(new AppError(ERROR_CODES.DB_ERROR, '数据库恢复中，请求已取消: ' + p.method, { method: p.method }))
+      }
+      this.log('[db] Worker 因恢复退出，跳过自动重启')
+      return
+    }
     if (!pendings.length) {
       this.log(`[db] Worker 退出（code=${code} signal=${signal}），无在途请求`)
       return
@@ -751,6 +811,113 @@ export class DatabaseClient {
   }
 
   /** VACUUM INTO 在线一致性快照；保留最近 maxBackups 份，超出删最旧 */
+
+  /**
+   * 从备份文件恢复整库（PLAN-4.0「每插件独立 DB；备份/恢复可用」）。
+   *
+   * 顺序：校验路径在 backupDir 内 → 优雅停 Worker → 先给当前库拍一份 pre-restore 安全快照
+   * → 原子替换 db 文件（临时文件 + rename，同时清 -wal/-shm）→ 重新拉起 Worker（迁移随 init 跑）。
+   * 失败时尽量恢复到可继续使用的状态（ensureReady 重拉旧库）；安全快照保证最坏可手动回退。
+   */
+  async restore(backupPath: string): Promise<{ restored: true; safetyBackup: string | null }> {
+    if (this.disposed) {
+      throw new AppError(ERROR_CODES.DB_ERROR, 'DatabaseClient 已 dispose，不能恢复')
+    }
+    if (this.restoring) {
+      throw new AppError(ERROR_CODES.DB_ERROR, '已有恢复任务进行中')
+    }
+    const backupDirReal = realpathSync(this.opts.backupDir)
+    const lexical = resolve(this.opts.backupDir, backupPath)
+    if (lexical !== this.opts.backupDir && !lexical.startsWith(this.opts.backupDir + sep)) {
+      throw new AppError(ERROR_CODES.DB_ERROR, '备份路径越界：只允许 backupDir 内的文件', {
+        backupPath
+      })
+    }
+    let sourceReal: string
+    try {
+      sourceReal = realpathSync(lexical)
+    } catch {
+      throw new AppError(ERROR_CODES.DB_ERROR, '备份文件不存在', { backupPath: lexical })
+    }
+    if (sourceReal !== backupDirReal && !sourceReal.startsWith(backupDirReal + sep)) {
+      throw new AppError(ERROR_CODES.DB_ERROR, '备份路径越界：只允许 backupDir 内的文件', {
+        backupPath
+      })
+    }
+    if (!isSqliteFile(sourceReal)) {
+      throw new AppError(ERROR_CODES.DB_ERROR, '备份文件不是有效的 SQLite 数据库', {
+        backupPath: sourceReal
+      })
+    }
+
+    this.restoring = true
+    try {
+      await this.shutdown()
+
+      let safetyBackup: string | null = null
+      if (existsSync(this.opts.dbPath)) {
+        safetyBackup = join(this.opts.backupDir, 'pre-restore-' + backupStamp() + '.db')
+        try {
+          copyFileSync(this.opts.dbPath, safetyBackup)
+        } catch (e) {
+          throw new AppError(ERROR_CODES.DB_ERROR, '恢复前安全快照失败: ' + errorText(e))
+        }
+      }
+
+      const swap = (from: string): void => {
+        const staging = this.opts.dbPath + '.restoring'
+        rmSync(staging, { force: true })
+        copyFileSync(from, staging)
+        rmSync(this.opts.dbPath, { force: true })
+        rmSync(this.opts.dbPath + '-wal', { force: true })
+        rmSync(this.opts.dbPath + '-shm', { force: true })
+        renameSync(staging, this.opts.dbPath)
+      }
+
+      try {
+        swap(sourceReal)
+      } catch (e) {
+        // 文件替换失败：用安全快照还原（若已拍到），保证调用方还能继续用库
+        if (safetyBackup) {
+          try {
+            swap(safetyBackup)
+          } catch {
+            /* 还原失败只能上报 */
+          }
+        }
+        throw e instanceof AppError
+          ? e
+          : new AppError(ERROR_CODES.DB_ERROR, '恢复备份失败: ' + errorText(e))
+      }
+
+      this.restoring = false
+      try {
+        await this.ensureReady()
+      } catch (e) {
+        // 恢复后的库不可用（损坏/迁移失败）：回滚安全快照再重拉旧库
+        if (safetyBackup) {
+          this.restoring = true
+          try {
+            await this.shutdown()
+            swap(safetyBackup)
+          } catch {
+            /* 回滚失败只能上报 */
+          }
+          this.restoring = false
+          await this.ensureReady().catch(() => undefined)
+        }
+        throw e instanceof AppError
+          ? e
+          : new AppError(ERROR_CODES.DB_ERROR, '恢复后重新初始化失败（已回滚安全快照）: ' + errorText(e))
+      }
+      prunePrefixedBackups(this.opts.backupDir, 'pre-restore-', 5)
+      this.log('[db] 已从备份恢复 db=' + this.opts.dbPath + ' source=' + sourceReal)
+      return { restored: true, safetyBackup }
+    } finally {
+      this.restoring = false
+    }
+  }
+
   async backup(reason = 'manual'): Promise<BackupResult> {
     await this.ensureReady()
     return this.backupDuringInit(reason)

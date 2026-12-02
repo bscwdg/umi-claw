@@ -4547,3 +4547,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 历史 1,800 口径保留在 archive（PLAN-4.1-DEBT / PLAN-4.2），不回改历史文档。
 
 **验收**：文档改动不影响代码；startup-lifecycle 4/4、startup-tray 7/7、startup-app-protocol 5/5、startup-gateway-config 5/5（这些套件锁 AGENTS 行数 1,930，仍绿）；typecheck 不涉及。
+
+---
+
+### 5.x 增量 43 · C 宿主契约债：插件库备份/恢复 + remove 恒 false 修复（2026-12-02）
+
+**计划口径**：C「备份恢复」；PLAN-4.0 §9「每插件独立 DB；备份/恢复可用」。
+
+**改动**
+- `DatabaseClient.restore(backupPath)`：词法越界检查 + `realpath` 二次校验（挡 junction）→ SQLite 文件头校验（损坏备份直接拒绝）→ `restoring` 闸（拒绝并发/新请求，`handleExit` 不自动重拉旧库）→ 优雅停 Worker → 当前库拍 `pre-restore-<ts>.db` 安全快照（独立前缀，不参与 `work-*` 备份保留）→ 原子替换 db 并清 `-wal/-shm` → 重拉 Worker（迁移随 init）；恢复后不可用时回滚安全快照；safety 只留最近 5 份。
+- `PluginDbApi.restore` 接线（宿主内部契约，第三方不可见）；`kernel/services.ts` 类型。
+- **修 `PluginDbApi.remove` 恒 false**：db-worker delete 返回 `{changes, keys}`，原实现读 `res.deleted` → 永远 `{deleted:false}`；改为 `deleted===true || changes>0`。
+- 新增 `test/plugin-db-restore.accept.mjs` R1–R8 并注册 run-all：恢复时点、safety 内容可反向恢复、越界/不存在/损坏拒绝且库不坏、恢复后结构可写、并发互斥、多次恢复后真实备份仍在；counts 124/ACCEPT119/120。
+
+**验收**：`plugin-db-restore` 8/8；`plugin` 74/74；`db-worker` 38/38（含 db-client 16/16）；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **F1 高**：损坏备份直接换入、`ensureReady` 失败不回滚 → 加 SQLite 文件头校验 + 失败回滚 safety；② **F2 高**：`work-pre-restore-*` 命中 `work-*` 保留策略，5 次恢复后真实备份被清 → 改 `pre-restore-*` 独立前缀 + 只留 5 份；③ **F3 中**：恢复期并发/在途请求无闸、handleExit 自动重拉旧库 → 加 `restoring` 闸与请求拒绝、并发互斥；④ **F5**：安全快照 copy 在 try 外 → 包成 DB_ERROR；⑤ **F6**：词法校验不挡 junction → realpath 二次校验；⑥ **F4 测试缺口**：R2 只验文件存在、wal 清理/并发未覆盖 → 新增 R5 内容反向恢复、R6 损坏拒绝、R7 并发互斥、R8 保留策略隔离。
+- 前提不成立/已覆盖：`remove` 修复正确（db-worker `opDelete` 返回 `{changes,keys}`，全仓无生产 `.remove(` 依赖旧 `{deleted}`）。
+- 登记/边界：`restore` 暂无 IPC/UI 调用方（契约能力先行）；`create` 返回 `{changes,keys,row}` 而类型标 row 属旧债，本轮不扩；`typecheck:vue` ratchet 49<52；全量 124 套 accept 未跑。

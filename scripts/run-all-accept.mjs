@@ -145,6 +145,8 @@ const ACCEPT = [
   ['startup-tray', 'test/startup-tray.accept.mjs'],
   // C：index.ts 拆分（窗口关闭/退出/开机自启）
   ['startup-lifecycle', 'test/startup-lifecycle.accept.mjs'],
+  // C：插件库备份/恢复（PLAN-4.0 §9 备份恢复可用）
+  ['plugin-db-restore', 'test/plugin-db-restore.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

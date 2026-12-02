@@ -146,12 +146,19 @@ export function createPluginDbService(opts: PluginDbServiceOptions): PluginDbSer
         },
         async remove(table, idValue) {
           ensureTable(table)
-          const res = await client.request<{ deleted: boolean }>(`${table}.delete`, keyParams(table, idValue))
-          return { deleted: Boolean(res?.deleted) }
+          // db-worker 的 delete 返回 { changes, keys }（不是 deleted）；这里按 changes>0 归一
+          const res = await client.request<{ changes?: number; deleted?: boolean }>(
+            `${table}.delete`,
+            keyParams(table, idValue)
+          )
+          return { deleted: res?.deleted === true || Number(res?.changes ?? 0) > 0 }
         },
         async backup(reason) {
           const res = await client.backup(reason)
           return { path: res.path }
+        },
+        async restore(backupPath) {
+          return client.restore(backupPath)
         },
         async dispose() {
           entries.delete(id)
