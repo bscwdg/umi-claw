@@ -206,7 +206,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 
 - A2（2026-12-02 已落地）：`@umi/plugin-sdk/*` alias 在 tsconfig/vite/esbuild 统一；仓内插件/模板全部迁移，`pluginSdkLegacy=0` ratchet 锁死；第三方 pack 把 public SDK 静态打进 main.js（official/client 拒绝）。
 - A3a 剩余：事件/流式 RPC、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、第三方 visible 面 async 化已于 2026-12-02 落地。
-- **C 宿主契约债：index.ts 拆分 ✅ 2026-12-02（第一刀）** — 日志/状态/下载进度转发抽到 `startup/logForwarding.ts`（行为等价，index 只剩薄包装）；index 2,426 → 2,377 行，目标 1,800 行继续分刀。
+- **C 宿主契约债：index.ts 拆分 ✅ 2026-12-02（第一/二刀）** — 第一刀：日志/状态/下载进度转发抽到 `startup/logForwarding.ts`；第二刀：userData/sessionData 四形态定向抽到 `startup/userData.ts`（行为等价，index 只剩薄包装）；index 2,426 → 2,377 → 2,356，目标 1,800 行继续分刀。
 - **C 宿主契约债：死代码清理 ✅ 2026-12-02** — 删除 6 个无调用方宿主导出（database 单例配置/读取/重置、gateway abort 判别、hostBridge 的 plugins/consent 包装）；保留 `GATEWAY_ABORT_REASON` 与 domain 入口。
 - **C 宿主契约债：hostOps（按能力拆细）✅ 2026-12-02** — `services/hostOps.ts` 拆出通知/渠道/旧库/图像模型四个子工厂（聚合契约不变），notifications/openclaw 各自成文件，`pluginServiceAdapters.ts` 收成兼容 barrel。
 - A6：host import 0；UI 仅 4 处 ConfirmDialog `.vue` 直连（`.ts` SDK 无法 re-export SFC；由 ratchet 锁死，不再新增）。

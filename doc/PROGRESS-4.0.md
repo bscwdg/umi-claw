@@ -4405,3 +4405,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① L2「全量字段」只断言 5/9（`ready/starting/startedAt/startupMs` 缺失，变异仍绿）→ 补全九字段；② telemetry 无窗仍记录未锁（变异绿）→ 补 noWindow+ready 断言；③ L3 只匹配旧字面量、index 多绑一条仍绿 → 断言 index 不直接绑定 claw/channel/download 日志三类事件；④ L1 未断言 log 时间戳 → 补 `typeof time === 'number'`；⑤ AGENTS 的 index 行数旧值 2,418 → 更新为 2,377。
 - 前提不成立/已覆盖：生产行为逐字段等价（审查方 HEAD 原件 vs 新模块实测）；`getWindow` 每事件取等价原晚绑定；manager 赋值先于 setup。
 - 登记/边界：`telemetry` 在 setup 时快照、`LogForwardingStatus` 字段改名不触发 tsc（审查方 P3），当前调用点无置空/改名；`typecheck:vue` ratchet 49<52；全量 116 套 accept 未跑。
+
+---
+
+### 5.x 增量 35 · C 小债：index.ts 拆分第二刀（userData 定向）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（目标 ≤1,800 行）。
+
+**改动**
+- 新增 `electron/main/startup/userData.ts`：`configureUserDataPaths(deps)` 把四种形态（打包便携 exe/data、打包安装 appData/UmiClaw、三种 E2E 探针、开发 .dev-user-data）的决策集中；返回 `{portable, probe, userData}`。
+- `index.ts` 删除原 31 行四形态实现，改一行注入（`existsSync` / `__dirname` / `process.env` / `app.setPath`）；**2,377 → 2,356 行**。
+- 新增 `test/startup-user-data.accept.mjs` U1–U5 并注册 run-all：便携/安装/probe 三 env/CLAW_DATA_DIR 优先/开发只设 userData、index 注入完整性（非空壳、非整段注释）与顺序（configure 在单实例锁前）、行数 ratchet；counts 117/ACCEPT112/113。
+
+**验收**：`startup-user-data` 5/5；`startup-log-forwarding` 4/4；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① U3 probe fallback 只 `endsWith`（少一级 `..` 变异仍绿）→ 精确断言 `D:\repo\.probe-user-data\user-data`；② U5 只看文本 grep（整段注入被注释仍绿）→ 断言注入含 `existsSync`/`__dirname`/`process.env` 且未被整段注释；③ 行数口径 off-by-one（`split('\n')` 多算尾空行）→ 两套统一 `replace(/\n$/,'')` 后 2,356；第一刀 L3 阈值同步收紧到 2,360；④ PLAN 标题仍写「第一刀」→ 改为「第一/二刀」并写明 userData 第二刀。
+- 前提不成立/已覆盖：便携/安装/probe/dev 四路径逐条等价（审查方 HEAD vs 新模块实测）；dev 只设 userData；CLAW_DATA_DIR 空串回落；顺序 configure 在 lock 前。
+- 登记/边界：F2 U5 文本 grep 对「改名+注释」的兜底靠行数 ratchet，接受；F5 测试硬编码 Windows 分隔符，CI accept 在 windows-latest，接受；`typecheck:vue` ratchet 49<52；全量 117 套 accept 未跑。

@@ -67,6 +67,7 @@ import { createApprovalClient, readGatewayToken } from './services/approvalClien
 import { createApprovalRoute } from './services/approvalRoute'
 import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
 import { createLogForwarding } from './startup/logForwarding'
+import { configureUserDataPaths } from './startup/userData'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
 import {
@@ -1561,37 +1562,15 @@ protocol.registerSchemesAsPrivileged([
     }
   }
 ])
-if (app.isPackaged) {
-  const exeDir = dirname(app.getPath('exe'))
-  if (existsSync(join(exeDir, 'data'))) {
-    // 便携模式（U 盘等，与 configManager 的便携判定一致）：
-    // Electron 用户数据同样跟随 exe，保证换机器数据完整
-    const portableUserData = join(exeDir, 'context-data')
-    app.setPath('userData', portableUserData)
-    app.setPath('sessionData', portableUserData)
-  } else {
-    // 普通安装：用户数据放 %APPDATA%\UmiClaw（与安装目录分离，
-    // NSIS 更新时会清空安装目录，用户数据放里面会被一并清掉）
-    const appDataRoot = join(app.getPath('appData'), 'UmiClaw')
-    app.setPath('userData', appDataRoot)
-    app.setPath('sessionData', appDataRoot)
-  }
-} else if (
-  process.env.UMI_STARTUP_PROBE === '1' ||
-  process.env.UMI_ISOLATION_PROBE === '1' ||
-  process.env.UMI_INSTALL_PROBE === '1'
-) {
-  // E2E 探针必须用独立 userData：否则会和正在运行的 dev 实例抢单实例锁，
-  // 进程拿不到锁直接 exit 0，测试只看到“marker 未写”而误判。
-  // 优先级：CLAW_DATA_DIR（测试传入）> --user-data-dir（被这里覆盖）> 仓库内 fallback。
-  const probeRoot = process.env.CLAW_DATA_DIR || join(__dirname, '../../.probe-user-data')
-  const probeUserData = join(probeRoot, 'user-data')
-  app.setPath('userData', probeUserData)
-  app.setPath('sessionData', probeUserData)
-} else {
-  // 开发环境下保持默认，或者指向项目内的临时夹
-  app.setPath('userData', join(__dirname, '../../.dev-user-data'))
-}
+configureUserDataPaths({
+  isPackaged: app.isPackaged,
+  exeDir: dirname(app.getPath('exe')),
+  appData: app.getPath('appData'),
+  exists: existsSync,
+  dirname: __dirname,
+  env: process.env,
+  setPath: (kind, value) => app.setPath(kind, value)
+})
 
 // 单实例（4.0.1 P4）：必须在 userData 定向之后请求（锁按 userData 生效）。
 // 两个实例同指一个 dataDir 时：character/kv.json 的「写临时文件再改名」没有跨进程保护，

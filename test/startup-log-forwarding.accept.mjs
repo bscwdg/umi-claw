@@ -140,8 +140,8 @@ await r.check('L3', 'index 接线：只留薄包装并引用 startup/logForwardi
     assert(!index.includes(forbidden), `index 不应再绑定 ${forbidden}`)
   }
   assert(!index.includes("send('claw:log'") && !index.includes("webContents.send('claw:log'"), 'index 不再直接发 claw:log')
-  const lines = index.split('\n').length
-  assert(lines <= 2380, `index 行数下降（${lines} <= 2380）`)
+  const lines = index.replace(/\n$/, '').split('\n').length
+  assert(lines <= 2360, `index 行数下降（${lines} <= 2360）`)
   return `index 拆分（${lines} 行）✓`
 })
 

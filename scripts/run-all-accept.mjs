@@ -131,6 +131,8 @@ const ACCEPT = [
   ['host-dead-code', 'test/host-dead-code.accept.mjs'],
   // C：index.ts 拆分（日志/状态转发）
   ['startup-log-forwarding', 'test/startup-log-forwarding.accept.mjs'],
+  // C：index.ts 拆分（userData 定向）
+  ['startup-user-data', 'test/startup-user-data.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],
