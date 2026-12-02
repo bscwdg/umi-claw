@@ -79,6 +79,7 @@ import {
   markPluginRuntimeStatus,
   rollbackPlugin as rollbackInstalledPlugin,
   uninstallPlugin as uninstallInstalledPlugin,
+  exportPluginDataForRecord,
   type InstallRecord,
   type InstallState
 } from './pluginInstaller'
@@ -150,6 +151,8 @@ export interface PluginRuntimeDeps {
   pluginChildEntry?: () => string
   /** Phase 2 C6：选择 .umi-plugin 安装包（主进程 dialog；runtime 不 import electron） */
   pickPackage?: () => Promise<string | null>
+  /** C2 导出插件数据：保存对话框（runtime 不 import electron） */
+  pickSaveFile?: (suggestedName?: string) => Promise<string | null>
   /** B3：第三方 ctx.services.dialog.pickFile（主进程 dialog；runtime 不 import electron） */
   pickFile?: (options?: {
     title?: string
@@ -690,6 +693,39 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '卸载失败' } }
     })
+    deps.ipc.removeHandler('plugin:pick-export-target')
+    deps.ipc.handle('plugin:pick-export-target', async (_e, payload: { id?: string }) => {
+      if (!deps.pickSaveFile) return { ok: true, data: null }
+      const id = String(payload?.id ?? '').trim()
+      const suggested = /^[a-z][a-z0-9-]*$/.test(id) ? `plugin-${id}-data.zip` : 'plugin-data.zip'
+      try {
+        return { ok: true, data: await deps.pickSaveFile(suggested) }
+      } catch (e) {
+        return { ok: false, error: { code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? '选择导出位置失败' } }
+      }
+    })
+
+    deps.ipc.removeHandler('plugin:export-data')
+    deps.ipc.handle('plugin:export-data', (_e, payload: { id?: string; targetFile?: string }) => {
+      const id = String(payload?.id ?? '')
+      const targetFile = String(payload?.targetFile ?? '')
+      if (!id || !targetFile) {
+        return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少插件 id 或导出路径' } }
+      }
+      // id 必须命中安装态且形状合法：否则 '..' 之类会把整个 dataDir 导出
+      if (!/^[a-z][a-z0-9-]*$/.test(id)) {
+        return { ok: false, error: { code: 'VALIDATION_ERROR', message: '插件 id 不合法' } }
+      }
+      const record = readInstallState(deps.dataDir()).plugins[id]
+      if (!record) {
+        return { ok: false, error: { code: 'PLUGIN_NOT_FOUND', message: `插件未安装：${id}` } }
+      }
+      const result = exportPluginDataForRecord(deps.dataDir(), id, record.dataDir, targetFile)
+      return result.ok
+        ? { ok: true, data: result }
+        : { ok: false, error: { code: result.code, message: result.message } }
+    })
+
     deps.ipc.removeHandler('plugin:installed')
     deps.ipc.removeHandler('plugin:revocations:get')
     deps.ipc.handle('plugin:revocations:get', () => ({

@@ -1,6 +1,6 @@
 // test/plugin-export-data.accept.mjs —— C2「卸载保留/导出数据」
 //
-// E1 导出嵌套数据 → zip 内文件名/内容正确（零依赖解析本地头 + inflateRaw）。
+// E1 导出两处数据（plugin-data + ctx.db）→ zip 内文件名/内容正确（零依赖解析本地头 + inflateRaw）。
 // E2 目标在源目录内 / 源不存在 → 拒绝。
 // E3 uninstall(keepData=false, exportPath) 先导出再删；导出失败中止卸载。
 //
@@ -46,19 +46,28 @@ await r.check('E1', '导出嵌套数据：zip 文件名/内容正确', () => {
     const source = join(dataDir, 'plugin-data', 'p')
     mkdirSync(join(source, 'sub'), { recursive: true })
     writeFileSync(join(source, 'a.txt'), 'alpha', 'utf8')
+    writeFileSync(join(source, 'a..b.txt'), 'dots-legal', 'utf8')
     writeFileSync(join(source, 'sub', 'b.bin'), Buffer.from([0, 1, 2, 3]))
+    const dbDir = join(dataDir, 'plugins', 'p')
+    mkdirSync(dbDir, { recursive: true })
+    writeFileSync(join(dbDir, 'data.db'), Buffer.from([9, 8, 7]))
 
     const target = join(root, 'out', 'p-export.zip')
     const result = mod.exportPluginData(dataDir, 'p', target)
     assertEq(result.ok, true, '导出成功')
-    assertEq(result.files, 2, '文件数')
-    assertEq(result.bytes, 9, '原始字节数')
+    assertEq(result.files, 4, '文件数（plugin-data + ctx.db）')
+    assertEq(result.bytes, 22, '原始字节数')
     assertEq(result.path, target, '返回路径')
 
     const zip = readZip(readFileSync(target))
-    assertEq([...zip.keys()].sort().join(','), 'a.txt,sub/b.bin', 'zip 内相对路径')
-    assertEq(zip.get('a.txt').toString('utf8'), 'alpha', '文本内容')
-    assertDeepEq([...zip.get('sub/b.bin')], [0, 1, 2, 3], '二进制内容')
+    assertDeepEq(
+      [...zip.keys()].sort().join(','),
+      'plugin-data/p/a..b.txt,plugin-data/p/a.txt,plugin-data/p/sub/b.bin,plugins/p/data.db',
+      'zip 内相对 dataDir 路径'
+    )
+    assertEq(zip.get('plugin-data/p/a.txt').toString('utf8'), 'alpha', '文本内容')
+    assertDeepEq([...zip.get('plugin-data/p/sub/b.bin')], [0, 1, 2, 3], '二进制内容')
+    assertDeepEq([...zip.get('plugins/p/data.db')], [9, 8, 7], 'ctx.db 一并导出')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -80,6 +89,10 @@ await r.check('E2', '非法目标/源不存在拒绝', () => {
     const missing = mod.exportPluginData(dataDir, 'nope', join(root, 'x.zip'))
     assertEq(missing.ok, true, '无数据导出空包（不视为失败）')
     assertEq(missing.files, 0, '空包文件数 0')
+    const stateTarget = mod.exportPluginData(dataDir, 'p', join(dataDir, 'plugin-install-state.json'))
+    assertEq(stateTarget.ok, false, '目标在 dataDir 内拒绝（防覆盖安装态）')
+    assertEq(stateTarget.code, 'VALIDATION_ERROR', 'state 目标错误码')
+
     const relTarget = mod.exportPluginData(dataDir, 'p', 'relative.zip')
     assertEq(relTarget.ok, false, '相对路径拒绝')
     assertEq(relTarget.code, 'VALIDATION_ERROR', '相对路径校验错误码')
@@ -100,6 +113,9 @@ await r.check('E3', 'uninstall(keepData=false, exportPath)：先导出再删；�
     const source = join(dataDir, 'plugin-data', pluginId)
     mkdirSync(source, { recursive: true })
     writeFileSync(join(source, 'data.txt'), 'keep-me', 'utf8')
+    const liveDb = join(dataDir, 'plugins', pluginId)
+    mkdirSync(liveDb, { recursive: true })
+    writeFileSync(join(liveDb, 'data.db'), 'db', 'utf8')
     writeFileSync(
       join(dataDir, 'plugin-install-state.json'),
       JSON.stringify({
@@ -238,10 +254,35 @@ await r.check('E4', 'symlink/源根 junction 拒绝；keepData=false 真删数�
     const result = mod.uninstallPlugin(dataDir, 'p', false)
     assertEq(result.ok, true, '卸载成功')
     assert(!existsSync(source), 'keepData=false 数据目录已删')
+    assert(!existsSync(join(dataDir, 'plugins', 'p')), 'keepData=false ctx.db 目录已删')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
   return 'symlink/删除 ✓'
+})
+
+await r.check('E5', '导出 UI/IPC 接线：pick-export-target → export-data → 保存对话框', () => {
+  const runtime = read('electron/main/services/pluginRuntime.ts')
+  assert(/plugin:pick-export-target/.test(runtime), '保存位置通道')
+  assert(/plugin:export-data/.test(runtime), '导出通道')
+  assert(
+    /exportPluginDataForRecord\(deps\.dataDir\(\), id, record\.dataDir, targetFile\)/.test(runtime),
+    '调用导出实现（含 record.dataDir）'
+  )
+  assert(/PLUGIN_NOT_FOUND/.test(runtime) && /插件 id 不合法/.test(runtime), 'id/安装态校验')
+  assert(/pickSaveFile\?:/.test(runtime), '依赖注入保存对话框')
+  const preload = read('electron/preload/index.ts')
+  assert(
+    /pickExportTarget: \(id\?: string\)/.test(preload) && /plugin:pick-export-target/.test(preload),
+    'preload 保存位置'
+  )
+  assert(/exportData: \(id: string, targetFile: string\)/.test(preload), 'preload 导出')
+  const ui = read('src/views/PluginManager.vue')
+  assert(/exportInstalledData/.test(ui) && /pickExportTarget\(pluginId\)/.test(ui), 'UI 导出入口')
+  assert(/exportData\(pluginId, target\)/.test(ui), 'UI 调导出 IPC')
+  const idx = read('electron/main/index.ts')
+  assert(/pickSaveFile: async \(suggestedName\?: string\)/.test(idx) && /showSaveDialog/.test(idx), 'index 注入保存对话框')
+  return '导出 UI/IPC ✓'
 })
 
 const result = r.toJSON()

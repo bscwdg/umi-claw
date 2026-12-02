@@ -215,7 +215,7 @@ interface PluginDbApiV1 {
 
 - ✅ 表白名单已落地（`electron/main/services/pluginSchema.ts`）：只允许 `CREATE TABLE` / `CREATE INDEX` / `ALTER TABLE ADD COLUMN`；`PRAGMA`/`INSERT`/`VACUUM` 等在迁移解析期拒绝。
 - 禁止 `ATTACH` / `PRAGMA` / `VACUUM INTO` / `INSERT` / 任意 SQL；迁移由宿主执行并校验。
-- 数据根：第三方 `<dataDir>/plugin-data/<id>/data.db`；官方沿用 `<dataDir>/plugins/<id>/data.db`。
+- 数据根：`ctx.db` 统一落 `<dataDir>/plugins/<id>/data.db`（官方/第三方同口径）；第三方配置/日志在 `<dataDir>/plugin-data/<id>/`。
 - 迁移前备份；失败回滚；`migrate()` 幂等。
 - 无 `path` / `request` / `backup`；备份由宿主在升级/迁移时自动做。
 

@@ -4887,3 +4887,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - **P3｜`lastError` 脱敏不全**：原正则只覆盖盘符与「行首/空白后的 `/`」，`\\srv\share\...`、含空格盘符（`C:\Program Files\...`）、全角冒号后的 POSIX 路径会漏。已改为「含 `/` 或 `\` 的非空白 token 一律 `<path>`」（宁可过度脱敏），断言扩为 4 组；`markPluginRuntimeStatus` 不再改写 `updatedAt`（保持「安装/更新时间」语义）。
 - **P2｜徽标口径决策**：当前「运行失败」徽标只代表**上次启动失败**（`startInstalledRecord` 失败落盘），**不等价于运行中崩溃**；崩溃/熔断（supervisor `disabled`）落 broken 需要 supervisor 暴露 `onDisabled/onCrash` 回调，登记为 C2 后续（与「崩溃恢复扫描」同批）。补上之前，徽标文案不得被读成全运行期状态（下一次动 `PluginManager.vue` 时把 title 收窄为「上次启动失败」）。
 - **P3 登记（不在本批修）**：① `plugin:isolated:start` 失败后 UI 不 `loadInstalled`（徽标要手刷）；② 安全模式/kill switch 窗口下 init 入口检查先于策略拦截，可能误标 broken；③ install/update/rollback IPC 返回的 `record.status` 可能是过期 `installed`；④ 手动 start、`config:set` 重启、卸载重装的 broken 断言缺口；⑤ 旧安装态缺 `name/version` 时无兜底；⑥ 双 IPC 并发 start 的「进程 running + 磁盘 broken」窄窗口；⑦ `enabled=false` 无写入方（预留或删）；⑧ PLAN §5.0/§5.1 的 `installing` 口径需标注「暂不做」。
+
+---
+
+### 5.x 增量 60 · C2 导出数据修正（含 ctx.db）+ 安装态校验 + UI/IPC 行为测试（2026-12-02）
+
+**计划口径**：B/C2「卸载保留/导出数据」——修正增量 55 的导出内容错位。
+
+**改动**
+- `pluginInstaller.ts`：`exportPluginData` 改为**多根导出**——`<dataDir>/plugin-data/<id>`（config 等）+ `<dataDir>/plugins/<id>`（`ctx.db` 的 data.db），zip 内保留相对 dataDir 路径；目标禁止落在 **dataDir 内**（防覆盖安装态/别的插件数据）；id 形状校验；新增 `exportPluginDataForRecord`（用安装记录 `dataDir`）；`uninstall(keepData=false)` 同时删 `plugins/<id>` DB 目录。
+- `pluginRuntime.ts`：`plugin:export-data` 校验 id 形状 + 必须命中安装态（`PLUGIN_NOT_FOUND`），用 `record.dataDir`；`plugin:pick-export-target` 按 id 给建议文件名。
+- `preload`/`index.ts`/`PluginManager.vue`：`pickExportTarget(id)`、`pickSaveFile(suggestedName)`；UI 在打开对话框前设 busy、0 文件提示「无数据」。
+- 文档：RUNBOOK/PLUGIN-API 修正「data.db 在 plugin-data」的旧口径。
+- 测试：`plugin-export-data` E1 改为两处数据（4 文件/22 字节、zip 前缀）、E2 加 dataDir 内目标拒绝、E3 建 DB 并断言卸载删 DB；`plugin-runtime-isolation` R22 真 runtime 测 pick + export + NOT_FOUND + 非法 id；5/5、21/21。
+
+**验收**：`plugin-export-data` 5/5；`plugin-runtime-isolation` 21/21；`plugin-installer` 14/14；`plugin` 74/74；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P1**：原导出只打包 `plugin-data/<id>`，漏掉 `ctx.db` 的 `plugins/<id>/data.db`（无 config 插件导出 0 文件）→ 多根导出 + E1/E3/R22；② **P2**：`plugin:export-data` 只判非空，`id='..'` 可导出整个 dataDir、target 可覆盖安装态 → id 形状 + 安装态校验 + 目标禁止在 dataDir 内，R22/E2；③ **P2**：导出忽略 `record.dataDir` → `exportPluginDataForRecord`；④ **P3**：pick 期间才设 busy、0 文件报成功、固定默认名 → 提前 busy/空包提示/按 id 建议名；⑤ **P2 测试**：E5 仅源码，删按钮/注册仍绿 → R22 真 runtime 行为覆盖；⑥ **P3 文档**：PLAN/PROGRESS/RUNBOOK/PLUGIN-API 口径 → 同步。
+- 前提不成立/已覆盖：目标绝对路径、realpath + Win 大小写、源内拒绝、symlink/junction 拒绝、tmp+rename 均保留；导出同步 200MB 上限会短暂阻塞主进程（P3 登记）；无真 dialog e2e。
+- 登记/边界：导出为同步全量 zip（大插件可能卡 UI）；`installing`/崩溃恢复、C3 兼容矩阵等仍未做；全量 131 套 accept 未跑。

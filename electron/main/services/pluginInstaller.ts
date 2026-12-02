@@ -1520,16 +1520,32 @@ function samePath(a: string, b: string): boolean {
   return norm(a) === norm(b)
 }
 
+interface ExportRoot {
+  /** 真实目录（不存在则跳过） */
+  path: string
+  /** zip 内前缀（相对 dataDir 的路径，便于回灌） */
+  prefix: string
+}
+
 /**
- * 导出插件数据目录（C2「卸载保留/导出数据」）。
+ * 导出插件数据（C2「卸载保留/导出数据」）。
  *
- * 只打包普通文件：拒绝符号链接/junction（含源根本身是重解析点），总大小上限 200MB，
- * 目标必须是绝对路径、不能落在源目录内（realpath + Windows 大小写归一，防 junction/大小写绕过），
+ * 插件数据实际分两处：<dataDir>/plugin-data/<id>（config/logs/旧数据）与
+ * <dataDir>/plugins/<id>（ctx.db 的 data.db，见 pluginDb）。两处都要打包，
+ * zip 内保留相对 dataDir 的路径（plugin-data/<id>/…、plugins/<id>/…）。
+ * 只打包普通文件：拒绝符号链接/junction；总大小上限 200MB；目标必须是绝对路径、
+ * 且在 dataDir 之外（防覆盖安装态/别的插件数据），realpath + Windows 大小写归一；
  * 先写临时文件再原子 rename。
  */
-export function exportPluginDataFromDir(sourceDir: string, pluginId: string, targetFile: string): ExportDataResult {
-  void pluginId
-  const source = resolve(sourceDir)
+function exportPluginDataFromRoots(
+  dataDir: string,
+  pluginId: string,
+  roots: ExportRoot[],
+  targetFile: string
+): ExportDataResult {
+  if (!/^[a-z][a-z0-9-]*$/.test(pluginId)) {
+    return { ok: false, code: 'VALIDATION_ERROR', message: `插件 id 不合法：${pluginId}` }
+  }
   const targetInput = String(targetFile ?? '').trim()
   if (!targetInput) return { ok: false, code: 'VALIDATION_ERROR', message: '缺少导出目标路径' }
   const target = resolve(targetInput)
@@ -1537,8 +1553,27 @@ export function exportPluginDataFromDir(sourceDir: string, pluginId: string, tar
     return { ok: false, code: 'VALIDATION_ERROR', message: '导出目标必须是绝对路径' }
   }
 
-  // 源根存在时拒绝 junction/symlink 根（否则会把外部目录整个导出）
-  if (existsSync(source)) {
+  const dataRoot = resolve(dataDir)
+  try {
+    mkdirSync(dirname(target), { recursive: true })
+  } catch (e) {
+    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `创建导出目录失败：${(e as Error)?.message ?? e}` }
+  }
+  const targetReal = realPathLoose(target)
+  const insideData =
+    samePath(targetReal, dataRoot) ||
+    targetReal.startsWith(dataRoot + sep) ||
+    (process.platform === 'win32' && targetReal.toLowerCase().startsWith((dataRoot + sep).toLowerCase()))
+  if (insideData) {
+    return { ok: false, code: 'VALIDATION_ERROR', message: '导出目标不能位于 Umi 数据目录内' }
+  }
+
+  const MAX_BYTES = 200 * 1024 * 1024
+  const files: Array<{ rel: string; full: string; size: number }> = []
+  let total = 0
+  for (const root of roots) {
+    const source = resolve(root.path)
+    if (!existsSync(source)) continue
     let sourceReal: string
     try {
       sourceReal = realpathSync(source)
@@ -1548,46 +1583,25 @@ export function exportPluginDataFromDir(sourceDir: string, pluginId: string, tar
     if (!samePath(sourceReal, source)) {
       return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '插件数据目录是符号链接/重解析点，拒绝导出' }
     }
-  }
-
-  try {
-    mkdirSync(dirname(target), { recursive: true })
-  } catch (e) {
-    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `创建导出目录失败：${(e as Error)?.message ?? e}` }
-  }
-  const targetReal = realPathLoose(target)
-  if (samePath(targetReal, source) || targetReal.startsWith(source + sep) || (process.platform === 'win32' && targetReal.toLowerCase().startsWith((source + sep).toLowerCase()))) {
-    return { ok: false, code: 'VALIDATION_ERROR', message: '导出目标不能位于插件数据目录内' }
-  }
-  if (existsSync(targetReal) && samePath(targetReal, target) === false) {
-    // 已存在的目标是符号链接：继续解析其真实位置做同一判定
-    const linked = realPathLoose(targetReal)
-    if (samePath(linked, source) || linked.startsWith(source + sep)) {
-      return { ok: false, code: 'VALIDATION_ERROR', message: '导出目标不能位于插件数据目录内' }
-    }
-  }
-
-  const MAX_BYTES = 200 * 1024 * 1024
-  const files: Array<{ rel: string; full: string; size: number }> = []
-  let total = 0
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name)
-      const rel = toPosix(relative(source, full))
-      if (entry.isSymbolicLink()) throw new Error(`插件数据含符号链接，拒绝导出：${rel}`)
-      if (entry.isDirectory()) walk(full)
-      else if (entry.isFile()) {
-        const size = statSync(full).size
-        total += size
-        if (total > MAX_BYTES) throw new Error('插件数据超过 200MB 导出上限')
-        files.push({ rel, full, size })
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name)
+        const rel = toPosix(relative(source, full))
+        if (entry.isSymbolicLink()) throw new Error(`插件数据含符号链接，拒绝导出：${root.prefix}/${rel}`)
+        if (entry.isDirectory()) walk(full)
+        else if (entry.isFile()) {
+          const size = statSync(full).size
+          total += size
+          if (total > MAX_BYTES) throw new Error('插件数据超过 200MB 导出上限')
+          files.push({ rel: `${root.prefix}/${rel}`, full, size })
+        }
       }
     }
-  }
-  try {
-    if (existsSync(source)) walk(source)
-  } catch (e) {
-    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? String(e) }
+    try {
+      walk(source)
+    } catch (e) {
+      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? String(e) }
+    }
   }
 
   const staging = `${target}.tmp-${process.pid}-${Date.now()}`
@@ -1604,8 +1618,34 @@ export function exportPluginDataFromDir(sourceDir: string, pluginId: string, tar
   }
 }
 
+/** 默认目录布局：plugin-data/<id>（config 等）+ plugins/<id>（ctx.db） */
 export function exportPluginData(dataDir: string, pluginId: string, targetFile: string): ExportDataResult {
-  return exportPluginDataFromDir(join(dataDir, 'plugin-data', pluginId), pluginId, targetFile)
+  return exportPluginDataFromRoots(
+    dataDir,
+    pluginId,
+    [
+      { path: join(dataDir, 'plugin-data', pluginId), prefix: `plugin-data/${pluginId}` },
+      { path: join(dataDir, 'plugins', pluginId), prefix: `plugins/${pluginId}` }
+    ],
+    targetFile
+  )
+}
+
+/** 卸载时用安装记录里的 dataDir（可能被老状态自定义），再加固定的 DB 目录 */
+export function exportPluginDataForRecord(
+  dataDir: string,
+  pluginId: string,
+  recordDataDir: string | undefined,
+  targetFile: string
+): ExportDataResult {
+  const roots: ExportRoot[] = [
+    {
+      path: recordDataDir && recordDataDir.trim() ? recordDataDir : join(dataDir, 'plugin-data', pluginId),
+      prefix: `plugin-data/${pluginId}`
+    },
+    { path: join(dataDir, 'plugins', pluginId), prefix: `plugins/${pluginId}` }
+  ]
+  return exportPluginDataFromRoots(dataDir, pluginId, roots, targetFile)
 }
 
 export type UninstallResult = { ok: true } | { ok: false; code: string; message: string }
@@ -1621,7 +1661,7 @@ export function uninstallPlugin(
   if (!current) return { ok: false, code: 'PLUGIN_NOT_INSTALLED', message: pluginId }
   // 先导出再删：导出失败中止卸载，避免用户数据丢失
   if (!keepData && exportPath) {
-    const exported = exportPluginDataFromDir(current.dataDir, pluginId, exportPath)
+    const exported = exportPluginDataForRecord(dataDir, pluginId, current.dataDir, exportPath)
     if (!exported.ok) return { ok: false, code: exported.code, message: exported.message }
   }
   // Windows 上"边删边失败"会留下半删目录（下次启动加载到坏包）。先原子 rename 到 tombstone：
@@ -1668,7 +1708,14 @@ export function uninstallPlugin(
   if (!keepData) {
     try {
       removePluginLogs(join(dataDir, 'logs', 'plugins'), pluginId)
-      rmSync(join(dataDir, 'plugin-data', pluginId), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      rmSync(current.dataDir ?? join(dataDir, 'plugin-data', pluginId), {
+        recursive: true,
+        force: true,
+        maxRetries: 20,
+        retryDelay: 100
+      })
+      // ctx.db 落在 <dataDir>/plugins/<id>（与配置目录不同），必须一起删，否则 keepData=false 仍残留数据库
+      rmSync(join(dataDir, 'plugins', pluginId), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     } catch {
       // 数据目录删失败不影响卸载完成（下次可手动清理）
     }

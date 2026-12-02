@@ -426,6 +426,14 @@ async function initPlugins(): Promise<void> {
       })
       return result.canceled ? null : (result.filePaths[0] ?? null)
     },
+    pickSaveFile: async (suggestedName?: string) => {
+      const result = await dialog.showSaveDialog({
+        title: '导出插件数据',
+        defaultPath: suggestedName || 'plugin-data.zip',
+        filters: [{ name: 'Zip', extensions: ['zip'] }]
+      })
+      return result.canceled ? null : (result.filePath ?? null)
+    },
     pickFile: async (options) => {
       const result = await dialog.showOpenDialog({
         ...(options?.title ? { title: options.title } : {}),

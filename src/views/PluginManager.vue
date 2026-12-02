@@ -138,6 +138,9 @@
             {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
           </button>
           <button class="btn btn-sm btn-ghost" @click="rollback(item.id)">回滚</button>
+          <button class="btn btn-sm btn-ghost" :disabled="exportBusy === String(item.id)" @click="exportInstalledData(item.id)">
+            {{ exportBusy === String(item.id) ? '导出中…' : '导出数据…' }}
+          </button>
           <button
             class="btn btn-sm"
             :class="permissionMap[String(item.id)]?.granted ? 'btn-danger' : 'btn-primary'"
@@ -499,6 +502,7 @@ const pendingInspect = ref<{
 } | null>(null)
 const selfTrust = ref(false)
 const installBusy = ref(false)
+const exportBusy = ref('')
 const installNotice = ref('')
 const installError = ref('')
 const diagnostics = ref<{ installed: number; backups: number; auditLines: number } | null>(null)
@@ -926,6 +930,27 @@ async function previewFromUrl(): Promise<void> {
     installError.value = (e as Error)?.message ?? 'URL 预览失败'
   } finally {
     installBusy.value = false
+  }
+}
+
+async function exportInstalledData(id: unknown): Promise<void> {
+  if (exportBusy.value) return
+  const pluginId = String(id)
+  exportBusy.value = pluginId
+  installError.value = ''
+  installNotice.value = ''
+  try {
+    const target = await window.api.plugins.pickExportTarget(pluginId)
+    if (!target) return
+    const result = await window.api.plugins.exportData(pluginId, target)
+    installNotice.value =
+      result.files > 0
+        ? `已导出 ${result.files} 个文件（${result.bytes} 字节）到 ${result.path}`
+        : '该插件没有可导出的数据（已生成空包）'
+  } catch (e) {
+    installError.value = (e as Error)?.message ?? '导出插件数据失败'
+  } finally {
+    exportBusy.value = ''
   }
 }
 

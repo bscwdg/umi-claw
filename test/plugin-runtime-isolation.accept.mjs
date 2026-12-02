@@ -5,7 +5,7 @@
 // 证明 manager 不是未使用的 seam。
 
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -819,6 +819,47 @@ await r.check('R21', 'init 成功启动清除历史 broken', async () => {
     process.env.UMI_PLUGIN_ISOLATION = '0'
     await runtime.disposeHost()
     rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R22', '导出 IPC：pick 目标 + 导出安装态插件（含 ctx.db）；未知/非法 id 拒绝', async () => {
+  const fx = createInstalledFixture({ enabled: false })
+  const outDir = mkdtempSync(join(tmpdir(), 'umi-rt-export-'))
+  const target = join(outDir, 'cfg-data.zip')
+  writeFileSync(join(fx.dataDir, 'config.json'), '{}', 'utf8')
+  mkdirSync(join(fx.dir, 'plugins', 'cfg'), { recursive: true })
+  writeFileSync(join(fx.dir, 'plugins', 'cfg', 'data.db'), 'db', 'utf8')
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    throw new Error('should not fork')
+  })
+  deps.pickSaveFile = async (suggested) => {
+    assertEq(suggested, 'plugin-cfg-data.zip', '建议文件名含插件 id')
+    return target
+  }
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  const call = (channel, payload) => deps.__handlers.get(channel)(null, payload)
+  try {
+    await runtime.init()
+    const picked = await call('plugin:pick-export-target', { id: 'cfg' })
+    assertEq(picked.ok, true, JSON.stringify(picked))
+    assertEq(picked.data, target, '返回保存路径')
+
+    const exported = await call('plugin:export-data', { id: 'cfg', targetFile: target })
+    assertEq(exported.ok, true, JSON.stringify(exported))
+    assertEq(exported.data.files, 2, 'config + ctx.db 两个文件')
+    assert(existsSync(target) && statSync(target).size > 0, 'zip 已写盘')
+
+    const missing = await call('plugin:export-data', { id: 'nope', targetFile: target })
+    assertEq(missing.ok, false, '未知 id 拒绝')
+    assertEq(missing.error?.code, 'PLUGIN_NOT_FOUND', 'NOT_FOUND')
+    const unsafe = await call('plugin:export-data', { id: '..', targetFile: target })
+    assertEq(unsafe.ok, false, '非法 id 拒绝')
+    assertEq(unsafe.error?.code, 'VALIDATION_ERROR', 'VALIDATION_ERROR')
+    return '导出 IPC ✓'
+  } finally {
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+    rmSync(outDir, { recursive: true, force: true })
   }
 })
 

@@ -702,6 +702,9 @@ const api = {
     rollback: (id: string) => call<unknown>('plugin:rollback', { id }),
     uninstall: (id: string, keepData = true, exportPath?: string) =>
       call<unknown>('plugin:uninstall', { id, keepData, exportPath }),
+    pickExportTarget: (id?: string) => call<string | null>('plugin:pick-export-target', { id }),
+    exportData: (id: string, targetFile: string) =>
+      call<{ path: string; files: number; bytes: number }>('plugin:export-data', { id, targetFile }),
     installed: () => call<{ schema: 1; plugins: Record<string, unknown> }>('plugin:installed'),
     revocations: () =>
       call<{ schema: 1; keys: Record<string, unknown>; fingerprints: Record<string, unknown> }>(
