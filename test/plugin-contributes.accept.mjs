@@ -134,11 +134,11 @@ await r.check('C2', 'manifest：settings/commands 校验 + onDemand 删除', () 
 
 await r.check('C3', '接线：runtime plugin:contributions + preload + PluginManager 消费', () => {
   const runtime = readFileSync(join(repoRoot, 'electron/main/services/pluginRuntime.ts'), 'utf8')
-  assert(/plugin:contributions/.test(runtime), 'runtime 注册 plugin:contributions')
+  assert(/PLUGIN_IPC\.contributions/.test(runtime), 'runtime 注册 plugin:contributions')
   assert(/collectPluginContributions\(/.test(runtime), 'runtime 走收集器')
   const preload = readFileSync(join(repoRoot, 'electron/preload/index.ts'), 'utf8')
   assert(/contributions: \(\) =>/.test(preload), 'preload 暴露 contributions')
-  assert(preload.includes("'plugin:contributions'"), 'preload 通道精确为 plugin:contributions')
+  assert(preload.includes('PLUGIN_IPC.contributions'), 'preload 通道精确为 plugin:contributions')
   const ui = readFileSync(join(repoRoot, 'src/views/PluginManager.vue'), 'utf8')
   assert(/window\.api\.plugins\.contributions\(\)/.test(ui), 'PluginManager 调用 contributions')
   assert(/openPluginSettings\(/.test(ui) && /router\.push\(path\)/.test(ui), '设置页入口可导航')

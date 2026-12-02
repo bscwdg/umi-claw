@@ -1,3 +1,4 @@
+import { HOST_IPC } from '../shared/hostIpc'
 import { PLUGIN_IPC } from '../shared/pluginIpc'
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
@@ -162,47 +163,47 @@ const api = {
 
   // OpenClaw 进程管理
   claw: {
-    start: () => ipcRenderer.invoke('claw:start'),
-    stop: () => ipcRenderer.invoke('claw:stop'),
-    restart: () => ipcRenderer.invoke('claw:restart'),
-    status: () => ipcRenderer.invoke('claw:status'),
-    waitReady: (timeoutMs?: number) => ipcRenderer.invoke('claw:waitReady', timeoutMs),
-    openWeb: () => ipcRenderer.invoke('claw:openWeb'),
+    start: () => ipcRenderer.invoke(HOST_IPC.clawStart),
+    stop: () => ipcRenderer.invoke(HOST_IPC.clawStop),
+    restart: () => ipcRenderer.invoke(HOST_IPC.clawRestart),
+    status: () => ipcRenderer.invoke(HOST_IPC.clawStatus),
+    waitReady: (timeoutMs?: number) => ipcRenderer.invoke(HOST_IPC.clawWaitReady, timeoutMs),
+    openWeb: () => ipcRenderer.invoke(HOST_IPC.clawOpenWeb),
     onLog: (cb: (data: { line: string; type: string; time: number }) => void) => {
       const handler = (_: unknown, data: any) => cb(data)
-      ipcRenderer.on('claw:log', handler)
-      return () => ipcRenderer.off('claw:log', handler)
+      ipcRenderer.on(HOST_IPC.clawLog, handler)
+      return () => ipcRenderer.off(HOST_IPC.clawLog, handler)
     },
     onStatusChange: (cb: (data: { running: boolean; port?: number; maintenance?: boolean }) => void) => {
       const handler = (_: unknown, data: any) => cb(data)
-      ipcRenderer.on('claw:statusChange', handler)
-      return () => ipcRenderer.off('claw:statusChange', handler)
+      ipcRenderer.on(HOST_IPC.clawStatusChange, handler)
+      return () => ipcRenderer.off(HOST_IPC.clawStatusChange, handler)
     },
-    getToken: () => ipcRenderer.invoke('claw:get-token')
+    getToken: () => ipcRenderer.invoke(HOST_IPC.clawGetToken)
   },
 
   // 配置
   config: {
-    get: () => ipcRenderer.invoke('config:get'),
-    save: (config: any) => ipcRenderer.invoke('config:save', config),
-    reset: () => ipcRenderer.invoke('config:reset'),
-    getDataDir: () => ipcRenderer.invoke('config:getDataDir'),
-    openDataDir: () => ipcRenderer.invoke('config:openDataDir'),
+    get: () => ipcRenderer.invoke(HOST_IPC.configGet),
+    save: (config: any) => ipcRenderer.invoke(HOST_IPC.configSave, config),
+    reset: () => ipcRenderer.invoke(HOST_IPC.configReset),
+    getDataDir: () => ipcRenderer.invoke(HOST_IPC.configGetDataDir),
+    openDataDir: () => ipcRenderer.invoke(HOST_IPC.configOpenDataDir),
     testConnection: (config) => ipcRenderer.invoke('test-connection', config),
     getPresetModels: (configName: string) =>
-      ipcRenderer.invoke('config:getPresetModels', configName),
-    refreshModelPresets: () => ipcRenderer.invoke('config:refreshModelPresets'),
-    getModelPresetsInfo: () => ipcRenderer.invoke('config:getModelPresetsInfo'),
+      ipcRenderer.invoke(HOST_IPC.configGetPresetModels, configName),
+    refreshModelPresets: () => ipcRenderer.invoke(HOST_IPC.configRefreshModelPresets),
+    getModelPresetsInfo: () => ipcRenderer.invoke(HOST_IPC.configGetModelPresetsInfo),
     // 5.0：数据目录查看 / 更改 / 重启应用。走 call() 解信封，失败抛 WorkError（带 code）
     getDataDirInfo: () =>
       call<{ current: string; override: string | null; overrideUnusable: string | null }>(
-        'config:dataDir:get'
+        HOST_IPC.configDataDirGet
       ),
     chooseDataDir: () =>
       call<{ dataDir: string; previous: string; requiresRestart: boolean } | null>(
-        'config:dataDir:choose'
+        HOST_IPC.configDataDirChoose
       ),
-    restartApp: () => call<{ restarted: boolean }>('config:dataDir:restart')
+    restartApp: () => call<{ restarted: boolean }>(HOST_IPC.configDataDirRestart)
   },
 
   // 运行指标（本地埋点：只读汇总 + 开关；不上传）
@@ -262,23 +263,23 @@ const api = {
 
   // 环境
   env: {
-    check: () => ipcRenderer.invoke('env:check'),
-    init: (options?: any) => ipcRenderer.invoke('env:init', options),
-    update: (options?: any) => ipcRenderer.invoke('env:update', options),
-    checkLatest: (options?: any) => ipcRenderer.invoke('env:checkLatest', options),
-    getInfo: () => ipcRenderer.invoke('env:getInfo'),
+    check: () => ipcRenderer.invoke(HOST_IPC.envCheck),
+    init: (options?: any) => ipcRenderer.invoke(HOST_IPC.envInit, options),
+    update: (options?: any) => ipcRenderer.invoke(HOST_IPC.envUpdate, options),
+    checkLatest: (options?: any) => ipcRenderer.invoke(HOST_IPC.envCheckLatest, options),
+    getInfo: () => ipcRenderer.invoke(HOST_IPC.envGetInfo),
     // 4.2 B2：便携 Node 写入探针结果（null = 尚未探过）
     runtimeProbe: () =>
-      ipcRenderer.invoke('env:runtimeProbe') as Promise<
+      ipcRenderer.invoke(HOST_IPC.envRuntimeProbe) as Promise<
         | { ok: boolean; reason: 'ok' | 'probe-failed' | 'timeout'; detail?: string; at: number }
         | null
       >,
-    getNodeVersions: (options?: any) => ipcRenderer.invoke('env:nodeVersions', options),
-    updateNode: (options?: any) => ipcRenderer.invoke('env:updateNode', options),
+    getNodeVersions: (options?: any) => ipcRenderer.invoke(HOST_IPC.envNodeVersions, options),
+    updateNode: (options?: any) => ipcRenderer.invoke(HOST_IPC.envUpdateNode, options),
     onProgress: (cb: (progress: any) => void) => {
       const handler = (_: unknown, data: any) => cb(data)
-      ipcRenderer.on('env:progress', handler)
-      return () => ipcRenderer.off('env:progress', handler)
+      ipcRenderer.on(HOST_IPC.envProgress, handler)
+      return () => ipcRenderer.off(HOST_IPC.envProgress, handler)
     }
   },
 
@@ -366,18 +367,18 @@ const api = {
   // 终端
   terminal: {
     runCommand: (args: string[], runtime?: TerminalRuntime) =>
-      ipcRenderer.invoke('term:run', args, runtime),
+      ipcRenderer.invoke(HOST_IPC.termRun, args, runtime),
     startPty: (args: string[], cols: number, rows: number, runtime?: TerminalRuntime) =>
-      ipcRenderer.invoke('term:pty-start', args, cols, rows, runtime),
-    inputPty: (sid: string, data: string) => ipcRenderer.invoke('term:pty-input', sid, data),
+      ipcRenderer.invoke(HOST_IPC.termPtyStart, args, cols, rows, runtime),
+    inputPty: (sid: string, data: string) => ipcRenderer.invoke(HOST_IPC.termPtyInput, sid, data),
     resizePty: (sid: string, cols: number, rows: number) =>
-      ipcRenderer.invoke('term:pty-resize', sid, cols, rows),
-    stopPty: (sid: string) => ipcRenderer.invoke('term:pty-stop', sid),
-    onPtyChunk: (callback: any) => ipcRenderer.on('term:pty-chunk', (_, data) => callback(data)),
-    onPtyExit: (callback: any) => ipcRenderer.on('term:pty-exit', (_, data) => callback(data)),
+      ipcRenderer.invoke(HOST_IPC.termPtyResize, sid, cols, rows),
+    stopPty: (sid: string) => ipcRenderer.invoke(HOST_IPC.termPtyStop, sid),
+    onPtyChunk: (callback: any) => ipcRenderer.on(HOST_IPC.termPtyChunk, (_, data) => callback(data)),
+    onPtyExit: (callback: any) => ipcRenderer.on(HOST_IPC.termPtyExit, (_, data) => callback(data)),
     removeListeners: () => {
-      ipcRenderer.removeAllListeners('term:pty-chunk')
-      ipcRenderer.removeAllListeners('term:pty-exit')
+      ipcRenderer.removeAllListeners(HOST_IPC.termPtyChunk)
+      ipcRenderer.removeAllListeners(HOST_IPC.termPtyExit)
     }
   },
 

@@ -7,6 +7,7 @@
 //   3) 回滚判据保守：探针 ok 才丢快照；数据已迁移/待迁移时拒绝回滚（decideRollback）。
 // 依赖全部注入，便于后续把该文件直接做行为测试（无 electron import）。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
 import type { StartupProbeResult } from '../../clawManager'
 
 export interface EnvInitOptions {
@@ -107,7 +108,7 @@ export function registerEnvIpc(
     return run
   }
 
-  ipc.handle('env:check', () => deps.download.checkEnvironment())
+  ipc.handle(HOST_IPC.envCheck, () => deps.download.checkEnvironment())
 
   /**
    * 环境任务成功后重试「激活失败」的插件（5.0）。
@@ -159,7 +160,7 @@ export function registerEnvIpc(
     }
     return result
   }
-  ipc.handle('env:init', (_e, options: EnvInitOptions) =>
+  ipc.handle(HOST_IPC.envInit, (_e, options: EnvInitOptions) =>
     runExclusiveEnvTask(async () => {
       // 与 update / updateNode 共用同一把启动闸：安装期间手动「启动」或网关客户端
       // 自动拉起会抢同一个安装目录与状态库，必须挡在外面。
@@ -300,7 +301,7 @@ export function registerEnvIpc(
     }
     return result
   }
-  ipc.handle('env:update', (_e, options: EnvInitOptions) =>
+  ipc.handle(HOST_IPC.envUpdate, (_e, options: EnvInitOptions) =>
     runExclusiveEnvTask(async () => {
       // 全程闸住外部启动（claw:start/restart、网关客户端自动拉起），
       // 防止 doctor 迁移 / update repair 与手动启动抢同一个状态库
@@ -316,14 +317,14 @@ export function registerEnvIpc(
       return result
     })
   )
-  ipc.handle('env:checkLatest', async (_e, options: EnvIdOptions) =>
+  ipc.handle(HOST_IPC.envCheckLatest, async (_e, options: EnvIdOptions) =>
     deps.download.checkLatestVersion(options)
   )
-  ipc.handle('env:getInfo', () => deps.download.getEnvInfo())
+  ipc.handle(HOST_IPC.envGetInfo, () => deps.download.getEnvInfo())
   // 4.2 B2：便携 Node 写入探针结果（渲染端据此显示横幅 + 一键重装）
-  ipc.handle('env:runtimeProbe', () => (deps.runtimeProbe ? deps.runtimeProbe() : null))
+  ipc.handle(HOST_IPC.envRuntimeProbe, () => (deps.runtimeProbe ? deps.runtimeProbe() : null))
   // 查询可安装的 Node 版本列表（LTS + 当前版本，标记 OpenClaw 兼容性）
-  ipc.handle('env:nodeVersions', async (_e, options: EnvIdOptions) =>
+  ipc.handle(HOST_IPC.envNodeVersions, async (_e, options: EnvIdOptions) =>
     deps.download.getNodeVersions(options)
   )
 
@@ -345,7 +346,7 @@ export function registerEnvIpc(
     }
     return result
   }
-  ipc.handle('env:updateNode', (_e, options: NodeUpdateOptions) =>
+  ipc.handle(HOST_IPC.envUpdateNode, (_e, options: NodeUpdateOptions) =>
     runExclusiveEnvTask(async () => {
       // Node 更新会替换正在使用的运行时并停/起网关，同样要闸住外部启动，
       // 否则手动「启动」可能在 node_modules 被替换到一半时拉起进程。

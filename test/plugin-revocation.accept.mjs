@@ -104,10 +104,10 @@ await r.check('R3', '策略门禁：吊销 key → PLUGIN_REVOKED', () => {
 
 await r.check('R4', 'IPC/preload 接线：plugin:revocations:get', () => {
   const runtime = read('electron/main/services/pluginRuntime.ts')
-  assert(/plugin:revocations:get/.test(runtime), 'runtime 通道')
+  assert(/PLUGIN_IPC\.revocationsGet/.test(runtime), 'runtime 通道')
   assert(/readPluginRevocations\(deps\.dataDir\(\)\)/.test(runtime), '读取吊销状态')
   const preload = read('electron/preload/index.ts')
-  assert(/revocations: \(\)/.test(preload) && /plugin:revocations:get/.test(preload), 'preload 暴露')
+  assert(/revocations: \(\)/.test(preload) && /PLUGIN_IPC\.revocationsGet/.test(preload), 'preload 暴露')
   return 'IPC 接线 ✓'
 })
 
@@ -207,11 +207,11 @@ await r.check('R7', '文件态安全模式：UI 持久化 + policy/安装阻断 
     assertEq(mod.readPluginSafeMode(root).enabled, true, '坏文件 fail-closed')
 
     const runtime = read('electron/main/services/pluginRuntime.ts')
-    assert(/plugin:safe-mode:set/.test(runtime), 'IPC 通道')
+    assert(/PLUGIN_IPC\.safeModeSet/.test(runtime), 'IPC 通道')
     assert(/setPluginSafeMode\(deps\.dataDir\(\)/.test(runtime), '写文件态')
     assert(/safeMode: isPluginSafeModeEnabledFor\(deps\.dataDir\(\)\)/.test(runtime), 'kill-switch:get 读文件态')
     const preload = read('electron/preload/index.ts')
-    assert(/setSafeMode: \(enabled: boolean/.test(preload) && /plugin:safe-mode:set/.test(preload), 'preload 暴露')
+    assert(/setSafeMode: \(enabled: boolean/.test(preload) && /PLUGIN_IPC\.safeModeSet/.test(preload), 'preload 暴露')
     const ui = read('src/views/PluginManager.vue')
     assert(/async function applySafeMode/.test(ui) && /setSafeMode\(enabled, reason\)/.test(ui), 'UI 开关')
     return '文件态安全模式 ✓'

@@ -1,3 +1,4 @@
+import { HOST_IPC } from '../../shared/hostIpc'
 // electron/main/startup/logForwarding.ts —— 宿主日志/状态/下载进度转发到渲染进程
 //
 // 为什么从 index.ts 拆出：这段是「事件源 → 窗口推送」的纯接线，依赖只有 getWindow/manager/telemetry，
@@ -57,7 +58,7 @@ export function createLogForwarding(deps: LogForwardingDeps): LogForwarding {
   return {
     setup(): void {
       const logHandler = (line: string, type: 'stdout' | 'stderr') => {
-        send('claw:log', { line, type, time: Date.now() })
+        send(HOST_IPC.clawLog, { line, type, time: Date.now() })
       }
 
       const statusHandler = (running: boolean, port?: number) => {
@@ -78,7 +79,7 @@ export function createLogForwarding(deps: LogForwardingDeps): LogForwarding {
         if (win && !win.isDestroyed()) {
           // 转发全量状态（含 maintenance）：doctor 修复期间 running 不变，
           // 但前端要能据此把「已停止」细化为「修复中」，避免用户以为卡死。
-          win.webContents.send('claw:statusChange', {
+          win.webContents.send(HOST_IPC.clawStatusChange, {
             running,
             port,
             maintenance: full.maintenance,
@@ -97,12 +98,12 @@ export function createLogForwarding(deps: LogForwardingDeps): LogForwarding {
 
       deps.clawManager.on('log', logHandler)
       deps.channelManager.on('log', ((line: string, type: string) => {
-        send('claw:log', { line, type, time: Date.now() })
+        send(HOST_IPC.clawLog, { line, type, time: Date.now() })
       }))
       deps.clawManager.on('statusChange', statusHandler)
 
       deps.downloadManager.on('progress', ((progress: unknown) => {
-        send('env:progress', progress)
+        send(HOST_IPC.envProgress, progress)
       }))
     }
   }

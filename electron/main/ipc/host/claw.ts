@@ -6,6 +6,7 @@
 //   3) get-token 只读标准配置路径，绝不把 token 打进日志。
 // 依赖全部注入（含 assertConsent / env 更新状态 getter），宿主晚初始化语义不变。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
 import { join } from 'node:path'
 
 export interface ClawIpcDeps {
@@ -50,7 +51,7 @@ export function registerClawIpc(
     }
   }
 
-  ipc.handle('claw:start', async () => {
+  ipc.handle(HOST_IPC.clawStart, async () => {
     if (deps.isEnvUpdateInFlight()) {
       return { success: false, error: deps.envUpdateInProgressError }
     }
@@ -59,8 +60,8 @@ export function registerClawIpc(
     if (!gate.ok) return gate.result
     return deps.start()
   })
-  ipc.handle('claw:stop', async () => deps.stop())
-  ipc.handle('claw:restart', async () => {
+  ipc.handle(HOST_IPC.clawStop, async () => deps.stop())
+  ipc.handle(HOST_IPC.clawRestart, async () => {
     if (deps.isEnvUpdateInFlight()) {
       return { success: false, error: deps.envUpdateInProgressError }
     }
@@ -70,23 +71,23 @@ export function registerClawIpc(
     await deps.stop()
     return deps.start()
   })
-  ipc.handle('claw:status', () => deps.getStatus())
+  ipc.handle(HOST_IPC.clawStatus, () => deps.getStatus())
   // 等待网关真正就绪（/health 200）：UI 的「启动中/已就绪」与「打开网页」门禁都靠它。
   // 只读探测，不启动、不做协议闸门（启动动作仍走 claw:start/restart 的闸门）。
-  ipc.handle('claw:waitReady', async (_e, timeoutMs?: number) =>
+  ipc.handle(HOST_IPC.clawWaitReady, async (_e, timeoutMs?: number) =>
     deps.waitReady(
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
         ? timeoutMs
         : undefined
     )
   )
-  ipc.handle('claw:openWeb', () => {
+  ipc.handle(HOST_IPC.clawOpenWeb, () => {
     const port = deps.getPort()
     return deps.openExternal(`http://localhost:${port}`)
   })
 
   // 一键获取 token：只扫标准配置路径（环境变量目录 → 用户家目录 → dataDir 变体）
-  ipc.handle('claw:get-token', async () => {
+  ipc.handle(HOST_IPC.clawGetToken, async () => {
     const userHome = deps.getHomeDir()
     const dataDir = deps.getDataDir()
     // 移除硬编码的 C:\tmp 和当前盘符根目录的随意扫描，聚焦于标准配置路径

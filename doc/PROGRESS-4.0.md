@@ -5008,3 +5008,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **中**：R24 只测有记录分支，缺省 `self/undefined` 变异存活 → 加「删除安装态后 list 仍返回 self/undefined」断言；② **中**：R25 未锁「关闭安全模式不自动重启」→ 加 50ms 后 fork 数仍为 1；③ **中低**：字段只有 handler 直读、渲染端拿不到（死字段）→ preload 类型补齐并明确 PLAN「预留、渲染端暂未消费」；④ **低**：PLAN 346 仍写 `installing/broken` 与 371/382 矛盾 → 修正；⑤ **低**：坏安装态回退 self/undefined 保守但无提示 → R24 覆盖该分支（只登记，不加提示）。
 - 前提不成立/已覆盖：keyId 非敏感（不含路径/私钥）；isolated:list 不泄露 packageDir/dataDir/lastError；fixture 手写 partner 不被启动验签拒绝（R24 只证合并）；无既有 deepEqual 受影响。
 - 登记/边界：渲染端仍未展示新字段；`runtimeKind` 两列表各自恒定、无 union 消费者；全量 132 套 accept 未跑。
+
+---
+
+### 5.x 增量 66 · C 类型化 IPC 扩展：宿主 env/claw/config/terminal 36 通道（2026-12-02）
+
+**计划口径**：C 宿主契约债「类型化 IPC」——承接插件域 33 通道，再收口宿主四组高频通道。
+
+**改动**
+- 新增 `electron/shared/hostIpc.ts`：`HOST_IPC` **36 通道** `as const`（env 9/claw 9/config 11/term 7，含 push：claw:log/statusChange、env:progress、term:pty-chunk/exit、config:dataDir 3）。
+- `ipc/host/{env,claw,config,terminal,dataDir}.ts`、`startup/logForwarding.ts`、`preload/index.ts` 全部改用 `HOST_IPC.*`；代回契约值后与 HEAD 逐字节等价。
+- `host-ipc` E12 门禁：契约恰好 36、key/通道去重；全 electron 扫描禁止裸 `env|claw|config|term` 通道字符串；每 key 在 preload 与 main 以 `\b` 精确使用。
+- 同步既有静态断言（本次迁移导致）：`data-dir` D5、`ui` U19/U30、`plugin-contributes`、`plugin-dev-mode`、`plugin-download`、`plugin-export-data`、`plugin-permissions`、`plugin-revocation`、`plugin-config-schema`、`plugin` P44、`telemetry` T10（网关就绪埋点已随 logForwarding 搬迁）。
+- 修 6 个文件的 import 位置（回到路径头之后）；shared 注释 28→36；PLAN `[~]` 更新为插件 33 + 宿主 36。
+
+**验收**：`host-ipc` 33/33；`plugin` 75/75；`plugin-runtime-isolation` 24/24；`data-dir` 6/6；`ui` 42/42；`plugin-dev-mode` 5/5、`plugin-contributes` 5/5、`plugin-download` 27/27、`plugin-export-data` 6/6、`plugin-permissions` 14/14、`plugin-revocation` 7/7、`plugin-config-schema` 16/16、`telemetry` 11/11；startup 多套全绿；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」，迁移语义正确）**：
+- 属实→已修：① **P1**：`data-dir` D5 仍断言 preload 裸 `config:dataDir:*` → 改 `HOST_IPC.configDataDir*`，6/6；② **P1**：`ui` U19 断言裸 `claw:waitReady` → 改 `HOST_IPC.clawWaitReady`，42/42；并顺带修 U30（HEAD 已红的 `plugin:isolated:*` 裸串断言）→ 42/42；③ **P2**：PLAN 未写宿主 36 → 已补；④ **P3**：6 文件 import 顶到路径头前 → 移回 import 区；shared 注释 28→36；⑤ 其它静态断言同步（插件域迁移遗留的 6 套）。
+- 前提不成立/已覆盖：36 通道与 HEAD preload/main 集合逐一相等；`HOST_IPC.*` 代回后 7 文件逐字节等价；push 5 条只 send/on、dataDir 3 条经 DATA_DIR_CHANNELS 注册；`\b` 无误绿（configGet/configGetDataDir 变异红）。
+- 登记/边界：E12 仅文本门禁（不校验 push/handle 种类、shared/electron 根不扫）；其余宿主域（obsidian/skills/channels 等）仍手写；全量 132 套 accept 仍未跑（本次已覆盖受影响静态断言）。

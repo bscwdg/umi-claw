@@ -2163,22 +2163,24 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
   assert(/registerSkillsIpc\(\s*ipcMain/.test(hostSrc), 'index.ts 应调用 registerSkillsIpc(ipcMain')
   assert(/registerChannelsIpc\(\s*ipcMain/.test(hostSrc), 'index.ts 应调用 registerChannelsIpc(ipcMain')
 
+  // C 类型化 IPC：config/claw 通道已收口到 HOST_IPC 常量
+  const hasHostHandler = (src, key) => new RegExp('ipc\\.handle\\(HOST_IPC\\.' + key + '\\b').test(src)
   // 4.1 WP5-a 第三批：应用配置 8 个通道拆到 ipc/host/config.ts
   const configSrc = readFileSync(
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'config.ts'),
     'utf-8'
   )
-  for (const ch of [
-    'config:get',
-    'config:save',
-    'config:reset',
-    'config:getDataDir',
-    'config:getPresetModels',
-    'config:refreshModelPresets',
-    'config:getModelPresetsInfo',
-    'config:openDataDir'
+  for (const key of [
+    'configGet',
+    'configSave',
+    'configReset',
+    'configGetDataDir',
+    'configGetPresetModels',
+    'configRefreshModelPresets',
+    'configGetModelPresetsInfo',
+    'configOpenDataDir'
   ]) {
-    assert(hasIpcHandler(configSrc, ch, 'ipc'), 'config.ts 应注册 ' + ch)
+    assert(hasHostHandler(configSrc, key), 'config.ts 应注册 HOST_IPC.' + key)
   }
   assert(!hostSrc.includes(`ipcMain.handle('config:`), 'index.ts 不应再直接注册 config:')
   assert(/registerConfigIpc\(\s*ipcMain/.test(hostSrc), 'index.ts 应调用 registerConfigIpc(ipcMain')
@@ -2188,16 +2190,16 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'claw.ts'),
     'utf-8'
   )
-  for (const ch of [
-    'claw:start',
-    'claw:stop',
-    'claw:restart',
-    'claw:status',
-    'claw:waitReady',
-    'claw:openWeb',
-    'claw:get-token'
+  for (const key of [
+    'clawStart',
+    'clawStop',
+    'clawRestart',
+    'clawStatus',
+    'clawWaitReady',
+    'clawOpenWeb',
+    'clawGetToken'
   ]) {
-    assert(hasIpcHandler(clawSrc, ch, 'ipc'), 'claw.ts 应注册 ' + ch)
+    assert(hasHostHandler(clawSrc, key), 'claw.ts 应注册 HOST_IPC.' + key)
   }
   const modelConnSrc = readFileSync(
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'modelConnection.ts'),
@@ -2218,8 +2220,8 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'terminal.ts'),
     'utf-8'
   )
-  for (const ch of ['term:run', 'term:pty-start', 'term:pty-input', 'term:pty-stop', 'term:pty-resize']) {
-    assert(hasIpcHandler(terminalSrc, ch, 'ipc'), 'terminal.ts 应注册 ' + ch)
+  for (const key of ['termRun', 'termPtyStart', 'termPtyInput', 'termPtyStop', 'termPtyResize']) {
+    assert(hasHostHandler(terminalSrc, key), 'terminal.ts 应注册 HOST_IPC.' + key)
   }
   assert(!hostSrc.includes(`ipcMain.handle('term:`), 'index.ts 不应再直接注册 term:')
   assert(/registerTerminalIpc\(\s*ipcMain/.test(hostSrc), 'index.ts 应调用 registerTerminalIpc(ipcMain')
@@ -2229,18 +2231,18 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'env.ts'),
     'utf-8'
   )
-  for (const ch of [
-    'env:check',
-    'env:init',
-    'env:update',
-    'env:checkLatest',
-    'env:getInfo',
-    'env:nodeVersions',
-    'env:updateNode',
+  for (const key of [
+    'envCheck',
+    'envInit',
+    'envUpdate',
+    'envCheckLatest',
+    'envGetInfo',
+    'envNodeVersions',
+    'envUpdateNode',
     // 4.2 B2：便携 Node 写入探针结果（横幅 + 一键重装的数据源）
-    'env:runtimeProbe'
+    'envRuntimeProbe'
   ]) {
-    assert(hasIpcHandler(envSrc, ch, 'ipc'), 'env.ts 应注册 ' + ch)
+    assert(hasHostHandler(envSrc, key), 'env.ts 应注册 HOST_IPC.' + key)
   }
   assert(!hostSrc.includes(`ipcMain.handle('env:`), 'index.ts 不应再直接注册 env:')
   assert(/registerEnvIpc\(\s*ipcMain/.test(hostSrc), 'index.ts 应调用 registerEnvIpc(ipcMain')
@@ -2252,8 +2254,8 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'dataDir.ts'),
     'utf-8'
   )
-  for (const ch of ['config:dataDir:get', 'config:dataDir:choose', 'config:dataDir:restart']) {
-    assert(dataDirSrc.includes(`'${ch}'`), 'dataDir.ts 应定义通道 ' + ch)
+  for (const key of ['configDataDirGet', 'configDataDirChoose', 'configDataDirRestart']) {
+    assert(dataDirSrc.includes(`HOST_IPC.${key}`), 'dataDir.ts 应引用 HOST_IPC.' + key)
   }
   for (const key of ['get', 'choose', 'restart']) {
     assert(

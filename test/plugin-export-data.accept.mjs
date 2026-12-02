@@ -263,8 +263,8 @@ await r.check('E4', 'symlink/源根 junction 拒绝；keepData=false 真删数�
 
 await r.check('E5', '导出 UI/IPC 接线：pick-export-target → export-data → 保存对话框', () => {
   const runtime = read('electron/main/services/pluginRuntime.ts')
-  assert(/plugin:pick-export-target/.test(runtime), '保存位置通道')
-  assert(/plugin:export-data/.test(runtime), '导出通道')
+  assert(/PLUGIN_IPC\.pickExportTarget/.test(runtime), '保存位置通道')
+  assert(/PLUGIN_IPC\.exportData/.test(runtime), '导出通道')
   assert(
     /exportPluginDataForRecord\(deps\.dataDir\(\), id, record\.dataDir, targetFile\)/.test(runtime),
     '调用导出实现（含 record.dataDir）'
@@ -273,7 +273,7 @@ await r.check('E5', '导出 UI/IPC 接线：pick-export-target → export-data �
   assert(/pickSaveFile\?:/.test(runtime), '依赖注入保存对话框')
   const preload = read('electron/preload/index.ts')
   assert(
-    /pickExportTarget: \(id\?: string\)/.test(preload) && /plugin:pick-export-target/.test(preload),
+    /pickExportTarget: \(id\?: string\)/.test(preload) && /PLUGIN_IPC\.pickExportTarget/.test(preload),
     'preload 保存位置'
   )
   assert(/exportData: \(id: string, targetFile: string\)/.test(preload), 'preload 导出')

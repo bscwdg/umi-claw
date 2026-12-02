@@ -4,6 +4,7 @@
 // 让「已保存」不能说谎（openClawSyncOk / appConfigSavedOk 为 false 时 UI 要提示）。
 // 这里把同一套拆包逻辑收在一个 helper，避免两个 handler 各写一份。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
 import type { AppConfig } from '../../configManager'
 import type { HostIpcRegistrar } from './types'
 
@@ -65,8 +66,8 @@ function toSaveResult(saved: ConfigWithStatus) {
 }
 
 export function registerConfigIpc(ipc: HostIpcRegistrar, deps: ConfigIpcDeps): void {
-  ipc.handle('config:get', () => deps.getConfig())
-  ipc.handle('config:save', async (_e, config: Partial<AppConfig>) => {
+  ipc.handle(HOST_IPC.configGet, () => deps.getConfig())
+  ipc.handle(HOST_IPC.configSave, async (_e, config: Partial<AppConfig>) => {
     const previous = modelIdentity(deps.getConfig())
     const saved = await deps.saveConfig(config)
     // 配置保存后同步开机自启项
@@ -83,7 +84,7 @@ export function registerConfigIpc(ipc: HostIpcRegistrar, deps: ConfigIpcDeps): v
     }
     return toSaveResult(saved)
   })
-  ipc.handle('config:reset', async () => {
+  ipc.handle(HOST_IPC.configReset, async () => {
     const previous = modelIdentity(deps.getConfig())
     const reset = await deps.resetConfig()
     deps.applyLoginItemSettings(reset.launchOnBoot)
@@ -99,9 +100,9 @@ export function registerConfigIpc(ipc: HostIpcRegistrar, deps: ConfigIpcDeps): v
     // 与 config:save 同口径：把同步/落盘状态随返回值透出，前端重置后能像保存一样看到警告/失败
     return toSaveResult(reset)
   })
-  ipc.handle('config:getDataDir', () => deps.getDataDir())
-  ipc.handle('config:getPresetModels', (_e, configName: string) => deps.getPresetModels(configName))
-  ipc.handle('config:refreshModelPresets', () => deps.refreshModelPresets())
-  ipc.handle('config:getModelPresetsInfo', () => deps.getModelPresetsInfo())
-  ipc.handle('config:openDataDir', () => deps.openDataDir(deps.getDataDir()))
+  ipc.handle(HOST_IPC.configGetDataDir, () => deps.getDataDir())
+  ipc.handle(HOST_IPC.configGetPresetModels, (_e, configName: string) => deps.getPresetModels(configName))
+  ipc.handle(HOST_IPC.configRefreshModelPresets, () => deps.refreshModelPresets())
+  ipc.handle(HOST_IPC.configGetModelPresetsInfo, () => deps.getModelPresetsInfo())
+  ipc.handle(HOST_IPC.configOpenDataDir, () => deps.openDataDir(deps.getDataDir()))
 }

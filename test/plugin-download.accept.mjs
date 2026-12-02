@@ -392,8 +392,8 @@ await r.check('D15', 'isPrivateAddress 网段判定', () => {
 
 await r.check('D16', 'URL 预览链路接线：inspect-url → preload → PluginManager', () => {
   const runtime = read('electron/main/services/pluginRuntime.ts')
-  const handlerStart = runtime.indexOf("plugin:inspect-url")
-  const handlerEnd = runtime.indexOf("plugin:config:get", handlerStart)
+  const handlerStart = runtime.indexOf('PLUGIN_IPC.inspectUrl')
+  const handlerEnd = runtime.indexOf('PLUGIN_IPC.configGet', handlerStart)
   assert(handlerStart > 0 && handlerEnd > handlerStart, 'inspect-url handler 存在')
   const block = runtime.slice(handlerStart, handlerEnd)
   assert(/downloadPluginPackage\(url, packageFile/.test(block), 'handler 内先下载')
@@ -403,7 +403,7 @@ await r.check('D16', 'URL 预览链路接线：inspect-url → preload → Plugi
   assert(/purgePluginDownloads\(deps\.dataDir\(\)\)/.test(runtime), 'init 清理过期临时包')
 
   const preload = read('electron/preload/index.ts')
-  assert(/inspectUrl: \(url: string\)/.test(preload) && /plugin:inspect-url/.test(preload), 'preload 暴露')
+  assert(/inspectUrl: \(url: string\)/.test(preload) && /PLUGIN_IPC\.inspectUrl/.test(preload), 'preload 暴露')
   assert(/cleanupDownload: \(packageFile: string\)/.test(preload), 'preload 清理入口')
 
   const ui = read('src/views/PluginManager.vue')

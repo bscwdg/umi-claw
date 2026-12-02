@@ -1582,13 +1582,13 @@ await r.check('U19', '就绪态接线：Dashboard 用 ready 门禁、语音页�
 
   // 主进程/桥接层接线（缺一环就静默掉回「用 running 当可用」）
   const preloadSrc = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf-8')
-  assert(/claw:waitReady/.test(preloadSrc), 'preload 暴露 claw:waitReady')
+  assert(/HOST_IPC\.clawWaitReady/.test(preloadSrc), 'preload 暴露 claw:waitReady')
   // 4.1 WP5-a 起 claw 通道在 ipc/host/claw.ts，不再直接写在 index.ts
   const clawIpcSrc = readFileSync(
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'claw.ts'),
     'utf-8'
   )
-  assert(/ipc\.handle\(\s*'claw:waitReady'/.test(clawIpcSrc), '主进程（ipc/host/claw.ts）注册 claw:waitReady')
+  assert(/ipc\.handle\(\s*HOST_IPC\.clawWaitReady/.test(clawIpcSrc), '主进程（ipc/host/claw.ts）注册 claw:waitReady')
   const clawMgrSrc = readFileSync(join(repoRoot, 'electron', 'main', 'clawManager.ts'), 'utf-8')
   assert(/_fetchHealthOk/.test(clawMgrSrc), 'clawManager 用 /health 探活')
   assert(/async waitReady\(/.test(clawMgrSrc), 'clawManager 提供 waitReady')
@@ -2551,8 +2551,8 @@ await r.check('U30', '插件管理页「运行一次/启动」：隔离子进程
 
   // 主进程 handler：invoke / start 都已在 pluginRuntime 注册（本任务只在已有 IPC 风格上补 start）
   const runtimeSrc = readFileSync(join(repoRoot, 'electron', 'main', 'services', 'pluginRuntime.ts'), 'utf-8')
-  assert(/deps\.ipc\.handle\('plugin:isolated:invoke'/.test(runtimeSrc), '宿主 invoke handler 已存在')
-  assert(/deps\.ipc\.handle\('plugin:isolated:start'/.test(runtimeSrc), '宿主 start handler 已注册')
+  assert(/deps\.ipc\.handle\(PLUGIN_IPC\.isolatedInvoke/.test(runtimeSrc), '宿主 invoke handler 已存在')
+  assert(/deps\.ipc\.handle\(PLUGIN_IPC\.isolatedStart/.test(runtimeSrc), '宿主 start handler 已注册')
   return '运行一次/启动入口 ✓'
 })
 

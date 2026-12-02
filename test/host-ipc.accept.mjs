@@ -1606,6 +1606,46 @@ await r.check('E11', '插件 IPC 通道单一真源：main/preload 不再写裸 
   return `插件 IPC 契约 ${keys.length} 通道 ✓`
 })
 
+await r.check('E12', '宿主 env/claw/config/terminal 通道单一真源（36 通道）', () => {
+  const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8')
+  const contract = read('electron/shared/hostIpc.ts')
+  const preload = read('electron/preload/index.ts')
+  const entries = [...contract.matchAll(/^\s{2}(\w+):\s*['"]((?:env|claw|config|term):[^'"]+)['"]/gm)].map((m) => ({
+    key: m[1],
+    channel: m[2]
+  }))
+  const keys = entries.map((e) => e.key)
+  const channels = entries.map((e) => e.channel)
+  assertEq(keys.length, 36, `宿主契约必须恰好 36 通道（实际 ${keys.length}）`)
+  assertEq(new Set(keys).size, keys.length, '宿主契约 key 不重复')
+  assertEq(new Set(channels).size, channels.length, '宿主契约通道名不重复')
+
+  const walk = (dir, out = []) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) walk(full, out)
+      else if (entry.isFile() && full.endsWith('.ts') && !full.replace(/\\/g, '/').includes('/shared/')) out.push(full)
+    }
+    return out
+  }
+  const scanned = [...walk(join(repoRoot, 'electron', 'main')), ...walk(join(repoRoot, 'electron', 'preload'))]
+  for (const file of scanned) {
+    const text = readFileSync(file, 'utf8')
+    assert(
+      !/['"](?:env|claw|config|term):[^'"]+['"]/.test(text),
+      `${file.replace(repoRoot + '\\', '')} 仍有裸宿主管道字符串`
+    )
+  }
+  const mainText = scanned
+    .filter((file) => !file.replace(/\\/g, '/').endsWith('/preload/index.ts'))
+    .map((file) => readFileSync(file, 'utf8'))
+    .join('\n')
+  const wordUse = (text, key) => new RegExp('HOST_IPC\\.' + key + '\\b').test(text)
+  const missing = keys.filter((key) => !wordUse(preload, key) || !wordUse(mainText, key))
+  assertDeepEq(missing, [], '每个宿主通道都在 preload 与 main 以词界精确使用')
+  return `宿主管道契约 ${keys.length} 通道 ✓`
+})
+
 const result = r.toJSON({ bundle: bundlePaths })
 const ok = printResult(result)
 writeJson(join(__dirname, 'accept-result-host-ipc.json'), result)

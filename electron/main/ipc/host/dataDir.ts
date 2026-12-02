@@ -7,16 +7,17 @@
 // 优先用信封而不是裸返回：渲染端 call() 依赖 { ok, data } / { ok, error } 解包，
 // 失败时按 code 分支（AGENTS §4.2），而「选择目录被取消」是正常路径，必须回 ok:true + null。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
 import type { ErrorCode } from '../../services/errors'
 import type { HostIpcRegistrar } from './types'
 
 export const DATA_DIR_CHANNELS = {
   /** 当前生效目录 + 已保存但未生效的覆盖目录 */
-  get: 'config:dataDir:get',
+  get: HOST_IPC.configDataDirGet,
   /** 弹目录选择框 → 校验 → 写入覆盖（取消返回 data:null） */
-  choose: 'config:dataDir:choose',
+  choose: HOST_IPC.configDataDirChoose,
   /** 重启应用使新数据目录生效（延迟执行，保证本次 IPC 回执先送达） */
-  restart: 'config:dataDir:restart'
+  restart: HOST_IPC.configDataDirRestart
 } as const
 
 export interface DataDirIpcDeps {

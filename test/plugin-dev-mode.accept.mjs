@@ -58,16 +58,16 @@ await r.check('D4', '接线：plugin:dev-mode IPC 带 {ok,data} 信封 + preload
   const runtime = readFileSync(join(repoRoot, 'electron', 'main', 'services', 'pluginRuntime.ts'), 'utf8')
   const preload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
   const page = readFileSync(join(repoRoot, 'src', 'views', 'PluginManager.vue'), 'utf8')
-  assert(runtime.includes("'plugin:dev-mode'"), 'IPC 通道')
+  assert(runtime.includes('PLUGIN_IPC.devMode'), 'IPC 通道')
   assert(
-    /handle\('plugin:dev-mode',\s*\(\)\s*=>\s*\(\{\s*ok:\s*true,\s*data:\s*resolveDevMode/.test(runtime),
+    /handle\(PLUGIN_IPC\.devMode,\s*\(\)\s*=>\s*\(\{\s*ok:\s*true,\s*data:\s*resolveDevMode/.test(runtime),
     'handler 必须返回 {ok:true,data} 信封（preload 按信封解包）'
   )
   assert(preload.includes('devMode: () => call<'), 'preload 走 call 解包')
   assert(page.includes('dev-banner'), '管理页风险横幅')
   assert(page.includes('devMode?.plugins'), '横幅由 devMode 驱动')
   assert(preload.includes('isolatedStatuses'), '隔离状态 IPC 已暴露')
-  assert(runtime.includes("'plugin:isolated:list'"), '隔离状态 IPC 通道')
+  assert(runtime.includes('PLUGIN_IPC.isolatedList'), '隔离状态 IPC 通道')
   assert(page.includes('第三方插件（.umi-plugin）'), '管理页安装入口')
   assert(page.includes('pickPackage'), '安装包选择接线')
   assert(preload.includes('pickPackage'), 'pickPackage 已暴露')
@@ -84,14 +84,14 @@ await r.check('D5', 'C6 安装入口：pick-package 信封 + 选包先验签 + T
 
   // ① handler 信封断言必须限定在 handler 函数体内。跨到下一条 handler 的正则会让
   //    旧代码（裸返回 null/路径）也假绿（对抗审查 #1）。
-  const start = runtime.indexOf("handle('plugin:pick-package'")
-  const end = runtime.indexOf("deps.ipc.removeHandler('plugin:diagnostics')", start)
+  const start = runtime.indexOf('handle(PLUGIN_IPC.pickPackage')
+  const end = runtime.indexOf('deps.ipc.removeHandler(PLUGIN_IPC.diagnostics)', start)
   assert(start >= 0 && end > start, 'pick-package handler 边界可定位')
   const handlerBody = runtime.slice(start, end)
   assert(/ok: true, data: null/.test(handlerBody), '无 picker / 用户取消必须回 data:null 信封')
   assert(/ok: true, data: await deps\.pickPackage\(\)/.test(handlerBody), '选中路径必须回 data 信封')
   assert(/PLUGIN_OPERATION_FAILED/.test(handlerBody), 'picker 抛异常回失败信封（不裸抛）')
-  assert(/pickPackage: \(\) => call<string \| null>\('plugin:pick-package'\)/.test(preload), 'preload 按信封解包 pick-package')
+  assert(/pickPackage: \(\) => call<string \| null>\(PLUGIN_IPC\.pickPackage\)/.test(preload), 'preload 按信封解包 pick-package')
 
   // ② UI 状态机：重选清旧包、取消不报错、无验签结果不得确认、首次自签才要勾选
   assert(
@@ -126,8 +126,8 @@ await r.check('D5', 'C6 安装入口：pick-package 信封 + 选包先验签 + T
   assert(/@click="cancelPick"/.test(page), '取消按钮走 cancelPick 清理')
 
   // ③ inspect 必须传 dataDir 才能区分首次/已信任
-  const inspectStart = runtime.indexOf("'plugin:inspect-package'")
-  const inspectEnd = runtime.indexOf("'plugin:config:get'", inspectStart)
+  const inspectStart = runtime.indexOf('PLUGIN_IPC.inspectPackage')
+  const inspectEnd = runtime.indexOf('PLUGIN_IPC.configGet', inspectStart)
   assert(
     inspectStart >= 0 && /dataDir: deps\.dataDir\(\)/.test(runtime.slice(inspectStart, inspectEnd)),
     'inspect-package 传 dataDir（读 plugin-trust.json 判断首次/已信任）'

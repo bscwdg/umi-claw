@@ -7,6 +7,7 @@
 //   - pty-input 兼容无 sessionId 的旧调用；pty-stop 有 id 杀单个、无 id 全杀；
 //   - pty-resize 目前只回 true（标准子进程不支持动态 resize，除非换 node-pty）。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 
 export interface TerminalSessionLike {
@@ -72,7 +73,7 @@ export function registerTerminalIpc(
       }
     })
   }
-  ipc.handle('term:run', handleRunCommand)
+  ipc.handle(HOST_IPC.termRun, handleRunCommand)
 
   /** 启动交互式 PTY 会话 */
   const handleStartPty = async (
@@ -105,14 +106,14 @@ export function registerTerminalIpc(
       deps.sessions.set(sessionId, { process: ptyProc, id: sessionId })
       // 实时向前端推送数据
       ptyProc.stdout.on('data', (data) => {
-        deps.send('term:pty-chunk', { sessionId, data: data.toString() })
+        deps.send(HOST_IPC.termPtyChunk, { sessionId, data: data.toString() })
       })
       ptyProc.stderr.on('data', (data) => {
-        deps.send('term:pty-chunk', { sessionId, data: data.toString() })
+        deps.send(HOST_IPC.termPtyChunk, { sessionId, data: data.toString() })
       })
       // 监听进程退出
       ptyProc.on('exit', (exitCode) => {
-        deps.send('term:pty-exit', { sessionId, exitCode: exitCode || 0 })
+        deps.send(HOST_IPC.termPtyExit, { sessionId, exitCode: exitCode || 0 })
         deps.sessions.delete(sessionId)
       })
       ptyProc.on('error', (err) => {
@@ -125,7 +126,7 @@ export function registerTerminalIpc(
       return null
     }
   }
-  ipc.handle('term:pty-start', handleStartPty)
+  ipc.handle(HOST_IPC.termPtyStart, handleStartPty)
 
   /** 向 PTY 写入输入 */
   const handlePtyInput = (_e: unknown, sessionId: string, data: string) => {
@@ -142,7 +143,7 @@ export function registerTerminalIpc(
       proc.stdin.write(data)
     }
   }
-  ipc.handle('term:pty-input', handlePtyInput)
+  ipc.handle(HOST_IPC.termPtyInput, handlePtyInput)
 
   /** 停止 PTY 会话 */
   const handleStopPty = (_e: unknown, sessionId: string) => {
@@ -153,9 +154,9 @@ export function registerTerminalIpc(
     deps.killAll()
     return true
   }
-  ipc.handle('term:pty-stop', handleStopPty)
+  ipc.handle(HOST_IPC.termPtyStop, handleStopPty)
 
-  ipc.handle('term:pty-resize', (_e, _sid: string, _cols: number, _rows: number) => {
+  ipc.handle(HOST_IPC.termPtyResize, (_e, _sid: string, _cols: number, _rows: number) => {
     // 标准子进程不支持动态 resize（除非使用 node-pty），这里保持原实现的 no-op
     return true
   })

@@ -175,7 +175,7 @@ await r.check('P14', '运行时接线锁：config:set 校验失败时按 schema 
   assert(runtime.includes('stripUnknownPluginConfig'), 'runtime 使用裁剪函数')
   assert(runtime.includes('cleaned'), '成功响应带 cleaned 标记')
   assert(
-    /plugin:config:set[\s\S]{0,3000}stripUnknownPluginConfig/.test(runtime),
+    /PLUGIN_IPC\.configSet[\s\S]{0,3000}stripUnknownPluginConfig/.test(runtime),
     'config:set 路径接入裁剪'
   )
 })

@@ -197,12 +197,12 @@ await r.check('P5', 'NODE_OPTIONS 权限注入 + 子进程 env 白名单（不�
 
 await r.check('P6', '生产接线：grant 只授予 manifest 已申请权限；broker 已接入 pluginRuntime', async () => {
   const src = readFileSync(join(repoRoot, 'electron', 'main', 'services', 'pluginRuntime.ts'), 'utf8')
-  assert(/plugin:permissions:grant/.test(src), '注册 grant IPC')
+  assert(/PLUGIN_IPC\.permissionsGrant/.test(src), '注册 grant IPC')
   assert(/record\.manifest\.permissions/.test(src), 'grant 以 manifest.permissions 为准')
   assert(/createPermissionBroker/.test(src), 'broker 已创建')
   assert(/plugin-audit\.log/.test(src), '审计日志路径')
   const preload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
-  assert(/plugin:permissions:list/.test(preload) && /revokePermissions/.test(preload), 'preload 暴露权限 API')
+  assert(/PLUGIN_IPC\.permissionsList/.test(preload) && /revokePermissions/.test(preload), 'preload 暴露权限 API')
   return '生产接线 ✓'
 })
 

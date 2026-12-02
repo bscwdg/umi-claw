@@ -352,12 +352,8 @@ await r.check('D5', '生产接线：configManager 走覆盖、index 注册 regis
   assert(/app\.exit\(1\)/.test(hostSrc), '启动失败必须以非 0 退出（app.exit(1)）')
 
   const preloadSrc = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
-  for (const token of [
-    "'config:dataDir:get'",
-    "'config:dataDir:choose'",
-    "'config:dataDir:restart'"
-  ]) {
-    assert(preloadSrc.includes(token), 'preload 暴露 ' + token)
+  for (const token of ['configDataDirGet', 'configDataDirChoose', 'configDataDirRestart']) {
+    assert(preloadSrc.includes('HOST_IPC.' + token), 'preload 暴露 HOST_IPC.' + token)
   }
   assert(/getDataDirInfo:/.test(preloadSrc), 'preload 暴露 config.getDataDirInfo()')
   assert(/chooseDataDir:/.test(preloadSrc), 'preload 暴露 config.chooseDataDir()')
