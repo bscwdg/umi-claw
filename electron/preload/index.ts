@@ -759,6 +759,11 @@ const api = {
         isolated: Array<{ pluginId: string; state: string }>
         safeMode?: boolean
       }>('plugin:kill-switch:get'),
+    setSafeMode: (enabled: boolean, reason?: string) =>
+      call<{ state: unknown; isolated: unknown[]; safeMode: boolean }>('plugin:safe-mode:set', {
+        enabled,
+        reason
+      }),
     setKillSwitch: (enabled: boolean, reason?: string) =>
       call<{
         state: { enabled: boolean; enabledAt?: string; reason?: string }

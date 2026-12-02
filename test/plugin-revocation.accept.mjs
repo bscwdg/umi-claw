@@ -169,8 +169,52 @@ await r.check('R6', 'C8 安全模式：环境变量总闸 + policy 阻断 + kill
     const errors = read('electron/main/services/errors.ts')
     assert(/PLUGIN_SAFE_MODE: 'PLUGIN_SAFE_MODE'/.test(errors), '错误码已登记')
     const runtime = read('electron/main/services/pluginRuntime.ts')
-    assert(/safeMode: isPluginSafeModeEnabled\(\)/.test(runtime), 'kill-switch:get 暴露 safeMode')
+    assert(/safeMode: isPluginSafeModeEnabledFor\(deps\.dataDir\(\)\)/.test(runtime), 'kill-switch:get 暴露 safeMode')
     return '安全模式 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await r.check('R7', '文件态安全模式：UI 持久化 + policy/安装阻断 + 坏文件降级', () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-revoke-safefile-'))
+  try {
+    assertEq(mod.readPluginSafeMode(root).enabled, false, '缺省关闭')
+    const on = mod.setPluginSafeMode(root, true, '事故演练')
+    assertEq(on.enabled, true, '写入开启')
+    assertEq(on.reason, '事故演练', 'reason')
+    assert(on.enabledAt > 0, 'enabledAt')
+    assertEq(mod.readPluginSafeMode(root).enabled, true, '读回开启')
+
+    assertEq(mod.isPluginBlockedByPolicy(root, { keyId: 'k' }), 'PLUGIN_SAFE_MODE', '文件态阻断启动')
+    const install = mod.installPlugin({ dataDir: root, packageFile: join(root, 'missing.umi-plugin') })
+    assertEq(install.code, 'PLUGIN_SAFE_MODE', '文件态阻断安装')
+
+    // 环境变量优先且仍生效
+    const envOnly = mkdtempSync(join(tmpdir(), 'umi-revoke-safeenv-'))
+    try {
+      assertEq(mod.isPluginBlockedByPolicy(envOnly, { keyId: 'k' }, { UMI_PLUGIN_SAFE_MODE: '1' }), 'PLUGIN_SAFE_MODE', 'env 阻断')
+      assertEq(mod.readPluginSafeMode(envOnly).enabled, false, 'env 不落盘')
+    } finally {
+      rmSync(envOnly, { recursive: true, force: true })
+    }
+
+    mod.setPluginSafeMode(root, false)
+    assertEq(mod.readPluginSafeMode(root).enabled, false, '可关闭')
+    assertEq(mod.isPluginBlockedByPolicy(root, { keyId: 'k' }), null, '关闭后放行')
+
+    writeFileSync(join(root, 'plugin-safe-mode.json'), '{bad', 'utf8')
+    assertEq(mod.readPluginSafeMode(root).enabled, true, '坏文件 fail-closed')
+
+    const runtime = read('electron/main/services/pluginRuntime.ts')
+    assert(/plugin:safe-mode:set/.test(runtime), 'IPC 通道')
+    assert(/setPluginSafeMode\(deps\.dataDir\(\)/.test(runtime), '写文件态')
+    assert(/safeMode: isPluginSafeModeEnabledFor\(deps\.dataDir\(\)\)/.test(runtime), 'kill-switch:get 读文件态')
+    const preload = read('electron/preload/index.ts')
+    assert(/setSafeMode: \(enabled: boolean/.test(preload) && /plugin:safe-mode:set/.test(preload), 'preload 暴露')
+    const ui = read('src/views/PluginManager.vue')
+    assert(/async function applySafeMode/.test(ui) && /setSafeMode\(enabled, reason\)/.test(ui), 'UI 开关')
+    return '文件态安全模式 ✓'
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

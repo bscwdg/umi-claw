@@ -56,6 +56,21 @@
     </section>
 
     <section class="plugin-card">
+      <h2 class="section-title">安全模式</h2>
+      <p class="meta">
+        开启后拒绝第三方插件的安装/更新/启动（官方内置不受影响），状态写入磁盘、重启后仍生效。与总开关的区别：安全模式还支持环境变量 UMI_PLUGIN_SAFE_MODE 进程级强制开启（环境闸开启时 UI 无法关闭）；两个开关都会立即停止运行中的第三方插件，任一开启都会阻断第三方。
+      </p>
+      <p class="meta">当前：{{ safeMode ? '已开启' : '未开启' }}</p>
+      <div class="actions">
+        <button class="btn" :disabled="safeModeBusy" @click="toggleSafeMode">
+          {{ safeMode ? '关闭安全模式' : '开启安全模式' }}
+        </button>
+      </div>
+      <p v-if="safeModeError" class="meta kill-switch-error">{{ safeModeError }}</p>
+      <p v-if="safeModeNotice" class="meta">{{ safeModeNotice }}</p>
+    </section>
+
+    <section class="plugin-card">
       <h2 class="section-title">第三方插件（.umi-plugin）</h2>
       <p class="meta">安装包需通过 Ed25519 验签；自签包需你明确确认首次安装（TOFU）。</p>
       <div class="actions">
@@ -298,6 +313,20 @@
     >
       <p class="modal-message">
         开启后会立即停止正在运行的第三方插件，并拒绝其安装/更新/启动；官方内置插件不受影响。确定开启？
+      </p>
+    </ConfirmDialog>
+    <ConfirmDialog
+      v-model:visible="safeModeConfirmVisible"
+      icon="⚠️"
+      title="开启安全模式"
+      confirm-text="开启安全模式"
+      cancel-text="取消"
+      danger
+      @confirm="confirmEnableSafeMode"
+      @cancel="safeModeConfirmVisible = false"
+    >
+      <p class="modal-message">
+        开启后会立即停止正在运行的第三方插件，并持久化拒绝其安装/更新/启动；重启后仍生效。确定开启？
       </p>
     </ConfirmDialog>
   </div>
@@ -560,13 +589,20 @@ const killSwitchBusy = ref(false)
 const killSwitchError = ref('')
 const killSwitchNotice = ref('')
 const killSwitchConfirmVisible = ref(false)
+const safeMode = ref(false)
+const safeModeBusy = ref(false)
+const safeModeError = ref('')
+const safeModeNotice = ref('')
+const safeModeConfirmVisible = ref(false)
 
 async function loadKillSwitch(): Promise<void> {
   try {
     const data = await window.api.plugins.killSwitch()
     killSwitch.value = data.state
+    safeMode.value = data.safeMode === true
   } catch (e) {
     killSwitchError.value = `读取总开关失败：${e instanceof Error ? e.message : String(e)}`
+    safeModeError.value = `读取安全模式失败：${e instanceof Error ? e.message : String(e)}`
   }
 }
 
@@ -604,6 +640,39 @@ async function applyKillSwitch(enabled: boolean, reason?: string): Promise<void>
   }
 }
 
+
+async function toggleSafeMode(): Promise<void> {
+  if (safeModeBusy.value) return
+  if (!safeMode.value) {
+    safeModeConfirmVisible.value = true
+    return
+  }
+  await applySafeMode(false)
+}
+
+async function confirmEnableSafeMode(): Promise<void> {
+  safeModeConfirmVisible.value = false
+  await applySafeMode(true, '插件管理页手动开启安全模式')
+}
+
+async function applySafeMode(enabled: boolean, reason?: string): Promise<void> {
+  if (safeModeBusy.value) return
+  safeModeBusy.value = true
+  safeModeError.value = ''
+  safeModeNotice.value = ''
+  try {
+    const data = await window.api.plugins.setSafeMode(enabled, reason)
+    safeMode.value = data.safeMode === true
+    await reload()
+    safeModeNotice.value = enabled
+      ? '已开启：第三方插件安装/更新/启动会被拒绝，重启后仍生效'
+      : '已关闭：第三方插件恢复可用'
+  } catch (e) {
+    safeModeError.value = `操作失败：${e instanceof Error ? e.message : String(e)}`
+  } finally {
+    safeModeBusy.value = false
+  }
+}
 
 /** 打开角色页：懒加载失败要反馈，不能静默「启用成功但没页面」 */
 function openCharacterPage(): void {

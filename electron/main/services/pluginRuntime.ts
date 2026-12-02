@@ -68,8 +68,9 @@ import {
   purgePluginDownloads,
   installPlugin as installPluginPackage,
   isPluginBlockedByPolicy,
-  isPluginSafeModeEnabled,
   readPluginKillSwitch,
+  setPluginSafeMode,
+  isPluginSafeModeEnabledFor,
   setPluginKillSwitch,
   stripUnknownPluginConfig,
   validatePluginConfig,
@@ -454,7 +455,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       data: {
         state: readPluginKillSwitch(deps.dataDir()),
         isolated: isolationManager?.statuses() ?? [],
-        safeMode: isPluginSafeModeEnabled()
+        safeMode: isPluginSafeModeEnabledFor(deps.dataDir())
       }
     }))
 
@@ -483,6 +484,44 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
             error: {
               code: ERROR_CODES.PLUGIN_OPERATION_FAILED,
               message: (e as Error)?.message ?? '切换第三方插件总开关失败'
+            }
+          }
+        }
+      }
+    )
+
+    deps.ipc.removeHandler('plugin:safe-mode:set')
+    deps.ipc.handle(
+      'plugin:safe-mode:set',
+      async (_e, payload: { enabled?: unknown; reason?: unknown }) => {
+        const enabled = Boolean(payload?.enabled)
+        const reason = typeof payload?.reason === 'string' ? payload.reason.slice(0, 200) : ''
+        try {
+          const state = setPluginSafeMode(deps.dataDir(), enabled, reason)
+          appendPluginAudit(deps.dataDir(), {
+            action: 'safe-mode',
+            id: '*',
+            ok: true,
+            version: enabled ? 'enabled' : 'disabled'
+          })
+          // 开启时立即停掉已运行的第三方进程（文件闸门只能挡后续启动）
+          if (enabled) await isolationManager?.stopAll()
+          broadcastStatus()
+          return {
+            ok: true,
+            data: {
+            state,
+            isolated: isolationManager?.statuses() ?? [],
+            // 环境闸无法被 UI 关闭：返回生效值，避免界面谎报「已关闭」
+            safeMode: isPluginSafeModeEnabledFor(deps.dataDir())
+          }
+          }
+        } catch (e) {
+          return {
+            ok: false,
+            error: {
+              code: ERROR_CODES.PLUGIN_OPERATION_FAILED,
+              message: (e as Error)?.message ?? '切换安全模式失败'
             }
           }
         }
@@ -618,7 +657,9 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
             message:
               blocked === 'PLUGIN_KILL_SWITCH'
                 ? '总开关开启中，拒绝回滚；先关闭总开关再重试'
-                : '插件已被策略阻止回滚'
+                : blocked === 'PLUGIN_SAFE_MODE'
+                  ? '安全模式开启中，拒绝回滚；先关闭安全模式再重试'
+                  : '插件已被策略阻止回滚'
           }
         }
       }
@@ -711,7 +752,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       const url = String(payload?.url ?? '').trim()
       if (!url) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少下载 URL' } }
       // 预览也会把外部包拉进主进程（验签解压），总闸/安全模式下不应继续下载
-      if (isPluginSafeModeEnabled()) {
+      if (isPluginSafeModeEnabledFor(deps.dataDir())) {
         return { ok: false, error: { code: 'PLUGIN_SAFE_MODE', message: '安全模式已开启，禁止下载/预览第三方插件' } }
       }
       if (readPluginKillSwitch(deps.dataDir()).enabled) {
@@ -911,9 +952,11 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
       // 「PLUGIN_OPERATION_FAILED：PLUGIN_KILL_SWITCH」，渲染端无法按 code 分支。
       const message =
         blocked === 'PLUGIN_KILL_SWITCH'
-          ? '第三方插件已被总开关停用（安全模式）；关闭总开关后再启动'
-          : blocked === 'PLUGIN_REVOKED'
-            ? '插件签名已被吊销，拒绝启动'
+          ? '第三方插件已被总开关停用；关闭总开关后再启动'
+          : blocked === 'PLUGIN_SAFE_MODE'
+            ? '安全模式开启中，拒绝启动第三方插件；先关闭安全模式再重试'
+            : blocked === 'PLUGIN_REVOKED'
+              ? '插件签名已被吊销，拒绝启动'
             : blocked
       const error = new Error(message) as Error & { code?: string }
       error.code = blocked
@@ -947,7 +990,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
 
   return {
     async init() {
-      if (isPluginSafeModeEnabled()) {
+      if (isPluginSafeModeEnabledFor(deps.dataDir())) {
         pluginLogger('[plugin:host] 安全模式已开启：第三方插件安装/更新/启动全部阻断（官方内置不受影响）')
       }
       const purgedDownloads = purgePluginDownloads(deps.dataDir())

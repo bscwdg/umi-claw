@@ -4806,3 +4806,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P2**：`previewFromUrl` 未重置 `selfTrust`，可把上一自签包勾选状态带到另一密钥包 → 预览前 `cancelPick()`；② **P2**：D16 全文正则可被相邻 `inspect-package` 命中（删验签块仍绿）→ 改为 handler 分段断言 + `confirmInstall` sha/TOFU + init purge；③ **P2**：验签无解压上限（URL 远程可达）→ `pluginPackage` 加条目数/解压总量上限，C1-8；④ **P3**：临时包取消/安装后不删 → `cleanup-download` + UI 取消/安装清理；⑤ **P3**：预览不受总闸/安全模式约束 → handler 返回 `PLUGIN_SAFE_MODE`/`PLUGIN_KILL_SWITCH`；⑥ **P3/文档**：PLAN 仍含已删 `installPluginFromUrl`/D1–D6、无 PROGRESS → 行重写 + 本条目。
 - 前提不成立/已覆盖：TOFU/换包链路成立（confirm 回传 sha+fingerprint，安装器先比 sha 再验签）；下载 staging/验签失败清理；`plugin-downloads` 不进 backup/诊断；URL 不入日志。
 - 登记/边界：无真实下载/UI e2e（D16 为接线断言）；DNS rebinding 未 pin IP；`allowInsecureLocalhost` 远程 302→localhost 为 dev-only；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 56 · C8 安全模式 UI（持久化文件闸 + 管理页开关）（2026-12-02）
+
+**计划口径**：C8 运营最小集——安全模式从「环境闸」补到「UI 开关 + 持久化」。
+
+**改动**
+- `pluginInstaller.ts`：`readPluginSafeMode`/`setPluginSafeMode`（`<dataDir>/plugin-safe-mode.json` 原子写；**坏文件 fail-closed**，缺失才算关闭）/`isPluginSafeModeEnabledFor(dataDir,env)=env||file`；policy 与 `installPluginImpl` 改用后者；`appendPluginAudit` action 增 `safe-mode`。
+- `pluginRuntime`：`plugin:safe-mode:set`（写文件 + 审计 + 开启 `stopAll` + `broadcastStatus`；**返回生效值而非请求值**，环境闸不被 UI 谎报关闭）；`kill-switch:get`、init 告警、`inspect-url` 都改读文件态；start/rollback 增加 `PLUGIN_SAFE_MODE` 可读文案。
+- `preload`：`setSafeMode`；`PluginManager.vue`：安全模式卡片 + ConfirmDialog；读取失败同时报 `safeModeError`；文案说明与总开关的叠加关系（两者都落盘、都 stopAll，任一开启都阻断）。
+- `test/plugin-revocation` R6 改文件态断言、R7 文件态行为/坏文件 fail-closed/安装阻断/启用 stopAll/返回生效值/UI 卡片与二次确认；7/7（计数不变 131/126/127）。
+
+**验收**：`plugin-revocation` 7/7；`plugin-installer` 13/13；`plugin` 74/74；`plugin-kill-switch` 6/6；`plugin-download` 17/17；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P1**：`safe-mode:set` 返回请求值，环境闸开启时点关闭导致 UI 谎报「未开启」→ 返回 `isPluginSafeModeEnabledFor` 生效值；② **P2**：`inspect-url`/init 告警仍用 env-only → 改文件态；③ **P2**：坏文件 fail-open（安全闸反向）→ 存在即 fail-closed，R7 锁；④ **P2**：文案称总开关「即时」、两卡同名 → 改文案说明两者都落盘、都 stopAll、任一阻断；⑤ **P2**：R7 UI 只查文本（删整卡仍绿）→ 断言卡片标题 + ConfirmDialog + handler `stopAll` + 返回生效值；⑥ **P3**：安装提示仍说「重启并移除环境变量」→ 改；start/rollback 补 `PLUGIN_SAFE_MODE` 文案；读取失败同步 safeModeError。
+- 前提不成立/已覆盖：环境闸不可被 UI 覆盖（合规，改为如实显示）；内置插件不受影响；审计 action 只增行数/byAction 桶，不影响 diagnostics 计数。
+- 登记/边界：关闭安全模式不自动重启插件；事故演练未做；`stopAll` 吞失败仍回 ok（与 kill switch 同构既有问题）；全量 131 套 accept 未跑。

@@ -703,7 +703,7 @@ function stageChild(options: InstallOptions): string {
 export function appendPluginAudit(
   dataDir: string,
   event: {
-    action: 'install' | 'update' | 'rollback' | 'uninstall' | 'kill-switch'
+    action: 'install' | 'update' | 'rollback' | 'uninstall' | 'kill-switch' | 'safe-mode'
     id: string
     version?: string
     ok: boolean
@@ -962,7 +962,7 @@ export function isPluginBlockedByPolicy(
   record: Pick<InstallRecord, 'keyId'>,
   env: NodeJS.ProcessEnv = process.env
 ): string | null {
-  if (isPluginSafeModeEnabled(env)) return 'PLUGIN_SAFE_MODE'
+  if (isPluginSafeModeEnabledFor(dataDir, env)) return 'PLUGIN_SAFE_MODE'
   if (isPluginKillSwitchEnabled(dataDir)) return 'PLUGIN_KILL_SWITCH'
   if (record.keyId) {
     try {
@@ -1108,6 +1108,53 @@ export function readPluginKillSwitch(dataDir: string): PluginKillSwitchState {
   }
 }
 
+export interface PluginSafeModeState {
+  schema: 1
+  enabled: boolean
+  reason?: string
+  enabledAt?: number
+}
+
+/** 文件态安全模式（UI 开关；重启后仍生效）。坏文件按关闭，避免把应用锁死。 */
+export function readPluginSafeMode(dataDir: string): PluginSafeModeState {
+  try {
+    const raw = JSON.parse(readFileSync(join(dataDir, 'plugin-safe-mode.json'), 'utf8')) as {
+      enabled?: unknown
+      reason?: unknown
+      enabledAt?: unknown
+    }
+    const enabledAt = Number(raw.enabledAt)
+    return {
+      schema: 1,
+      enabled: raw.enabled === true,
+      reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : undefined,
+      enabledAt: Number.isFinite(enabledAt) && enabledAt > 0 ? enabledAt : undefined
+    }
+  } catch {
+    // 文件存在但损坏 → fail-closed（安全闸不能因坏文件失效）；缺失才算未开启
+    return existsSync(join(dataDir, 'plugin-safe-mode.json'))
+      ? { schema: 1, enabled: true, reason: 'safe-mode 文件损坏，按开启处理' }
+      : { schema: 1, enabled: false }
+  }
+}
+
+export function setPluginSafeMode(dataDir: string, enabled: boolean, reason = ''): PluginSafeModeState {
+  const state: PluginSafeModeState = enabled
+    ? { schema: 1, enabled: true, reason: String(reason ?? '').slice(0, 200), enabledAt: Date.now() }
+    : { schema: 1, enabled: false }
+  const file = join(dataDir, 'plugin-safe-mode.json')
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8')
+  renameSync(tmp, file)
+  return state
+}
+
+/** 安全模式总判定：环境变量（进程级）优先，其次 UI 文件态 */
+export function isPluginSafeModeEnabledFor(dataDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return isPluginSafeModeEnabled(env) || readPluginSafeMode(dataDir).enabled
+}
+
 export function isPluginKillSwitchEnabled(dataDir: string): boolean {
   return existsSync(join(dataDir, 'plugin-kill-switch.json'))
 }
@@ -1155,11 +1202,11 @@ export function installPlugin(options: InstallOptions): InstallResult {
 }
 
 function installPluginImpl(options: InstallOptions): InstallResult {
-  if (isPluginSafeModeEnabled()) {
+  if (isPluginSafeModeEnabledFor(options.dataDir)) {
     return {
       ok: false,
       code: 'PLUGIN_SAFE_MODE',
-      message: '安全模式已开启，禁止安装/更新第三方插件（重启并移除 UMI_PLUGIN_SAFE_MODE 后重试）'
+      message: '安全模式已开启，禁止安装/更新第三方插件；请关闭环境变量 UMI_PLUGIN_SAFE_MODE 或在管理页关闭安全模式后重试'
     }
   }
   if (isPluginKillSwitchEnabled(options.dataDir)) {
