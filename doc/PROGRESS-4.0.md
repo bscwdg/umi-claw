@@ -5136,3 +5136,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P2**：`default:null` 被播种（与声明不符），enum/minimum 非法默认会让「不改表单直接保存」必失败 → 跳过 null、加字段子集自校验；② **P2**：UI 断言仅源码正则、merge 顺序变异仍绿 → 抽 `mergeConfigValues` 纯函数做行为断言；③ **P3**：空串/undefined/null/坏 enum 无断言 → C6-D 全覆盖；④ **P3**：默认值会随首次保存落盘冻结 → PLUGIN-API 写明；⑤ **P4**：`'default' in field` 走原型链 → 改 `hasOwnProperty`。
 - 前提不成立/已覆盖：noSeed/reverseOrder/falsy/dropZero/allowObjectsArrays 变异均红；安全探针无原型污染、record 异常不崩。
 - 登记/边界：只播顶层标量，object/array 默认不播（第三方 required object 默认时设置页仍无法保存，属 schema 子集边界）；未执行真 SFC，C6-D 为纯函数 + 源码接线双锁；全量 accept 为最终树实测。
+
+---
+
+### 5.x 增量 72 · C2 真 HTTPS 下载 E2E + allowInsecure 边界收紧（2026-12-02）
+
+**背景**：C2 唯一缺的下载验证是「真实 HTTPS + 默认 fetchImpl」，此前只有本地 HTTP/mock fetch。本轮用测试自签证书 + 子进程 `NODE_EXTRA_CA_CERTS` 做真 TLS E2E，并收紧 `allowInsecureLocalhost` 的最终 URL 放行边界。
+
+**改动**
+- `pluginInstaller.ts`：下载 final URL 内网检查原先对 `https://127.0.0.1` 也拒绝 → 仅当 **初始 URL 与最终 URL 都是 localhost** 且 `allowInsecureLocalhost` 为真才放行；远程 302→localhost、最终私网仍拒绝（JSDoc 同步）。
+- 测试 fixture：`test/fixtures/tls/{server.crt,server.key,download-child.mjs,README.md}`（自签 127.0.0.1，仅测试、不进包；README 记重生成命令）。
+- `plugin-download` 新增：**D28** 子进程带 `NODE_EXTRA_CA_CERTS` → 默认 `https.request` 真 TLS 下载，落盘字节逐字节一致；**D29** 不带 CA → 失败（断言 self-signed/certificate）且不落盘；**D30** allowInsecure 只放行初始+最终 localhost，最终私网/远程跳 localhost 拒绝。30/30。
+- D29 使用 `resolveNodePath()` 规避便携 Node 低完整性写盘问题。
+- PLAN 记录 D1–D30。
+
+**验收**：`npm run accept`（TEMP=D:\t3、`UMI_ALLOW_PACKAGE_SKIP=1`）→ **132 套全绿（accept×127 + e2e×4 + smoke）**；`plugin-download` 30/30、`plugin-installer` 18/18、`host-ipc` 34/34；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「可提交」，无 P0/P1）**：
+- 属实→已修：① **P2**：finalLocalhost「仅 localhost」没被锁（`allowInsecure=true` + 最终私网仍放行）→ 收紧为初始+最终都 localhost，D30 锁；② **P2**：远程 302→localhost 被放行（dev-only 但可收）→ 同上收紧；③ **P3**：D29 只断言失败未断言原因（URL 门禁坏也绿）→ 加 `/self-signed|certificate/i`；④ **P3**：finalLocalhost 的 IPv6 死分支（初始 URL 不支持 `[::1]`）→ 删除；⑤ **P3**：fixture 无说明/时钟回拨风险 → 加 README；D29 用 `resolveNodePath()`。
+- 前提不成立/已覆盖：D28 无 fetchImpl 注入、真 TLS server、bytes/落盘一致；M1（去放行）→ D28 红、M5（关 TLS 校验）→ D29 红；全量 accept 子代理实测 132 绿。
+- 登记/边界：不读 PROXY；allowInsecure 为 dev-only 且生产无调用方；证书 NotBefore 为生成时刻（README 已记）；D30 后 `allowInsecure` 攻击面进一步收窄。

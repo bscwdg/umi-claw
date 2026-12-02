@@ -2,23 +2,23 @@
 //
 // D1 https 下载成功 + 落盘字节；D2 http 拒绝、localhost 显式放行；
 // D3 content-length / 实际 body 超限拒绝；D4 HTTP 非 2xx / fetch 抛错 / 超时；
-// D5 expectedSha256 匹配与不匹配；D6 installPluginFromUrl 接线（源码） 。
+// D5 expectedSha256 匹配与不匹配；D6 installPluginFromUrl 接线（源码）；D28/D29 真 HTTPS e2e。
 //
 // 用法：node test/plugin-download.accept.mjs
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
+import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, resolveNodePath, writeJson } from './_lib.mjs'
 
-const mod = await import(
-  pathToFileURL(
-    bundleEntry('electron/main/services/pluginInstaller.ts', 'c-download-installer.mjs', { externals: ['adm-zip'] })
-  ).href
-)
+const installerBundle = bundleEntry('electron/main/services/pluginInstaller.ts', 'c-download-installer.mjs', {
+  externals: ['adm-zip']
+})
+const mod = await import(pathToFileURL(installerBundle).href)
 const r = new Recorder('plugin-download')
 const PUBLIC_DNS = async () => [{ address: '93.184.216.34', family: 4 }]
 const dl = (url, target, opts = {}) =>
@@ -659,6 +659,114 @@ await r.check('D27', 'createPinnedLookup 空地址不抛 TypeError', () => {
   assert(err instanceof Error, '空地址回错误')
   assert(/没有可用/.test(err.message), '错误说明')
   return '空地址守卫 ✓'
+})
+
+await r.check('D28', '真 HTTPS：默认 fetchImpl 走 TLS（自签测试证书 + NODE_EXTRA_CA_CERTS）', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-https-'))
+  const target = join(root, 'pkg.umi-plugin')
+  const cert = join(repoRoot, 'test', 'fixtures', 'tls', 'server.crt')
+  const key = join(repoRoot, 'test', 'fixtures', 'tls', 'server.key')
+  const childScript = join(repoRoot, 'test', 'fixtures', 'tls', 'download-child.mjs')
+  try {
+    const child = spawn(
+      resolveNodePath(),
+      [childScript, installerBundle, target, cert, key],
+      {
+        cwd: repoRoot,
+        env: { ...process.env, NODE_EXTRA_CA_CERTS: cert },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      }
+    )
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => (stdout += String(chunk)))
+    child.stderr.on('data', (chunk) => (stderr += String(chunk)))
+    const code = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill()
+        resolve('timeout')
+      }, 15_000)
+      child.once('exit', (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      })
+    })
+    assertEq(code, 0, `子进程退出码（stderr：${stderr.slice(-400)}）`)
+    const parsed = JSON.parse(stdout)
+    assertEq(parsed.result?.ok, true, JSON.stringify(parsed))
+    assertEq(parsed.result?.bytes, Buffer.from(parsed.payloadBase64, 'base64').length, '下载字节数')
+    assert(existsSync(target), '目标文件已落盘')
+    assertEq(readFileSync(target).toString('base64'), parsed.payloadBase64, '落盘字节与 TLS 响应一致')
+    return '真 TLS 下载 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await r.check('D29', '真 HTTPS 负向：不信任自签证书时必须失败（没有关校验）', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-https-bad-'))
+  const target = join(root, 'pkg.umi-plugin')
+  const cert = join(repoRoot, 'test', 'fixtures', 'tls', 'server.crt')
+  const key = join(repoRoot, 'test', 'fixtures', 'tls', 'server.key')
+  const childScript = join(repoRoot, 'test', 'fixtures', 'tls', 'download-child.mjs')
+  try {
+    const env = { ...process.env }
+    delete env.NODE_EXTRA_CA_CERTS
+    const child = spawn(process.execPath, [childScript, installerBundle, target, cert, key], {
+      cwd: repoRoot,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => (stdout += String(chunk)))
+    child.stderr.on('data', (chunk) => (stderr += String(chunk)))
+    const code = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill()
+        resolve('timeout')
+      }, 15_000)
+      child.once('exit', (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      })
+    })
+    assertEq(code, 1, `子进程应失败（stderr：${stderr.slice(-300)}）`)
+    const parsed = JSON.parse(stdout)
+    assertEq(parsed.result?.ok, false, '自签证书默认不被信任')
+    assert(/self-signed|certificate/i.test(parsed.result?.message ?? ''), '失败原因是 TLS 证书')
+    assert(!existsSync(target), '失败不落盘')
+    return 'TLS 校验未被关闭 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await r.check('D30', 'allowInsecure 只放行 localhost 最终 URL：私网仍拒绝', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-final-insecure-'))
+  try {
+    const target = join(root, 'pkg')
+    const out = await dl('https://example.com/p', target, {
+      allowInsecureLocalhost: true,
+      fetchImpl: async () => ({ ...response('x'), url: 'https://10.0.0.7/secret' })
+    })
+    assertEq(out.ok, false, 'allowInsecure 下最终私网仍拒绝')
+    assert(/最终 URL 指向内网/.test(out.message), '原因=最终内网')
+    assert(!existsSync(target), '不落盘')
+
+    // 远程 302 → localhost 也不放行（初始 URL 不是 localhost）
+    const redirect = await dl('https://example.com/p', target, {
+      allowInsecureLocalhost: true,
+      fetchImpl: async () => ({ ...response('x'), url: 'https://127.0.0.1/secret' })
+    })
+    assertEq(redirect.ok, false, '远程跳 localhost 拒绝')
+    assert(/最终 URL 指向内网/.test(redirect.message), '原因=最终 localhost')
+    return 'allowInsecure final 边界 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 const result = r.toJSON()

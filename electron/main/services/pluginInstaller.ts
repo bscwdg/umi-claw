@@ -186,7 +186,7 @@ export interface DownloadPluginPackageOptions {
   fetchImpl?: typeof fetch
   maxBytes?: number
   timeoutMs?: number
-  /** 仅本地开发：允许 http://127.0.0.1|localhost（默认 false，生产只走 https） */
+  /** 仅本地开发：允许 http://127.0.0.1|localhost，且最终 URL 仍须为 localhost（默认 false，生产只走 https） */
   allowInsecureLocalhost?: boolean
   expectedSha256?: string
   /** 测试注入；默认 node:dns */
@@ -354,6 +354,14 @@ export async function downloadPluginPackage(
     }
   }
 
+  const initialHost = (() => {
+    try {
+      return new URL(rawUrl).hostname
+    } catch {
+      return ''
+    }
+  })()
+  const initialLocalhost = initialHost === '127.0.0.1' || initialHost === 'localhost'
   try {
     let current = new URL(rawUrl)
     let res: Response | null = null
@@ -410,7 +418,9 @@ export async function downloadPluginPackage(
       } catch {
         finalHost = ''
       }
-      if (finalHost && isPrivateAddress(finalHost)) {
+      const finalLocalhost = finalHost === '127.0.0.1' || finalHost === 'localhost'
+      // 仅本地开发：初始 URL 与最终 URL 都是 localhost 才放行（防远程 302 打本地服务）
+      if (finalHost && isPrivateAddress(finalHost) && !(allowInsecure && initialLocalhost && finalLocalhost)) {
         controller.abort()
         return { ok: false, code: 'VALIDATION_ERROR', message: `最终 URL 指向内网地址：${finalHost}` }
       }
