@@ -5071,3 +5071,29 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **中**：只查 key 存在不查映射（preload 键互换仍绿）→ E13 真实注册集合断言；② **中**：注释 handler 仍绿 → E12 先剥注释；③ **中**：E12 只禁契约内通道、新增未入契约不拦 → PLAN/头注释明示边界（不扩大扫描避免误伤域通道）；④ **低**：modelConnection import 置底/EOF 无换行、4 文件 import 提前 → 修；⑤ **低**：hostIpc 头注释/PLAN「全部 80 个 handler、含 push」不准确 → 改为 80=75 handle+5 push 并列出 12+3 未纳入项；⑥ PROGRESS 缺条目 → 本条目。
 - 前提不成立/已覆盖：80 key/通道唯一、44 新增与 HEAD handle 逐一相等；preload 191 处序完全一致；`skills:uninstall` 真 handler；正则连字符/词界实测无假绿。
 - 登记/边界：E12 不拦「新增未入契约」的宿主管道；域通道未纳入；`defineIpc` 生成/类型推导未做；全量 accept 为最终树实测。
+
+---
+
+### 5.x 增量 69 · 收尾事实核对/对抗复核 + 文档口径修正（2026-12-02）
+
+**背景**：按 AGENTS §12.2 做两轮独立子代理检查（互不可见）：① 事实核对逐项对照 A/D/B/C；② 对抗复核找「假完成/假绿」。结论：**功能面大体落地、132 套单测全绿，但不能宣称全部达成**；本轮先修 A 的文档口径，其余缺口留档。
+
+**两轮检查结论（要点）**
+- A：Obsidian 删除清索引（`obsidian-index-sync` 8/8 真 sqlite）、contentRun（9/9 真库）、configSchema（16/16）、kill switch（6/6）、junction（22/22）达成；文档口径部分失实（已修）。
+- D：关系/未回/状态历史/表情包/形象包/成本/§13.5/红队达成；STT 仅宿主 API + 大肥鱼消费方，**QQ/SILK 渠道入站调用方未接**；D4 自动配图有静态断言、缺行为断言（变异 `picked=null` 仍绿）。
+- B：C3/C7/http-dialog/A2/A3a 达成；C1 `resources/plugin-keys` 缺真实官方/伙伴 key 资产；C2 无 `installing`/PROXY/真 HTTPS e2e；C4 签名索引只有校验器、无索引资产/更新检查；C5 smoke S6/S7 在跳过模式；C6 仅基础 schema 设置页；C8 演练仅服务层、`recordPluginRevocation` 无生产调用方。
+- C：contributes/死代码/备份恢复/index 1,918/hostOps 达成；类型化 IPC = 插件 33 + 宿主 80（75 handle+5 push），域通道与 `defineIpc` 未做；E11/P44 仍可被注释/键互换类变异绕过（E13 已补 channels/skills/modelConnection 注册集合，misc/window 映射仍未锁）。
+- 数字核对：132/127/128、1,918、75、34、80 均与文档一致；`npm run accept` 132 全绿（含 e2e×4、smoke；S6/S7 显式跳过）。
+
+**本轮修正（A 文档口径）**
+- `README.md`：入站 STT 从「未实现（stt.ts 已移除）」改为「宿主转写 API/消费方已接，QQ/渠道语音条入站未接」；聊天自动配图从「待后续」改为「已接（按心情每轮最多一张）」。
+- `doc/大肥鱼-使用指南.md`：入站语音 STT 两处改为「部分接线」。
+- `doc/PLAN-5.0-EXTENSIBILITY.md`：状态从「5.0 GA」改为「5.1 收尾开发」；C4 边界改为「校验器已实现，索引资产/更新检查未接线」。
+- `doc/PLUGIN-API.md`：事件流 RPC 从「未实现/仍 ❌」改为「已支持 startStream/pollStream/cancelStream（A3a）」；安装态从「installing/broken」改为「installed/broken，installing 暂不做」。
+
+**验收**：纯文档（零源码/测试改动）；`git diff --check` 通过；文档数字与实测一致。
+
+**对抗审查（独立只读子代理两轮）**：
+- 事实核对：A/D/B/C 均**非全部达成**，列 P1–P3 缺口（C1 key、C4 索引/吊销来源、C8 真机、C2 installing/PROXY/https、STT 入站、typed IPC 余项）。
+- 对抗复核：不可收口；给 6 条硬反例（C1 key 缺失、C2 三缺口、C4/C8 未全量、typed IPC 映射门禁可绕、STT 无渠道入站、D4/sticker 假绿、C5 smoke 跳过）。
+- 本轮处置：文档失实 4 处「属实→已修」；其余缺口登记为本轮/后续目标内事项，不宣称完成。

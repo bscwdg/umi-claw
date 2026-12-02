@@ -19,7 +19,7 @@
 | `ctx.services` 子进程代理（JSON RPC → 宿主服务） | ✅ B3 原型（serviceFactories；权限 broker 前置） | B3 |
 | migrations DDL 白名单 / 禁 ATTACH/VACUUM | ✅ A3a | A3a |
 | `ctx.db.request` 收窄（官方 `<table>.<op>`） | ✅ A3a（禁 migrate/maintenance/shutdown） | A3a |
-| async 第三方可见面 / 事件流 RPC | ✅ 第三方 visible 面 async 化（notifications Promise、config 只读快照；A3a）；事件流 RPC 仍 ❌ | A3a/A1 |
+| async 第三方可见面 / 事件流 RPC | ✅ 第三方 visible 面 async 化（notifications Promise、config 只读快照；A3a）；事件流 RPC 已支持 `startStream/pollStream/cancelStream`（A3a；第三方直接 `stream` 仍拒绝） | A3a/A1 |
 | configSchema / config.onChange | ✅ configSchema（manifest 校验 + 安装/运行期按 schema 校验 + 设置页渲染；`required`/`min-max`/`minLength-maxLength`/`items`/`additionalProperties:false` 均已实现，见 `pluginConfigSchema.ts`）；config.onChange ❌ 未实现（第三方 `ctx.config` 是启动快照，保存走宿主 `plugin:config:set`） | A4/B2 |
 | 插件 IPC 统一 `{ok,data}` 信封 | ⚠️ 官方插件手工包 | A3a |
 | `test/plugin-contract.accept.mjs` | ✅ A5（templates/plugin） | A5 |
@@ -189,7 +189,7 @@ interface PluginIpcHandler {
 ```
 
 - 第三方不接收 Electron `IpcMainInvokeEvent`；`event.sender` 相关流式由宿主 supervisor 转成事件通道（A1 定稿）。
-- **第三方 v1 不支持流式**：service bridge 只传 JSON，流式 handle（AsyncGenerator/Promise/函数）过不了 structured clone。`ctx.services.openclaw.stream` 在 bridge 层拒绝（NOT_FOUND），adapter 在第三方侧直接抛 `PLUGIN_OPERATION_FAILED` 安全错误；事件流 RPC 落地后再开放。
+- **第三方流式走事件流 RPC**：service bridge 只传 JSON，流式 handle（AsyncGenerator/Promise/函数）过不了 structured clone。第三方不能用 `ctx.services.openclaw.stream`（bridge 拒绝 NOT_FOUND / adapter 抛 `PLUGIN_OPERATION_FAILED`），改用 `startStream/pollStream/cancelStream`（A3a）。
 - 取消：宿主提供 `AbortSignal`；插件应尽快停止并返回 `PLUGIN_ABORTED`。
 - 超时：默认 30s（可配置）；超时返回 `PLUGIN_TIMEOUT`。
 - 背压：高频 chunk 合并/限流，避免 IPC 淹没；上限在 B1 实测后定。
@@ -388,7 +388,7 @@ export default definePlugin({
 | 4 | 信任 | official / partner / self(TOFU)；未签名包仅 dev；指纹变更需二次确认 |
 | 5 | 权限 | 公开服务 db/openclaw/notifications/config/kv/secrets/voice/http/dialog；升级只收窄（http 域名同样求交），新增权限重新授权；本机/内网/IP 字面量不在 http allowlist |
 | 6 | 路径 | 包 `<dataDir>/plugin-packages/<id>/<version>/`；数据官方 `<dataDir>/plugins/<id>/`、第三方 `<dataDir>/plugin-data/<id>/`；快照 `<dataDir>/plugin-backups/<id>/<timestamp>/` |
-| 7 | 状态 | 进程六态不变；安装态 `installing/broken` 由 C2 引入 |
+| 7 | 状态 | 进程六态不变；安装态 `installed/broken` 由 C2 引入（`installing` 中间态暂不做，崩溃恢复走安装事务日志） |
 | 8 | configSchema | 设置页只渲染白名单子集（类型/默认/label/枚举）；禁 HTML/脚本 |
 
 ### 15.1 打包/验签 CLI
@@ -411,4 +411,4 @@ node scripts/umi-plugin.mjs verify --file my-plugin-1.0.0.umi-plugin --allow-sel
 
 ---
 
-*本文件是 API v1.0（Phase 0 冻结官方插件面）；第三方 permissions/configSchema 已在 5.0 GA 落地；onDemand 已删除；async 事件流仍未实现，不改已冻结签名；破坏性变更升 major。Phase 2 增量只在 5.0 启用，4.x 不开放第三方安装。*
+*本文件是 API v1.0（Phase 0 冻结官方插件面）；第三方 permissions/configSchema 已在 5.0 GA 落地；onDemand 已删除；async 事件流已按 A3a 落地（startStream/pollStream/cancelStream），不改已冻结签名；破坏性变更升 major。Phase 2 增量只在 5.0 启用，4.x 不开放第三方安装。*
