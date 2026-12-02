@@ -542,10 +542,18 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     }))
 
     deps.ipc.removeHandler(PLUGIN_IPC.isolatedList)
-    deps.ipc.handle(PLUGIN_IPC.isolatedList, () => ({
-      ok: true,
-      data: isolationManager?.statuses() ?? []
-    }))
+    deps.ipc.handle(PLUGIN_IPC.isolatedList, () => {
+      const records = readInstallState(deps.dataDir()).plugins
+      return {
+        ok: true,
+        data: (isolationManager?.statuses() ?? []).map((status) => ({
+          ...status,
+          runtimeKind: 'isolated' as const,
+          trustLevel: records[status.pluginId]?.trustLevel ?? 'self',
+          keyId: records[status.pluginId]?.keyId
+        }))
+      }
+    })
 
     deps.ipc.removeHandler(PLUGIN_IPC.isolatedInvoke)
     deps.ipc.handle(PLUGIN_IPC.isolatedInvoke, async (_e, payload: { id?: string; method?: string; payload?: unknown }) => {

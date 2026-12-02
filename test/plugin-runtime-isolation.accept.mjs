@@ -375,6 +375,8 @@ function createInstalledFixture(options = {}) {
           entry,
           dataDir,
           enabled: options.enabled !== false,
+          trustLevel: options.trustLevel ?? 'self',
+          keyId: options.keyId ?? 'k-test',
           ...(options.status ? { status: options.status } : {}),
           configSchema: { type: 'object', properties: { interval: { type: 'number' } } }
         }
@@ -886,6 +888,75 @@ await r.check('R23', 'init 收尾上次中断的安装事务（标 broken + 清 
     const journal = JSON.parse(readFileSync(join(fx.dir, 'plugin-install-journal.json'), 'utf8'))
     assertEq(Object.keys(journal.entries).length, 0, 'journal 已清')
     return 'init 安装恢复 ✓'
+  } finally {
+    process.env.UMI_PLUGIN_ISOLATION = '0'
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R24', 'plugin:isolated:list 带 runtimeKind/trustLevel/keyId', async () => {
+  const fx = createInstalledFixture({ trustLevel: 'partner', keyId: 'key-partner' })
+  const children = []
+  process.env.UMI_PLUGIN_ISOLATION = '1'
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    const child = new FakeChild()
+    children.push(child)
+    return child
+  })
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  const call = (channel, payload) => deps.__handlers.get(channel)(null, payload)
+  try {
+    const init = runtime.init()
+    await waitFor(() => children[0], { timeout: 2000 })
+    await driveReady(children[0])
+    await init
+    const res = await call('plugin:isolated:list')
+    assertEq(res.ok, true, JSON.stringify(res))
+    const item = res.data.find((entry) => entry.pluginId === 'cfg')
+    assertEq(item.runtimeKind, 'isolated', 'runtimeKind')
+    assertEq(item.trustLevel, 'partner', 'trustLevel 来自安装记录')
+    assertEq(item.keyId, 'key-partner', 'keyId')
+
+    // 缺省分支：安装态读不到记录时 trustLevel=self、keyId=undefined（保守，不冒认 partner）
+    writeFileSync(join(fx.dir, 'plugin-install-state.json'), JSON.stringify({ schema: 1, plugins: {} }), 'utf8')
+    const fallback = await call('plugin:isolated:list')
+    const item2 = fallback.data.find((entry) => entry.pluginId === 'cfg')
+    assertEq(item2.trustLevel, 'self', '无记录缺省 self')
+    assertEq(item2.keyId, undefined, '无记录无 keyId')
+    return 'isolated 状态字段 ✓'
+  } finally {
+    process.env.UMI_PLUGIN_ISOLATION = '0'
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R25', '安全模式开启时 runtime stopAll 运行中第三方', async () => {
+  const fx = createInstalledFixture({})
+  const children = []
+  process.env.UMI_PLUGIN_ISOLATION = '1'
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    const child = new FakeChild()
+    children.push(child)
+    return child
+  })
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  const call = (channel, payload) => deps.__handlers.get(channel)(null, payload)
+  try {
+    const init = runtime.init()
+    await waitFor(() => children[0], { timeout: 2000 })
+    await driveReady(children[0])
+    await init
+    const enabled = await call('plugin:safe-mode:set', { enabled: true, reason: '事故演练' })
+    assertEq(enabled.ok, true, JSON.stringify(enabled))
+    assertEq(children[0].killed, true, '运行中插件被 stopAll 停掉')
+    assertEq(runtime.isolatedStatuses().length, 0, '状态表清空')
+    const off = await call('plugin:safe-mode:set', { enabled: false })
+    assertEq(off.ok, true, '可关闭')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assertEq(children.length, 1, '关闭安全模式不自动重启（与 kill switch 同口径）')
+    return '安全模式 stopAll ✓'
   } finally {
     process.env.UMI_PLUGIN_ISOLATION = '0'
     await runtime.disposeHost()

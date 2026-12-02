@@ -4988,3 +4988,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **中**：P44 仍断言裸 `'plugin:list'/'plugin:setEnabled'`，改动后只剩注释（假绿）→ 改断言 `handle(PLUGIN_IPC.*)`；② **中**：E11 仅 2 空格/单引号/`>=30`/子串 includes → 改恰好 33、单双引号均可、`\b` 词界、全 electron 扫描；③ **中**：原门禁只扫 3 文件 → 已全量扫 `electron/main`+`preload`；④ **低**：未使用 `PluginIpcChannel/Envelope` → 删除；`pluginRuntime` import 顶到 header 前 → 移回 import 区；⑤ **流程**：测试断言同步未披露 → 本条目与提交信息列明两个测试文件及理由。
 - 前提不成立/已覆盖：契约 33 通道与 HEAD preload 集合逐一相等；代回契约值后源码逐字节等价；preload/main 打包均内联契约；main 32 个 handle + changed broadcast 每 key 一次。
 - 登记/边界：preload 仍有 `plugin:${id}:${method}` 动态第三方通道（设计内、非宿主通道）；`defineIpc` 生成器/其余宿主域未做；全量 132 套 accept 未跑。
+
+---
+
+### 5.x 增量 65 · PluginStatus 运行形态/信任字段 + C8 安全模式 stopAll 回归（2026-12-02）
+
+**计划口径**：B 可运营展示（C1–C8 余项）——补齐计划里的 `PluginStatus.runtimeKind/trustLevel/keyId` 与安全模式运行期止血。
+
+**改动**
+- `kernel/lifecycle.ts`：`PluginStatus` 增加必填 `runtimeKind:'builtin'|'isolated'`、`trustLevel:'official'|'partner'|'self'`、可选 `keyId`；statusOf/failed 兜底填 `builtin/official`。
+- `pluginRuntime.ts`：`plugin:isolated:list` 合并安装态，返回 `runtimeKind:'isolated'`、记录 `trustLevel/keyId`（无记录缺省 `self/undefined`，不冒认 partner）。
+- `preload`：`isolatedStatuses/killSwitch.isolated/isolatedStart` 类型补 `runtimeKind/trustLevel/keyId`（**渲染端暂未消费，先作预留**）。
+- 测试：`plugin.accept` P69（内置 official/builtin）；`plugin-runtime-isolation` R24（有记录 partner/keyId + **无记录缺省 self/undefined**）、R25（安全模式开启 stopAll 真 kill；关闭后 fork 数不增＝不自动重启）；75/75、24/24。
+- AGENTS `plugin.accept` 74→75；PLAN 状态口径修正（`installing` 暂不做、字段预留）。
+
+**验收**：`plugin` 75/75；`plugin-runtime-isolation` 24/24；`plugin-installer` 18/18；`plugin-kill-switch` 6/6；`host-ipc` 32/32；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」，源码无正确性/安全阻断）**：
+- 属实→已修：① **中**：R24 只测有记录分支，缺省 `self/undefined` 变异存活 → 加「删除安装态后 list 仍返回 self/undefined」断言；② **中**：R25 未锁「关闭安全模式不自动重启」→ 加 50ms 后 fork 数仍为 1；③ **中低**：字段只有 handler 直读、渲染端拿不到（死字段）→ preload 类型补齐并明确 PLAN「预留、渲染端暂未消费」；④ **低**：PLAN 346 仍写 `installing/broken` 与 371/382 矛盾 → 修正；⑤ **低**：坏安装态回退 self/undefined 保守但无提示 → R24 覆盖该分支（只登记，不加提示）。
+- 前提不成立/已覆盖：keyId 非敏感（不含路径/私钥）；isolated:list 不泄露 packageDir/dataDir/lastError；fixture 手写 partner 不被启动验签拒绝（R24 只证合并）；无既有 deepEqual 受影响。
+- 登记/边界：渲染端仍未展示新字段；`runtimeKind` 两列表各自恒定、无 union 消费者；全量 132 套 accept 未跑。

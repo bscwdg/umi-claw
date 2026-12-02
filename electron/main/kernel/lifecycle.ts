@@ -31,6 +31,12 @@ export interface PluginStatus {
   jobCount: number
   /** 清单贡献点（渲染端注册用） */
   contributes: PluginRecord['manifest']['contributes']
+  /** 运行形态：宿主内置 / 隔离第三方（B 可运营展示） */
+  runtimeKind: 'builtin' | 'isolated'
+  /** 信任级别（内置 official；第三方来自安装记录） */
+  trustLevel: 'official' | 'partner' | 'self'
+  /** 第三方签名 keyId（内置无） */
+  keyId?: string
   /** C3：清单 apiVersion 与宿主支持状态 */
   apiVersion: number
   /** 非 current 时的告警（N-1 弃用），UI 可展示 */
@@ -128,6 +134,8 @@ export class PluginHost {
       channels: [...record.channels].sort(),
       jobCount: record.jobCount,
       contributes: record.manifest.contributes,
+      runtimeKind: 'builtin',
+      trustLevel: 'official',
       apiVersion: record.manifest.apiVersion,
       ...(apiVersionSupport(record.manifest.apiVersion, HOST_API_VERSION) === 'deprecated'
         ? {
@@ -160,6 +168,8 @@ export class PluginHost {
         state: 'failed' as const,
         enabled: targets[index].enabled,
         apiVersion: targets[index].manifest.apiVersion,
+        runtimeKind: 'builtin',
+        trustLevel: 'official',
         error: {
           code: 'PLUGIN_ACTIVATION_FAILED',
           message: result.reason instanceof Error ? result.reason.message : String(result.reason)

@@ -368,7 +368,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 6. **权限与状态**
    - `permissions` 只允许公开服务 `db/openclaw/notifications/config/kv/secrets/voice`；`http/dialog` 在 C6 实现后再追加；`consent/abort/hostOps/legacyDb` 永不对第三方开放。
    - 授权只能收窄：升级时新 grant = 旧 grant ∩ 新 manifest；新增权限必须重新授权；撤销后 C2 停/重启进程。
-   - 状态：既有进程六态不变；安装态 `installing/broken`；`PluginStatus` 增加 `runtimeKind/trustLevel/keyId`（只读展示），现有 `source`（manifest 路径）语义不变。
+   - 状态：既有进程六态不变；安装态 `installed/broken`（`installing` 中间态暂不做，见 5.1）；`PluginStatus` 已加 `runtimeKind/trustLevel/keyId`（内置 official；`plugin:isolated:list` 合并安装记录并返回 `runtimeKind/trustLevel/keyId`，**渲染端暂未消费，先作预留**），现有 `source`（manifest 路径）语义不变。
    - 安装/更新/回滚/卸载全部写审计；密钥/密码不落盘明文。
    - **4.x 边界**：P0/C1–C8 只在 5.0 分支生效；4.x 不扫描第三方包、不提供安装入口、不加载未签名代码。
 

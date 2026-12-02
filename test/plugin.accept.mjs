@@ -3748,6 +3748,17 @@ await r.check(
   }
 )
 
+await r.check('P69', 'PluginStatus 运行形态/信任级别：内置 official + runtimeKind=builtin', () => {
+  const reg = new PluginRegistry({ hostVersion: '5.0.0', hostApiVersion: 1 })
+  reg.register(makeSource({}))
+  const status = makeHost(reg, createFakeIpc()).statuses()[0]
+  assertEq(status.runtimeKind, 'builtin', 'runtimeKind=builtin')
+  assertEq(status.trustLevel, 'official', 'trustLevel=official')
+  assertEq(status.keyId, undefined, '内置无 keyId')
+  assertEq(status.apiVersion, 1, 'apiVersion 保留')
+  return '内置状态字段 ✓'
+})
+
 const result = r.toJSON()
 const ok = printResult(result)
 writeJson(join(__dirname, 'accept-result-plugin.json'), result)

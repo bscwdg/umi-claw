@@ -672,16 +672,16 @@ const api = {
     grantPermissions: (id: string) => call<unknown>(PLUGIN_IPC.permissionsGrant, { id }),
     revokePermissions: (id: string) => call<unknown>(PLUGIN_IPC.permissionsRevoke, { id }),
     devMode: () => call<{ plugins: boolean; build: boolean; reason: string; warning: string | null }>(PLUGIN_IPC.devMode),
-    isolatedStatuses: () => call<Array<{ pluginId: string; state: string }>>(PLUGIN_IPC.isolatedList),
+    isolatedStatuses: () => call<Array<{ pluginId: string; state: string; runtimeKind?: string; trustLevel?: string; keyId?: string }>>(PLUGIN_IPC.isolatedList),
     // 启动/重试：保存配置后进程停在 stopped、或 supervisor 熔断时的恢复入口
     startInstalled: (id: string) =>
-      call<Array<{ pluginId: string; state: string }>>(PLUGIN_IPC.isolatedStart, { id }),
+      call<Array<{ pluginId: string; state: string; runtimeKind?: string; trustLevel?: string; keyId?: string }>>(PLUGIN_IPC.isolatedStart, { id }),
     // 原始信封版：contextBridge 会丢 Error 自定义属性（electron#25596），需要按 code
     // 分支的 UI 只能读纯 JSON 信封，不能依赖 preload 抛出的 e.code。
     startInstalledEnvelope: (
       id: string
     ): Promise<
-      | { ok: true; data: Array<{ pluginId: string; state: string }> }
+      | { ok: true; data: Array<{ pluginId: string; state: string; runtimeKind?: string; trustLevel?: string; keyId?: string }> }
       | { ok: false; error: { code: string; message: string; details?: unknown } }
     > => ipcRenderer.invoke(PLUGIN_IPC.isolatedStart, { id }),
     invokeIsolated: <T = unknown>(id: string, method: string, payload?: unknown): Promise<T> =>
@@ -764,7 +764,7 @@ const api = {
     killSwitch: () =>
       call<{
         state: { enabled: boolean; enabledAt?: string; reason?: string }
-        isolated: Array<{ pluginId: string; state: string }>
+        isolated: Array<{ pluginId: string; state: string; runtimeKind?: string; trustLevel?: string; keyId?: string }>
         safeMode?: boolean
       }>(PLUGIN_IPC.killSwitchGet),
     setSafeMode: (enabled: boolean, reason?: string) =>
@@ -775,7 +775,7 @@ const api = {
     setKillSwitch: (enabled: boolean, reason?: string) =>
       call<{
         state: { enabled: boolean; enabledAt?: string; reason?: string }
-        isolated: Array<{ pluginId: string; state: string }>
+        isolated: Array<{ pluginId: string; state: string; runtimeKind?: string; trustLevel?: string; keyId?: string }>
       }>(PLUGIN_IPC.killSwitchSet, { enabled, reason }),
     indexEntries: () => call<Array<{ id: string; version: string; url: string; sha256: string }>>(PLUGIN_IPC.index),
     getConfig: (id: string) => call<Record<string, unknown>>(PLUGIN_IPC.configGet, { id }),
