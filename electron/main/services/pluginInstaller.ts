@@ -4,6 +4,7 @@
 // 任何一步失败都不碰现有安装；回滚只切版本并恢复对应数据快照。
 
 import AdmZip from 'adm-zip'
+import { isSafeRevocationId } from './revocationId'
 import { createHash } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
@@ -889,14 +890,6 @@ export interface PluginRevocationsState {
   fingerprints: Record<string, PluginRevocationEntry>
 }
 
-function isSafeRevocationId(id: string): boolean {
-  return (
-    id.length > 0 &&
-    id.length <= 200 &&
-    !/^__proto__$|^constructor$|^prototype$/.test(id) &&
-    !/[\u0000-\u001f\u007f]/.test(id)
-  )
-}
 
 function sanitizeRevocationReason(raw: unknown): string {
   const text = String(raw ?? 'revoked').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()

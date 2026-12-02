@@ -5,6 +5,7 @@
 // 证明 manager 不是未使用的 seam。
 
 import { EventEmitter } from 'node:events'
+import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -957,6 +958,74 @@ await r.check('R25', '安全模式开启时 runtime stopAll 运行中第三方',
     await new Promise((resolve) => setTimeout(resolve, 50))
     assertEq(children.length, 1, '关闭安全模式不自动重启（与 kill switch 同口径）')
     return '安全模式 stopAll ✓'
+  } finally {
+    process.env.UMI_PLUGIN_ISOLATION = '0'
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R26', 'plugin:index 验签后落 source:index 吊销（C4/C8 生产来源）', async () => {
+  const fx = createInstalledFixture({ enabled: false })
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const spki = publicKey.export({ format: 'der', type: 'spki' })
+  const keyId = 'official-r26'
+  const fingerprint = createHash('sha256').update(spki).digest('hex')
+  writeFileSync(
+    join(fx.dir, 'plugin-keys.json'),
+    JSON.stringify({
+      schema: 1,
+      keys: {
+        [keyId]: { publicKey: spki.toString('base64'), trust: 'official', fingerprint }
+      }
+    }),
+    'utf8'
+  )
+  const index = {
+    schema: 1,
+    generatedAt: '2026-12-02T00:00:00.000Z',
+    entries: [],
+    revoked: [{ kind: 'key', id: keyId, reason: '索引吊销', at: '2026-12-02T00:00:00.000Z' }]
+  }
+  const indexMod = await import(
+    pathToFileURL(bundleEntry('electron/main/services/pluginIndex.ts', 'index-r26.mjs')).href
+  )
+  const signature = sign(
+    null,
+    Buffer.from(indexMod.canonicalIndexPayload(index), 'utf8'),
+    createPrivateKey(privateKey.export({ format: 'pem', type: 'pkcs8' }))
+  ).toString('base64')
+  writeFileSync(
+    join(fx.dir, 'plugin-index.json'),
+    JSON.stringify({ index, keyId, alg: 'ed25519', signature }),
+    'utf8'
+  )
+  process.env.UMI_PLUGIN_ISOLATION = '1'
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    throw new Error('should not fork')
+  })
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  try {
+    await runtime.init()
+    const res = await deps.__handlers.get('plugin:index')(null)
+    assertEq(res.ok, true, JSON.stringify(res))
+    const revocations = JSON.parse(readFileSync(join(fx.dir, 'plugin-revocations.json'), 'utf8'))
+    const entry = revocations.keys?.[keyId] ?? revocations.fingerprints?.[fingerprint] ?? revocations[keyId]
+    assert(entry, '吊销已落盘：' + JSON.stringify(revocations))
+    assertEq(entry.source, 'index', '来源为签名索引')
+
+    // 核心不变量：坏签名绝不落盘（防止把吊销循环挪到验签前）
+    const badIndex = { ...index, revoked: [{ kind: 'key', id: 'unsigned-attacker' }] }
+    writeFileSync(
+      join(fx.dir, 'plugin-index.json'),
+      JSON.stringify({ index: badIndex, keyId, alg: 'ed25519', signature: signature }),
+      'utf8'
+    )
+    rmSync(join(fx.dir, 'plugin-revocations.json'), { force: true })
+    const bad = await deps.__handlers.get('plugin:index')(null)
+    assertEq(bad.ok, false, '坏签名被拒绝')
+    assert(!existsSync(join(fx.dir, 'plugin-revocations.json')), '坏签名不落盘吊销')
+    return '索引→吊销 + 坏签名不落盘 ✓'
   } finally {
     process.env.UMI_PLUGIN_ISOLATION = '0'
     await runtime.disposeHost()

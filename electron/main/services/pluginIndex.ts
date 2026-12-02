@@ -6,6 +6,7 @@
 import { createPublicKey, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { PluginKeyring } from './pluginPackage'
+import { isSafeRevocationId } from './revocationId'
 
 export interface PluginIndexEntry {
   id: string
@@ -15,10 +16,20 @@ export interface PluginIndexEntry {
   size?: number
 }
 
+export interface PluginIndexRevocation {
+  kind: 'key' | 'fingerprint'
+  id: string
+  reason?: string
+  /** ISO-8601；缺省按读到索引的时间记 */
+  at?: string
+}
+
 export interface PluginIndex {
   schema: 1
   generatedAt: string
   entries: PluginIndexEntry[]
+  /** C4/C8：签名索引可携带吊销名单，plugin:index 验签后落到本地 plugin-revocations.json（source:index） */
+  revoked?: PluginIndexRevocation[]
 }
 
 export interface PluginIndexEnvelope {
@@ -29,11 +40,20 @@ export interface PluginIndexEnvelope {
 }
 
 export function canonicalIndexPayload(index: PluginIndex): string {
-  return JSON.stringify({
+  const payload: Record<string, unknown> = {
     schema: index.schema,
     generatedAt: index.generatedAt,
     entries: [...index.entries].sort((a, b) => (a.id + '@' + a.version < b.id + '@' + b.version ? -1 : 1))
-  })
+  }
+  // 旧索引没有 revoked 时保持原文不变（避免破坏已签发的 v1 索引）
+  if (index.revoked !== undefined) {
+    // 固定字段顺序 + 缺省键也写入（reason:'' / at:null）：空 reason 与缺省不再有
+    // canonical 二义性，签名覆盖所有语义字段。
+    payload.revoked = [...index.revoked]
+      .sort((a, b) => (a.kind + ':' + a.id < b.kind + ':' + b.id ? -1 : 1))
+      .map((r) => ({ kind: r.kind, id: r.id, reason: r.reason ?? '', at: r.at ?? null }))
+  }
+  return JSON.stringify(payload)
 }
 
 export function verifyPluginIndex(
@@ -53,6 +73,35 @@ export function verifyPluginIndex(
   for (const entry of index.entries) {
     if (!entry.id || !entry.version || !entry.url || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
       return { ok: false, code: 'INDEX_INVALID', message: JSON.stringify(entry) }
+    }
+  }
+  if (index.revoked !== undefined) {
+    if (!Array.isArray(index.revoked)) return { ok: false, code: 'INDEX_INVALID', message: 'revoked' }
+    const seen = new Set<string>()
+    for (const revocation of index.revoked) {
+      if (!revocation || (revocation.kind !== 'key' && revocation.kind !== 'fingerprint')) {
+        return { ok: false, code: 'INDEX_INVALID', message: 'revoked.kind' }
+      }
+      if (typeof revocation.id !== 'string' || !isSafeRevocationId(revocation.id)) {
+        return { ok: false, code: 'INDEX_INVALID', message: 'revoked.id' }
+      }
+      if (revocation.reason !== undefined) {
+        if (typeof revocation.reason !== 'string' || revocation.reason.length > 500 || /[\u0000-\u001f\u007f]/.test(revocation.reason)) {
+          return { ok: false, code: 'INDEX_INVALID', message: 'revoked.reason' }
+        }
+      }
+      if (revocation.at !== undefined) {
+        if (
+          typeof revocation.at !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(revocation.at) ||
+          Number.isNaN(Date.parse(revocation.at))
+        ) {
+          return { ok: false, code: 'INDEX_INVALID', message: 'revoked.at' }
+        }
+      }
+      const dedupe = revocation.kind + ':' + revocation.id
+      if (seen.has(dedupe)) return { ok: false, code: 'INDEX_INVALID', message: 'revoked.duplicate' }
+      seen.add(dedupe)
     }
   }
   try {

@@ -77,6 +77,7 @@ import {
   validatePluginConfig,
   readInstallState,
   readPluginRevocations,
+  recordPluginRevocation,
   markPluginRuntimeStatus,
   recoverInterruptedInstalls,
   rollbackPlugin as rollbackInstalledPlugin,
@@ -783,9 +784,23 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       const envelope = readPluginIndex(join(deps.dataDir(), 'plugin-index.json'))
       if (!envelope) return { ok: true, data: [] }
       const result = verifyPluginIndex(envelope, loadInstallKeyring(deps.dataDir()))
-      return result.ok
-        ? { ok: true, data: result.index.entries }
-        : { ok: false, error: { code: result.code, message: result.message } }
+      if (!result.ok) {
+        return { ok: false, error: { code: result.code, message: result.message } }
+      }
+      // C4/C8：索引验签通过后再落吊销（source:index），单条失败不影响索引展示
+      for (const revocation of result.index.revoked ?? []) {
+        try {
+          const at = revocation.at ? Date.parse(revocation.at) : Date.now()
+          recordPluginRevocation(deps.dataDir(), revocation.kind, revocation.id, {
+            reason: revocation.reason ?? '索引吊销',
+            source: 'index',
+            at: Number.isFinite(at) ? at : Date.now()
+          })
+        } catch {
+          /* 坏条目由 verify 校验；这里只防御写盘失败 */
+        }
+      }
+      return { ok: true, data: result.index.entries }
     })
 
     deps.ipc.removeHandler(PLUGIN_IPC.inspectPackage)

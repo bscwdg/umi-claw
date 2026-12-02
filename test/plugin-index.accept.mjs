@@ -58,6 +58,76 @@ await r.check('C4-3', 'schema/entry 校验：非法 sha256/缺字段拒绝', asy
   return '索引 schema ✓'
 })
 
+await r.check('C4-4', '签名索引携带吊销名单：scope 参与签名；plugin:index 落 source:index', async () => {
+  const withRevoked = {
+    ...index,
+    revoked: [
+      { kind: 'key', id: 'official-leaked', reason: '密钥泄露', at: '2026-11-30T00:00:00.000Z' },
+      { kind: 'fingerprint', id: 'a'.repeat(64), reason: '旧指纹' }
+    ]
+  }
+  const env = signEnvelope(withRevoked)
+  const res = mod.verifyPluginIndex(env, keyring)
+  assertEq(res.ok, true, JSON.stringify(res))
+  assertEq(res.index.revoked.length, 2, '吊销条数')
+  // 吊销名单被篡改 → 签名不匹配（参与 canonical）
+  const tampered = {
+    ...env,
+    index: { ...withRevoked, revoked: [{ kind: 'key', id: 'evil', reason: 'x' }] }
+  }
+  assertEq(mod.verifyPluginIndex(tampered, keyring).code, 'INDEX_SIGNATURE_MISMATCH', '吊销名单参与签名')
+  return '吊销名单验签 ✓'
+})
+
+await r.check('C4-5', '吊销条目形状校验：kind/id/at 非法拒绝', async () => {
+  for (const bad of [
+    { kind: 'plugin', id: 'x' },
+    { kind: 'key', id: '' },
+    { kind: 'key', id: 'x'.repeat(201) },
+    { kind: 'key', id: '__proto__' },
+    { kind: 'key', id: 'x', at: 'not-a-date' },
+    { kind: 'key', id: 'x', at: '2026-11-30' },
+    { kind: 'key', id: 'x', reason: 'a\u0000b' }
+  ]) {
+    const res = mod.verifyPluginIndex(signEnvelope({ ...index, revoked: [bad] }), keyring)
+    assertEq(res.ok, false, JSON.stringify(bad))
+    assertEq(res.code, 'INDEX_INVALID', '非法吊销条目')
+  }
+  const duplicate = mod.verifyPluginIndex(
+    signEnvelope({ ...index, revoked: [{ kind: 'key', id: 'x' }, { kind: 'key', id: 'x' }] }),
+    keyring
+  )
+  assertEq(duplicate.code, 'INDEX_INVALID', '重复 kind:id 拒绝')
+  return '吊销条目校验 ✓'
+})
+
+await r.check('C4-6', 'canonical golden：旧索引字节不变、新吊销字段完整覆盖', async () => {
+  const oldExpected =
+    '{"schema":1,"generatedAt":"2026-11-14T00:00:00.000Z","entries":[' +
+    '{"id":"demo","version":"1.0.0","url":"https://example.invalid/demo-1.0.0.umi-plugin","sha256":"' + 'b'.repeat(64) + '"},' +
+    '{"id":"demo","version":"1.1.0","url":"https://example.invalid/demo-1.1.0.umi-plugin","sha256":"' + 'a'.repeat(64) + '"}' +
+    ']}'
+  assertEq(mod.canonicalIndexPayload(index), oldExpected, '旧索引 canonical 逐字节不变')
+
+  const revokedExpected =
+    '{"schema":1,"generatedAt":"2026-11-14T00:00:00.000Z","entries":[' +
+    '{"id":"demo","version":"1.0.0","url":"https://example.invalid/demo-1.0.0.umi-plugin","sha256":"' + 'b'.repeat(64) + '"},' +
+    '{"id":"demo","version":"1.1.0","url":"https://example.invalid/demo-1.1.0.umi-plugin","sha256":"' + 'a'.repeat(64) + '"}' +
+    '],"revoked":[' +
+    '{"kind":"fingerprint","id":"' + 'a'.repeat(64) + '","reason":"旧指纹","at":null},' +
+    '{"kind":"key","id":"official-leaked","reason":"密钥泄露","at":"2026-11-30T00:00:00.000Z"}' +
+    ']}'
+  const withRevoked = {
+    ...index,
+    revoked: [
+      { kind: 'key', id: 'official-leaked', reason: '密钥泄露', at: '2026-11-30T00:00:00.000Z' },
+      { kind: 'fingerprint', id: 'a'.repeat(64), reason: '旧指纹' }
+    ]
+  }
+  assertEq(mod.canonicalIndexPayload(withRevoked), revokedExpected, '吊销 canonical 排序/字段完整')
+  return 'canonical golden ✓'
+})
+
 const result = r.toJSON()
 const ok = printResult(result)
 writeJson(join(__dirname, 'accept-result-plugin-index.json'), result)

@@ -5097,3 +5097,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 事实核对：A/D/B/C 均**非全部达成**，列 P1–P3 缺口（C1 key、C4 索引/吊销来源、C8 真机、C2 installing/PROXY/https、STT 入站、typed IPC 余项）。
 - 对抗复核：不可收口；给 6 条硬反例（C1 key 缺失、C2 三缺口、C4/C8 未全量、typed IPC 映射门禁可绕、STT 无渠道入站、D4/sticker 假绿、C5 smoke 跳过）。
 - 本轮处置：文档失实 4 处「属实→已修」；其余缺口登记为本轮/后续目标内事项，不宣称完成。
+
+---
+
+### 5.x 增量 70 · C4 索引吊销：签名覆盖/落盘来源/安全不变量（2026-12-02）
+
+**背景**：收口审计指出 `recordPluginRevocation` 无生产调用方（source:index 无来源）、C4 校验器无 canonical 回归锁。本轮补索引吊销通道并加固，但**索引资产/更新检查/UI 消费仍未做**，不宣称 C4 完成。
+
+**改动**
+- `services/revocationId.ts`（新）：吊销 id 校验单一真源（长度/控制符/`__proto__`/`constructor`），安装器与索引共用。
+- `pluginIndex.ts`：`PluginIndex` 可选 `revoked[]`（kind/id/reason/at）；canonical **仅在 revoked 存在时**加入按 `kind:id` 排序的固定字段（`reason:''`、`at:null` 缺省也覆盖）；验签校验 kind/id（共用 validator）/reason/严格 ISO at/重复 kind:id 拒绝；旧索引 canonical 逐字节不变。
+- `pluginRuntime.ts`：`plugin:index` **验签通过后**逐条 `recordPluginRevocation(source:'index')`。
+- 测试：`plugin-index` C4-4（吊销参与签名、篡改拒绝）、C4-5（非法 kind/id/reason/at/重复）、C4-6（旧/新 canonical golden）；`plugin-runtime-isolation` R26（真 handler 落 source:index + **坏签名不落盘**）。6/6、25/25。
+- PLAN C4/C8 边界更新：校验器 6/6 + source:index 已接；仍缺索引资产/更新检查/UI。
+
+**验收**：`npm run accept`（TEMP=D:\t3、`UMI_ALLOW_PACKAGE_SKIP=1`）→ **132 套全绿（accept×127 + e2e×4 + smoke）**；`plugin-index` 6/6、`plugin-runtime-isolation` 25/25、`plugin-revocation` 7/7、`plugin-installer` 18/18、`host-ipc` 34/34；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」，无阻断漏洞）**：
+- 属实→已修：① **中**：R26 咬不住「验签前落盘」→ 加坏签名探针，断言不落盘；② **中**：无 canonical golden → C4-6 锁旧索引字节与新 revoked 排序/字段；③ **中低**：verify 只查 id 非空，record 另限 200/控制符/`__proto__` → 共用 `revocationId.ts`，验签阶段拒绝；④ **中低**：`at` 接受 `'11/30/2026'`/数组 → 严格 ISO 正则 + Date.parse；⑤ **低**：reason 空/缺省 canonical 二义、签名后加 `admin:true` 不被覆盖 → 固定字段完整写入，重复 kind:id 拒绝；⑥ 文档 C4/C8 口径失实 → 更新。
+- 前提不成立/已覆盖：旧索引字节兼容实测通过（C4-6 锁）；`source:'index'` 与 union 匹配；R26 确走真 handler。
+- 登记/边界：`plugin-index.json` 无写入者/`resources/plugin-keys` 仍缺（发布注入）；preload `indexEntries` 无 UI 消费；索引资产/更新检查未做；坏 revocations 文件 fail-open 与 fingerprint 只拦安装属既有边界，未改。
