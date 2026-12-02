@@ -14,7 +14,7 @@ import {
   utilityProcess,
   dialog
 } from 'electron'
-import { join, parse, dirname, resolve, sep } from 'path'
+import { join, dirname } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { ClawManager, decideRollback } from './clawManager'
 import { ConfigManager } from './configManager'
@@ -63,6 +63,7 @@ import { createLogForwarding } from './startup/logForwarding'
 import { configureUserDataPaths } from './startup/userData'
 import { readActualGatewayPort } from './startup/gatewayPort'
 import { runStartupProbes } from './startup/probes'
+import { registerAppProtocol } from './startup/appProtocol'
 import { getOpenClawRuntimeConfig as getOpenClawRuntimeConfigFrom, resolveGatewayModelsFromConfig } from './startup/gatewayConfig'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
@@ -1537,54 +1538,10 @@ app.whenReady().then(async () => {
     return
   }
 
-  protocol.handle('app', async (request) => {
-    let urlPath = request.url.replace('app://', '')
-
-    // 修复：去掉开头的所有斜杠，避免 Windows path.join 把路径解析成绝对路径导致文件找不到
-    // 当 URL 是 app:///assets/xxx.js 时，替换后得到 /assets/xxx.js，开头斜杠会导致 join(outDir, urlPath) 出错
-    while (urlPath.startsWith('/') || urlPath.startsWith('\\')) {
-      urlPath = urlPath.substring(1);
-    }
-
-    // 如果是根路径，默认指向 index.html
-    if (urlPath === '' || urlPath === '/') {
-      urlPath = 'renderer/index.html'
-    }
-
-    // 去掉 URL 可能带有的参数或哈希（如 index.html?v=123）
-    urlPath = urlPath.split('?')[0].split('#')[0]
-
-    // 精准拼出磁盘绝对路径（此时大家都统一在 dist-electron 目录下）
-    // resolve 规范化并做边界检查：URL 里的字面反斜杠不被浏览器当分隔符折叠，
-    // 但 Windows 下 path 会解析它——不检查即可用 app://x/..\..\.. 逃出目录读任意文件
-    const outDir = resolve(join(__dirname, '..'))
-    const filePath = resolve(outDir, urlPath)
-    if (filePath !== outDir && !filePath.startsWith(outDir + sep)) {
-      return new Response('Forbidden', { status: 403 })
-    }
-
-    try {
-      // 1. 同步读取文件二进制数据
-      const data = readFileSync(filePath)
-
-      // 2. 动态识别文件扩展名，给予精确的 Content-Type（这对于 Vite 启动的 JS 模块至关重要）
-      const ext = parse(filePath).ext
-      let contentType = 'text/html'
-      if (ext === '.js' || ext === '.mjs') contentType = 'text/javascript'
-      else if (ext === '.css') contentType = 'text/css'
-      else if (ext === '.svg') contentType = 'image/svg+xml'
-      else if (ext === '.json') contentType = 'application/json'
-      else if (ext === '.png') contentType = 'image/png'
-      else if (ext === '.jpg' || ext === '.jpeg') contentType = 'image/jpeg'
-
-      // 3. 完美组装标准 Web Response 返回
-      return new Response(data, {
-        headers: { 'Content-Type': contentType }
-      })
-    } catch (error) {
-      console.error(`[Protocol] 无法读取文件: ${filePath}`, error)
-      return new Response('Not Found', { status: 404 })
-    }
+  registerAppProtocol({
+    appRoot: __dirname,
+    handle: (scheme, handler) => protocol.handle(scheme, handler),
+    logger: (message) => console.error(message)
   })
 
   app.on('browser-window-created', (_, window) => {

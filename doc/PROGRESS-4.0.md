@@ -4477,3 +4477,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① 探针顺序未咬合（install→isolation→startup 变异仍绿）→ 新增 P6 三 env 同设断言 startup 优先且不写其它 marker；② `return true`/闭合 `}` 缩进 6/4 空格不符 §3.1 → 统一 4/2；③ PROGRESS 缺第五刀 → 本条补记；④ 同步 `startup-gateway-config` H4 的 AGENTS/README 计数（2,285/119/114 → 2,070/120/115），提交信息明示。
 - 行为等价强证据：旧块 214 行与新模块归一化后逐行一致（仅 3 处 `return`→`return true`）；`process.*`/`UMI_`/旧符号残留 0；探针在单实例守卫后、窗口/DB 前。
 - 登记/边界：install/isolation 的 utilityProcess 真实启动、更新/回滚、security 五方法仍只靠 e2e（纯 Node 只验证分支与 marker）；`typecheck:vue` ratchet 49<52；全量 120 套 accept 未跑。
+
+---
+
+### 5.x 增量 39 · C 小债：index.ts 拆分第六刀（app:// 协议边界）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（目标 ≤1,800 行）。
+
+**改动**
+- 新增 `electron/main/startup/appProtocol.ts`：`resolveAppProtocolPath`（前导 `/`/`\` 归一、根路径 index.html、query/hash、resolve 后 outDir 前缀检查 403）、`contentTypeFor`、`registerAppProtocol`（读文件/Response/404 日志）。
+- `index.ts` 删除原 `protocol.handle` 块（约 48 行），改一次注册调用；清理 parse/resolve/sep import；**2,070 → 2,027 行**。
+- 新增 `test/startup-app-protocol.accept.mjs` A1–A5 并注册 run-all：URL 归一化、**路径穿越 403**（`../`、字面反斜杠、兄弟前缀）、Content-Type、注册 200/404/403 与日志、index 单次注册/旧块移出/位置在 whenReady 与 createWindow 调用之间/行数；counts 121/ACCEPT116/117。
+- 已知边界登记：outDir 内 junction/symlink 不做 realpath（与旧实现同等，仅在本地可写安装目录+预置链接时可利用）。
+
+**验收**：`startup-app-protocol` 5/5；`startup-gateway-config` 5/5；`startup-probes` 6/6；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① P0 H4 仍锁旧计数（AGENTS 2,070/120/115、README 120/115）→ 同步 2,027/121/116/117（AGENTS §9.10 单列说明）；② PROGRESS 缺第六刀 → 本条补记；③ AGENTS:266 与 :17 计数矛盾 → 统一 ACCEPT 116；④ A5 只文本断言、注册块移位仍绿 → 增加「注册在 whenReady 内且在 createWindow 调用之前」位置断言 + PLAN 第六刀/AGENTS 2,027 断言；⑤ junction/symlink 越界与旧实现同源 → 模块头与 PLAN 登记已知边界。
+- 前提不成立/已覆盖：新模块与 HEAD 旧块归一化后逐行等价；安全无绕过（%2e%2e/%2f/%5c、UNC、盘符、短名、ADS/NUL 全部 403 或落回 outDir）；`startsWith(outDir+sep)` 与旧实现逐字相同。
+- 登记/边界：A2 为 Windows 语义（accept 只在 windows-latest 跑）；`typecheck:vue` ratchet 49<52；全量 121 套 accept 未跑。
