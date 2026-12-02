@@ -812,7 +812,9 @@ await r.check('P26', '插件库：真 worker + 真迁移 + CRUD（notes 能建�
   try {
     const db = svc.forPlugin({ id: 'alpha', dir: pluginDir })
     await db.migrate()
-    await db.create('notes', { id: 'n1', body: 'hello', created_at: 1 })
+    const created = await db.create('notes', { id: 'n1', body: 'hello', created_at: 1 })
+    assertEq(created.id, 'n1', 'create 返回落库行（不是 {changes,keys,row}）')
+    assertEq(created.body, 'hello', 'create 返回行含字段')
     const rows = await db.list('notes')
     assertEq(rows.length, 1, '写入后能查到')
     assertEq(rows[0].body, 'hello', '内容正确')

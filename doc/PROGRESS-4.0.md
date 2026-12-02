@@ -4566,3 +4566,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **F1 高**：损坏备份直接换入、`ensureReady` 失败不回滚 → 加 SQLite 文件头校验 + 失败回滚 safety；② **F2 高**：`work-pre-restore-*` 命中 `work-*` 保留策略，5 次恢复后真实备份被清 → 改 `pre-restore-*` 独立前缀 + 只留 5 份；③ **F3 中**：恢复期并发/在途请求无闸、handleExit 自动重拉旧库 → 加 `restoring` 闸与请求拒绝、并发互斥；④ **F5**：安全快照 copy 在 try 外 → 包成 DB_ERROR；⑤ **F6**：词法校验不挡 junction → realpath 二次校验；⑥ **F4 测试缺口**：R2 只验文件存在、wal 清理/并发未覆盖 → 新增 R5 内容反向恢复、R6 损坏拒绝、R7 并发互斥、R8 保留策略隔离。
 - 前提不成立/已覆盖：`remove` 修复正确（db-worker `opDelete` 返回 `{changes,keys}`，全仓无生产 `.remove(` 依赖旧 `{deleted}`）。
 - 登记/边界：`restore` 暂无 IPC/UI 调用方（契约能力先行）；`create` 返回 `{changes,keys,row}` 而类型标 row 属旧债，本轮不扩；`typecheck:vue` ratchet 49<52；全量 124 套 accept 未跑。
+
+---
+
+### 5.x 增量 44 · C 小债：插件库 create 返回形状归一（2026-12-02）
+
+**计划口径**：C「死代码/小债」；承接增量 43 发现的 `{changes,keys,row}` 形状旧债。
+
+**改动**
+- `PluginDbApi.create()`：db-worker 返回 `{changes, keys, row}`，契约是 `Promise<T>` 落库行；改为取 `row`，**row 为空抛 `DB_ERROR`**（不静默回 null；`as never` 不再掩盖矛盾）。
+- `test/plugin-db-restore.accept.mjs` R4：create 省略 `created_at`，断言返回行含 worker 回填的 number（区分「回读整行」与「回显入参」）。
+- `test/plugin.accept.mjs` P26：同样锁 create 返回 `{id, body}` 行。
+
+**验收**：`plugin-db-restore` 8/8；`plugin` 74/74；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，结论「可提交」）**：
+- 属实→已修：① **F1 中**：`?? null` 与 `create<T>(): Promise<T>` 契约不一致（带触发器库可返回 null → 插件读 `.id` TypeError）→ row 空抛 DB_ERROR；② **F2**：R4 只断言入参已有字段 → 省略 created_at 并断言回填 number；③ **F3**：create 形状只在 restore 套件覆盖 → plugin.accept P26 同步锁。
+- 前提不成立/已覆盖：旧包装无生产消费者（typed create 仅 hello/main.ts:47；`request('*.create')` 消费方均读 `.row`）；update/remove/get 形状与 worker 一致。
+- 登记/边界：`doc/PLUGIN-API.md` 的 `services/pluginSchema.ts` 路径漂移是既有问题；全量 124 套 accept 未跑。

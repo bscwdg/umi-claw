@@ -8,6 +8,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseClient } from '../database/database'
+import { AppError, ERROR_CODES } from './errors'
 import type { DbSchemaProfile } from '../database/schemas'
 import { loadPluginSchema } from '../kernel/pluginSchema'
 import type { PluginDbApi } from '../kernel/services'
@@ -133,8 +134,13 @@ export function createPluginDbService(opts: PluginDbServiceOptions): PluginDbSer
         },
         async create(table, values) {
           ensureTable(table)
-          // worker 的写协议是 { data }，不是裸对象
-          return (await client.request(`${table}.create`, { data: values })) as never
+          // worker 的写协议是 { data }，不是裸对象；返回 { changes, keys, row }，契约要 row
+          const res = await client.request<{ row?: unknown }>(`${table}.create`, { data: values })
+          // 契约是 Promise<T>：row 为空说明插入被触发器取消/读回失败，不能静默回 null
+          if (res?.row == null) {
+            throw new AppError(ERROR_CODES.DB_ERROR, `创建后未能读回落库行: ${table}`)
+          }
+          return res.row as never
         },
         async update(table, idValue, patch) {
           ensureTable(table)

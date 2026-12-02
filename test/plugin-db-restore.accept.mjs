@@ -86,7 +86,10 @@ await r.check('R3', '越界与不存在备份都拒绝，且当前库不受影�
 })
 
 await r.check('R4', '恢复后表结构可用（继续建/查）', async () => {
-  await api.create('notes', { id: 'n5', body: 'structure', created_at: 5 })
+  const created = await api.create('notes', { id: 'n5', body: 'structure' })
+  assertEq(created.id, 'n5', 'create 返回落库行（不是 {changes,keys,row}）')
+  assertEq(created.body, 'structure', '返回行含字段')
+  assertEq(typeof created.created_at, 'number', '返回行含 worker 回填列（排除回显入参）')
   const rows = await api.list('notes')
   assert(Array.isArray(rows) && rows.length >= 1, 'list 正常')
   assert(rows.some((row) => row.id === 'n5'), '新行可查')
