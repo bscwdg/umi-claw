@@ -34,7 +34,10 @@ export interface ChildRuntime {
   dispose(): void
 }
 
-const require = createRequire(__filename)
+// CJS 入口用真实文件路径；纯 Node ESM bundle（验收）没有 __filename，退回 cwd 占位
+const require = createRequire(
+  typeof __filename === 'string' ? __filename : process.cwd() + '/pluginProcessChild.cjs'
+)
 
 async function defaultLoadMain(mainPath: string): Promise<Record<string, unknown>> {
   try {
@@ -78,12 +81,114 @@ export function createChildRuntime(options: ChildRuntimeOptions): ChildRuntime {
       send({ type: 'service', id, service, method, args })
     })
 
+  /**
+   * 第三方事件流 RPC：handle 不能过 JSON RPC，所以拆成 start/poll/cancel 三次普通服务调用，
+   * 在子进程内组装成 { iterator, result, cancel }（与 builtin 同形）。
+   */
+  const createOpenClawStream = (input: unknown): {
+    iterator: AsyncIterableIterator<unknown>
+    result: Promise<{ text: string; chunks: number; aborted: boolean }>
+    cancel: () => Promise<void>
+  } => {
+    const queue: unknown[] = []
+    const waiters: Array<() => void> = []
+    let ended = false
+    let error: unknown = null
+    let final: { text: string; chunks: number; aborted: boolean } | null = null
+    let token = ''
+
+    const wake = (): void => {
+      while (waiters.length) waiters.shift()!()
+    }
+    const pump = (async () => {
+      try {
+        const started = (await callService('openclaw', 'startStream', [input])) as { token?: string }
+        token = String(started?.token ?? '')
+        if (!token) throw new Error('宿主未返回流 token')
+        while (true) {
+          const next = (await callService('openclaw', 'pollStream', [token, 5000])) as
+            | { done?: boolean; value?: unknown; waiting?: boolean; result?: unknown }
+            | null
+          if (!next) throw new Error('宿主未返回流数据')
+          if (next.done === true) {
+            final = (next.result as typeof final) ?? { text: '', chunks: 0, aborted: false }
+            break
+          }
+          if (next.waiting === true) continue
+          queue.push(next.value)
+          wake()
+        }
+      } catch (e) {
+        error = e
+      } finally {
+        ended = true
+        wake()
+      }
+    })()
+
+    const next = (): Promise<IteratorResult<unknown>> =>
+      new Promise<IteratorResult<unknown>>((resolve, reject) => {
+        const attempt = (): void => {
+          if (queue.length) {
+            resolve({ done: false, value: queue.shift() })
+            return
+          }
+          if (error) {
+            reject(error)
+            return
+          }
+          if (ended) {
+            resolve({ done: true, value: undefined })
+            return
+          }
+          waiters.push(attempt)
+        }
+        attempt()
+      })
+
+    const iterator: AsyncIterableIterator<unknown> = {
+      next,
+      [Symbol.asyncIterator]() {
+        return this
+      },
+      return: async () => {
+        try {
+          if (token) await callService('openclaw', 'cancelStream', [token])
+        } catch {
+          /* 取消失败不阻断关闭 */
+        }
+        return { done: true, value: undefined }
+      },
+      throw: async (e?: unknown) => {
+        throw e
+      }
+    }
+
+    return {
+      iterator,
+      result: pump.then(() => {
+        if (error) throw error
+        return final ?? { text: '', chunks: 0, aborted: false }
+      }),
+      cancel: async () => {
+        try {
+          if (token) await callService('openclaw', 'cancelStream', [token])
+        } catch {
+          /* 取消失败忽略 */
+        }
+      }
+    }
+  }
+
   const serviceProxy = (service: string): Record<string, (...args: unknown[]) => Promise<unknown>> =>
     new Proxy({} as Record<string, (...args: unknown[]) => Promise<unknown>>, {
       get(_target, method) {
         // await ctx.services.kv 不能把代理当 thenable（否则永久挂起）
         if (method === 'then') return undefined
         if (typeof method !== 'string') return undefined
+        if (service === 'openclaw' && method === 'stream') {
+          return (input: unknown) => createOpenClawStream(input)
+        }
         return (...args: unknown[]) => callService(service, method, args)
       }
     })

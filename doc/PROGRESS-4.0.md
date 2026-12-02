@@ -4602,3 +4602,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **高**：JSON/引号/`access_token`/`GITHUB_TOKEN`/带空格值/短 `sk-` 原样落盘 → 加 JSON 引号 + key=value 两轮脱敏与 `sk-` 短值规则，L2 补 8 组秘钥；② **高**：子进程 stdout/stderr 直写宿主、不进 sink → `PluginProcessSpec.onLog` + supervisor 转发；③ **中**：多行只拆不逐行时间戳，可伪造行首 → append 逐行加 ISO，L2 断言每行时间戳；④ **中**：C8 整项误标 ✅、卸载残留、诊断包不收 `logs/plugins`/`.log.N` → PLAN 改「C8 日志分项（整项未完成）」+ installer 清理 + supportBundle 递归；⑤ **中**：写失败全静默 → `onError` 首次告警；⑥ **中**：L6 只文本断言（`if(false)` 仍绿）→ 用 `createPluginLogger` 真跑双写 + L8 生产接线断言。
 - 前提不成立/已覆盖：safeLogId 路径穿越已挡（M1 红）；Windows 保留名 CON/NUL 实测正常建文件；manifest id 限小写；`deps.dataDir()` 创建时可用。
 - 登记/边界：ANSI 已覆盖 CSI/OSC/单字符 ESC；logDir 未 realpath（本地用户可写目录，风险有限）；C8 保留期清理/崩溃计数/安全模式仍未做；全量 125 套 accept 未跑。
+
+---
+
+### 5.x 增量 46 · B/A3a 事件流 RPC：第三方 openclaw.stream（2026-12-02）
+
+**计划口径**：B/A3a「事件/流式 RPC」。此前第三方 `openclaw.stream` 直接抛「未实现」；本轮补齐。
+
+**改动**
+- `services/openclawService.ts`：新增 `OpenClawStreamingApi.startStream/pollStream/cancelStream`。handle 不过 JSON RPC：宿主按 token 维护进程级 session，后台 pump iterator→queue；poll 长轮询 ≤10s 返回分片/done/waiting；**每插件 4 条、全局 64 条上限**；**空闲 10min TTL**（`lastActiveAt` 刷新）；`cancelOpenClawStreams(pluginId)` 供停用清理；cancel 后 session 保留到 pump 结束并返回 `aborted:true`；跨插件 token 拒绝；错误按 `safeOpenClawErrorMessage` 脱敏；`session.result` 预挂 catch 防 unhandledRejection；queue 2000 背压。
+- `pluginServiceBridge`：裸 `stream` 仍在 deny；start/poll/cancel 放行（service 权限已由 broker 校验）。
+- `pluginProcessChild`：`ctx.services.openclaw.stream` 特殊代理，在子进程内组装 `{iterator,result,cancel}`（同步返回，与 builtin 同形）；`createRequire` 兼容 ESM 验收。
+- `plugin-sdk`：`OpenClawProxyApi.stream` 补类型 `OpenClawStreamHandleV1`。
+- `pluginRuntime.stopIsolatedPlugin`：停用前 `cancelOpenClawStreams`，避免插件死后 pump 继续吃 SSE。
+- 新增 `test/plugin-openclaw-stream.accept.mjs` S1–S5 并注册 run-all：宿主流适配器/token 隔离、桥接允许与裸 stream 拒绝、子进程端到端、会话键隔离+上限+停用清理、cancel→aborted；counts 126/ACCEPT121/122。
+
+**验收**：`plugin-openclaw-stream` 5/5；`plugin` 74/74；`plugin-runtime-isolation` 18/18；`plugin-service-bridge` 18/18；`plugin-host-contract` 8/8；`plugin-db-restore` 8/8；`plugin-log-sink` 8/8；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **高**：iterator 抛错时 `session.result` 派生拒绝无人接 → 建 session 即 `.catch` + pump 内 catch；② **高**：无并发上限/无停用清理 → 每插件 4/全局 64 上限、`cancelOpenClawStreams` + pluginRuntime 停用接线；③ **中**：poll/start 原始错误泄漏 URL/端口 → `safeOpenClawErrorMessage` + code；④ **中**：cancel 删 session 导致 result 抛「流不存在」→ 保留到 pump 结束，`aborted:true`；⑤ **中**：SDK 声明同步、运行时 Promise → 子进程代理改同步返回，S3 按类型用；⑥ **中**：TTL 用 createdAt 误杀活跃流 → `lastActiveAt` 刷新；⑦ **低**：poll waiter 超时不移除/error session 不删 → 清理 + 删除；⑧ **测试缺口**：TTL/cancel 跨插件/scope/child break 无断言 → S4 会话键+上限+清理、S5 cancel→aborted。
+- 前提不成立/已覆盖：bridge 权限面仍先过 broker；token 为 UUID 且按 pluginId 校验。
+- 登记/边界：子进程 `iterator.return()` 取消尚无专门断言（S3 正常结束不 cancel）；`waiting:true` 空转分支未单测；全量 126 套 accept 未跑。

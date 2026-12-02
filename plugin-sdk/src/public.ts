@@ -50,11 +50,18 @@ export interface OpenClawStatusV1 {
   lastError?: unknown
 }
 
+/** 第三方事件流 handle（子进程内组装；跨 RPC 只走 start/poll/cancel 的 JSON 数据） */
+export interface OpenClawStreamHandleV1 {
+  iterator: AsyncIterableIterator<unknown>
+  result: Promise<{ text: string; chunks: number; aborted: boolean }>
+  cancel: () => void | Promise<void>
+}
+
 export interface OpenClawProxyApi {
   status(): Promise<OpenClawStatusV1>
   chat(input: Parameters<KernelOpenClawApi['chat']>[0]): ReturnType<KernelOpenClawApi['chat']>
-  // 第三方 v1 不支持流式：service bridge 只传 JSON，AsyncGenerator/Promise/fn 过不了
-  // structured clone；事件流 RPC（PLUGIN-API §四）落地前不暴露 stream。
+  /** 事件流 RPC：子进程用 start/poll/cancel 三次普通服务调用模拟 AsyncIterator */
+  stream(input: Parameters<KernelOpenClawApi['stream']>[0]): OpenClawStreamHandleV1
 }
 
 export interface PluginHttpApi {

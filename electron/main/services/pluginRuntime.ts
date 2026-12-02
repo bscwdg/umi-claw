@@ -37,6 +37,7 @@ import { PLUGIN_MAIN_ENTRIES } from '../kernel/plugins.main.generated'
 import { createPluginDbService, type PluginDbService } from './pluginDb'
 import { createPluginKvService } from './pluginKv'
 import { createOpenClawService } from './pluginServiceAdapters'
+import { cancelOpenClawStreams } from './openclawService'
 import { createPluginHttpService } from './pluginHttpService'
 import { createPluginDialogService } from './pluginDialogService'
 import { PluginSecretStore } from './pluginSecrets'
@@ -1207,6 +1208,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
     },
 
     stopIsolatedPlugin(pluginId) {
+      cancelOpenClawStreams(pluginId)
       return isolationManager?.stop(pluginId) ?? Promise.resolve()
     },
 

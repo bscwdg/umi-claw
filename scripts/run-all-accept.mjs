@@ -149,6 +149,8 @@ const ACCEPT = [
   ['plugin-db-restore', 'test/plugin-db-restore.accept.mjs'],
   // C8：插件日志落盘（脱敏/轮转）
   ['plugin-log-sink', 'test/plugin-log-sink.accept.mjs'],
+  // B/A3a：第三方事件流 RPC（openclaw.stream start/poll/cancel）
+  ['plugin-openclaw-stream', 'test/plugin-openclaw-stream.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

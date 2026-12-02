@@ -132,8 +132,8 @@ renderer
 
 ### 3.1 A3a 明细（v1.1 修订）
 
-1. **async 化**：✅ A3a — 第三方 visible 面 `notifications.show` 返回 Promise；`ctx.config` 明确为只读启动快照（无 get/set，保存走 host）；官方 in-process 保留同步。事件/流式 RPC 仍剩余。
-2. **事件/流式 RPC**：9 处 `handleEvent` 依赖 `event.sender`；第三方不得拿 Electron event；插件流通过 supervisor 的事件通道投递。
+1. **async 化**：✅ A3a — 第三方 visible 面 `notifications.show` 返回 Promise；`ctx.config` 明确为只读启动快照（无 get/set，保存走 host）；官方 in-process 保留同步；**事件/流式 RPC ✅ 2026-12-02**（见第 2 条）。
+2. **事件/流式 RPC**：✅ 2026-12-02 — 第三方 `ctx.services.openclaw.stream` 不再传 handle：子进程内用 `startStream/pollStream/cancelStream` 三次普通服务调用组装 `{iterator,result,cancel}`；宿主按 token 维护进程级 session（每插件 4 条/全局 64 条上限、10min 空闲 TTL、停用清理、跨插件 token 拒绝、错误脱敏、cancel→`aborted:true`）；裸 `stream` 仍被 bridge 拒绝。`test/plugin-openclaw-stream.accept.mjs` S1–S5。
 3. **`onDemand`**：✅ A3a 删除（懒激活入口未实现；manifest 声明即 `MANIFEST_INVALID`）。
 4. **`contributes.settings` / `commands`**：✅ A3a 宿主收集并在插件管理页展示（设置页入口 + 命令列表；命令只做可发现性）。
 5. **`capabilities` 与 `inject` 合并**：✅ A3a — 服务能力必须 inject 对应服务（官方按 inject、第三方按 permissions.services）、表面能力免注入；第三方 inject 仅公开 allowlist；work 已移除未 inject 的 notifications 能力。
@@ -161,7 +161,7 @@ renderer
 - 验收：47 套 / 854 项 + node:test 21（当时基线，全绿）
 
 未完成（下次 A3a 续）：
-- 事件/流式 RPC（依赖 B1）；第三方 visible 面 async 化已落地（notifications Promise + config 只读快照）
+- ~~事件/流式 RPC（依赖 B1）~~ ✅ 2026-12-02（start/poll/cancel 三调用 + 子进程 iterator）；第三方 visible 面 async 化已落地（notifications Promise + config 只读快照）
 - ~~`onDemand` 真懒激活~~（A3a 删除）；`contributes.settings/commands` 消费（A3a 已做可发现性）
 - ~~`capabilities` 与 `inject` 合并~~（A3a 已做）；~~`ctx.host` 公开/内部拆分~~（A3a 已做）
 - `hostBridge` 收窄与 UI 宿主 import 收敛（23 处）
@@ -205,9 +205,10 @@ Phase 0 出口评审：B0 ADR 通过 → API v1-final 冻结（后续不兼容�
 Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；以下计划项**未在 Phase 0 完成**，明确移交 Phase 1，不阻塞 4.3.0：
 
 - A2（2026-12-02 已落地）：`@umi/plugin-sdk/*` alias 在 tsconfig/vite/esbuild 统一；仓内插件/模板全部迁移，`pluginSdkLegacy=0` ratchet 锁死；第三方 pack 把 public SDK 静态打进 main.js（official/client 拒绝）。
-- A3a 剩余：事件/流式 RPC、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、第三方 visible 面 async 化已于 2026-12-02 落地。
+- A3a 剩余：hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；**事件/流式 RPC ✅ 2026-12-02**（第三方 `openclaw.stream` 走 start/poll/cancel 三调用，子进程组装 `{iterator,result,cancel}`；`test/plugin-openclaw-stream.accept.mjs` S1–S3）；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、第三方 visible 面 async 化已于 2026-12-02 落地。
 - **C 宿主契约债：index.ts 拆分 ✅ 2026-12-02（第一/二/三/四/五/六/七/八刀）** — 第一刀：日志/状态/下载进度转发抽到 `startup/logForwarding.ts`；第二刀：userData/sessionData 四形态定向抽到 `startup/userData.ts`；第三刀：Gateway 实例锁端口解析抽到 `startup/gatewayPort.ts`；第四刀：OpenClaw 运行配置 / Gateway 模型装配抽到 `startup/gatewayConfig.ts`；第五刀：启动期三个 E2E 探针抽到 `startup/probes.ts`；第六刀：app:// 协议与路径穿越边界抽到 `startup/appProtocol.ts`（已知边界：outDir 内 junction/symlink 不做 realpath，与旧实现同等）；第七刀：系统托盘抽到 `startup/tray.ts`；第八刀：窗口关闭/退出/开机自启抽到 `startup/lifecycle.ts`；index 2,426 → 2,377 → 2,356 → 2,313 → 2,285 → 2,070 → 2,027 → 1,971 → 1,930。**目标由 1,800 调整为 2,000 行（2026-12-02 拍板）**：剩余为 whenReady 窗口/IPC 注册与依赖组装，继续拆收益低、跨文件耦合风险高；1,930 ≤ 2,000，本项收口。
 - **C 宿主契约债：死代码清理 ✅ 2026-12-02** — 删除 6 个无调用方宿主导出（database 单例配置/读取/重置、gateway abort 判别、hostBridge 的 plugins/consent 包装）；保留 `GATEWAY_ABORT_REASON` 与 domain 入口。
+- **B/A3a 事件流 RPC ✅ 2026-12-02** — `services/openclawService.ts` 增加 `startStream/pollStream/cancelStream`（进程级 token session、10min TTL、跨插件 token 拒绝、poll 长轮询 ≤10s）；`pluginServiceBridge` 仍禁裸 `stream`、放行三方法；`pluginProcessChild` 的 `ctx.services.openclaw.stream` 在子进程组装 `{iterator,result,cancel}`；plugin-sdk `OpenClawProxyApi.stream` 补齐。
 - **C8 日志分项：插件日志落盘 ✅ 2026-12-02（C8 整项未完成）** — `services/pluginLogSink.ts`：按 `[plugin:<id>]` 路由到 `<dataDir>/logs/plugins/<id>.log`，去 ANSI、逐行时间戳/截断、JSON/引号/`_token`/sk-/Bearer 值脱敏，1MB×3 轮转；子进程 stdout/stderr 经 `spec.onLog` 进 logger；uninstall(keepData=false) 清日志；supportBundle 递归收 `logs/plugins/*.log*`；`test/plugin-log-sink.accept.mjs` L1–L8。**C8 仍缺：PII 保留期清理、崩溃计数、安全模式、吊销/崩溃归因**，不标整项 ✅。
 - **C 宿主契约债：插件库备份/恢复 ✅ 2026-12-02** — `DatabaseClient.restore()`（校验 backupDir 内路径 → 停 Worker → pre-restore 安全快照 → 原子替换 db 并清 -wal/-shm → 重新 init/迁移）；`PluginDbApi.restore` 接线；同时修 `PluginDbApi.remove` 把 db-worker 的 `{changes}` 误当 `{deleted}` 导致删行恒 false 的 bug；`test/plugin-db-restore.accept.mjs` R1–R4。
 - **C 宿主契约债：hostOps（按能力拆细）✅ 2026-12-02** — `services/hostOps.ts` 拆出通知/渠道/旧库/图像模型四个子工厂（聚合契约不变），notifications/openclaw 各自成文件，`pluginServiceAdapters.ts` 收成兼容 barrel。

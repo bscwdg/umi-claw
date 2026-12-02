@@ -122,9 +122,9 @@ await r.check('H4', '文档：PLAN 记录 index.ts 拆分第四刀', () => {
   assert(/第四刀/.test(plan) && /gatewayConfig\.ts/.test(plan), 'PLAN 精确记录第四刀 + 模块名')
   const agents = read('AGENTS.md')
   assert(agents.includes('1,930 行'), 'AGENTS 行数 1,930')
-  assert(agents.includes('125 套验收（ACCEPT 120') && agents.includes('121 个 `.accept.mjs`、run-all `ACCEPT` 120 项'), 'AGENTS 计数 125/120/121')
+  assert(agents.includes('126 套验收（ACCEPT 121') && agents.includes('122 个 `.accept.mjs`、run-all `ACCEPT` 121 项'), 'AGENTS 计数 126/121/122')
   const readme = read('README.md')
-  assert(readme.includes('125 套（accept×120'), 'README 计数 125/120')
+  assert(readme.includes('126 套（accept×121'), 'README 计数 126/121')
   return '文档 ✓'
 })
 
