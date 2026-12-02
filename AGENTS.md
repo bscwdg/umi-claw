@@ -456,30 +456,35 @@ Select-String doc\PROGRESS-4.0.md -Pattern '事实核对|对抗复核'
 审查对象必须是**冻结快照**，不是持续变化的 worktree；否则并行开发会把“确认过的代码”和“没审的代码”混成同一个结论，审查失效。
 
 **送审时必须写明 scope**：
-- base commit（SHA）+ 本次 diff 的文件清单；
-- 目标行为/验收点；
-- 明确“哪些文件不在本次审查范围”。
+- base commit（SHA）+ 本次 diff 的文件清单（`git diff --name-only` 输出）+ 目标行为/验收点；
+- 明确“哪些文件不在本次审查范围”；
+- 冻结方式二选一：① 审查期间不改 scope 内文件；② 执行者先 `git add -N`（让未跟踪文件进 diff）再 `git diff --binary > review.patch`，由执行者创建 `git worktree add --detach <tmp> <base>` 并 apply；reviewer 只在副本上读/跑，**不执行 git 写操作**。只给 base SHA 不给 diff 不算冻结；副本与 patch 在审查结束后清理。
 
 **reviewer 规则**：
 - 只审 scope 内文件/提交；scope 外问题只登记，不扩散。
-- 只读；若发现 worktree 在审查期间变化（`git status`、mtime、文件内容与 base 不一致），必须停下并报告 **scope drift**，不得把混合树当作结论。
+- 只读；独立 TEMP；在副本/scope 上按 **scope 内文件内容**判断 drift：scope 内文件与快照不一致 → 停下报告 **scope drift**，不得把混合树当结论；scope 外文件变化不阻断审查，但要在结论里注明“范围外并行改动，不在本次结论内”。
 - 结论必须带文件行号/命令输出/变异结果；不接受口头“看起来没问题”。
 
 **执行者并行开发规则（审查期间可以并行，但必须隔离）**：
 1. **不改 scope 内文件**：要改就先作废本轮审查，改完以新的 base+scope 重新送审；不允许“边审边改同一文件”。
-2. **独立 TEMP**：检查/测试使用本批次独立目录（如 `D:\t<batch>`），不得与 reviewer 共用 `test/.tmp`、`data/tmp`、accept-result JSON、固定端口。
-3. **不共用构建产物**：不要在 reviewer 正在跑的同一工作树里跑 `npm run build`/`npm run accept`/写 `dist-electron`；需要跑就用副本或 `git worktree`。
-4. **测试范围隔离**：每批只跑相关套件；全量 `npm run accept` 只在批次收口、工作树冻结时跑。
-5. **scope 外并行**：可以推进与 scope 无关的模块（文件不重叠），但提交/push 前仍要各自独立审查。
+2. **独立 TEMP**：执行者与 reviewer 各用独立目录（如 `D:\t<batch>-dev` / `D:\t<batch>-review`），不得共用 `test/.tmp`、`data/tmp`、accept-result JSON、固定端口。
+3. **不共用构建产物/工作树**：reviewer 在独立副本（`git worktree`/copy）里审查与跑测试；不要在 reviewer 正在跑的同一工作树里跑 `npm run build`/`npm run accept`/写 `dist-electron`，也不要共用 `test/.tmp`。
+4. **测试范围隔离**：每批只跑相关套件；全量 `npm run accept` 只在批次收口、工作树冻结时跑；不把 A 批的 test/.tmp 复用给 B 批。
+5. **scope 外并行**：可以推进与 scope 无关的模块（文件不重叠），但提交/push 前仍要各自独立审查；scope 外改动若影响 scope 内行为（共享工具、类型、preload 契约），要主动升级 scope 并重新送审。
+
+**审查分级**：
+- 运行时/安全/安装/权限/隔离/下载改动 → 完整对抗审查（含变异）；
+- 纯文档/纯测试断言 → 轻量核对（独立子代理只读 diff + 证据）；不设时限，发现涉及行为改动即升级完整审查。
 
 **记录与追责**：
-- 提交信息或 PROGRESS 写清：review scope、base SHA、并行工作是否触碰 scope；
-- scope 发生变更必须重新审查；
+- 提交信息或 PROGRESS 写清：review scope、base SHA、冻结方式、并行工作是否触碰 scope；
+- **scope 内**发生变更必须重新审查；
 - 违反本条（并行改 scope 内文件、测试目录互污染、用混合树结论）→ 本轮审查无效，重审。
 
 ---
 
 ## 13. 相关文档
+
 
 - 架构契约：[PLAN-4.0.md](PLAN-4.0.md)
 - 扩展性/第三方路线：[doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)
