@@ -5247,3 +5247,26 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 安全相关（下载/验签/权限/隔离/安装）不接受“只跑单测就过”。
 
 **当前状态**：C2 代理已回退并登记暂缓（原因见增量 76/PLAN §0.5），不阻塞 B；下一步按 B 的 P0 推进。
+
+---
+
+### 5.x 增量 78 · AI 能力计划 v1.1 冻结 + B 定位为未来扩展预留（2026-12-03）
+
+**决策**：本轮只做 AI 能力 Phase 1（work/marketing usage 接线）；Phase 2 文档冻结、等 Phase 1 数据后再决策；B 自签插件定位为**未来扩展预留**，不设交付里程碑，首个自签插件出现时按 Runbook 验证。
+
+**文档改动（本提交只含文档/模板）**
+- `PLAN-5.0-AI-CAPABILITY.md` 新增 v1.1（该文件此前未入库）：目标收窄到 work/marketing；`include_usage` 仅在 400 且未出 token 时降级；新增 Usage 流转表、内部 `AiUsage`、可复跑探针 P1-0；Phase 2 明确 Smoke/Regression 与分层门槛（现有 60 条 + 新增 6 条）；Phase 3 删除 20% 阈值；成本暂不作硬门槛；附录按 `3e153b0` 校验。
+- `doc/PLAN-5.0-EXTENSIBILITY.md`：B 标注为未来扩展预留、不设交付里程碑；`installing` 口径统一为暂不做（§5.0 与 §5.1 一致）；§0.5 残留的“真包验收（P0）”与 §七历史排期说明一并校准。
+- `PLAN-4.0.md §18.3`：RUNBOOK 数据目录登记由“待补”改为已完成（2026-12-03 复核）。
+- `templates/plugin/README.md`、`templates/plugin/main.ts`、`doc/PLUGIN-DEV-GUIDE.md`：修正自签插件源码不能放 `plugins/`（否则被 `plugin:gen` 当内置入口）；§9/§13 构建命令补 `--external:@umi/plugin-sdk/public`（bare esbuild 解析不到仓库 alias）；新增 §13 最小接入（构建→自签→安装→常见错误）。
+- 本条目。
+
+**批次边界**：本提交只含文档/模板；Phase 1 代码在同一工作树并行开发、另行提交。132→133 与 `ai-usage` 套件属 Phase 1（见随后提交的增量 79），不在本提交。
+
+**取代旧口径**：本条目取代增量 77 结尾“下一步按 B 的 P0 推进”的表述；B 不再作为当前版本 P0。
+
+**审查（三轮独立只读）**：
+- 首轮子代理 `1bff4e95-a918-4d95-90a8-fcbc53bd83e8`：无 P0；P1×4（guide §9/§13 仍指向 `plugins/`、build 命令不可执行、B 残留 P0/里程碑、PROGRESS 与混合树口径）；P2×5。均属实→已修或校准。
+- 复核子代理 `80d9a692-2499-4828-8e6b-de8361c3338e`：冻结快照 MD5 记录于其消息；P1×1（G7 命令 `npm run eval --fail-under` 会被 npm 吞参数）→已改为 `npm run eval -- --fail-under`；P2 数据根、B §5.1 `[~]`、eval-in-accept、模板 engines/“不要发源码”、吊销引用、cwd 提示等 → 已修或明确接受。
+- 末检子代理 `49adf4c6-eb35-40e8-a7f7-34cb9eb7a6c7`：无 P0；P1×1（§5.0/§180 第三方数据根未注明 ctx.db/secrets 例外）→已补「config/logs 根在 plugin-data，ctx.db/secrets 仍在 plugins/<id>」；P2 的 GUIDE id/apiVersion、AI `:95`、B 标签、PROGRESS 末检记录、PLAN-4.0 引用 → 已修或明确接受；末检结论为「无 P0 阻断，仅 1 项 P1，建议补一行后冻结」。
+- 范围说明：Step 1 代码为同期并行的范围外改动，不纳入本次文档审查结论。快照与 MD5 以三次审查消息为准；本条目只记录 Step 0 的文档/模板提交。

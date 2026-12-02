@@ -506,7 +506,7 @@ Phase 0.5 / 0 / 1 / 2 / 3 / 4 全部完成；此外有**三块计划外已落地
 | 插件只经 `ctx`（§十七 第 2 条） | 门禁 `scripts/check-boundaries.mjs` 已上线（accept 首套 + CI）；域代码已迁 `plugins/<id>/domain/`；**ipc 越界已清零**：2026-11-10 实测 `pluginHostBoundary=0 / pluginHostTypeOnly=0 / managerElectron=0`（扫描 2 个域目录） | 已完成（4.2 B3/B4 + WP6） |
 | 停用即中止在途 SSE（PROGRESS 记录） | **已修**：正常停用走 `plugins/work/main.ts:189-194` 的 activate cleanup→`stopBackgroundWork(runtime)`（`qa`/`tools`/`reports`/`openclawSummary` 全部 `abortAll()` + `reminder.stop()`），`:196-207` 的 `deactivate` 兜底「激活超时/异常后被停用」路径；`:125-141` 另向宿主 `ctx.services.abort.register('work', …)` 注册兜底，该注册只在宿主退出统一 `abortAll()` 时触发 | 已完成（4.2 B3） |
 | 旧库导入失败可见 + 重试（PROGRESS 记录） | **已实现**（4.0.2 P2）：`electron/main/ipc/host/importStatus.ts` 提供状态查询与重试通道；`src/App.vue` 全局横幅显示「旧数据导入失败（插件）：原因 + 重试导入」，成功后自动消失。**可见窗口有限**：`src/App.vue:325-339` 在启动后每 2s 轮询一次、最多 8 次（16s），之后停止自动检查；横幅出现时带「重试导入」按钮（`src/App.vue:31` → `:226 retryImport`），但**启动 16s 后才失败则不会再出现横幅**（即没有入口），需重启或重跑导入 | 已完成（窗口限制为已知边界） |
-| work 知识库原件写全局 `<dataDir>/knowledge` | **新写入已迁** `plugins/work/knowledge`（4.0.2 P3；`plugins/work/domain/runtime.ts` 传 `originalsSubdir`，`knowledge_manager` 的 `source_path` 也随之落插件目录）；旧全局 `knowledge/` 仅历史数据；RUNBOOK 仍未登记这两个目录（2026-11-10 复核） | 迁移已完成；RUNBOOK 目录登记待补 |
+| work 知识库原件写全局 `<dataDir>/knowledge` | **新写入已迁** `plugins/work/knowledge`（4.0.2 P3；`plugins/work/domain/runtime.ts` 传 `originalsSubdir`，`knowledge_manager` 的 `source_path` 也随之落插件目录）；旧全局 `knowledge/` 仅历史数据；RUNBOOK 已登记这两个目录（2026-12-03 复核：work `<dataDir>/plugins/work/knowledge/<id>/`、marketing `<dataDir>/projects/<id>/`，见 RUNBOOK §1「4.0 / 5.x 的数据布局」） | 迁移已完成；RUNBOOK 目录登记已完成 |
 
 ### 18.4 发布工程清单（打 tag 前必须完成）
 

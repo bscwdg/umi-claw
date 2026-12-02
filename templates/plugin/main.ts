@@ -1,6 +1,6 @@
 // templates/plugin/main.ts —— 最小插件模板（只依赖公开 SDK）
 //
-// 复制到 plugins/<id>/main.ts 后改 id / 名称；不要直接 import electron/main 或宿主内部模块。
+// 复制到仓库外的 <source-dir>/main.ts（不要放 plugins/，否则会被入口表当内置插件）；改 id / 名称；不要 import electron/main 或宿主内部模块。
 // 公开面见 doc/PLUGIN-API.md；这个模板只用 registerIpc + jobs，最稳。
 
 import { definePlugin } from '@umi/plugin-sdk/public'

@@ -1,6 +1,6 @@
 # Umi Claw 扩展性计划（PLAN-5.0-EXTENSIBILITY v1.1）
 
-> 状态：草案 v1.1（2026-11-13，依据两轮独立对抗审查修订，并经第三轮复审）｜实现状态：5.1 收尾开发（2026-12-03，B=自签自用插件），Phase 3 未做｜定位：4.x → 5.0 的第三方插件路线图、不可逆决策记录与工作包拆解
+> 状态：草案 v1.1（2026-11-13，依据两轮独立对抗审查修订，并经第三轮复审）｜实现状态：B = 自签自用插件（2026-12-03 起定位为**未来扩展预留**，不设交付里程碑；机制/文档已就绪，首个自签插件出现时按 Runbook 验证），Phase 3 未做｜定位：4.x → 5.0 的第三方插件路线图、不可逆决策记录与工作包拆解
 > 关系：`PLAN-4.0.md` 是宿主/内置插件的架构契约；本文件接管「第三方插件方向」。冲突时以本文件 §10 为准，其余仍按 `PLAN-4.0.md`。
 > 决策输入：2026-11-13 产品负责人确认的 9 条不可逆决策（§1）；两轮对抗审查摘要见附录 D（原始报告为本地临时文件，不入库）。
 > 编号说明：v1.0 曾用 `PLAN-4.5`，与仓库既有「4.5 群聊重构/4.5 欠账」标签撞车，v1.1 更名 `PLAN-5.0`。
@@ -49,9 +49,11 @@
 
 > 不在现在切 `release/5.0`：4.x 的 hotfix/voice 仍在活跃（近期 2 天 9 提交），长分支会同时踩合并与审查债。Phase 0 用短分支，A2/A3 分小步合回。
 
-## 0.5 2026-12-03 范围调整：B = 自签自用插件（决策）
+## 0.5 2026-12-03 范围调整：B = 自签自用插件（未来扩展预留）
 
-**产品决策**：当前只发布**自己开发的插件**，以 `.umi-plugin` 自签 + TOFU 侧载分发；**不做官方/伙伴插件市场**。原计划中的官方/伙伴信任链与市场运营项据此移出范围。
+**产品决策**：B 的产品形态是**只发布自己开发的插件**，以 `.umi-plugin` 自签 + TOFU 侧载分发；**不做官方/伙伴插件市场**（当前不启用，见下方定位补充）。原计划中的官方/伙伴信任链与市场运营项据此移出范围。
+
+**定位补充（2026-12-03）**：B **不是当前版本的交付物**，只为未来自签插件保留入口；不设里程碑、不做官方/伙伴市场、现在不做真包干净机验收。签名包/TOFU/安装升级回滚/隔离进程/权限/日志/吊销的机制与验收已存在，继续由全量 accept 守着；首个自签插件进入发布候选时，按 RUNBOOK「自签插件发布（B）」执行安装→升级→回滚→卸载验收即可。
 
 **移出范围（不做，附原因）**
 
@@ -60,7 +62,7 @@
 | C1 `resources/plugin-keys` 官方/伙伴根公钥、keyring 审核 | 没有官方/伙伴发布者；自签 self+TOFU 已覆盖自己的插件。真实根公钥是发布流水线资产，仓内伪造无意义 |
 | C4 市场型签名索引资产、自动更新运营 | 不做市场；自签可手动 URL 安装。设置页索引 UI 已可消费，将来要自建更新通道时直接复用 |
 | C4 `plugin-index.json` 入库 | 属于发布产物，不应入库（索引 schema/验签/吊销落盘已实现） |
-| C5 打包态 smoke S6/S7、正式发布闭环 | 发布闭环按计划不做；自签侧载改用「真包干净机验收」替代（P0） |
+| C5 打包态 smoke S6/S7、正式发布闭环 | 发布闭环按计划不做；自签侧载改为**首个自签插件出现时**按 RUNBOOK「自签插件发布（B）」验收，不设当前版本 P0 |
 | C8 真机 UI 演练 | 服务层事故演练 + 安全模式/吊销/日志已覆盖；自己插件风险面小，降级为手动验证 |
 | C2 `installing` 中间态 | 安装同步 + staging 原子写 + 安装事务日志已覆盖崩溃恢复；无 UI 可观察窗口，收益低 |
 | typed IPC 域通道、`defineIpc` 生成器 | 插件域已有各自 `*_CHANNELS`；生成器属工程优化，不影响自签插件开发 |
@@ -175,7 +177,7 @@ renderer
 12. **宿主反向读插件库清零**：`index.ts` 的 `conversation_key`、`consent.ts` 的 `wizard_consent` 改为插件注册 provider；注意 consent 在插件激活前/停用后仍需可读（U27）。
 13. **通道租约**：work 76 条租约通道（P37 实测）；marketing 通道 A3a 前重新统计；第三方不租历史命名空间；宿主只保留 `work:gateway:*` 这一套。
 14. **gen/三份真相**：清理已删插件的 `resources/plugins/<id>`；生成表/清单/state 一致性校验。
-15. **插件 id 保留字与数据根**：官方数据根 `<dataDir>/plugins/<id>/`；第三方 `<dataDir>/plugin-data/<id>/`（隔离，防止卸载/删除碰官方数据）；保留 id（host/plugin/system/...）；覆盖「删除全部数据」、宿主备份、卸载导出。
+15. **插件 id 保留字与数据根**：官方数据根 `<dataDir>/plugins/<id>/`；第三方 config/logs 根 `<dataDir>/plugin-data/<id>/`（隔离，防止卸载/删除碰官方数据），但第三方 `ctx.db` 的 `data.db` 与 `secrets.bin` 仍落 `<dataDir>/plugins/<id>/`（历史命名，见附录 C）；保留 id（host/plugin/system/...）；覆盖「删除全部数据」、宿主备份、卸载导出。
 16. **门禁扩容**：renderer 插件→宿主 `src/**`；`plugins/**` 的 `node:fs`/`node:child_process`/裸 electron；`templates/`、`plugin-sdk/` 纳入 typecheck。
 
 ### 3.1.1 A3a 实施状态（2026-11-13）
@@ -234,7 +236,7 @@ Phase 0 出口评审：B0 ADR 通过 → API v1-final 冻结（后续不兼容�
 Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；以下计划项**未在 Phase 0 完成**，明确移交 Phase 1，不阻塞 4.3.0：
 
 - A2（2026-12-02 已落地）：`@umi/plugin-sdk/*` alias 在 tsconfig/vite/esbuild 统一；仓内插件/模板全部迁移，`pluginSdkLegacy=0` ratchet 锁死；第三方 pack 把 public SDK 静态打进 main.js（official/client 拒绝）。
-- A3a 剩余：hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；**事件/流式 RPC ✅ 2026-12-02**（第三方 `openclaw.stream` 走 start/poll/cancel 三调用，子进程组装 `{iterator,result,cancel}`；`test/plugin-openclaw-stream.accept.mjs` S1–S3）；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、第三方 visible 面 async 化已于 2026-12-02 落地。
+- A3a 剩余：hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根按 §5.0 区分（官方 `<dataDir>/plugins/<id>/`、第三方 `<dataDir>/plugin-data/<id>/`，ctx.db 仍落 `plugins/<id>`）/保留 id；**事件/流式 RPC ✅ 2026-12-02**（第三方 `openclaw.stream` 走 start/poll/cancel 三调用，子进程组装 `{iterator,result,cancel}`；`test/plugin-openclaw-stream.accept.mjs` S1–S3）；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、第三方 visible 面 async 化已于 2026-12-02 落地。
 - **C 宿主契约债：index.ts 拆分 ✅ 2026-12-02（第一…九刀）** — 第一刀：日志/状态/下载进度转发抽到 `startup/logForwarding.ts`；第二刀：userData/sessionData 四形态定向抽到 `startup/userData.ts`；第三刀：Gateway 实例锁端口解析抽到 `startup/gatewayPort.ts`；第四刀：OpenClaw 运行配置 / Gateway 模型装配抽到 `startup/gatewayConfig.ts`；第五刀：启动期三个 E2E 探针抽到 `startup/probes.ts`；第六刀：app:// 协议与路径穿越边界抽到 `startup/appProtocol.ts`（已知边界：outDir 内 junction/symlink 不做 realpath，与旧实现同等）；第七刀：系统托盘抽到 `startup/tray.ts`；第八刀：窗口关闭/退出/开机自启抽到 `startup/lifecycle.ts`；第九刀：插件安装/导出系统对话框抽到 `startup/pluginDialogs.ts`；index 2,426 → 2,377 → 2,356 → 2,313 → 2,285 → 2,070 → 2,027 → 1,971 → 1,930 → 1,918。**目标由 1,800 调整为 2,000 行（2026-12-02 拍板）**：剩余为 whenReady 窗口/IPC 注册与依赖组装，继续拆收益低、跨文件耦合风险高；1,918 ≤ 2,000，本项收口。
 - **[~] C 宿主契约债：类型化 IPC（2026-12-02）** — 插件管理 33 个 `plugin:*` 通道收口到 `electron/shared/pluginIpc.ts`（`PLUGIN_IPC` 33 通道 as const），`pluginRuntime`/`preload`/`ipc/host/importStatus` 全部改用常量；`host-ipc` E11 门禁：契约恰好 33 通道、key/通道名去重、扫描 `electron/main`+`preload` 全量禁止裸 `plugin:*` 字符串、每个 key 在两侧以词界精确使用。**宿主域**：`electron/shared/hostIpc.ts` 已收口 **80 通道（75 handle + 5 push）**——env/claw/config/term 36 + obsidian 16/skills 11/channels 6/window 5/app/log/dialog/shell/modelConnection 等 44；`host-ipc` E12 剥注释后校验契约、裸串与两侧使用，E13 对 channels/skills/modelConnection 做真实注册集合断言。**边界**：approvals/consent/diagnostics/importStatus/telemetry 的 12 个 handle 用各自模块常量，`window:close-request`/`obsidian:index-progress`/`obsidian:local-model-progress` 3 个 push 未纳入；域通道（work/marketing/character/voice 等）由插件/域自注册，尚未纳入统一契约；尚无 `defineIpc` 生成/契约类型推导。
 - **C 宿主契约债：死代码清理 ✅ 2026-12-02** — 删除 6 个无调用方宿主导出（database 单例配置/读取/重置、gateway abort 判别、hostBridge 的 plugins/consent 包装）；保留 `GATEWAY_ABORT_REASON` 与 domain 入口。
@@ -372,7 +374,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 1. **来源与生命周期**
    - `PluginRuntimeKind = 'builtin' | 'isolated'`；官方插件永远 `builtin`，第三方永远 `isolated`。
    - 安装态记录：`{ id, version, packageDir, dataDir, trustLevel, keyId, status, installedAt, updatedAt }`。
-   - 状态沿用 `stopped/starting/running/stopping/crashed/disabled`；安装态新增 `installing/broken` 由 C2 使用。
+   - 状态沿用 `stopped/starting/running/stopping/crashed/disabled`；安装态为 `installed/broken`（`installing` 中间态暂不做，见 §5.1）。
 2. **包布局**（`.umi-plugin` = zip，根目录即包根）
    - 必选：`plugin.json`、`main.js`、`SIGNATURE`；可选：`migrations/`、`icon.png`、`README.md`。
    - 禁止：`node_modules/`、`.git/`、绝对路径、`..`、反斜杠路径、符号链接/junction、重复/大小写折叠冲突条目。
@@ -390,7 +392,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
    - 自签 TOFU：`<dataDir>/plugin-trust.json` 记录 fingerprint firstSeen/lastSeen；首次确认后指纹变更必须二次确认。
 5. **路径布局**
    - 官方 builtin：包 `<resources>/plugins/<id>/`（不参与安装器）；第三方包：`<dataDir>/plugin-packages/<id>/<version>/`（版本目录不可原地修改）。
-   - 数据：官方 `<dataDir>/plugins/<id>/`；**第三方 `<dataDir>/plugin-data/<id>/`**（与官方命名空间隔离，卸载/删除不会碰官方数据）。
+   - 数据：官方 `<dataDir>/plugins/<id>/`；**第三方 config/logs 根 `<dataDir>/plugin-data/<id>/`**（与官方命名空间隔离，卸载/删除不会碰官方数据）；第三方 `ctx.db` 的 `data.db` 与 `secrets.bin` 仍落 `<dataDir>/plugins/<id>/`（历史命名，见附录 C）。
    - 快照：`<dataDir>/plugin-backups/<id>/<timestamp>/`（默认保留最近 5 份）；安装态：`<dataDir>/plugin-install-state.json`。
    - **child 入口与权限注入**：实际启动入口用宿主 app 内 `pluginProcessChild.js`（Electron utilityProcess 不能从 dataDir 外部入口启动）；安装时复制一份到 `<dataDir>/plugin-runtime/<hostVersion>/` 作备份/诊断。权限用 **`NODE_OPTIONS` + 相对 cwd（child 入口目录）** 注入；`execArgv` 在 Electron 30 utilityProcess 下实测不生效。**含空格路径（Program Files / 用户名/自定义数据目录）仍显式抛 `PLUGIN_PERMISSION_CONFIG_INVALID`（不降级放行）**：8.3 短路径方案已实测否决（Node permission model 只做路径字符串匹配、不解析短名，child 用长 mainPath 访问会 `ERR_ACCESS_DENIED`），祖先目录兜底也已否决（会把读权限放大到卷根）。跨盘符无空格路径可正常注入；已知边界不变。
    - 所有路径解析后必须 `realpath` 校验在允许根内；reparse point 在安装期拒绝。
@@ -408,10 +410,10 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 - [x] 自签包需 TOFU 指纹确认；未签名包拒绝；官方/伙伴根密钥由发布流水线注入（本仓库不含根密钥，未注入时 official/partner 按未知 key 拒绝）
 - [x] 回滚同时覆盖二进制与数据快照（`plugin-backups/<id>/<ts>`；previous 恢复 permissions/configSchema）；**快照可校验 ✅ 2026-12-02**：快照同级 `<ts>.manifest.json`（路径+sha256+pluginId），回滚前逐文件校验，失败 fail-closed（`plugin-snapshot-verify` V1–V4）。**已知边界**：旧快照（升级前无 manifest）回滚会 fail-closed，需重新安装/手动清快照；清单是完整性提示，不是防篡改/来源认证（本地可写者可重写清单）
 - [x] C3 兼容与弃用告警（2026-12-02）：`apiVersionSupport`（N/N-1）在解析/注册/安装三处统一；`apiVersion 0` 允许安装并在 `PluginStatus.deprecation`、安装态 `apiVersion`、管理页「旧 API」徽标提示；`apiVersion N+1`/过旧拒绝（`MANIFEST_INVALID`/`PLUGIN_INCOMPATIBLE`）；`plugin.accept` P63、`plugin-installer` C2-15 锁矩阵。
-- [~] 安装态 `installed/broken`（2026-12-02）：`InstallRecord.status/lastError`；安装/更新/回滚写 `installed`；`startInstalledRecord` 启动失败写 `broken` 并在下次成功启动/更新/回滚后恢复；`plugin:installed` 返回状态，管理页显示「运行失败」徽标。**崩溃恢复 ✅ 2026-12-02**：`plugin-install-journal.json` 事务日志 + 启动 `recoverInterruptedInstalls`——清所有 `<id>/.staging-*`；有记录且版本不一致标 broken、无记录清该 id 包目录、版本一致（end 失败）视为已完成只清 journal；同 pid 且 <5min 视为活跃跳过；任何恢复异常只记日志、不阻断插件启动，journal 写失败也不反噬安装（C2-17/C2-18/R23）。**边界**：仍无 `installing` 中间态（安装走 staging + 原子状态写）；broken 不阻止启动（成功启动会清）；journal 为本地明文，伪造条目可造成误标/删该 id 包目录（已限 id 形状与该 id 根内，非安全边界）。
+- **B 出口判据（不计入当前版本；机制已存在）**：安装态 `installed/broken`（2026-12-02）：`InstallRecord.status/lastError`；安装/更新/回滚写 `installed`；`startInstalledRecord` 启动失败写 `broken` 并在下次成功启动/更新/回滚后恢复；`plugin:installed` 返回状态，管理页显示「运行失败」徽标。**崩溃恢复 ✅ 2026-12-02**：`plugin-install-journal.json` 事务日志 + 启动 `recoverInterruptedInstalls`——清所有 `<id>/.staging-*`；有记录且版本不一致标 broken、无记录清该 id 包目录、版本一致（end 失败）视为已完成只清 journal；同 pid 且 <5min 视为活跃跳过；任何恢复异常只记日志、不阻断插件启动，journal 写失败也不反噬安装（C2-17/C2-18/R23）。**边界**：仍无 `installing` 中间态（安装走 staging + 原子状态写）；broken 不阻止启动（成功启动会清）；journal 为本地明文，伪造条目可造成误标/删该 id 包目录（已限 id 形状与该 id 根内，非安全边界）。
 - [x] 不兼容包明确拒绝；吊销列表生效（安装 + 启动前检查）
 - [x] 设置页只渲染 schema，不执行任意代码；host 侧按 schema 校验 type/enum/大小/深度
-- [~] 5.0.0-beta.2 干净机器安装/卸载冒烟：打包态 S1–S7 通过；卸载改为"先原子 rename 到 `.deleting-<ts>`，失败即返回可读 `PLUGIN_OPERATION_FAILED` 且不半删；包目录已不存在（ENOENT）时直接清状态；成功写状态后再清理"。Windows 真实子进程 cwd 锁（失败不半删、释放后成功）由 `test/windows-path.accept.mjs` 覆盖；空格路径注入仍为已知限制（fail-closed）。
+- **B 出口判据（不计入当前版本；机制已存在）**：5.0.0-beta.2 干净机器安装/卸载冒烟：打包态 S1–S7 通过；卸载改为"先原子 rename 到 `.deleting-<ts>`，失败即返回可读 `PLUGIN_OPERATION_FAILED` 且不半删；包目录已不存在（ENOENT）时直接清状态；成功写状态后再清理"。Windows 真实子进程 cwd 锁（失败不半删、释放后成功）由 `test/windows-path.accept.mjs` 覆盖；空格路径注入仍为已知限制（fail-closed）。**B 定位（2026-12-03）**：本项不再作为当前版本 P0；首个自签插件出现时按 RUNBOOK「自签插件发布（B）」执行。
 
 ---
 
@@ -448,6 +450,8 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 ---
 
 ## 七、里程碑与日程（v1.1 修订，估算 ×1.5–2）
+
+> **历史排期说明（2026-12-03）**：下表是 v1.1 原始估算，M3/M4 的“签名包 + 侧载 + 设置页”按原官方/伙伴市场计划编写；自 2026-12-03 起 B 定位为**未来扩展预留、不设交付里程碑**，此表仅作历史参考，不再作为当前排期。
 
 | 里程碑 | 内容 | 版本 | 预估（1 人） |
 | --- | --- | --- | --- |
@@ -606,7 +610,8 @@ example-1.0.0.umi-plugin (zip)
 ├── icon.png
 └── SIGNATURE          # 签名 JSON（见 §5.0）
 <dataDir>/plugin-packages/<id>/<version>/   # 第三方包安装目录
-<dataDir>/plugins/<id>/                     # 插件数据（官方/第三方同根）
+<dataDir>/plugin-data/<id>/                 # 第三方 config/logs 等（与官方隔离）
+<dataDir>/plugins/<id>/                     # 官方插件数据；第三方 ctx.db 的 data.db 也落这里（历史命名）
 <dataDir>/plugin-backups/<id>/<timestamp>/  # 升级前数据快照
 <dataDir>/plugin-install-state.json         # 安装态 JSON（不新增 DB 表）
 <dataDir>/plugin-keys.json                  # 本地 keyring

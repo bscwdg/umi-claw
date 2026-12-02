@@ -8,16 +8,17 @@
 
 ## 1. 分发模型
 
-- 插件源码在仓库 `plugins/<id>/` 开发，构建出 `main.js`。
+- 官方内置插件（work / marketing）源码在 `plugins/<id>/`，随宿主构建，**不走本文档这条链路**。
+- 自签侧载插件源码放**仓库外独立目录**（如 `D:\umi-plugins\<id>`），或仓库内不参与 `plugin:gen` 的目录（如 `examples/<id>`）；构建出 `main.js` 后再打包。**不要放 `plugins/`**：`scripts/gen-plugin-entries.mjs` 会扫描 `plugins/*` 并把它当内置入口随宿主构建，自签插件会变成“装了但没走隔离”的假象。
 - 发布时用 `scripts/umi-plugin.mjs` **自签**成 `.umi-plugin`；用户通过「安装包/URL」侧载。
 - 首次安装展示 TOFU 指纹并确认；同一 keyId 的升级免确认；换 key/指纹会被拒绝。
-- 私钥只放发布机/CI secret，**绝不入库**；泄露按 §9 吊销。
+- 私钥只放发布机/CI secret，**绝不入库**；泄露按 §12（吊销步骤）/§13（常见错误）处置。
 
 ## 2. 目录结构
 
 ```
-plugins/<id>/
-├── plugin.json          # 清单（id 必须等于目录名）
+<source-dir>/            # 仓库外独立目录，或仓库内 examples/<id>；不要放 plugins/
+├── plugin.json          # 清单（官方内置：id 必须等于目录名；自签建议一致）
 ├── main.js              # 构建产物（pack 要求存在）
 ├── main.ts              # 源码入口
 ├── renderer.ts          # 可选：无第三方 UI（v1 不做）
@@ -33,7 +34,7 @@ plugins/<id>/
   "name": "示例插件",
   "version": "1.0.0",
   "apiVersion": 1,
-  "engines": { "host": ">=5.0.0 <6.0.0" },
+  "engines": { "host": ">=4.3.0 <6.0.0" },
   "description": "一句话说明",
   "capabilities": ["host.ipc.v1", "host.jobs.v1"],
   "inject": ["host"],
@@ -42,7 +43,7 @@ plugins/<id>/
 }
 ```
 
-- `id` 必须等于目录名；`apiVersion` 必填（当前 1）；`engines.host` 建议显式写。
+- `id`：官方内置插件**必须**等于目录名（入口表强制）；自签插件安装器从 manifest 取 id、不强制等于源目录名，但**建议一致**。`apiVersion` 建议显式写（缺省时 `parseManifest` 补 `HOST_API_VERSION`；当前 1）；`engines.host` 建议显式写。
 - `capabilities/inject` 必须与实际使用一致（`ctx.services` 使用 ⊆ inject，P58 锁）。
 - 需要配置时加 `configSchema`（§7），需要权限时加 `permissions`（§6）。
 
@@ -106,24 +107,27 @@ export default definePlugin({
 # 1) 生成签名 key（只做一次；key 文件含私钥，放发布机/CI secret）
 node scripts/umi-plugin.mjs keygen --out D:\release\umi-plugin-key.json
 
-# 2) 构建 main.js（示例；按插件实际构建方式）
-npx esbuild plugins\<id>\main.ts --bundle --platform=node --format=esm --outfile=plugins\<id>\main.js
+# 2) 构建 main.js（<source-dir> 是仓库外独立目录，如 D:\umi-plugins\<id>）
+#    --external 让 SDK 保持 bare import，pack 再用仓库内 alias 静态打进 main.js
+npx esbuild <source-dir>\main.ts --bundle --platform=node --format=esm --outfile=<source-dir>\main.js --external:@umi/plugin-sdk/public
 
 # 3) 打包 + 自签（SDK public 会自动打进 main.js）
-node scripts/umi-plugin.mjs pack --source plugins\<id> --out D:\release\<id>-1.0.0.umi-plugin --key-file D:\release\umi-plugin-key.json --include-public-key
+node scripts/umi-plugin.mjs pack --source <source-dir> --out D:\release\<id>-1.0.0.umi-plugin --key-file D:\release\umi-plugin-key.json --include-public-key
 
 # 4) 宿主侧/发布前验签
 node scripts/umi-plugin.mjs verify --file D:\release\<id>-1.0.0.umi-plugin --allow-self-signed
 ```
 
+> **以下命令必须在仓库根目录执行**：`scripts/umi-plugin.mjs` 与 `scripts/plugin-sdk-bundle.mjs` 内部用相对 cwd 的 `resolve()` 找 `data/tmp`、`plugin-sdk/src`；在别处执行会 ENOENT。
+
 - **自签包必须加 `--include-public-key`**：宿主 keyring 没有该 keyId 时，验签只能从包内 `SIGNATURE.publicKey` 取公钥；不加会报 `PACKAGE_KEY_UNKNOWN`。
 - 版本号遵循 `1.2.3`；升级保持同一 keyId，否则 TOFU 拒绝。
-- 发布产物只发 `.umi-plugin`，不要发私钥/源码。
+- 发布产物只发 `.umi-plugin`，不要发私钥。注意：`pack` 会把源码目录里的文件（含 `main.ts`）一起打进 zip，发布前确认包里没有密钥/内部资料。
 
 ## 10. 安装、升级、回滚、卸载
 
 - 首次安装：设置页选择包/URL → 预览显示 `trust=self`、`fingerprint`、`tofu=new` → 用户确认 → 安装。
-- 升级：同 keyId + 新版本，直接安装/更新；升级保留 `<dataDir>/plugins/<id>/` 数据。
+- 升级：同 keyId + 新版本，直接安装/更新；升级保留 `<dataDir>/plugin-data/<id>/`（config 等）与 `<dataDir>/plugins/<id>/`（ctx.db）数据。
 - 回滚：管理页对已装插件提供回滚到上一版本（带数据快照）。
 - 卸载：默认保留数据；`keepData=false` 删除数据；失败不半删（tombstone）。
 - 崩溃：安装事务日志在启动时回收半装目录/标记 broken。
@@ -141,7 +145,7 @@ node test/plugin-package-format.accept.mjs
 ```
 
 - 模板契约：`templates/plugin` 必须能通过 `plugin-contract`。
-- 新增插件后跑 `npm run plugin:gen`；手改 `*.generated.ts` 会被门禁拒绝。
+- **官方内置插件**新增到 `plugins/` 后才需要跑 `npm run plugin:gen`；自签侧载插件放仓库外/`examples/`，不进入口表，不需要也不应该跑。
 - 自签安装链路变更需补 `plugin-download`/`plugin-installer` 断言。
 
 ## 12. 发布 checklist
@@ -153,3 +157,31 @@ node test/plugin-package-format.accept.mjs
 - [ ] `main.js` 已构建；`keygen/pack/verify` 通过
 - [ ] 真包安装→启用→升级→回滚→卸载（保留/删数据）在干净数据目录跑过
 - [ ] 私钥未入库；泄露时有吊销步骤（`recordPluginRevocation` + 安全模式/卸载）
+
+---
+
+## 13. 最小自签插件接入（测试插件用）
+
+> 只适用于自己开发、以 `.umi-plugin` 侧载的插件。仓库自带 work / marketing 是官方内置插件，不走这条链路。
+
+1. **复制模板到独立源码目录**：`templates/plugin` → `D:\umi-plugins\<id>`（或仓库内 `examples/<id>`）；**不要**放 `plugins/`，否则会被 `plugin:gen` 当内置插件。
+2. **改 manifest**：`id` = 目录名、`version`、`apiVersion: 1`、`engines.host`；入口只 import `@umi/plugin-sdk/public`。
+3. **构建 `main.js`**（TS 用仓库内 esbuild；`pack` 会把 public SDK 静态打进 main.js，但 `main.js` 必须先生成）：
+   ```powershell
+   npx esbuild <source-dir>\main.ts --bundle --platform=node --format=esm --outfile=<source-dir>\main.js --external:@umi/plugin-sdk/public
+   ```
+   `--external` 是必须的：仓库没有 `node_modules/@umi/plugin-sdk`，bare esbuild 解析不到该 alias；`pack` 会用 `scripts/plugin-sdk-bundle.mjs` 的 alias 把它静态打进 `main.js`。
+4. **签名打包 + 验签**（以下命令在**仓库根目录**执行；`--source` 指向第 1 步的独立目录）：
+   ```powershell
+   node scripts/umi-plugin.mjs keygen --out D:\release\umi-plugin-key.json
+   node scripts/umi-plugin.mjs pack --source <source-dir> --out D:\release\<id>-<version>.umi-plugin --key-file D:\release\umi-plugin-key.json --include-public-key
+   node scripts/umi-plugin.mjs verify --file D:\release\<id>-<version>.umi-plugin --allow-self-signed
+   ```
+5. **安装**：设置 → 插件管理 → 选择包（或 URL）→ 预览确认 `trust=self`、`fingerprint`、`tofu=new` → 安装；同 keyId 升级免确认。
+6. **常见错误**：
+   - `PACKAGE_KEY_UNKNOWN`：打包漏了 `--include-public-key`；
+   - `PACKAGE_TOFU_MISMATCH`：换了 key/指纹，需吊销或重新确认；
+   - `PLUGIN_PERMISSION_CONFIG_INVALID`：安装/数据路径含空格，当前 fail-closed（已知限制）；
+   - `PLUGIN_INCOMPATIBLE`：`apiVersion` / `engines.host` 与宿主不匹配；
+   - 安装后不生效：确认源码没放进 `plugins/`（会被当内置插件），并检查管理页是否处于安全模式/总开关。
+7. **验收顺序**：干净数据目录 → 安装 → 启用 → 调一次 IPC → 升级（同 key）→ 回滚（带数据快照）→ 卸载（保留/删数据）。
