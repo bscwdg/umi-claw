@@ -5156,3 +5156,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P2**：finalLocalhost「仅 localhost」没被锁（`allowInsecure=true` + 最终私网仍放行）→ 收紧为初始+最终都 localhost，D30 锁；② **P2**：远程 302→localhost 被放行（dev-only 但可收）→ 同上收紧；③ **P3**：D29 只断言失败未断言原因（URL 门禁坏也绿）→ 加 `/self-signed|certificate/i`；④ **P3**：finalLocalhost 的 IPv6 死分支（初始 URL 不支持 `[::1]`）→ 删除；⑤ **P3**：fixture 无说明/时钟回拨风险 → 加 README；D29 用 `resolveNodePath()`。
 - 前提不成立/已覆盖：D28 无 fetchImpl 注入、真 TLS server、bytes/落盘一致；M1（去放行）→ D28 红、M5（关 TLS 校验）→ D29 红；全量 accept 子代理实测 132 绿。
 - 登记/边界：不读 PROXY；allowInsecure 为 dev-only 且生产无调用方；证书 NotBefore 为生成时刻（README 已记）；D30 后 `allowInsecure` 攻击面进一步收窄。
+
+---
+
+### 5.x 增量 73 · C4 签名索引接入设置页（可更新列表 + 索引安装）（2026-12-02）
+
+**背景**：收口审计指出 preload `indexEntries` 全仓 0 调用、C4 无 UI 消费。本轮把签名索引接到插件管理页，打通「验签索引 → 下载验签 → 安装」并消费索引承诺的 id/version/sha256。
+
+**改动**
+- `src/views/pluginIndexUpdates.ts`（新）：`comparePluginVersion`（点分数字 + semver 预发布排序：`1.0.0-beta < 1.0.0`、build 元数据忽略）、`availableIndexUpdates`（每 id 取最新、仅更高版本/未安装）。
+- `src/views/PluginManager.vue`：新增「签名索引」卡；onMounted `loadIndex()`；列表展示可安装/可更新；`installFromIndex` 先 `inspectUrl(url)` 下载验签，**校验包内 id/version/sha256 与索引一致**，带 `expectedSha256` 安装（TOCTOU），成功后刷新已装/隔离/索引，失败清理临时包并就地提示。
+- `src/views/pluginIndexUpdates.ts` + 页面本地 `.index-list/.index-item` 样式（不再复用 CharacterPage scoped 类）。
+- `test/plugin-index` C4-7（版本比较含预发布/build、每 id 最新、仅更高/未安装）、C4-8（UI 接线：拉取/下载/version+sha 校验/expectedSha256/清理/刷新），8/8。
+- PLAN C4 边界更新：设置页已消费且校验 id/version/sha；仍缺索引资产生成/自动更新提示。
+
+**验收**：`npm run accept`（TEMP=D:\t3、`UMI_ALLOW_PACKAGE_SKIP=1`）→ **132 套全绿（accept×127 + e2e×4 + smoke）**；`plugin-index` 8/8、`ui` 42/42、`plugin` 75/75；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **中**：只校验 id，索引 `sha256` 无消费者、无版本比对，同 id 旧包可静默降级 → 安装前校验 `inspected.version===entry.version`、`packageSha256===entry.sha256`；② **中**：复用 CharacterPage scoped 类导致索引卡无样式 → 改本页 `.index-*` + `.plugin-card`；③ **中/低**：预发布比较反向（`1.0.0-beta` > `1.0.0`）→ semver 预发布规则，C4-7 覆盖；④ **低**：C4-8 纯静态、id 校验/onMounted/刷新变异仍绿 → 加对应断言；⑤ **低**：失败只写上方手动安装卡错误、无就地提示/清理 → 索引卡就地 error/notice + cleanupDownload；按钮全局 busy。
+- 前提不成立/已覆盖：inspectUrl 仍走 https/SSRF/重定向校验；install 会重验签并重算 sha；expectedSha256 防本地换包；M 删 inspectUrl/expectedSha256 → 红。
+- 登记/边界：无 UI 行为测试（纯函数 + 静态接线双锁）；self 索引条目因未传 allowSelfSigned 会失败（签名索引面向 official/partner）；索引资产生成/自动更新提示仍缺。

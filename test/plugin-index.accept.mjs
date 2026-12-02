@@ -1,7 +1,8 @@
 // test/plugin-index.accept.mjs —— Phase 2 C4：静态签名索引
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { Recorder, bundleEntry, assert, assertEq, printResult, writeJson, __dirname } from './_lib.mjs'
+import { Recorder, bundleEntry, assert, assertDeepEq, assertEq, printResult, repoRoot, writeJson, __dirname } from './_lib.mjs'
 import { join } from 'node:path'
 
 const fingerprintFromPublicKey = (der) => createHash('sha256').update(der).digest('hex')
@@ -126,6 +127,47 @@ await r.check('C4-6', 'canonical golden：旧索引字节不变、新吊销字�
   }
   assertEq(mod.canonicalIndexPayload(withRevoked), revokedExpected, '吊销 canonical 排序/字段完整')
   return 'canonical golden ✓'
+})
+
+await r.check('C4-7', '索引→可更新列表：版本比较/每个 id 取最新/仅更高版本', async () => {
+  const mod = await import(
+    pathToFileURL(bundleEntry('src/views/pluginIndexUpdates.ts', 'plugin-index-updates.mjs')).href
+  )
+  assertEq(mod.comparePluginVersion('1.2.3', '1.10.0'), -1, '数字段按数值比较')
+  assertEq(mod.comparePluginVersion('2.0.0', '1.9.9'), 1, '主版本')
+  assertEq(mod.comparePluginVersion('1.0.0', '1.0.0'), 0, '相等')
+  assertEq(mod.comparePluginVersion('1.0.0-beta', '1.0.0'), -1, '预发布低于正式版')
+  assertEq(mod.comparePluginVersion('1.0.0', '1.0.0-beta'), 1, '正式版高于预发布')
+  assertEq(mod.comparePluginVersion('1.0.0-beta.2', '1.0.0-beta.10'), -1, '预发布数字段')
+  assertEq(mod.comparePluginVersion('1.0.0+build', '1.0.0'), 0, 'build 元数据忽略')
+  const updates = mod.availableIndexUpdates(
+    { a: { version: '1.0.0' }, b: { version: '2.0.0' } },
+    [
+      { id: 'a', version: '1.1.0', url: 'https://x/a-1.1' },
+      { id: 'a', version: '1.0.5', url: 'https://x/a-1.0.5' },
+      { id: 'b', version: '2.0.0', url: 'https://x/b-2.0' },
+      { id: 'c', version: '0.1.0', url: 'https://x/c-0.1' }
+    ]
+  )
+  assertDeepEq(updates.map((u) => [u.entry.id, u.entry.version, u.currentVersion]), [
+    ['a', '1.1.0', '1.0.0'],
+    ['c', '0.1.0', null]
+  ], '每个 id 取最新、仅更高版本/未安装')
+  return '索引更新列表 ✓'
+})
+
+await r.check('C4-8', '索引 UI 接线：拉取条目→下载验签→带 expectedSha256 安装', () => {
+  const ui = readFileSync(join(repoRoot, 'src', 'views', 'PluginManager.vue'), 'utf8')
+  assert(/plugins\.indexEntries\(\)/.test(ui), '设置页拉取索引条目')
+  assert(/plugins\.inspectUrl\(item\.entry\.url\)/.test(ui), '从索引下载并验签')
+  assert(/inspected\.version !== item\.entry\.version/.test(ui), '版本必须与索引一致（防降级）')
+  assert(/item\.entry\.sha256 && inspected\.packageSha256 !== item\.entry\.sha256/.test(ui), '哈希必须与索引一致')
+  assert(/cleanupDownload\(packageFile\)/.test(ui), '安装失败清理临时包')
+  assert(/void loadIndex\(\)/.test(ui), 'onMounted 拉取索引')
+  assert(/await loadIndex\(\)/.test(ui), '安装成功后刷新索引')
+  assert(/plugins\.install\(inspected\.packageFile, \{ expectedSha256: inspected\.packageSha256 \}\)/.test(ui), '安装带预期 sha256（TOCTOU）')
+  assert(/availableIndexUpdates\(/.test(ui), '可更新列表用纯函数')
+  return '索引 UI 接线 ✓'
 })
 
 const result = r.toJSON()

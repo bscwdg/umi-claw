@@ -165,6 +165,29 @@
       </div>
     </section>
 
+    <section class="plugin-card">
+      <h3>签名索引</h3>
+      <p class="meta">只展示验签通过的索引条目；安装/更新会先下载并二次验签。</p>
+      <p v-if="indexError" class="error-banner">{{ indexError }}</p>
+      <p v-if="indexInstallError" class="error-banner">{{ indexInstallError }}</p>
+      <p v-if="indexInstallNotice" class="meta">{{ indexInstallNotice }}</p>
+      <p v-else-if="indexBusy" class="meta">正在读取索引…</p>
+      <p v-else-if="!indexUpdates.length" class="meta">暂无可安装/可更新的索引插件。</p>
+      <ul v-else class="index-list">
+        <li v-for="item in indexUpdates" :key="item.entry.id" class="index-item">
+          <div class="index-body">
+            <strong>{{ item.entry.id }}</strong> {{ item.entry.version }}
+            <span v-if="item.currentVersion" class="meta">（当前 {{ item.currentVersion }}）</span>
+            <span v-else class="meta">（未安装）</span>
+          </div>
+          <button class="btn btn-sm" :disabled="Boolean(indexInstallBusy)" @click="installFromIndex(item)">
+            {{ item.currentVersion ? '更新' : '安装' }}
+          </button>
+        </li>
+      </ul>
+      <button class="btn btn-sm btn-ghost" :disabled="indexBusy" @click="loadIndex">刷新索引</button>
+    </section>
+
     <p v-if="loadError" class="error-banner">
       {{ loadError }}
       <button class="btn btn-sm" @click="reload">重试</button>
@@ -350,6 +373,7 @@ import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import type { PluginStatus } from '../../electron/main/kernel/lifecycle'
 import type { CharacterStatus } from '../../electron/main/character/types'
 import { mergeConfigValues } from './pluginConfigDefaults'
+import { availableIndexUpdates, type PluginIndexUpdate } from './pluginIndexUpdates'
 import {
   errorSummary,
   normalizeListPayload,
@@ -393,6 +417,57 @@ function isInstalledRunning(item: Record<string, unknown>): boolean {
 function schemaFields(item: Record<string, unknown>): Array<{ key: string; label: string; type: string; enumValues: unknown[] }> {
   const schema = item.configSchema as { properties?: Record<string, { type?: string; title?: string; enum?: unknown[] }> } | undefined
   return Object.entries(schema?.properties ?? {}).map(([key, value]) => ({ key, label: value.title ?? key, type: value.type ?? 'string', enumValues: value.enum ?? [] }))
+}
+const indexEntries = ref<Array<{ id: string; version: string; url: string; sha256: string }>>([])
+const indexBusy = ref(false)
+const indexError = ref('')
+const indexInstallBusy = ref('')
+const indexInstallError = ref('')
+const indexInstallNotice = ref('')
+const indexUpdates = computed<PluginIndexUpdate[]>(() =>
+  availableIndexUpdates(installed.value.plugins, indexEntries.value)
+)
+async function loadIndex(): Promise<void> {
+  indexBusy.value = true
+  indexError.value = ''
+  try {
+    indexEntries.value = await window.api.plugins.indexEntries()
+  } catch (e) {
+    indexEntries.value = []
+    indexError.value = (e as Error)?.message ?? '读取签名索引失败'
+  } finally {
+    indexBusy.value = false
+  }
+}
+async function installFromIndex(item: PluginIndexUpdate): Promise<void> {
+  const id = item.entry.id
+  if (indexInstallBusy.value) return
+  indexInstallBusy.value = id
+  indexInstallError.value = ''
+  indexInstallNotice.value = ''
+  let packageFile = ''
+  try {
+    // 先下载到 plugin-downloads 并验签（inspectUrl 返回 packageFile + 实际 sha256），
+    // 安装时再带 expectedSha256 防预览后被换包（TOCTOU）。
+    const inspected = await window.api.plugins.inspectUrl(item.entry.url)
+    packageFile = inspected.packageFile
+    if (inspected.id !== id) throw new Error(`索引 id 与包内 id 不一致：${inspected.id}`)
+    if (inspected.version !== item.entry.version) {
+      throw new Error(`索引版本 ${item.entry.version} 与包内版本 ${inspected.version} 不一致`)
+    }
+    if (item.entry.sha256 && inspected.packageSha256 !== item.entry.sha256) {
+      throw new Error('索引声明的 sha256 与下载包不一致，拒绝安装')
+    }
+    await window.api.plugins.install(inspected.packageFile, { expectedSha256: inspected.packageSha256 })
+    indexInstallNotice.value = `「${id}」已从签名索引安装/更新到 ${inspected.version}`
+    await Promise.all([loadInstalled(), loadIsolated()])
+    await loadIndex()
+  } catch (e) {
+    indexInstallError.value = (e as Error)?.message ?? '从索引安装失败'
+    if (packageFile) await window.api.plugins.cleanupDownload(packageFile).catch(() => undefined)
+  } finally {
+    indexInstallBusy.value = ''
+  }
 }
 function installedPermissionText(item: Record<string, unknown>): string {
   const summary = item.permissionSummary as { items?: Array<{ label: string }> } | undefined
@@ -1106,6 +1181,7 @@ onMounted(async () => {
   await loadDevMode()
   await loadInstalled()
   await loadKillSwitch()
+  void loadIndex()
   diagnostics.value = await window.api.plugins.diagnostics().catch(() => null)
 })
 
@@ -1160,6 +1236,29 @@ onUnmounted(() => {
 /* 已安装插件行：元信息 + 按钮行（.btn-row，gap 8）+ 配置表单，不再把按钮塞进文本流 */
 .installed-item {
   margin: var(--space-2) 0 var(--space-3);
+}
+.index-list {
+  list-style: none;
+  padding: 0;
+  margin: var(--space-2) 0 var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.index-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.index-body {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
 }
 .installed-meta {
   margin: 0 0 var(--space-2);
