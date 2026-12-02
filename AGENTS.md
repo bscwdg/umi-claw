@@ -459,6 +459,7 @@ Select-String doc\PROGRESS-4.0.md -Pattern '事实核对|对抗复核'
 - base commit（SHA）+ 本次 diff 的文件清单（`git diff --name-only` 输出）+ 目标行为/验收点；
 - 明确“哪些文件不在本次审查范围”；
 - 冻结方式二选一：① 审查期间不改 scope 内文件；② 执行者先 `git add -N`（让未跟踪文件进 diff）再 `git diff --binary > review.patch`，由执行者创建 `git worktree add --detach <tmp> <base>` 并 apply；reviewer 只在副本上读/跑，**不执行 git 写操作**。只给 base SHA 不给 diff 不算冻结；副本与 patch 在审查结束后清理。
+- 副本依赖：`git worktree` 不带 `node_modules`，执行者需在副本 `npm ci`（或建目录 junction/软链）；`git add -N` 只用于生成 patch，生成后执行者 `git reset` 恢复 index。
 
 **reviewer 规则**：
 - 只审 scope 内文件/提交；scope 外问题只登记，不扩散。
