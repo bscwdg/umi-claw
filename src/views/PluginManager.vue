@@ -125,6 +125,9 @@
         <div class="meta installed-meta">
           <strong>{{ String(item.name) }}</strong> {{ String(item.version) }} ·
           {{ String(item.trustLevel) }}
+          <span v-if="item.status === 'broken'" class="perm-risk risk-high" :title="String(item.lastError || '插件上次启动失败')">
+            运行失败
+          </span>
           <span class="pc-perm">{{ installedPermissionText(item) }}</span>
         </div>
         <div class="btn-row">

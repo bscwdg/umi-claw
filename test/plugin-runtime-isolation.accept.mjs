@@ -375,6 +375,7 @@ function createInstalledFixture(options = {}) {
           entry,
           dataDir,
           enabled: options.enabled !== false,
+          ...(options.status ? { status: options.status } : {}),
           configSchema: { type: 'object', properties: { interval: { type: 'number' } } }
         }
       }
@@ -765,6 +766,57 @@ await r.check('R19', 'plugin:isolated:start：隔离运行时未启用时明确�
     assertEq(children.length, 0, '不启动')
     return '未启用明确报错 ✓'
   } finally {
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R20', 'init 启动失败落盘 broken', async () => {
+  const fx = createInstalledFixture({ config: { interval: 1000 } })
+  const children = []
+  process.env.UMI_PLUGIN_ISOLATION = '1'
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    const child = new FakeChild()
+    children.push(child)
+    return child
+  })
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  try {
+    const init = runtime.init()
+    await waitFor(() => children[0], { timeout: 2000 })
+    children[0].emit('exit', 1) // ready 前退出 → start 失败
+    await init
+    const state = JSON.parse(readFileSync(join(fx.dir, 'plugin-install-state.json'), 'utf8'))
+    assertEq(state.plugins.cfg.status, 'broken', 'init 失败写 broken')
+    assert(state.plugins.cfg.lastError, '带 lastError')
+    return 'init broken ✓'
+  } finally {
+    process.env.UMI_PLUGIN_ISOLATION = '0'
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R21', 'init 成功启动清除历史 broken', async () => {
+  const fx = createInstalledFixture({ config: { interval: 1000 }, status: 'broken' })
+  const children = []
+  process.env.UMI_PLUGIN_ISOLATION = '1'
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    const child = new FakeChild()
+    children.push(child)
+    return child
+  })
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  try {
+    const init = runtime.init()
+    await waitFor(() => children[0], { timeout: 2000 })
+    await driveReady(children[0])
+    await init
+    const state = JSON.parse(readFileSync(join(fx.dir, 'plugin-install-state.json'), 'utf8'))
+    assertEq(state.plugins.cfg.status, 'installed', '成功启动清 broken')
+    return 'init 恢复 installed ✓'
+  } finally {
+    process.env.UMI_PLUGIN_ISOLATION = '0'
     await runtime.disposeHost()
     rmSync(fx.dir, { recursive: true, force: true })
   }

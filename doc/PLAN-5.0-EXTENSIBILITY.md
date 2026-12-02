@@ -377,6 +377,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 - [~] 卸载导出数据（2026-12-02，API/IPC 已通、**UI 入口未接**）：`exportPluginData` 只打包普通文件（拒绝 symlink/junction/200MB 上限/目标需绝对路径且 realpath 后不得在源目录内）；`uninstallPlugin(..., keepData=false, exportPath)` 先导出再删、失败中止；`plugin:uninstall`/preload 已透传 `exportPath`，但 PluginManager 尚未提供导出按钮；`test/plugin-export-data.accept.mjs` E1–E4
 - [x] 自签包需 TOFU 指纹确认；未签名包拒绝；官方/伙伴根密钥由发布流水线注入（本仓库不含根密钥，未注入时 official/partner 按未知 key 拒绝）
 - [x] 回滚同时覆盖二进制与数据快照（`plugin-backups/<id>/<ts>`；previous 恢复 permissions/configSchema）；**快照可校验 ✅ 2026-12-02**：快照同级 `<ts>.manifest.json`（路径+sha256+pluginId），回滚前逐文件校验，失败 fail-closed（`plugin-snapshot-verify` V1–V4）。**已知边界**：旧快照（升级前无 manifest）回滚会 fail-closed，需重新安装/手动清快照；清单是完整性提示，不是防篡改/来源认证（本地可写者可重写清单）
+- [~] 安装态 `installed/broken`（2026-12-02）：`InstallRecord.status/lastError`；安装/更新/回滚写 `installed`；`startInstalledRecord` 启动失败写 `broken` 并在下次成功启动/更新/回滚后恢复；`plugin:installed` 返回状态，管理页显示「运行失败」徽标。**未做**：`installing` 中间态（安装走 staging + 原子状态写，无该窗口）与崩溃恢复扫描。
 - [x] 不兼容包明确拒绝；吊销列表生效（安装 + 启动前检查）
 - [x] 设置页只渲染 schema，不执行任意代码；host 侧按 schema 校验 type/enum/大小/深度
 - [~] 5.0.0-beta.2 干净机器安装/卸载冒烟：打包态 S1–S7 通过；卸载改为"先原子 rename 到 `.deleting-<ts>`，失败即返回可读 `PLUGIN_OPERATION_FAILED` 且不半删；包目录已不存在（ENOENT）时直接清状态；成功写状态后再清理"。Windows 真实子进程 cwd 锁（失败不半删、释放后成功）由 `test/windows-path.accept.mjs` 覆盖；空格路径注入仍为已知限制（fail-closed）。

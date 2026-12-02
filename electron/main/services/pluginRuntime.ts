@@ -76,6 +76,7 @@ import {
   validatePluginConfig,
   readInstallState,
   readPluginRevocations,
+  markPluginRuntimeStatus,
   rollbackPlugin as rollbackInstalledPlugin,
   uninstallPlugin as uninstallInstalledPlugin,
   type InstallRecord,
@@ -972,20 +973,43 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
         applyPermissionUpdate(permissionStore, record.id, existingGrant.permissions, record.permissions ?? {})
       }
     }
-    await isolationManager.start({
-      pluginId: record.id,
-      name: record.name,
-      version: record.version,
-      entry: record.entry,
-      mainPath: join(record.packageDir, 'main.js'),
-      packageDir: record.packageDir,
-      // 老安装态/手工写状态可能缺 dataDir：走与 init 自动启动一致的兜底，
-      // 否则 buildPluginPermissionEnv 收到 undefined 会报「无法检查 reparse point」。
-      dataDir,
-      services: record.permissions?.services ?? [],
-      permissions: record.permissions,
-      config: readInstalledConfig(record, dataDir)
-    })
+    try {
+      await isolationManager.start({
+        pluginId: record.id,
+        name: record.name,
+        version: record.version,
+        entry: record.entry,
+        mainPath: join(record.packageDir, 'main.js'),
+        packageDir: record.packageDir,
+        // 老安装态/手工写状态可能缺 dataDir：走与 init 自动启动一致的兜底，
+        // 否则 buildPluginPermissionEnv 收到 undefined 会报「无法检查 reparse point」。
+        dataDir,
+        services: record.permissions?.services ?? [],
+        permissions: record.permissions,
+        config: readInstalledConfig(record, dataDir)
+      })
+      // 启动成功清掉历史 broken（只在确实是 broken 时写盘）；写状态失败不影响启动结论
+      if (record.status === 'broken') {
+        try {
+          markPluginRuntimeStatus(deps.dataDir(), record.id, 'installed')
+        } catch (markError) {
+          pluginLogger(`[plugin:${record.id}] 清除 broken 失败：${(markError as Error)?.message ?? markError}`)
+        }
+      }
+    } catch (e) {
+      // 运行期启动失败落盘 broken：刷新/重试/运维诊断能对上号，不用只看日志
+      try {
+        markPluginRuntimeStatus(
+          deps.dataDir(),
+          record.id,
+          'broken',
+          (e as Error)?.message ?? '插件启动失败'
+        )
+      } catch (markError) {
+        pluginLogger(`[plugin:${record.id}] 记录 broken 失败：${(markError as Error)?.message ?? markError}`)
+      }
+      throw e
+    }
   }
 
   return {
@@ -1054,60 +1078,27 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
             logger: pluginLogger
           })
 
-          // C2 之前的产品接线：安装器写入 plugin-install-state.json 后，runtime 启动
-          // 启用中的隔离插件；C2 只需写状态文件与 staging child，不再改 runtime。
-          const installStatePath = join(dataDir, 'plugin-install-state.json')
-          if (existsSync(installStatePath)) {
+          // 安装器写入 plugin-install-state.json 后，启动启用中的隔离插件。
+          // 必须走 startInstalledRecord：否则启动失败/成功不会落 broken/installed，
+          // 与手动启动的语义分叉（审查 F1）。
+          for (const [pluginId, record] of Object.entries(readInstallState(dataDir).plugins)) {
+            if (record.enabled === false || !record.packageDir) continue
+            const entry =
+              record.entry ??
+              join(dataDir, 'plugin-runtime', deps.appInfo().version, 'pluginProcessChild.js')
+            if (!existsSync(entry)) {
+              pluginLogger(`[plugin:${pluginId}] 隔离入口不存在，跳过：${entry}`)
+              try {
+                markPluginRuntimeStatus(dataDir, pluginId, 'broken', '隔离入口不存在')
+              } catch (e) {
+                pluginLogger(`[plugin:${pluginId}] 记录 broken 失败：${(e as Error)?.message ?? e}`)
+              }
+              continue
+            }
             try {
-              const raw = JSON.parse(readFileSync(installStatePath, 'utf8')) as {
-                schema?: number
-                plugins?: Record<string, {
-                  version?: string
-                  name?: string
-                  packageDir?: string
-                  dataDir?: string
-                  entry?: string
-                  permissions?: import('../kernel/manifest').PluginPermissions
-                  config?: unknown
-                  enabled?: boolean
-                  keyId?: string
-                }>
-              }
-              if (raw.schema === 1 && raw.plugins) {
-                for (const [pluginId, record] of Object.entries(raw.plugins)) {
-                  if (record.enabled === false || !record.packageDir) continue
-                  const policyBlocked = isPluginBlockedByPolicy(dataDir, { keyId: record.keyId } as InstallRecord)
-                  if (policyBlocked) {
-                    pluginLogger('策略阻止启动：' + policyBlocked)
-                    continue
-                  }
-                  const entry =
-                    record.entry ??
-                    join(dataDir, 'plugin-runtime', deps.appInfo().version, 'pluginProcessChild.js')
-                  if (!existsSync(entry)) {
-                    pluginLogger(`[plugin:${pluginId}] 隔离入口不存在，跳过：${entry}`)
-                    continue
-                  }
-                  try {
-                    await isolationManager.start({
-                      pluginId,
-                      name: record.name ?? pluginId,
-                      version: record.version ?? '',
-                      entry,
-                      mainPath: join(record.packageDir, 'main.js'),
-                      packageDir: record.packageDir,
-                      dataDir: record.dataDir ?? join(dataDir, 'plugin-data', pluginId),
-                      services: record.permissions?.services ?? [],
-                      permissions: record.permissions,
-                      config: readInstalledConfig(record, record.dataDir ?? join(dataDir, 'plugin-data', pluginId))
-                    })
-                  } catch (e) {
-                    pluginLogger(`[plugin:${pluginId}] 隔离启动失败：${(e as Error)?.message ?? e}`)
-                  }
-                }
-              }
+              await startInstalledRecord({ ...record, id: pluginId, entry })
             } catch (e) {
-              pluginLogger(`读取 plugin-install-state.json 失败：${(e as Error)?.message ?? e}`)
+              pluginLogger(`[plugin:${pluginId}] 隔离启动失败：${(e as Error)?.message ?? e}`)
             }
           }
         }

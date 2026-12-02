@@ -4861,3 +4861,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1 测试**：D18–D20 都走 localhost 不装 pin、D23 注入 fetchImpl 不执行 `pinnedNodeFetch`、D24 仅源码 grep，故 `false && pinned` 关闭连接 pin 仍全绿 → 导出 `pinnedNodeFetch`，D26 用本地 HTTP server + 伪造公网 hostname 验证「连接 pin 到 127.0.0.1、Host 仍 hostname」；② **P2 测试**：无「公网+私网混合」用例，改成只校验首地址仍绿 → D25；③ **P3**：D23 未断言第二个地址 → 补；`createPinnedLookup([])` TypeError → 空守卫 D27；文档单数/无回退口径 → PLAN 与 PROGRESS 本条更正。
 - 前提不成立/已覆盖：`resolveAllowed` 用 `find` 逐条过滤，任一私网即拒绝（非只校验首个）；pin 数组只含已校验地址；每跳重新 resolve+pin；IP 字面量归一后校验；Electron30/Node20 `{all:true}` 可接受数组且实测回退成功。
 - 登记/边界：IPv4-compatible IPv6 `[::127.0.0.1]` 既有漏判（本机 ENETUNREACH，无实证利用，非本次引入）；不读 HTTP(S)_PROXY；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 59 · C2 安装态 broken 落盘 + init 统一启动路径（2026-12-02）
+
+**计划口径**：B/C2 安装态 `installed/broken`（`installing` 与崩溃恢复仍未做）。
+
+**改动**
+- `pluginInstaller.ts`：`InstallRecord.status?: 'installed'|'broken'` + `lastError?`；安装/更新/回滚写 `installed`；`markPluginRuntimeStatus`（未知 id 返回 false；`lastError` 脱敏绝对路径并截 300）。
+- `pluginRuntime.ts`：**init 自动启动改走 `startInstalledRecord`**（统一策略/状态/入口检查；入口不存在也落 broken）；启动失败写 broken，成功且原 broken 时恢复 installed；两处 mark 各自 try/catch，不让状态写失败改写 start 结果。
+- `PluginManager.vue`：安装列表 `status==='broken'` 显示「运行失败」徽标（title=脱敏 lastError）。
+- 测试：`plugin-installer` C2-12（installed→broken→更新/回滚恢复、未知 id、lastError 脱敏）；`plugin-runtime-isolation` R20（init 启动失败落 broken）/R21（init 成功清 broken），20/20。
+
+**验收**：`plugin-installer` 14/14；`plugin-runtime-isolation` 20/20；`plugin` 74/74；`plugin-download` 27/27；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **高**：init 自动启动绕过 `startInstalledRecord`，失败不落 broken、成功不清 broken → init 改走统一函数，R20/R21 覆盖；② **中**：成功分支 mark 抛错被同一 catch 吞成「启动失败」→ 两处 mark try/catch + log；③ **中**：runtime 分支零断言（删 broken/恢复仍全绿）→ R20/R21；④ **低**：`lastError` 含绝对路径且直接进 UI title → 脱敏 `<path>`，C2-12 断言；⑤ **低**：测试 id 重复 → 新增改 C2-12。
+- 前提不成立/已覆盖：update/rollback 显式 `installed` 覆盖 broken；`previous` 不带 status；kill switch/安全模式/吊销在 try 外抛不标 broken；`enabled=false`/无 manager 不标；tmp+rename 原子。
+- 登记/边界：start await 期间若完成更新，旧快照失败可能把新记录标 broken（单进程窄窗口，未加锁）；徽标只看记录不看运行态（stop 后保持 broken）；`installing`/崩溃恢复扫描未做；全量 131 套 accept 未跑。

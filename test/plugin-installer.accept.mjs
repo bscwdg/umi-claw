@@ -377,6 +377,57 @@ await r.check('C2-13', 'TOFU 更新换 keyId：自签插件拒绝静默换 key',
   }
 })
 
+await r.check('C2-12', '安装态：installed → broken 落盘；更新恢复 installed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-inst-status-'))
+  try {
+    const src = join(root, 'src')
+    makeSource(src)
+    const first = await pack(root, src, '1.0.0')
+    const dataDir = join(root, 'data')
+    const installed = mod.installPlugin({
+      dataDir,
+      packageFile: first.out,
+      allowSelfSigned: true,
+      hostVersion: '5.0.0',
+      stagingChildSource: join(root, 'child.js')
+    })
+    assertEq(installed.ok, true, JSON.stringify(installed))
+    assertEq(mod.readInstallState(dataDir).plugins.demo.status, 'installed', '安装后 status=installed')
+
+    assertEq(mod.markPluginRuntimeStatus(dataDir, 'demo', 'broken', '隔离进程退出'), true, '标 broken')
+    const broken = mod.readInstallState(dataDir).plugins.demo
+    assertEq(broken.status, 'broken', 'disk status=broken')
+    assertEq(broken.lastError, '隔离进程退出', 'lastError')
+    assertEq(mod.markPluginRuntimeStatus(dataDir, 'missing', 'broken'), false, '未知插件返回 false')
+
+    // lastError 脱敏：绝对路径不展示在 UI title
+    mod.markPluginRuntimeStatus(dataDir, 'demo', 'broken', 'C:\\secret\\plugin.js 启动失败')
+    const sanitized = mod.readInstallState(dataDir).plugins.demo.lastError
+    assert(!sanitized.includes('secret'), 'lastError 不含绝对路径')
+    assert(sanitized.includes('<path>'), 'lastError 用占位符')
+
+    const second = await pack(root, src, '2.0.0', first.kp)
+    const updated = mod.installPlugin({
+      dataDir,
+      packageFile: second.out,
+      allowSelfSigned: true,
+      hostVersion: '5.0.0',
+      stagingChildSource: join(root, 'child.js')
+    })
+    assertEq(updated.ok, true, JSON.stringify(updated))
+    assertEq(mod.readInstallState(dataDir).plugins.demo.status, 'installed', '更新后恢复 installed')
+
+    // 回滚也恢复 installed（previous 来自更新前的记录）
+    mod.markPluginRuntimeStatus(dataDir, 'demo', 'broken', 'again')
+    const rb = mod.rollbackPlugin(dataDir, 'demo')
+    assertEq(rb.ok, true, JSON.stringify(rb))
+    assertEq(mod.readInstallState(dataDir).plugins.demo.status, 'installed', '回滚后 installed')
+    return '安装态 broken ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 const result = r.toJSON()
 const ok = printResult(result)
 writeJson(join(__dirname, 'accept-result-plugin-installer.json'), result)

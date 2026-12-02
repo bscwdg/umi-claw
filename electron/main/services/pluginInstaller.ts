@@ -60,6 +60,10 @@ export interface InstallRecord {
   trustLevel: 'official' | 'partner' | 'self'
   keyId: string
   enabled: boolean
+  /** C2 安装态：正常运行 installed；启动失败/异常 broken（UI 可提示） */
+  status?: 'installed' | 'broken'
+  /** broken 时的最近错误（脱敏路径并截断） */
+  lastError?: string
   installedAt: number
   updatedAt: number
   entry: string
@@ -499,6 +503,32 @@ function writeInstallState(dataDir: string, state: InstallState): void {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
   writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8')
   renameSync(tmp, file)
+}
+
+/** C2 安装态：记录第三方插件启动失败（broken），UI/运维可据此提示 */
+export function markPluginRuntimeStatus(
+  dataDir: string,
+  pluginId: string,
+  status: 'installed' | 'broken',
+  message?: string
+): boolean {
+  const state = readInstallState(dataDir)
+  const current = state.plugins[pluginId]
+  if (!current) return false
+  const next: InstallRecord = {
+    ...current,
+    status,
+    lastError:
+      status === 'broken'
+        ? String(message ?? '启动失败')
+            .replace(/[A-Za-z]:\\[^\s:;'"]+/g, '<path>')
+            .replace(/(?:^|\s)\/[^\s:;'"]+/g, ' <path>')
+            .slice(0, 300)
+        : undefined,
+    updatedAt: Date.now()
+  }
+  writeInstallState(dataDir, { schema: 1, plugins: { ...state.plugins, [pluginId]: next } })
+  return true
 }
 
 function safeEntryName(name: string): string | null {
@@ -1372,6 +1402,7 @@ function installPluginImpl(options: InstallOptions): InstallResult {
     packageDir: finalDir,
     dataDir,
     trustLevel: verified.trust,
+    status: 'installed',
     keyId: verified.signature.keyId,
     enabled: true,
     installedAt: existing?.installedAt ?? now,
@@ -1445,6 +1476,8 @@ export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResul
     dataDir: current.previous.dataDir,
     installedAt: current.previous.installedAt,
     updatedAt: Date.now(),
+    status: 'installed',
+    lastError: undefined,
     permissions: current.previous.permissions ?? current.permissions,
     configSchema: current.previous.configSchema ?? current.configSchema,
     previous: undefined
