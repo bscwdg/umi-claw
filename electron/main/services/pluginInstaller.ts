@@ -738,16 +738,168 @@ export function collectPluginDiagnostics(dataDir: string): {
   }
 }
 
-function isRevoked(dataDir: string, keyId: string, fingerprint: string): boolean {
+export interface PluginRevocationEntry {
+  at: number
+  reason: string
+  source?: 'local' | 'index' | 'manual'
+}
+
+export interface PluginRevocationsState {
+  schema: 1
+  /** 吊销 keyId（官方/伙伴 keyring 或自签 key） */
+  keys: Record<string, PluginRevocationEntry>
+  /** 吊销 TOFU 指纹 */
+  fingerprints: Record<string, PluginRevocationEntry>
+}
+
+function isSafeRevocationId(id: string): boolean {
+  return (
+    id.length > 0 &&
+    id.length <= 200 &&
+    !/^__proto__$|^constructor$|^prototype$/.test(id) &&
+    !/[\u0000-\u001f\u007f]/.test(id)
+  )
+}
+
+function sanitizeRevocationReason(raw: unknown): string {
+  const text = String(raw ?? 'revoked').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+  return (text || 'revoked').slice(0, 200)
+}
+
+function emptyRevocations(): PluginRevocationsState {
+  return { schema: 1, keys: Object.create(null), fingerprints: Object.create(null) }
+}
+
+function normalizeRevocation(value: unknown): PluginRevocationEntry | null {
+  if (value === true) return { at: 0, reason: 'legacy', source: 'local' }
+  // 旧文件可能写 "true"/1/-1 这类 truthy 值；true 才吊销，0/false/null 不吊销
+  if (typeof value === 'string' && value) return { at: 0, reason: 'legacy', source: 'local' }
+  if (typeof value === 'number' && value !== 0) return { at: 0, reason: 'legacy', source: 'local' }
+  if (value && typeof value === 'object') {
+    const raw = value as { at?: unknown; reason?: unknown; source?: unknown }
+    const at = Number(raw.at)
+    const source =
+      raw.source === 'index' || raw.source === 'manual' || raw.source === 'local'
+        ? raw.source
+        : 'local'
+    return {
+      at: Number.isFinite(at) && at > 0 && at < 8.64e15 ? at : 0,
+      reason: sanitizeRevocationReason(raw.reason),
+      source
+    }
+  }
+  return null
+}
+
+/** 读取吊销清单（兼容旧 {keys:{id:true}} 布尔格式，归因为 legacy/local） */
+export function readPluginRevocations(dataDir: string): PluginRevocationsState {
+  const empty = emptyRevocations()
   try {
     const raw = JSON.parse(readFileSync(join(dataDir, 'plugin-revocations.json'), 'utf8')) as {
       keys?: Record<string, unknown>
       fingerprints?: Record<string, unknown>
     }
-    return Boolean(raw.keys?.[keyId] || raw.fingerprints?.[fingerprint])
+    for (const [id, value] of Object.entries(raw.keys ?? {})) {
+      const entry = normalizeRevocation(value)
+      if (entry && isSafeRevocationId(id)) empty.keys[id] = entry
+    }
+    for (const [id, value] of Object.entries(raw.fingerprints ?? {})) {
+      const entry = normalizeRevocation(value)
+      if (entry && isSafeRevocationId(id)) empty.fingerprints[id] = entry
+    }
   } catch {
-    return false
+    /* 无文件/坏文件按空 */
   }
+  return empty
+}
+
+/** 记录吊销归因（reason/at/source）；原子写盘。C4 索引/本地运营共用。 */
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    /* 极端环境不支持 SharedArrayBuffer 时退化为忙等一次 */
+  }
+}
+
+/** 简单跨进程文件锁：wx 创建 + 重试；10s 视为陈旧锁 */
+function withRevocationLock<T>(dataDir: string, fn: () => T): T {
+  const lock = join(dataDir, 'plugin-revocations.lock')
+  mkdirSync(dirname(lock), { recursive: true })
+  let acquired = false
+  for (let i = 0; i < 50; i++) {
+    try {
+      closeSync(openSync(lock, 'wx'))
+      acquired = true
+      break
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== 'EEXIST') break
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { force: true })
+      } catch {
+        /* 锁已被释放 */
+      }
+      sleepSync(10)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    if (acquired) rmSync(lock, { force: true })
+  }
+}
+
+export function recordPluginRevocation(
+  dataDir: string,
+  kind: 'key' | 'fingerprint',
+  id: string,
+  entry: { reason: string; source?: PluginRevocationEntry['source']; at?: number }
+): PluginRevocationsState {
+  const normalizedId = String(id ?? '').trim()
+  if (!isSafeRevocationId(normalizedId)) throw new Error('吊销 id 不合法')
+  const source =
+    entry.source === 'index' || entry.source === 'local' || entry.source === 'manual'
+      ? entry.source
+      : 'manual'
+  const at = Number(entry.at)
+  const record: PluginRevocationEntry = {
+    at: Number.isFinite(at) && at > 0 && at < 8.64e15 ? at : Date.now(),
+    reason: sanitizeRevocationReason(entry.reason),
+    source
+  }
+  return withRevocationLock(dataDir, () => {
+    const state = readPluginRevocations(dataDir)
+    const file = join(dataDir, 'plugin-revocations.json')
+    // 坏文件先留证，避免 write 把旧吊销清单直接覆盖（fail-open 风险）
+    try {
+      if (existsSync(file)) JSON.parse(readFileSync(file, 'utf8'))
+    } catch {
+      try {
+        renameSync(file, `${file}.corrupt-${Date.now()}`)
+      } catch {
+        /* 备份失败仍继续写新状态 */
+      }
+    }
+    if (kind === 'key') state.keys[normalizedId] = record
+    else state.fingerprints[normalizedId] = record
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+    writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8')
+    for (let i = 0; i < 3; i++) {
+      try {
+        renameSync(tmp, file)
+        return state
+      } catch {
+        sleepSync(20)
+      }
+    }
+    renameSync(tmp, file)
+    return state
+  })
+}
+
+function isRevoked(dataDir: string, keyId: string, fingerprint: string): boolean {
+  const state = readPluginRevocations(dataDir)
+  return Boolean(state.keys[keyId] || state.fingerprints[fingerprint])
 }
 function isSubsetPermissions(next: PluginPermissions | undefined, previous: PluginPermissions | undefined): boolean {
   const n = next ?? {}
@@ -775,10 +927,7 @@ export function isPluginBlockedByPolicy(dataDir: string, record: Pick<InstallRec
   if (isPluginKillSwitchEnabled(dataDir)) return 'PLUGIN_KILL_SWITCH'
   if (record.keyId) {
     try {
-      const raw = JSON.parse(readFileSync(join(dataDir, 'plugin-revocations.json'), 'utf8')) as {
-        keys?: Record<string, unknown>
-      }
-      if (raw.keys?.[record.keyId]) return 'PLUGIN_REVOKED'
+      if (readPluginRevocations(dataDir).keys[record.keyId]) return 'PLUGIN_REVOKED'
     } catch {
       // 无吊销文件
     }

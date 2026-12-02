@@ -159,6 +159,8 @@ const ACCEPT = [
   ['plugin-export-data', 'test/plugin-export-data.accept.mjs'],
   // C2：URL 侧载下载（https/上限/hash）
   ['plugin-download', 'test/plugin-download.accept.mjs'],
+  // C8：吊销归因
+  ['plugin-revocation', 'test/plugin-revocation.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

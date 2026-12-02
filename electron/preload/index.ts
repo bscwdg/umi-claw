@@ -703,6 +703,10 @@ const api = {
     uninstall: (id: string, keepData = true, exportPath?: string) =>
       call<unknown>('plugin:uninstall', { id, keepData, exportPath }),
     installed: () => call<{ schema: 1; plugins: Record<string, unknown> }>('plugin:installed'),
+    revocations: () =>
+      call<{ schema: 1; keys: Record<string, unknown>; fingerprints: Record<string, unknown> }>(
+        'plugin:revocations:get'
+      ),
     pickPackage: () => call<string | null>('plugin:pick-package'),
     inspectPackage: (packageFile: string) =>
       call<{

@@ -4742,3 +4742,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1**：`startsWith('fc'/'fd')` 作用于 hostname，误杀 `fdroid.org`/`fcc.gov` → 仅对含 `:` 的 IPv6 字面量判断，D13 锁；② **P2**：IPv6 覆盖不全（fe81/fec0/NAT64/6to4/Teredo）、`URL.hostname` 带 `[]` → 重写网段判断 + 剥方括号，D13/D15；③ **P2**：删「重定向中间跳协议校验」变异仍绿 → D12 断言只对 https 发一次请求；④ **P3**：最终 `res.url` 不查私网、3xx body 未 cancel、DNS 不受 timeout → 全补；⑤ **P2 文档**：PLAN/PROGRESS 旧描述（`installPluginFromUrl`/D1–D6/SSRF 待接线）→ 本增量同步。
 - 前提不成立/已登记：DNS rebinding（解析后未 pin IP）、`allowInsecureLocalhost` 下远程 302→localhost（dev-only）作为已知边界写入 PLAN；多地址任一私网即拒绝（过严但 fail-closed）。
 - 登记/边界：安装 IPC/UI 未接；全量 130 套 accept 未跑。
+
+---
+
+### 5.x 增量 53 · C8 吊销归因 + 并发/旧格式加固（2026-12-02）
+
+**计划口径**：C8 运营最小集——吊销/崩溃归因（吊销部分）。
+
+**改动**
+- `pluginInstaller.ts`：
+  - `readPluginRevocations` 兼容旧布尔/truthy 值（`true`/`"true"`/`1`/`-1` 吊销；`0`/`false`/`null` 不吊销），归因 legacy/local；坏文件按空。
+  - `recordPluginRevocation(key|fingerprint, reason/at/source)`：**跨进程文件锁（wx + 10s 陈旧锁）+ 3 次 rename 重试**；坏 JSON 先 `corrupt-<ts>` 留证再写；保留 id（`__proto__/constructor/prototype/空/超 200`）拒绝；reason 去控制字符并截 200；at/source 归一。
+  - `isRevoked`/`isPluginBlockedByPolicy` 走新读取；`state` 用 null-proto map 防原型污染。
+- `pluginRuntime`/`preload`：`plugin:revocations:get` + `plugins.revocations()`。
+- `test/plugin-revocation.accept.mjs` R1–R5：归因/默认 at、旧布尔+truthy 兼容、坏文件留证、策略门禁、保留 id/reason 清洗、IPC 接线；counts 131/ACCEPT126/127。
+- PLAN C8 标注已知边界：C4 签名索引未实现、`recordPluginRevocation` 暂无生产调用方；fingerprint 吊销只在安装/回滚校验；插件进程可改吊销文件（需 B2 allowlist）。
+
+**验收**：`plugin-revocation` 5/5；`plugin-installer` 13/13；`plugin` 74/74；`plugin-download` 15/15；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **中**：旧 truthy 非布尔值不再吊销（fail-open）→ 字符串/数字 truthy 归一为 legacy，R2 覆盖；② **中**：并发 record 丢更新/rename EPERM → 文件锁 + 重试，锁内读改写；③ **中**：坏 JSON 被 record 覆盖丢旧吊销 → 先备份 `corrupt-<ts>` 再写；④ **中**：测试咬合不足（默认 at/保留 id/清洗无断言）→ R1 默认 at、R5 边界 id/reason；⑤ **低**：`__proto__` 原型污染、无文件时 `constructor` 误命中 → 安全 id + null-proto map，R5 锁；⑥ **文档**：PROGRESS/PLAN 旧口径（原子落盘/C4 共用）→ 本增量与 PLAN 边界同步。
+- 前提不成立/已覆盖：`isPluginBlockedByPolicy` 每次只读一次（审查方复核）；`isRevoked` 仅安装期，非高频；keys/fingerprints 分表不冲突。
+- 登记/边界：C4 索引/吊销列表未实现，record 暂无生产调用方；fingerprint 吊销不阻断已装插件启动；插件进程 fs 权限可改吊销文件（B2 allowlist 待接）；R4 仍为源码/IPC 接线断言（runtime 行为测法未复用）；全量 131 套 accept 未跑。

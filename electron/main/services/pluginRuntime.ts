@@ -71,6 +71,7 @@ import {
   stripUnknownPluginConfig,
   validatePluginConfig,
   readInstallState,
+  readPluginRevocations,
   rollbackPlugin as rollbackInstalledPlugin,
   uninstallPlugin as uninstallInstalledPlugin,
   type InstallRecord,
@@ -640,6 +641,11 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '卸载失败' } }
     })
     deps.ipc.removeHandler('plugin:installed')
+    deps.ipc.removeHandler('plugin:revocations:get')
+    deps.ipc.handle('plugin:revocations:get', () => ({
+      ok: true,
+      data: readPluginRevocations(deps.dataDir())
+    }))
     deps.ipc.handle('plugin:installed', () => {
       // 列表页要展示"这个插件能做什么"：把 manifest 权限翻成人话随记录返回（不落盘）
       const state = readInstallState(deps.dataDir())
