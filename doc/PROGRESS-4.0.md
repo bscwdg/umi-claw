@@ -4423,3 +4423,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① U3 probe fallback 只 `endsWith`（少一级 `..` 变异仍绿）→ 精确断言 `D:\repo\.probe-user-data\user-data`；② U5 只看文本 grep（整段注入被注释仍绿）→ 断言注入含 `existsSync`/`__dirname`/`process.env` 且未被整段注释；③ 行数口径 off-by-one（`split('\n')` 多算尾空行）→ 两套统一 `replace(/\n$/,'')` 后 2,356；第一刀 L3 阈值同步收紧到 2,360；④ PLAN 标题仍写「第一刀」→ 改为「第一/二刀」并写明 userData 第二刀。
 - 前提不成立/已覆盖：便携/安装/probe/dev 四路径逐条等价（审查方 HEAD vs 新模块实测）；dev 只设 userData；CLAW_DATA_DIR 空串回落；顺序 configure 在 lock 前。
 - 登记/边界：F2 U5 文本 grep 对「改名+注释」的兜底靠行数 ratchet，接受；F5 测试硬编码 Windows 分隔符，CI accept 在 windows-latest，接受；`typecheck:vue` ratchet 49<52；全量 117 套 accept 未跑。
+
+---
+
+### 5.x 增量 36 · C 小债：index.ts 拆分第三刀（Gateway 实例锁端口）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（目标 ≤1,800 行）。
+
+**改动**
+- 新增 `electron/main/startup/gatewayPort.ts`：`readActualGatewayPort({configDir, isProcessAlive?})` —— 只认 `gateway.<hash>.lock`（排除 `gateway.state.lock`）、`stateDir` 有值才比较、PID 存活（默认 `process.kill(pid,0)`，EPERM 视为存活）、多锁取 `startTime` 最新、坏 JSON/异常一律 undefined。
+- `index.ts` 删除原 `isProcessAlive`/`readActualGatewayPort`（约 42 行），改 import + 注入 `openClawPaths.configDir(configManager.getDataDir())`；**2,356 → 2,313 行**。
+- 新增 `test/startup-gateway-port.accept.mjs` G1/G2/G2b/G3/G4/G5/G6 并注册 run-all：无锁目录、state.lock 新 startTime 仍排除、坏 JSON/缺 pid/port、缺 stateDir 放行、stateDir 不匹配、PID 不存活（注入与默认实现）与存活、多锁取最新、index 精确注入 configDir + 行数 ratchet；counts 118/ACCEPT113/114。
+
+**验收**：`startup-gateway-port` 7/7；`startup-user-data` 5/5；`startup-log-forwarding` 4/4；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① G6 只断言 dataDir、真正使用的 configDir 未锁（改成 portableHome 仍绿）→ 精确断言 `configDir: openClawPaths.configDir(configManager.getDataDir())`；② state.lock 的 startTime 低于实例锁，删排除条件仍绿 → 改为最新 startTime；③ 默认 `isProcessAlive` 零覆盖（恒 true/false 仍绿）→ 增加不注入用例（死 PID undefined、当前 PID 认）；④ 缺 stateDir 放行分支无用例 → 新增 G2b；⑤ `deps.dataDir` 必填但未读取 → 删除，仅保留 configDir；⑥ 测试头注释/PLAN 标题/PROGRESS → 修正/补记。
+- 前提不成立/已覆盖：原实现逐条件（regex、toPosix、pid/port 过滤、stateDir、startTime、外层 catch）等价；全仓 isProcessAlive 仅此一处；getDataDir 纯字段、client 初始化晚于调用，无时序回归。
+- 登记/边界：`typecheck:vue` ratchet 49<52；全量 118 套 accept 未跑。

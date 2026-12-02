@@ -68,6 +68,7 @@ import { createApprovalRoute } from './services/approvalRoute'
 import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
 import { createLogForwarding } from './startup/logForwarding'
 import { configureUserDataPaths } from './startup/userData'
+import { readActualGatewayPort } from './startup/gatewayPort'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
 import {
@@ -209,52 +210,6 @@ function getOpenClawRuntimeConfig() {
 
 // ─── Gateway Client wiring（Commit 01） ───────────────────────────────────────
 
-/** PID 是否存活：EPERM（进程在但无权发信号）也视为存活 */
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e: any) {
-    return e?.code === 'EPERM'
-  }
-}
-
-/**
- * 读 OpenClaw 实际监听端口（配置端口被占时 OpenClaw 自动退让，实测 3213→3214）。
- *
- * 锁文件由 OpenClaw 写在 <configDir>/tmp/openclaw/gateway.<hash>.lock，内容含
- * pid/port/stateDir/startTime。这里只认 hash 段无点的实例锁（排除 gateway.state.lock）、
- * stateDir 必须对应当前 dataDir（防跨数据目录误读）、PID 必须仍存活（防残留旧锁），
- * 多份锁取 startTime 最新。任何异常返回 undefined（读锁失败不影响配置端口探活）。
- */
-function readActualGatewayPort(): number | undefined {
-  try {
-    const dataDir = configManager.getDataDir()
-    const configDir = openClawPaths.configDir(dataDir)
-    const lockDir = join(configDir, 'tmp', 'openclaw')
-    if (!existsSync(lockDir)) return undefined
-    const expectedStateDir = toPosix(configDir)
-    const locks = readdirSync(lockDir)
-      // 负向先行排除 gateway.state.lock（`state` 本身能匹配 [^.]+，不显式排除会漏进来）
-      .filter((file) => /^gateway\.(?!state\.lock$)[^.]+\.lock$/.test(file))
-      .map((file) => {
-        try {
-          return JSON.parse(readFileSync(join(lockDir, file), 'utf8')) as Record<string, unknown>
-        } catch {
-          return null
-        }
-      })
-      .filter((lock): lock is Record<string, unknown> => Boolean(lock))
-      .filter((lock) => Number(lock.pid) > 0 && Number(lock.port) > 0)
-      .filter((lock) => !lock.stateDir || toPosix(String(lock.stateDir)) === expectedStateDir)
-      .filter((lock) => isProcessAlive(Number(lock.pid)))
-      .sort((a, b) => Number(b.startTime ?? 0) - Number(a.startTime ?? 0))
-    return locks.length ? Number(locks[0].port) : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /**
  * 解析当前配置下的 Gateway 模型选择。**每次调用都重读配置**（不做启动快照）：
  * 全新安装时客户端先于 Setup 构造（providers 为空），用户在 Setup 里选了支持图片的模型后
@@ -351,7 +306,9 @@ function createWorkGatewayClient(): GatewayClient {
       // 插件未启用/未激活时 registry 返回 OPENCLAW_NOT_READY（不建库）。
       return resolveConversationKey(projectId)
     },
-    actualPortResolver: () => readActualGatewayPort(),
+    actualPortResolver: () => readActualGatewayPort({
+      configDir: openClawPaths.configDir(configManager.getDataDir())
+    }),
     logger: (message: string) => console.log(message)
   })
   console.log(
