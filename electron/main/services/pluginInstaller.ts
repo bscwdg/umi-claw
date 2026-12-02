@@ -110,19 +110,31 @@ export type DownloadResult =
   | { ok: true; file: string; bytes: number }
   | { ok: false; code: string; message: string }
 
-type PinnedInit = { signal?: AbortSignal; pinnedAddress?: { address: string; family: number } }
+type PinnedInit = {
+  signal?: AbortSignal
+  pinnedAddresses?: Array<{ address: string; family: number }>
+}
 
 /** node:https lookup 回调：Node20+ autoSelectFamily 会传 {all:true} 并要求数组 */
-export function createPinnedLookup(pinned: { address: string; family: number }) {
+export function createPinnedLookup(
+  pinned: { address: string; family: number } | Array<{ address: string; family: number }>
+) {
+  const addresses = Array.isArray(pinned) ? pinned : [pinned]
+  const first = addresses[0]
   return (
     _hostname: string,
     options: unknown,
     callback: (err: NodeJS.ErrnoException | null, address: string | Array<{ address: string; family: number }>, family?: number) => void
   ): void => {
+    if (!first) {
+      callback(new Error('没有可用的已校验地址') as NodeJS.ErrnoException, '', 0)
+      return
+    }
     if ((options as { all?: boolean } | undefined)?.all) {
-      callback(null, [{ address: pinned.address, family: pinned.family }])
+      // 多 A/AAAA 全交给 autoSelectFamily/round-robin，第一个不通可回退
+      callback(null, addresses)
     } else {
-      callback(null, pinned.address, pinned.family)
+      callback(null, first.address, first.family)
     }
   }
 }
@@ -131,11 +143,11 @@ export function createPinnedLookup(pinned: { address: string; family: number }) 
  * 默认下载 fetch：把已校验的 IP 传给 node:https 的 lookup（连接 pin 到该地址），
  * 消除「DNS 校验 → fetch 重新解析」的 rebinding 窗口。TLS SNI 仍用 hostname。
  */
-function pinnedNodeFetch(url: string, init?: PinnedInit): Promise<Response> {
+export function pinnedNodeFetch(url: string, init?: PinnedInit): Promise<Response> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url)
     const requestFn = parsed.protocol === 'https:' ? httpsRequest : httpRequest
-    const pinned = init?.pinnedAddress
+    const pinned = init?.pinnedAddresses
     const req = requestFn(
       parsed,
       {
@@ -319,7 +331,7 @@ export async function downloadPluginPackage(
   /** 解析并拒绝内网/loopback 目标（localhost 仅在 allowInsecure 时放行 loopback） */
   const resolveAllowed = async (
     u: URL
-  ): Promise<{ error: string } | { address?: { address: string; family: number } }> => {
+  ): Promise<{ error: string } | { addresses?: Array<{ address: string; family: number }> }> => {
     const localhost = u.hostname === '127.0.0.1' || u.hostname === 'localhost'
     if (localhost && allowInsecure) return {}
     if (isPrivateAddress(u.hostname)) return { error: `不允许访问内网地址：${u.hostname}` }
@@ -328,7 +340,7 @@ export async function downloadPluginPackage(
       if (!addresses.length) return { error: `域名解析失败：${u.hostname}` }
       const blocked = addresses.find((item) => isPrivateAddress(item.address))
       if (blocked) return { error: `域名解析到内网地址：${u.hostname}` }
-      return { address: addresses[0] }
+      return { addresses }
     } catch (e) {
       return { error: `域名解析失败：${u.hostname}（${(e as Error)?.message ?? e}）` }
     }
@@ -347,7 +359,7 @@ export async function downloadPluginPackage(
       res = await fetchImpl(current.toString(), {
         signal: controller.signal,
         redirect: 'manual',
-        ...(resolved.address ? { pinnedAddress: resolved.address } : {})
+        ...(resolved.addresses?.length ? { pinnedAddresses: resolved.addresses } : {})
       } as RequestInit)
       if (!res || typeof res.ok !== 'boolean') {
         return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '下载响应不合法' }

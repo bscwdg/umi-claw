@@ -514,15 +514,15 @@ await r.check('D20', '真实流式下载超限（默认 pinned fetch 的 Readabl
   return '真实流式上限 ✓'
 })
 
-await r.check('D21', 'pinned lookup 兼容 autoSelectFamily 的 {all:true} 回调', () => {
-  const lookup = mod.createPinnedLookup({ address: '127.0.0.1', family: 4 })
+await r.check('D21', 'pinned lookup 兼容 autoSelectFamily 的 {all:true} 回调与多地址', () => {
+  const single = mod.createPinnedLookup({ address: '127.0.0.1', family: 4 })
   let allResult = null
   let singleAddress = null
   let singleFamily = null
-  lookup('example.com', { all: true }, (_err, address) => {
+  single('example.com', { all: true }, (_err, address) => {
     allResult = address
   })
-  lookup('example.com', {}, (_err, address, family) => {
+  single('example.com', {}, (_err, address, family) => {
     singleAddress = address
     singleFamily = family
   })
@@ -532,7 +532,23 @@ await r.check('D21', 'pinned lookup 兼容 autoSelectFamily 的 {all:true} 回�
   assertEq(allResult[0].family, 4, 'family')
   assertEq(singleAddress, '127.0.0.1', '非 all 回字符串地址')
   assertEq(singleFamily, 4, '非 all family')
-  return 'lookup 形状 ✓'
+
+  const multi = mod.createPinnedLookup([
+    { address: '93.184.216.34', family: 4 },
+    { address: '2606:2800:220:1::1', family: 6 }
+  ])
+  let multiAll = null
+  let multiSingle = null
+  multi('example.com', { all: true }, (_err, addresses) => {
+    multiAll = addresses
+  })
+  multi('example.com', {}, (_err, address) => {
+    multiSingle = address
+  })
+  assertEq(multiAll.length, 2, '多地址全回给 autoSelectFamily')
+  assertEq(multiAll[1].family, 6, '保留 IPv6')
+  assertEq(multiSingle, '93.184.216.34', '非 all 用首个地址')
+  return 'lookup 形状/多地址 ✓'
 })
 
 await r.check('D22', '3xx 不用 Readable.toWeb cancel（Node20 ERR_INVALID_STATE）', () => {
@@ -553,7 +569,7 @@ await r.check('D23', '每跳把已校验 IP 作为 pinnedAddress 传给 fetch', 
     let captured = null
     const out = await dl('https://example.com/p.umi-plugin', join(root, 'pkg'), {
       fetchImpl: async (_url, init) => {
-        captured = init?.pinnedAddress
+        captured = init?.pinnedAddresses
         return response('ok')
       },
       lookup: async () => [
@@ -562,8 +578,10 @@ await r.check('D23', '每跳把已校验 IP 作为 pinnedAddress 传给 fetch', 
       ]
     })
     assertEq(out.ok, true, '下载成功')
-    assertEq(captured?.address, '93.184.216.34', 'pin 第一个已校验地址')
-    assertEq(captured?.family, 4, 'pin family')
+    assert(Array.isArray(captured), '传地址数组给 fetch')
+    assertEq(captured.length, 2, '多 A/AAAA 全传')
+    assertEq(captured[0].address, '93.184.216.34', '首个已校验地址')
+    assertEq(captured[1].address, '93.184.216.35', '第二个地址也传')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -573,9 +591,74 @@ await r.check('D23', '每跳把已校验 IP 作为 pinnedAddress 传给 fetch', 
 await r.check('D24', '默认 fetch 使用 createPinnedLookup（连接 pin）', () => {
   const src = read('electron/main/services/pluginInstaller.ts')
   assert(/lookup: createPinnedLookup\(pinned\)/.test(src), 'request 使用 pinned lookup')
+  assert(/pinnedAddresses/.test(src), 'fetch 接多地址')
   assert(src.includes('.all'), '兼容 autoSelectFamily {all:true}')
   assert(/accept-encoding/.test(src), 'identity 编码')
   return '默认 fetch pin ✓'
+})
+
+await r.check('D25', 'DNS 多地址中任一私网 → 整体拒绝', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-mixed-'))
+  try {
+    const out = await dl('https://example.com/p', join(root, 'pkg'), {
+      lookup: async () => [
+        { address: '93.184.216.34', family: 4 },
+        { address: '10.0.0.7', family: 4 }
+      ],
+      fetchImpl: async () => response('should-not-fetch')
+    })
+    assertEq(out.ok, false, '混合地址拒绝')
+    assert(/解析到内网/.test(out.message), '原因=内网')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return '混合地址 SSRF ✓'
+})
+
+await r.check('D26', 'pinnedNodeFetch 真把连接 pin 到已校验 IP', async () => {
+  const server = createServer((req, res) => {
+    // Host 仍是 hostname（SNI/Host 语义不变），但连接被 pin 到 127.0.0.1
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`host=${req.headers.host}`)
+  })
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 3000)
+    try {
+      const res = await mod.pinnedNodeFetch(`http://example.com:${port}/p`, {
+        signal: controller.signal,
+        pinnedAddresses: [{ address: '127.0.0.1', family: 4 }]
+      })
+      assertEq(res.status, 200, '状态 200')
+      const reader = res.body.getReader()
+      const chunks = []
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(Buffer.from(value))
+      }
+      const text = Buffer.concat(chunks).toString('utf8')
+      assert(text.includes(`example.com:${port}`), 'Host 仍 hostname')
+    } finally {
+      clearTimeout(timer)
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+  return '连接 pin ✓'
+})
+
+await r.check('D27', 'createPinnedLookup 空地址不抛 TypeError', () => {
+  const lookup = mod.createPinnedLookup([])
+  let err = null
+  lookup('example.com', {}, (e) => {
+    err = e
+  })
+  assert(err instanceof Error, '空地址回错误')
+  assert(/没有可用/.test(err.message), '错误说明')
+  return '空地址守卫 ✓'
 })
 
 const result = r.toJSON()

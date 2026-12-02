@@ -4843,3 +4843,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P0**：lookup 只回 `(err,address,family)`，Node20+ autoSelectFamily 传 `{all:true}` 要求数组 → 真实 https 全部 `Invalid IP address: undefined`；改 `createPinnedLookup` 分支回数组，D21/D24 锁，真实 https 手工验证；② **P0**：3xx `Readable.toWeb.cancel` 在 Electron Node20 抛 `ERR_INVALID_STATE` 崩溃 → 改 resume/destroy 原始 `IncomingMessage`，D22 锁；③ **P1**：pin 未进测试（localhost 不走 pin，删 pin 仍全绿）→ D23 锁 `pinnedAddress`、D24 锁 `createPinnedLookup`；④ **P2**：PLAN 声称与实测不符 → 行重写并登记「只 pin 首地址/不读 proxy/无 https e2e」边界。
 - 前提不成立/已覆盖：修正后本地 TLS 实测 SNI/Host=hostname、证书按 hostname 校验；每跳重新 resolve+pin；IP 字面量直连；`headers.get`/content-length 可用；gzip 用 identity 规避；Node20 全局 fetch 本不读 env proxy。
 - 登记/边界：多 A/AAAA 只 pin 第一个（无回退）；`fetchImpl` 注入可绕过 pin（仅测试路径）；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 58 · C2 下载 pin 多地址回退 + 连接 pin 行为测试（2026-12-02）
+
+**计划口径**：B/C2「侧载 URL」——承接增量 57 审查登记的「只 pin 首地址」边界。
+
+**改动**
+- `pluginInstaller`：`createPinnedLookup` 接受单地址或数组；`{all:true}` 返回**全部已校验地址**（交给 Node autoSelectFamily 回退，IPv4/IPv6 混排），非 all 返回首个；空数组回错误而不抛 TypeError；`resolveAllowed` 返回 `{addresses}`；fetch 改传 `pinnedAddresses`；导出 `pinnedNodeFetch` 供行为测试。
+- `test/plugin-download` D21 单/多地址形状、D23 断言两个地址都传、D25 混合公网+私网整体拒绝、**D26 本地 server 验证 `pinnedNodeFetch` 真把连接 pin 到已校验 IP（Host 仍 hostname）**、D27 空地址守卫；27/27。
+- 说明：增量 57 的 PROGRESS 条目仍写「单地址/无回退」，本条为后续更正。
+
+**验收**：`plugin-download` 27/27；`plugin-installer` 13/13；`plugin` 74/74；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」，实现未发现缺陷）**：
+- 属实→已修：① **P1 测试**：D18–D20 都走 localhost 不装 pin、D23 注入 fetchImpl 不执行 `pinnedNodeFetch`、D24 仅源码 grep，故 `false && pinned` 关闭连接 pin 仍全绿 → 导出 `pinnedNodeFetch`，D26 用本地 HTTP server + 伪造公网 hostname 验证「连接 pin 到 127.0.0.1、Host 仍 hostname」；② **P2 测试**：无「公网+私网混合」用例，改成只校验首地址仍绿 → D25；③ **P3**：D23 未断言第二个地址 → 补；`createPinnedLookup([])` TypeError → 空守卫 D27；文档单数/无回退口径 → PLAN 与 PROGRESS 本条更正。
+- 前提不成立/已覆盖：`resolveAllowed` 用 `find` 逐条过滤，任一私网即拒绝（非只校验首个）；pin 数组只含已校验地址；每跳重新 resolve+pin；IP 字面量归一后校验；Electron30/Node20 `{all:true}` 可接受数组且实测回退成功。
+- 登记/边界：IPv4-compatible IPv6 `[::127.0.0.1]` 既有漏判（本机 ENETUNREACH，无实证利用，非本次引入）；不读 HTTP(S)_PROXY；全量 131 套 accept 未跑。
