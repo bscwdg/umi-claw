@@ -5306,3 +5306,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 明确接受（P2，不阻断）：① 3 路并发首调旧网关会多付 3 个 400 + 3 条降级日志（无 token 成本；单飞合并留后续）；② 一次性/非参数 400 且去参数重试恰好成功会误记忆（概率低，已知边界）；③ 营销部分 usage 求和无“缺失”字段（列结构限制，Phase 2 再评估）；④ scan 的 usage 仍无消费面（IPC/done/落库不带）；⑤ 两个插件适配器的 usage 映射无独立行为覆盖（服务层 G5 与业务记录已覆盖）。
 - 变异证据：M1 去记忆位→G6b 红；M2 非法 token→0→A3/A5 红；M6 report usage→null→P8 红；M7 contentRun tokens→null→R6 红；M8 放宽重试→G6c 红；M-A openclawService usage→null→bridge 16/18；M-B builtin chat 去 usage→bridge 17/18。
 - 范围说明：Step 3（pluginRuntime/PluginManager/plugin-runtime-isolation）为独立批次，另行提交与审查；不在本增量内。
+
+---
+
+### 5.x 增量 80 · 插件管理面遗留小修（Step 3，2026-12-03）
+
+**范围**：只做低风险、可验证的两项；B 真包验收/卸载 e2e/dev-plugins/isolated usage 不做。
+
+**改动**
+- `pluginRuntime.ts`：新增 `normalizeInstallStateForUi`，把旧安装态缺失的 `name` 用 id、`version` 用空串兜底；**生产 `PLUGIN_IPC.installed` handler 与 `installedPlugins()` 共用**（此前 main 侧只有测试路径，UI 靠模板兜底）。
+- `PluginManager.vue`：隔离插件启动失败分支也 best-effort `loadInstalled()/loadIsolated()`（徽标不再要手刷）；安装项/隔离列表的 name/version 兜底；启动成功与运行结果提示也用 `item.name || item.id`，不再显示 undefined。
+- `test/plugin-runtime-isolation.accept.mjs`：新增 R4b（旧安装态兜底）、R4c（启动失败刷新 + 模板兜底 + 生产 IPC 走 normalize；失败分支只切 `if (!res.ok)` 到 `return`，避免跨到成功路径假绿）。
+
+**验收**
+- `typecheck:node` / `typecheck:web` 0 错；`plugin-runtime-isolation` 27/27；`plugin-installer` 相关既有断言不受影响；`npm run build` 通过。
+- 全量 `npm run accept` 连续两次：run1 04:57 见 `data/tmp/accept-step3-run1.log`、run2 05:10 见 `data/tmp/accept-step3-run2.log`；两次均 133/133 通过（accept×128 + e2e×4 + smoke），Windows + 短 TEMP + 便携 Node 副本。
+- `check:boundary` 0/0/0/0；计数不变（129 个 accept 文件 / ACCEPT 128 / 总 133）。
+
+**审查**
+- reviewer-phase1 第三轮 Step 3 轻量复核：无 P0/P1；指出 3 个 P2（main 侧兜底不在生产路径、R4c 第一条断言跨成功路径假绿、启动/运行提示仍可能 undefined）→ 均属实→已修；修复后源码级末检（不跑测试，避免与两次全量 accept 抢占）确认：`normalizeInstallStateForUi` 生产 IPC/服务层共用、R4c 失败分支切片可红、提示兜底成立，**P0=0/P1=0**。
+- 明确接受：`ctx.db`/`secrets` 与官方共用 `plugins/<id>` 属既有历史布局（§5.0 已注明）；其余插件管理面 P3（installing、卸载 e2e、dev-plugins 扫描）等首个自签插件再做。

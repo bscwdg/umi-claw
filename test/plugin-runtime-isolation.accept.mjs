@@ -236,6 +236,45 @@ await r.check('R4', 'runtime.installFromPackage：安装 + 自动启动隔离插
   }
 })
 
+await r.check('R4b', '旧安装态缺 name/version：installedPlugins 用 id/空串兜底，不显示 undefined', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'umi-rt-'))
+  const resources = join(dir, 'resources')
+  mkdirSync(join(resources, 'plugins'), { recursive: true })
+  writeFileSync(
+    join(dir, 'plugin-install-state.json'),
+    JSON.stringify({
+      schema: 1,
+      plugins: { old: { packageDir: 'p', dataDir: 'd', enabled: false } }
+    }),
+    'utf8'
+  )
+  const runtime = runtimeMod.createPluginRuntime(createDeps(dir, resources, () => new FakeChild()))
+  try {
+    const got = runtime.installedPlugins().plugins.old
+    assertEq(got.name, 'old', '缺 name → 用 id 兜底')
+    assertEq(got.version, '', '缺 version → 空串（不是 undefined）')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R4c', '管理页：启动失败后刷新列表 + 旧安装态 name/version 兜底（源码锁）', () => {
+  const page = readFileSync(join(repoRoot, 'src', 'views', 'PluginManager.vue'), 'utf8')
+  const startBody = page.slice(page.indexOf('async function startInstalled'), page.indexOf('const pendingPackage'))
+  const failStart = startBody.indexOf('if (!res.ok)')
+  const failEnd = startBody.indexOf('return', failStart)
+  const failBlock = startBody.slice(failStart, failEnd)
+  assert(failBlock.includes('loadInstalled()'), '启动失败分支必须 loadInstalled（只切失败分支，不能跨到成功路径）')
+  assert(page.includes('item.name || item.id'), '安装项 name 兜底 id')
+  assert(page.includes("item.version || '—'"), '安装项 version 兜底 —')
+  const runtimeSrc = readFileSync(join(repoRoot, 'electron/main/services/pluginRuntime.ts'), 'utf8')
+  assert(
+    /PLUGIN_IPC\.installed[\s\S]{0,300}normalizeInstallStateForUi/.test(runtimeSrc),
+    '生产列表 IPC 也必须走归一化（不能只修测试路径）'
+  )
+  return '启动失败刷新 + 旧态兜底（含生产 IPC）✓'
+})
+
 await r.check('R5', '产品 IPC：plugin:install → grant → isolated:invoke → rollback → installed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'umi-rt-'))
   const resources = join(dir, 'resources')

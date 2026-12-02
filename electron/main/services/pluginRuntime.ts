@@ -223,6 +223,20 @@ export interface PluginRuntime {
   devMode(): DevModeState
 }
 
+/**
+ * 旧安装态可能缺 name/version：管理页直接读它们会显示 undefined。
+ * 统一在 runtime 出口兜底（列表 IPC 与服务层共用），不改磁盘；新写入仍由安装器负责。
+ */
+function normalizeInstallStateForUi(state: InstallState): InstallState {
+  for (const [id, record] of Object.entries(state.plugins ?? {})) {
+    if (!record || typeof record !== 'object') continue
+    const rec = record as unknown as Record<string, unknown>
+    if (typeof rec.name !== 'string' || !rec.name) rec.name = id
+    if (typeof rec.version !== 'string') rec.version = ''
+  }
+  return state
+}
+
 export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
   // H1 traceId：`plugin:*` 通道全部由本 runtime 的 registerHostIpc（下方）经 `deps.ipc` 注册。
   // 用 Proxy 只在读取 `ipc` 时换成带 trace 上下文/出口补 traceId 的包装：
@@ -746,7 +760,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     }))
     deps.ipc.handle(PLUGIN_IPC.installed, () => {
       // 列表页要展示"这个插件能做什么"：把 manifest 权限翻成人话随记录返回（不落盘）
-      const state = readInstallState(deps.dataDir())
+      const state = normalizeInstallStateForUi(readInstallState(deps.dataDir()))
       const plugins = Object.fromEntries(
         Object.entries(state.plugins).map(([id, record]) => [
           id,
@@ -1382,7 +1396,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
     },
 
     installedPlugins() {
-      return readInstallState(deps.dataDir())
+      return normalizeInstallStateForUi(readInstallState(deps.dataDir()))
     },
 
     startIsolatedPlugin(spec) {

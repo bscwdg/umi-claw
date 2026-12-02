@@ -33,7 +33,7 @@
     <section v-if="isolatedPlugins.length" class="plugin-card">
       <h2 class="section-title">隔离插件（第三方进程）</h2>
       <p v-for="item in isolatedPlugins" :key="item.pluginId" class="meta">
-        <strong>{{ item.name }}</strong> {{ item.version }} · {{ item.state }}
+        <strong>{{ item.name || item.pluginId }}</strong> {{ item.version || '—' }} · {{ item.state }}
       </p>
     </section>
 
@@ -124,7 +124,7 @@
       <p v-if="installError" class="error-line">{{ installError }}</p>
       <div v-for="item in installedList" :key="String(item.id)" class="installed-item">
         <div class="meta installed-meta">
-          <strong>{{ String(item.name) }}</strong> {{ String(item.version) }} ·
+          <strong>{{ String(item.name || item.id) }}</strong> {{ String(item.version || '—') }} ·
           {{ String(item.trustLevel) }}
           <span v-if="item.status === 'broken'" class="perm-risk risk-high" :title="String(item.lastError || '插件上次启动失败')">
             运行失败
@@ -518,7 +518,7 @@ async function runOnce(item: Record<string, unknown>): Promise<void> {
   try {
     const res = await window.api.plugins.invokeIsolatedEnvelope(id, 'run')
     if (res.ok) {
-      installNotice.value = `「${String(item.name)}」运行结果：${formatRunResult(res.data)}`
+      installNotice.value = `「${String(item.name || item.id)}」运行结果：${formatRunResult(res.data)}`
     } else if (res.error?.code === 'PLUGIN_NOT_FOUND') {
       // PLUGIN_NOT_FOUND = 插件没有注册 run 方法
       installError.value = 'PLUGIN_NOT_FOUND：该插件未提供 run 方法'
@@ -552,10 +552,12 @@ async function startInstalled(item: Record<string, unknown>): Promise<void> {
       installError.value = code
         ? `${code}：${res.error.message ?? '启动失败'}`
         : res.error?.message ?? '启动失败'
+      // 启动失败也要刷新：否则「运行失败/已停止」徽标停留在旧状态，只能手刷。
+      await Promise.all([loadInstalled(), loadIsolated()]).catch(() => undefined)
       return
     }
     await Promise.all([loadInstalled(), loadIsolated()])
-    installNotice.value = `「${String(item.name)}」已启动`
+    installNotice.value = `「${String(item.name || item.id)}」已启动`
   } catch (e) {
     installError.value = (e as Error)?.message ?? '启动失败'
   } finally {
