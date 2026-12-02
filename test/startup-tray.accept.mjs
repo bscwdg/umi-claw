@@ -202,9 +202,9 @@ await r.check('T6', 'index 接线：单次调用、旧实现移出、行数继�
   assert(/第七刀/.test(plan) && /startup\/tray\.ts/.test(plan), 'PLAN 记录第七刀 + 模块名')
   const agents = read('AGENTS.md')
   assert(agents.includes('1,930 行'), 'AGENTS 行数 1,930')
-  assert(agents.includes('128 套验收（ACCEPT 123') && agents.includes('124 个 `.accept.mjs`、run-all `ACCEPT` 123 项'), 'AGENTS 计数 128/123/124')
+  assert(agents.includes('129 套验收（ACCEPT 124') && agents.includes('125 个 `.accept.mjs`、run-all `ACCEPT` 124 项'), 'AGENTS 计数 129/124/125')
   const readme = read('README.md')
-  assert(readme.includes('128 套（accept×123'), 'README 计数 128/123')
+  assert(readme.includes('129 套（accept×124'), 'README 计数 129/124')
   const lines = index.replace(/\n$/, '').split('\n').length
   assert(lines <= 1930, `index 行数继续下降（${lines} <= 1930）`)
   return `index 第七刀（${lines} 行）✓`

@@ -619,14 +619,14 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '回滚失败' } }
     })
     deps.ipc.removeHandler('plugin:uninstall')
-    deps.ipc.handle('plugin:uninstall', async (_e, payload: { id?: string; keepData?: boolean }) => {
+    deps.ipc.handle('plugin:uninstall', async (_e, payload: { id?: string; keepData?: boolean; exportPath?: string }) => {
       const pluginId = String(payload?.id ?? '')
       try {
         await isolationManager?.stop(pluginId)
       } catch (e) {
         pluginLogger(`[plugin:${pluginId}] 卸载前停止失败（继续尝试卸载）：${(e as Error)?.message ?? e}`)
       }
-      const result = uninstallInstalledPlugin(deps.dataDir(), pluginId, payload?.keepData !== false)
+      const result = uninstallInstalledPlugin(deps.dataDir(), pluginId, payload?.keepData !== false, payload?.exportPath)
       // 卸载成功必须撤销权限 grant：否则同 id 重装会继承旧授权（可能比新 manifest 宽）
       if (result.ok) {
         try {

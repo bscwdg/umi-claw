@@ -88,6 +88,7 @@
     "accept:plugin-openclaw-stream": "node test/plugin-openclaw-stream.accept.mjs",
     "accept:plugin-crash-count": "node test/plugin-crash-count.accept.mjs",
     "accept:plugin-snapshot-verify": "node test/plugin-snapshot-verify.accept.mjs",
+    "accept:plugin-export-data": "node test/plugin-export-data.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",
     "e2e:startup": "node test/startup.e2e.mjs",
     "smoke": "node test/packaged.smoke.mjs",

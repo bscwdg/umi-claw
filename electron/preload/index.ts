@@ -700,7 +700,8 @@ const api = {
     update: (packageFile: string, options?: { allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) =>
       call<unknown>('plugin:update', { packageFile, ...options }),
     rollback: (id: string) => call<unknown>('plugin:rollback', { id }),
-    uninstall: (id: string, keepData = true) => call<unknown>('plugin:uninstall', { id, keepData }),
+    uninstall: (id: string, keepData = true, exportPath?: string) =>
+      call<unknown>('plugin:uninstall', { id, keepData, exportPath }),
     installed: () => call<{ schema: 1; plugins: Record<string, unknown> }>('plugin:installed'),
     pickPackage: () => call<string | null>('plugin:pick-package'),
     inspectPackage: (packageFile: string) =>

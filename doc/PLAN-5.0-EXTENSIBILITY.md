@@ -372,6 +372,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 
 ### 5.1 Phase 2 出口判据
 
+- [~] 卸载导出数据（2026-12-02，API/IPC 已通、**UI 入口未接**）：`exportPluginData` 只打包普通文件（拒绝 symlink/junction/200MB 上限/目标需绝对路径且 realpath 后不得在源目录内）；`uninstallPlugin(..., keepData=false, exportPath)` 先导出再删、失败中止；`plugin:uninstall`/preload 已透传 `exportPath`，但 PluginManager 尚未提供导出按钮；`test/plugin-export-data.accept.mjs` E1–E4
 - [x] 自签包需 TOFU 指纹确认；未签名包拒绝；官方/伙伴根密钥由发布流水线注入（本仓库不含根密钥，未注入时 official/partner 按未知 key 拒绝）
 - [x] 回滚同时覆盖二进制与数据快照（`plugin-backups/<id>/<ts>`；previous 恢复 permissions/configSchema）；**快照可校验 ✅ 2026-12-02**：快照同级 `<ts>.manifest.json`（路径+sha256+pluginId），回滚前逐文件校验，失败 fail-closed（`plugin-snapshot-verify` V1–V4）。**已知边界**：旧快照（升级前无 manifest）回滚会 fail-closed，需重新安装/手动清快照；清单是完整性提示，不是防篡改/来源认证（本地可写者可重写清单）
 - [x] 不兼容包明确拒绝；吊销列表生效（安装 + 启动前检查）

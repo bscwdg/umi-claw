@@ -5,8 +5,8 @@
 
 import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
 import type { PluginPermissions } from '../kernel/manifest'
 import { describePermissions, diffPermissions, normalizePermissionList } from './pluginPermissionText'
@@ -863,12 +863,136 @@ export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResul
   return { ok: true, record }
 }
 
+export type ExportDataResult =
+  | { ok: true; path: string; files: number; bytes: number }
+  | { ok: false; code: string; message: string }
+
+/** 宽松 realpath：目标不存在时取最近存在父目录的 realpath 再拼余下路径 */
+function realPathLoose(target: string): string {
+  let current = resolve(target)
+  const rest: string[] = []
+  while (!existsSync(current)) {
+    const parent = dirname(current)
+    if (parent === current) break
+    rest.unshift(basename(current))
+    current = parent
+  }
+  const base = existsSync(current) ? realpathSync(current) : current
+  return resolve(base, ...rest)
+}
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string): string => {
+    const v = resolve(p)
+    return process.platform === 'win32' ? v.toLowerCase() : v
+  }
+  return norm(a) === norm(b)
+}
+
+/**
+ * 导出插件数据目录（C2「卸载保留/导出数据」）。
+ *
+ * 只打包普通文件：拒绝符号链接/junction（含源根本身是重解析点），总大小上限 200MB，
+ * 目标必须是绝对路径、不能落在源目录内（realpath + Windows 大小写归一，防 junction/大小写绕过），
+ * 先写临时文件再原子 rename。
+ */
+export function exportPluginDataFromDir(sourceDir: string, pluginId: string, targetFile: string): ExportDataResult {
+  void pluginId
+  const source = resolve(sourceDir)
+  const targetInput = String(targetFile ?? '').trim()
+  if (!targetInput) return { ok: false, code: 'VALIDATION_ERROR', message: '缺少导出目标路径' }
+  const target = resolve(targetInput)
+  if (!isAbsolute(targetInput)) {
+    return { ok: false, code: 'VALIDATION_ERROR', message: '导出目标必须是绝对路径' }
+  }
+
+  // 源根存在时拒绝 junction/symlink 根（否则会把外部目录整个导出）
+  if (existsSync(source)) {
+    let sourceReal: string
+    try {
+      sourceReal = realpathSync(source)
+    } catch (e) {
+      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `读取插件数据目录失败：${(e as Error)?.message ?? e}` }
+    }
+    if (!samePath(sourceReal, source)) {
+      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: '插件数据目录是符号链接/重解析点，拒绝导出' }
+    }
+  }
+
+  try {
+    mkdirSync(dirname(target), { recursive: true })
+  } catch (e) {
+    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `创建导出目录失败：${(e as Error)?.message ?? e}` }
+  }
+  const targetReal = realPathLoose(target)
+  if (samePath(targetReal, source) || targetReal.startsWith(source + sep) || (process.platform === 'win32' && targetReal.toLowerCase().startsWith((source + sep).toLowerCase()))) {
+    return { ok: false, code: 'VALIDATION_ERROR', message: '导出目标不能位于插件数据目录内' }
+  }
+  if (existsSync(targetReal) && samePath(targetReal, target) === false) {
+    // 已存在的目标是符号链接：继续解析其真实位置做同一判定
+    const linked = realPathLoose(targetReal)
+    if (samePath(linked, source) || linked.startsWith(source + sep)) {
+      return { ok: false, code: 'VALIDATION_ERROR', message: '导出目标不能位于插件数据目录内' }
+    }
+  }
+
+  const MAX_BYTES = 200 * 1024 * 1024
+  const files: Array<{ rel: string; full: string; size: number }> = []
+  let total = 0
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      const rel = toPosix(relative(source, full))
+      if (entry.isSymbolicLink()) throw new Error(`插件数据含符号链接，拒绝导出：${rel}`)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile()) {
+        const size = statSync(full).size
+        total += size
+        if (total > MAX_BYTES) throw new Error('插件数据超过 200MB 导出上限')
+        files.push({ rel, full, size })
+      }
+    }
+  }
+  try {
+    if (existsSync(source)) walk(source)
+  } catch (e) {
+    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? String(e) }
+  }
+
+  const staging = `${target}.tmp-${process.pid}-${Date.now()}`
+  try {
+    const zip = new AdmZip()
+    for (const file of files) zip.addFile(file.rel, readFileSync(file.full))
+    zip.writeZip(staging)
+    rmSync(target, { force: true })
+    renameSync(staging, target)
+    return { ok: true, path: target, files: files.length, bytes: total }
+  } catch (e) {
+    rmSync(staging, { force: true })
+    return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `导出失败：${(e as Error)?.message ?? e}` }
+  }
+}
+
+export function exportPluginData(dataDir: string, pluginId: string, targetFile: string): ExportDataResult {
+  return exportPluginDataFromDir(join(dataDir, 'plugin-data', pluginId), pluginId, targetFile)
+}
+
 export type UninstallResult = { ok: true } | { ok: false; code: string; message: string }
 
-export function uninstallPlugin(dataDir: string, pluginId: string, keepData = true): UninstallResult {
+export function uninstallPlugin(
+  dataDir: string,
+  pluginId: string,
+  keepData = true,
+  exportPath?: string
+): UninstallResult {
   const state = readInstallState(dataDir)
   const current = state.plugins[pluginId]
   if (!current) return { ok: false, code: 'PLUGIN_NOT_INSTALLED', message: pluginId }
+  // 先导出再删：导出失败中止卸载，避免用户数据丢失
+  if (!keepData && exportPath) {
+    const exported = exportPluginDataFromDir(current.dataDir, pluginId, exportPath)
+    if (!exported.ok) return { ok: false, code: exported.code, message: exported.message }
+  }
   // Windows 上"边删边失败"会留下半删目录（下次启动加载到坏包）。先原子 rename 到 tombstone：
   // rename 失败（目录被进程 cwd/句柄占用）时不删任何文件、不改状态；成功后再删，失败只留 tombstone。
   // 包目录已不存在（用户/清理工具删过，或上次 rename 成功后崩溃）不算占用：直接清状态。
