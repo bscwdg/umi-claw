@@ -5028,3 +5028,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1**：`data-dir` D5 仍断言 preload 裸 `config:dataDir:*` → 改 `HOST_IPC.configDataDir*`，6/6；② **P1**：`ui` U19 断言裸 `claw:waitReady` → 改 `HOST_IPC.clawWaitReady`，42/42；并顺带修 U30（HEAD 已红的 `plugin:isolated:*` 裸串断言）→ 42/42；③ **P2**：PLAN 未写宿主 36 → 已补；④ **P3**：6 文件 import 顶到路径头前 → 移回 import 区；shared 注释 28→36；⑤ 其它静态断言同步（插件域迁移遗留的 6 套）。
 - 前提不成立/已覆盖：36 通道与 HEAD preload/main 集合逐一相等；`HOST_IPC.*` 代回后 7 文件逐字节等价；push 5 条只 send/on、dataDir 3 条经 DATA_DIR_CHANNELS 注册；`\b` 无误绿（configGet/configGetDataDir 变异红）。
 - 登记/边界：E12 仅文本门禁（不校验 push/handle 种类、shared/electron 根不扫）；其余宿主域（obsidian/skills/channels 等）仍手写；全量 132 套 accept 仍未跑（本次已覆盖受影响静态断言）。
+
+---
+
+### 5.x 增量 67 · 全量 accept 复核：修 6 处过期断言 + 隔离探针 config 同步（2026-12-02）
+
+**背景**：本会话首次跑完整 `npm run accept`（TEMP=D:\t3、`UMI_ALLOW_PACKAGE_SKIP=1`），逐个暴露并修正此前多次重构（typed IPC / index 拆分 / A3a 流式 / SDK alias / 错误码新增 / A3a config 注入）后**未同步的断言与探针**；修完后 **132 套全绿（accept×127 + e2e×4 + smoke 7/7，跳过均显式声明）**。
+
+**修正**
+- `db-worker` W13：错误码 23→24（C8 新增 `PLUGIN_SAFE_MODE`），并加该码断言；`trace-id` T8 同步 23→24。
+- `claw-maintenance` eta-wiring：`handleAppQuit`/bootPhase/estimate 已随 index 拆分到 `startup/lifecycle.ts`、`startup/logForwarding.ts` → 断言改读两处；不再把「index 注入 + lifecycle 调用」求和当 3 条路径（分别锁 index 直接调用与 lifecycle 包装），并补 `setupLogForwarding()` 装配断言。
+- `knowledge.marketing` K19：`showOpenDialog` 已收口到 `@umi/plugin-sdk/official-host`（A3b）→ import 正则改真实路径。
+- `plugin-http-dialog` H5：`pickFile` 已抽到 `startup/pluginDialogs.ts` → 断言 index 薄包装 + `pickPluginFile` 内部确实调 `showOpenDialog`。
+- `plugin-service-split` S3：A3a 后 isolated `openclaw.stream` 不再报「未实现」，而是「请使用 startStream/pollStream」→ 断言更新。
+- **产品探针修复**：`startup/probes.ts` 的 `services` 补 `'config'`——A3a 后 `ctx.config` 仅在 services 含 config 时注入，e2e fixture 读 `ctx.config.secretPath` 需要它；这是 `plugin-isolation.e2e` 从 0/1 转绿的真实原因（非环境问题）。
+- typed IPC 迁移导致的裸通道断言（data-dir/ui/plugin 多套/telemetry）已在增量 66 同步。
+
+**全量验收（最终实测）**：`npm run accept`（TEMP=D:\t3、`UMI_ALLOW_PACKAGE_SKIP=1`）→ **✅ 全部 132 套验收通过（accept×127 + e2e×4 + smoke）**；`isolation e2e` 1/1；smoke 7/7（未打包项显式跳过）；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P1**：e2e 不是环境问题——A3a 后 `ctx.config` 仅在 services 含 config 注入，probe 仍传 `['kv']` → 补 `'config'`，e2e 转绿；② **P1**：PROGRESS 原稿把 127 全绿/e2e 环境失败写早 → 以最终全量实测改正（132 全绿）；③ **P2**：claw-maintenance 注释「第九刀」错、求和重复计数、只读 logForwarding → 分别改为第八刀/分锁两处/补 setupLogForwarding；④ **P3**：trace-id/db-worker 陈旧注释 23/22 → 24；K19 去掉不存在的 `plugin-sdk/official-host` 路径；H5 强锁 `pickPluginFile` 内部调 `showOpenDialog`。
+- 前提不成立/已覆盖：6 处 test 断言确为过期（对照 HEAD 源码与变异：删 SAFE_MODE→红、删 handleAppQuit→红、删 bootPhase→红、K19 改无关路径→红、H5 改回内联→红、S3 改回「未实现」→红）。
+- 登记/边界：e2e/smoke 依赖 Electron/打包环境（本次短 TEMP + 便携 Node 已绿）；全量 accept 单次实测，未做多次稳定性回归。

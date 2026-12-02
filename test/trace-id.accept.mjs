@@ -12,7 +12,7 @@
 //   T5 preload 真实链路：call() 抛的错带 traceId/runId，lastError/onError 能拿到，且不暴露 details
 //   T6 复制文案纯函数：只有 版本/时间/错误码/traceId/runId；路径型/正文型输入一律不出现
 //   T7 接线静态核对：插件/宿主/角色/语音/pluginRuntime 的注册点都套了 trace
-//   T8 约束核对：错误码为当期 23 项（5.0 新增 PLUGIN_* 后基线；原 22 为陈旧断言）
+//   T8 约束核对：错误码为当期 24 项（5.0 新增 PLUGIN_* 后基线；原 22 为陈旧断言）
 //
 // 用法：node test/trace-id.accept.mjs    （验收前把 TEMP/TMP 指到系统临时目录）
 
@@ -477,9 +477,9 @@ await r.check('T7', '接线：插件/宿主/角色/语音/pluginRuntime 的 IPC 
 })
 
 // ── T8 约束核对 ────────────────────────────────────────────────────────────
-await r.check('T8', '错误码为当期 23 项（5.0 PLUGIN_* 后基线）；信封只多可选 traceId；渲染端按 code 分支', async () => {
+await r.check('T8', '错误码为当期 24 项（5.0 PLUGIN_* + C8 安全模式后基线）；信封只多可选 traceId；渲染端按 code 分支', async () => {
   const codes = Object.keys(ERROR_CODES)
-  assertEq(codes.length, 23, 'ERROR_CODES 当期 23 项（errors.ts 唯一真源）')
+  assertEq(codes.length, 24, 'ERROR_CODES 当期 24 项（errors.ts 唯一真源）')
   assert(!codes.some((code) => /TRACE/i.test(code)), '没有新增 TRACE 相关错误码')
 
   const errorsSrc = read('electron/main/services/errors.ts')
@@ -498,7 +498,7 @@ await r.check('T8', '错误码为当期 23 项（5.0 PLUGIN_* 后基线）；信
   // 渲染端约束：宿主壳错误条与文案生成都不按 message 文本分支
   const rendered = read('src/views/components/DiagnosticErrorBar.vue') + read('src/renderer/diagnosticText.ts')
   assert(!/message\.includes\(/.test(rendered), '渲染端无 message.includes 分支')
-  return '22 码/可选字段/无 electron 依赖/无文本分支'
+  return '24 码/可选字段/无 electron 依赖/无文本分支'
 })
 
 // ── 收尾 ───────────────────────────────────────────────────────────────────

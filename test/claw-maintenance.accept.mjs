@@ -1005,10 +1005,27 @@ await rec.check('eta-wiring', 'ETA 接线：状态里有估算值、store/Dashbo
   assert(/adoptRunningGateway/.test(clawSrc), '启动时复用后台网关')
   // 生产接线：所有退出路径必须走 handleAppQuit（否则保留网关是死代码）
   const idxSrc = readFileSync(join(process.cwd(), 'electron', 'main', 'index.ts'), 'utf-8')
-  const quitCalls = (idxSrc.match(/clawManager\.handleAppQuit\(\)/g) || []).length
-  assert(quitCalls >= 3, `quitApp/托盘/before-quit 都要走 handleAppQuit（实际 ${quitCalls} 处）`)
-  assert(/bootPhase: full\.bootPhase/.test(idxSrc), 'statusChange 必须推送 bootPhase')
-  assert(/estimateStartupMs: full\.estimateStartupMs/.test(idxSrc), 'statusChange 必须推送 estimateStartupMs')
+  // 第八刀（lifecycle）后：quitApp/托盘走 startup/lifecycle.ts 的 deps.handleAppQuit()，before-quit 仍由 index 直接调 clawManager
+  const lifecycleSrc = readFileSync(
+    join(process.cwd(), 'electron', 'main', 'startup', 'lifecycle.ts'),
+    'utf-8'
+  )
+  const indexCalls = (idxSrc.match(/clawManager\.handleAppQuit\(\)/g) || []).length
+  const lifecycleCalls = (lifecycleSrc.match(/deps\.handleAppQuit\(/g) || []).length
+  // 不再把「index 注入 + lifecycle 调用」求和当 3 条路径：分别锁两处，防重复计数假绿
+  assert(indexCalls >= 2, `index 自身退出路径（before-quit 等）应调 handleAppQuit（实际 ${indexCalls}）`)
+  assert(lifecycleCalls >= 1, `startup/lifecycle 的 quitApp/托盘路径应调 deps.handleAppQuit（实际 ${lifecycleCalls}）`)
+  assert(/setupLogForwarding\(/.test(idxSrc), 'index 仍装配 setupLogForwarding（否则 bootPhase 推送不生效）')
+  // statusChange 的 bootPhase/estimate 推送在 logForwarding（第一刀拆出）
+  const logForwardingSrc = readFileSync(
+    join(process.cwd(), 'electron', 'main', 'startup', 'logForwarding.ts'),
+    'utf-8'
+  )
+  assert(/bootPhase: full\.bootPhase/.test(logForwardingSrc), 'statusChange 必须推送 bootPhase')
+  assert(
+    /estimateStartupMs: full\.estimateStartupMs/.test(logForwardingSrc),
+    'statusChange 必须推送 estimateStartupMs'
+  )
   return '估算值/展示/开关/复用 接线齐全'
 })
 

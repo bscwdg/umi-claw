@@ -415,9 +415,10 @@ try {
       pathToFileURL(bundleEntry('electron/main/services/errors.ts', 'errors.mjs')).href
     )
     const allowedCodes = Object.keys(envelopeMod.ERROR_CODES)
-    // 23：A4 合并后新增 PLUGIN_KILL_SWITCH（22 为 ad85848 基线，与 trace-id T8 同源）
-    assertEq(allowedCodes.length, 23, `§14.2 应为 23 项，实际 ${allowedCodes.length}`)
+    // 24：A4 合并后新增 PLUGIN_KILL_SWITCH；C8 安全模式新增 PLUGIN_SAFE_MODE
+    assertEq(allowedCodes.length, 24, `§14.2 应为 24 项，实际 ${allowedCodes.length}`)
     assert(allowedCodes.includes('PLUGIN_KILL_SWITCH'), 'PLUGIN_KILL_SWITCH 应在 §14.2 表内')
+    assert(allowedCodes.includes('PLUGIN_SAFE_MODE'), 'PLUGIN_SAFE_MODE 应已加入（C8 安全模式）')
     assert(allowedCodes.includes('PLUGIN_NOT_FOUND'), 'PLUGIN_NOT_FOUND 应已加入（PLAN-5.0 P2）')
     assert(allowedCodes.includes('PLUGIN_OPERATION_FAILED'), 'PLUGIN_OPERATION_FAILED 应已加入（4.0.2 P2）')
     assert(allowedCodes.includes('HOT_SOURCE_ERROR'), 'HOT_SOURCE_ERROR 应以 deprecated 身份保留')

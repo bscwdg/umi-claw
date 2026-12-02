@@ -218,7 +218,8 @@ export async function runStartupProbes(deps: StartupProbeDeps): Promise<boolean>
         mainPath,
         packageDir: dirname(mainPath),
         dataDir,
-        services: ['kv'],
+        // A3a：ctx.config 仅在 services 含 config 时注入；探针 fixture 要用 secretPath 验越界读
+        services: ['kv', 'config'],
         config: {
           secretPath: hostSecretPath,
           nativePath: join(

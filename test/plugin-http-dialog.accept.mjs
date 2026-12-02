@@ -291,8 +291,13 @@ await r.check('H5', '接线静态锁：runtime 工厂 + index 主进程 dialog +
   assert(/applyPermissionUpdate\(permissionStore, record\.id, existingGrant\.permissions, record\.permissions/.test(runtime), '启动前按新 manifest 收窄 grant')
   assert(!/BrowserWindow|ipcMain\.handle/.test(runtime.slice(runtime.indexOf('dialog: (info)'), runtime.indexOf('dialog: (info)') + 600)), 'dialog 工厂不碰窗口/裸 IPC')
   const index = readFileSync(join(repoRoot, 'electron/main/index.ts'), 'utf8')
-  assert(/pickFile: async \(options\)/.test(index), 'index 注入 pickFile')
-  assert(/dialog\.showOpenDialog/.test(index), '主进程使用 dialog.showOpenDialog')
+  assert(/pickFile: \(options\) => pickPluginFile\(dialog/.test(index), 'index 注入 pickFile 薄包装')
+  assert(/from '\.\/startup\/pluginDialogs'/.test(index), 'index 引入 pluginDialogs')
+  const dialogs = readFileSync(join(repoRoot, 'electron/main/startup/pluginDialogs.ts'), 'utf8')
+  assert(
+    /export async function pickPluginFile[\s\S]{0,500}showOpenDialog\(/.test(dialogs),
+    'pickPluginFile 内部确实调 dialog.showOpenDialog'
+  )
   const sdk = readFileSync(join(repoRoot, 'plugin-sdk/src/public.ts'), 'utf8')
   assert(/interface PluginHttpApi/.test(sdk) && /interface PluginDialogApi/.test(sdk), 'SDK public 有 http/dialog 类型')
   assert(/http\?: PluginHttpApi/.test(sdk) && /dialog\?: PluginDialogApi/.test(sdk), 'ctx.services 暴露 http/dialog')

@@ -143,7 +143,10 @@ await r.check('S3', 'openclaw 脱敏：isolated chat 失败只给固定文案；
   } catch (error) {
     streamError = error
   }
-  assert(/事件流 RPC 未实现/.test(streamError?.message ?? ''), 'stream 明确拒绝')
+  assert(
+    /事件流 RPC 已支持/.test(streamError?.message ?? ''),
+    'isolated 直接 stream 明确报错（应走 startStream/pollStream）'
+  )
 
   const official = openclawMod.createOpenClawService(() => ({ getStatus: async () => ({ ready: true, port: 3213 }) }), 'builtin', false)
   const fullStatus = await official.status()
