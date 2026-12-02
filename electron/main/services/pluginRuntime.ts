@@ -84,6 +84,7 @@ import {
   type InstallState
 } from './pluginInstaller'
 import { readBundledKeyring, readKeyring, type PluginKeyring } from './pluginPackage'
+import { HOST_API_VERSION } from '../kernel/manifest'
 import { readPluginIndex, verifyPluginIndex } from './pluginIndex'
 import {
   createPluginIsolationManager,
@@ -738,7 +739,15 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       const plugins = Object.fromEntries(
         Object.entries(state.plugins).map(([id, record]) => [
           id,
-          { ...record, permissionSummary: describePermissions(record.permissions) }
+          {
+            ...record,
+            permissionSummary: describePermissions(record.permissions),
+            ...(typeof record.apiVersion === 'number' && record.apiVersion < HOST_API_VERSION
+              ? {
+                  deprecation: `apiVersion ${record.apiVersion} 已弃用，请升级到 ${HOST_API_VERSION}`
+                }
+              : {})
+          }
         ])
       )
       return { ok: true, data: { ...state, plugins } }

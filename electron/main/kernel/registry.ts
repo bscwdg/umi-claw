@@ -5,6 +5,7 @@
 
 import {
   HOST_API_VERSION,
+  apiVersionSupport,
   HOST_CAPABILITIES,
   missingCapabilities,
   parseManifest,
@@ -105,10 +106,10 @@ export class PluginRegistry {
         field: 'id'
       })
     }
-    if (manifest.apiVersion > this.hostApiVersion) {
+    if (apiVersionSupport(manifest.apiVersion, this.hostApiVersion) === 'unsupported') {
       throw new PluginManifestError(
         'MANIFEST_INVALID',
-        `插件 ${manifest.id} 需要 apiVersion=${manifest.apiVersion}，宿主只支持 <=${this.hostApiVersion}`,
+        `插件 ${manifest.id} 的 apiVersion=${manifest.apiVersion} 不在宿主支持范围（宿主只支持 ${this.hostApiVersion} / ${this.hostApiVersion - 1}）`,
         { pluginId: manifest.id, field: 'apiVersion' }
       )
     }
@@ -194,7 +195,7 @@ export class PluginRegistry {
         id: entryId,
         name: entryId,
         version: '0.0.0',
-        apiVersion: 1,
+        apiVersion: HOST_API_VERSION,
         capabilities: [],
         inject: [],
         channels: [],

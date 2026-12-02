@@ -4907,3 +4907,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1**：原导出只打包 `plugin-data/<id>`，漏掉 `ctx.db` 的 `plugins/<id>/data.db`（无 config 插件导出 0 文件）→ 多根导出 + E1/E3/R22；② **P2**：`plugin:export-data` 只判非空，`id='..'` 可导出整个 dataDir、target 可覆盖安装态 → id 形状 + 安装态校验 + 目标禁止在 dataDir 内，R22/E2；③ **P2**：导出忽略 `record.dataDir` → `exportPluginDataForRecord`；④ **P3**：pick 期间才设 busy、0 文件报成功、固定默认名 → 提前 busy/空包提示/按 id 建议名；⑤ **P2 测试**：E5 仅源码，删按钮/注册仍绿 → R22 真 runtime 行为覆盖；⑥ **P3 文档**：PLAN/PROGRESS/RUNBOOK/PLUGIN-API 口径 → 同步。
 - 前提不成立/已覆盖：目标绝对路径、realpath + Win 大小写、源内拒绝、symlink/junction 拒绝、tmp+rename 均保留；导出同步 200MB 上限会短暂阻塞主进程（P3 登记）；无真 dialog e2e。
 - 登记/边界：导出为同步全量 zip（大插件可能卡 UI）；`installing`/崩溃恢复、C3 兼容矩阵等仍未做；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 61 · C3 apiVersion N/N-1 兼容矩阵 + 弃用告警（2026-12-02）
+
+**计划口径**：B/C3「兼容矩阵；状态 schema 迁移；弃用告警」。
+
+**改动**
+- `kernel/manifest.ts`：`apiVersion` 允许 `0..HOST_API_VERSION`（缺省 `HOST_API_VERSION`）；新增 `apiVersionSupport`（current/deprecated/unsupported，负数/NaN/过旧拒绝）。
+- `kernel/registry.ts`：注册期用 support 拒绝过新/过旧；失败记录 `apiVersion` 用宿主值。
+- `kernel/lifecycle.ts`：`PluginStatus.apiVersion` + `deprecation`（N-1 告警），failed 兜底补字段。
+- `services/pluginInstaller.ts`：第三方清单解析 N/N-1；`inspectPluginPackage` 预览即拦 N+1、返回 `apiVersion/deprecation`；`InstallRecord.apiVersion` + previous/rollback 恢复正确 apiVersion。
+- `pluginRuntime`：`plugin:installed` 映射带 `deprecation`；`PluginManager.vue`：预览/安装列表显示弃用告警与「旧 API」徽标；preload 类型补字段。
+- 测试：`plugin.accept` P63（support 矩阵、registry 过旧、lifecycle deprecation、UI/preload 断言）；`plugin-installer` C2-15（0 可安装落盘/N+1 拒绝）、C2-16（预览拦 N+1、0 告警、更新/回滚 apiVersion）；74/74、16/16。
+- 文档：PLUGIN-API 版本规则/弃用口径、PLAN C3 状态同步。
+
+**验收**：`plugin` 74/74；`plugin-installer` 16/16；`plugin-contract` 3/3；`plugin-capabilities` 5/5；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P1**：previous 快照未存 apiVersion，回滚用当前值导致「版本回退但 API 版本不回退」→ previous 记 `existing.apiVersion`，C2-16 实测 v1→v1.1(api0) 回滚回 api1；② **P2**：`inspectPluginPackage` 不校验 apiVersion/N+1 预览成功 → 预览即拒 + 返回 `apiVersion/deprecation`；③ **P2**：PLUGIN-API 仍写「>=1」「N/N-1 待 Phase 1」「弃用写日志」→ 文档同步（告警在 status/UI，不额外写日志）；④ **P2**：lifecycle deprecation/UI 徽标零断言 → P63 锁 status/UI/preload；⑤ **P3**：内核缺省 1 与安装器缺省 HOST 分叉、UI 硬编码 `===0`、support 无负数下界 → 统一 HOST 缺省、UI 用 `deprecation` 字段、负数/NaN unsupported，P63 覆盖。
+- 前提不成立/已覆盖：`apiVersion 0` 只是 N-1 契约放宽（SDK 面未变，运行能力无差异风险由后续灰度验证）；`apiVersion N+1` 在 parse/registry/install 三处一致拒绝。
+- 登记/边界：未做「真实 API v0 插件激活」端到端（只测校验/安装/预览/回滚）；failed 兜底无 deprecation（坏清单无可靠 apiVersion）；C7/Phase 3 另计；全量 131 套 accept 未跑。

@@ -717,6 +717,8 @@ const api = {
       call<{
         id: string
         version: string
+        apiVersion: number
+        deprecation?: string
         trust: string
         fingerprint: string
         tofu: 'new' | 'known'
@@ -736,6 +738,8 @@ const api = {
       call<{
         id: string
         version: string
+        apiVersion: number
+        deprecation?: string
         trust: string
         fingerprint: string
         keyId: string

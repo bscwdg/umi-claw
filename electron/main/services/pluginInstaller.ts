@@ -14,7 +14,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
 import type { PluginPermissions } from '../kernel/manifest'
 import { describePermissions, diffPermissions, normalizePermissionList } from './pluginPermissionText'
-import { parsePluginPermissions, satisfiesHostRange } from '../kernel/manifest'
+import { HOST_API_VERSION, apiVersionSupport, parsePluginPermissions, satisfiesHostRange } from '../kernel/manifest'
 import { validateCapabilityConsistency } from '../kernel/capabilityConsistency'
 import { removePluginLogs } from './pluginLogSink'
 
@@ -64,12 +64,15 @@ export interface InstallRecord {
   status?: 'installed' | 'broken'
   /** broken 时的最近错误（脱敏路径并截断） */
   lastError?: string
+  /** C3：清单 apiVersion（0 = N-1，运行时显示弃用告警） */
+  apiVersion?: number
   installedAt: number
   updatedAt: number
   entry: string
   permissions?: PluginPermissions
   configSchema?: Record<string, unknown>
   previous?: {
+    apiVersion?: number
     version: string
     packageDir: string
     dataDir: string
@@ -617,7 +620,7 @@ const RESERVED_PLUGIN_IDS = new Set(['work', 'marketing', 'hello', 'host', 'plug
 function parseManifest(
   dir: string,
   hostVersion: string
-): { id: string; version: string; name: string; permissions?: PluginPermissions; configSchema?: Record<string, unknown> } | { code: string } | null {
+): { id: string; version: string; name: string; apiVersion: number; permissions?: PluginPermissions; configSchema?: Record<string, unknown> } | { code: string } | null {
   try {
     const raw = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')) as {
       id?: string
@@ -652,7 +655,8 @@ function parseManifest(
     }
     if (!raw.version || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(raw.version)) return null
     if (!existsSync(join(dir, 'main.js'))) return null
-    if (raw.apiVersion !== undefined && (!Number.isInteger(raw.apiVersion) || raw.apiVersion < 1)) {
+    const apiVersion = raw.apiVersion === undefined ? HOST_API_VERSION : raw.apiVersion
+    if (apiVersionSupport(apiVersion, HOST_API_VERSION) === 'unsupported') {
       return { code: 'PLUGIN_INCOMPATIBLE' }
     }
     if (raw.engines?.host && !satisfiesHostRange(hostVersion, raw.engines.host)) {
@@ -664,6 +668,7 @@ function parseManifest(
       id: raw.id,
       version: raw.version,
       name: raw.name ?? raw.id,
+      apiVersion,
       permissions: parsedPermissions,
       configSchema: raw.configSchema
     }
@@ -1115,6 +1120,8 @@ export function inspectPluginPackage(options: {
       ok: true
       id: string
       version: string
+      apiVersion: number
+      deprecation?: string
       trust: string
       fingerprint: string
       keyId: string
@@ -1147,10 +1154,15 @@ export function inspectPluginPackage(options: {
     const raw = JSON.parse(new AdmZip(options.packageFile).getEntry('plugin.json')!.getData().toString('utf8')) as {
       id?: string
       version?: string
+      apiVersion?: number
       capabilities?: unknown
       inject?: unknown
     }
     if (!raw.id || !raw.version) return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: '缺少 id/version' }
+    const apiVersion = raw.apiVersion === undefined ? HOST_API_VERSION : raw.apiVersion
+    if (apiVersionSupport(apiVersion, HOST_API_VERSION) === 'unsupported') {
+      return { ok: false, code: 'PLUGIN_INCOMPATIBLE', message: `apiVersion ${apiVersion} 不受支持（仅 N/N-1）` }
+    }
     const permissionResult = readPackagePermissions(options.packageFile)
     if (!permissionResult.ok) {
       // 非法权限声明不能预览成"无权限"：必须明确告诉用户安装会被拒绝
@@ -1181,6 +1193,10 @@ export function inspectPluginPackage(options: {
       ok: true,
       id: raw.id,
       version: raw.version,
+      apiVersion,
+      ...(apiVersionSupport(apiVersion, HOST_API_VERSION) === 'deprecated'
+        ? { deprecation: `apiVersion ${apiVersion} 已弃用，请升级到 ${HOST_API_VERSION}` }
+        : {}),
       trust: verified.trust,
       fingerprint: verified.fingerprint,
       keyId: verified.signature.keyId,
@@ -1410,6 +1426,7 @@ function installPluginImpl(options: InstallOptions): InstallResult {
     dataDir,
     trustLevel: verified.trust,
     status: 'installed',
+    apiVersion: manifest.apiVersion,
     keyId: verified.signature.keyId,
     enabled: true,
     installedAt: existing?.installedAt ?? now,
@@ -1424,6 +1441,7 @@ function installPluginImpl(options: InstallOptions): InstallResult {
             packageDir: existing.packageDir,
             dataDir: existing.dataDir,
             backupDir,
+            apiVersion: existing.apiVersion,
             installedAt: existing.installedAt,
             permissions: existing.permissions,
             configSchema: existing.configSchema
@@ -1481,6 +1499,7 @@ export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResul
     version: current.previous.version,
     packageDir: current.previous.packageDir,
     dataDir: current.previous.dataDir,
+    apiVersion: current.previous.apiVersion ?? current.apiVersion,
     installedAt: current.previous.installedAt,
     updatedAt: Date.now(),
     status: 'installed',

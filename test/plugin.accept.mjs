@@ -88,6 +88,7 @@ const {
   availableServices,
   pluginIpcChannel,
   HOST_API_VERSION,
+  apiVersionSupport,
   isValidHostRange,
   satisfiesHostRange
 } = kernelMod
@@ -3345,6 +3346,52 @@ await r.check(
     }
     assert(apiThrew, '高 apiVersion 应拒绝')
     assertEq(apiThrew?.field, 'apiVersion', '错误字段 apiVersion')
+
+    // C3 N/N-1：0（N-1）允许并标记 deprecated；2（N+1）在解析期就拒绝
+    const parsedOld = parseManifest({ ...manifest, apiVersion: 0 }, '<test>')
+    assertEq(parsedOld.apiVersion, 0, 'apiVersion 0 可解析')
+    let parseHigh = null
+    try {
+      parseManifest({ ...manifest, apiVersion: HOST_API_VERSION + 1 }, '<test>')
+    } catch (e) {
+      parseHigh = e
+    }
+    assert(parseHigh, 'apiVersion N+1 解析期拒绝')
+    assertEq(parseHigh?.field, 'apiVersion', '解析错误字段')
+
+    assertEq(apiVersionSupport(1, 1), 'current', 'N current')
+    assertEq(apiVersionSupport(0, 1), 'deprecated', 'N-1 deprecated')
+    assertEq(apiVersionSupport(2, 2), 'current', 'host N=2 current')
+    assertEq(apiVersionSupport(1, 2), 'deprecated', 'host N=2 的 N-1')
+    assertEq(apiVersionSupport(0, 2), 'unsupported', 'host N=2 的 N-2')
+    assertEq(apiVersionSupport(3, 2), 'unsupported', '高于宿主')
+    assertEq(apiVersionSupport(-1, 1), 'unsupported', '负数不支持')
+    assertEq(apiVersionSupport(NaN, 1), 'unsupported', 'NaN 不支持')
+
+    new PluginRegistry({ hostVersion: '5.0.0', hostApiVersion: 1 }).register(makeSource({ apiVersion: 0 }))
+    new PluginRegistry({ hostVersion: '5.0.0', hostApiVersion: 2 }).register(makeSource({ apiVersion: 1 }))
+    let tooOld = null
+    try {
+      new PluginRegistry({ hostVersion: '5.0.0', hostApiVersion: 2 }).register(makeSource({ apiVersion: 0 }))
+    } catch (e) {
+      tooOld = e
+    }
+    assert(tooOld, 'host N=2 时 N-2 拒绝')
+    assertEq(tooOld?.field, 'apiVersion', '过旧错误字段')
+
+    // lifecycle 状态：N-1 插件在 plugin:list 带 deprecation
+    const depReg = new PluginRegistry({ hostVersion: '5.0.0', hostApiVersion: 1 })
+    depReg.register(makeSource({ apiVersion: 0 }))
+    const depStatus = makeHost(depReg, createFakeIpc()).statuses()[0]
+    assertEq(depStatus.apiVersion, 0, 'status.apiVersion')
+    assert(/弃用/.test(depStatus.deprecation ?? ''), 'status.deprecation')
+
+    // UI/preload 面也接了告警
+    const panel = readFileSync(join(repoRoot, 'src/views/PluginManager.vue'), 'utf8')
+    assert(/pendingInspect.deprecation/.test(panel), '预览显示弃用告警')
+    assert(/item.deprecation/.test(panel), '安装列表显示弃用告警')
+    const preload = readFileSync(join(repoRoot, 'electron/preload/index.ts'), 'utf8')
+    assert(/deprecation\?: string/.test(preload), 'preload 暴露 deprecation')
     return 'apiVersion/engines 兼容检查 ✓'
   }
 )

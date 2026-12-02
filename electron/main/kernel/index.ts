@@ -22,6 +22,7 @@ export {
 } from './pluginProcessProtocol'
 export {
   HOST_API_VERSION,
+  apiVersionSupport,
   HOST_CAPABILITIES,
   isValidHostRange,
   missingCapabilities,

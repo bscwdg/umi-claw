@@ -180,7 +180,7 @@ renderer
 - A4：`apiVersion`（缺省 1，<= HOST_API_VERSION）+ `engines.host` 范围解析/注册期拒绝；`plugins-state.json` v1 wrapper（旧 flat 兼容）。
 - A5：`templates/plugin/`（manifest/main/migrations/README）+ `test/plugin-contract.accept.mjs`（3 项），已注册 run-all。
 - 官方 plugin.json 加 `apiVersion: 1`；契约测试验证模板只依赖 public SDK、activate→IPC→jobs→dispose 全链路。
-- 剩余：第三方权限/configSchema（A3a/B2）、N/N-1 兼容矩阵（Phase 1）。
+- 剩余：第三方权限/configSchema（A3a/B2）；N/N-1 兼容矩阵已由 C3 落地（P63/C2-15/C2-16）。
 
 ### 3.1.4 B0 ADR 定稿（Phase 0 出口评审）
 
@@ -306,7 +306,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 | --- | --- | --- | --- | --- |
 | C1 | **包格式与签名** | `.umi-plugin` zip；`plugin.json` + `main.js` + `migrations/` + icon + `SIGNATURE`（keyId/alg）；`umi-plugin pack`；官方/伙伴/自签 TOFU；宿主 keyring/吊销列表（不入包）；宿主自身代码签名进发布清单 | 签名失败拒绝；TOFU 指纹确认/变更告警；keyring/吊销可查；zip-slip/bomb 防护 | 3 周 |
 | C2 | **安装/卸载/更新/回滚** | 侧载文件/URL；原子安装；版本目录；**二进制 + 数据快照回滚**（范围：db/kv/secrets/config；时点：升级前；保留：最近 N 份；恢复顺序：停插件→WAL checkpoint→还原→迁移校验）；卸载保留/导出数据；安全模式 | 安装→启用→更新→回滚全链路；数据不丢；快照可校验 | 3–4 周 |
-| C3 | **兼容与状态** | 兼容矩阵；状态 schema 迁移；弃用告警 | 不兼容拒绝；N/N-1 测试 | 2 周 |
+| C3 | **兼容与状态** ✅ 2026-12-02 | `apiVersion` 矩阵：宿主只支持 N/N-1（0=deprecated，N+1/过旧拒绝）；注册/安装双闸；状态 schema 迁移沿用既有；`PluginStatus.apiVersion/deprecation` 与安装态 `apiVersion` 告警 | 不兼容拒绝；N/N-1 测试（P63/C2-15） | 2 周 |
 | C4 | **静态目录** | 签名 JSON 索引（官方/伙伴）；更新检查；吊销列表 | 无市场入口；可离线校验 | 1–2 周 |
 | C5 | **测试与文档** | 安装 e2e、打包冒烟、安全审查、用户文档 | 5.0.0-beta.2 清单全绿 | 2 周 |
 | C6 | **第三方设置页** | `configSchema` 子集渲染（类型/默认值/label/枚举；禁任意 HTML；深度/大小/正则上限）；A1 定义 `permissions` 与 db/config/openclaw 的服务映射 | 恶意 schema 不执行代码；设置可读写；未授权服务不可见 | 2 周 |
@@ -377,6 +377,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 - [x] 卸载导出数据（2026-12-02）：`exportPluginData` 打包**两处**插件数据——`<dataDir>/plugin-data/<id>`（config 等）与 `<dataDir>/plugins/<id>`（ctx.db 的 data.db），zip 内保留相对 dataDir 路径；只打包普通文件（拒绝 symlink/junction/200MB 上限/目标需绝对路径且不得在 dataDir 内）；`uninstallPlugin(..., keepData=false, exportPath)` 先导出再删（含 DB 目录）、失败中止；管理页安装项「导出数据…」（`plugin:pick-export-target` + `plugin:export-data`，id 必须命中安装态），取消/安装流程清理临时包；`test/plugin-export-data.accept.mjs` E1–E5、`plugin-runtime-isolation` R22
 - [x] 自签包需 TOFU 指纹确认；未签名包拒绝；官方/伙伴根密钥由发布流水线注入（本仓库不含根密钥，未注入时 official/partner 按未知 key 拒绝）
 - [x] 回滚同时覆盖二进制与数据快照（`plugin-backups/<id>/<ts>`；previous 恢复 permissions/configSchema）；**快照可校验 ✅ 2026-12-02**：快照同级 `<ts>.manifest.json`（路径+sha256+pluginId），回滚前逐文件校验，失败 fail-closed（`plugin-snapshot-verify` V1–V4）。**已知边界**：旧快照（升级前无 manifest）回滚会 fail-closed，需重新安装/手动清快照；清单是完整性提示，不是防篡改/来源认证（本地可写者可重写清单）
+- [x] C3 兼容与弃用告警（2026-12-02）：`apiVersionSupport`（N/N-1）在解析/注册/安装三处统一；`apiVersion 0` 允许安装并在 `PluginStatus.deprecation`、安装态 `apiVersion`、管理页「旧 API」徽标提示；`apiVersion N+1`/过旧拒绝（`MANIFEST_INVALID`/`PLUGIN_INCOMPATIBLE`）；`plugin.accept` P63、`plugin-installer` C2-15 锁矩阵。
 - [~] 安装态 `installed/broken`（2026-12-02）：`InstallRecord.status/lastError`；安装/更新/回滚写 `installed`；`startInstalledRecord` 启动失败写 `broken` 并在下次成功启动/更新/回滚后恢复；`plugin:installed` 返回状态，管理页显示「运行失败」徽标。**未做**：`installing` 中间态（安装走 staging + 原子状态写，无该窗口）与崩溃恢复扫描。
 - [x] 不兼容包明确拒绝；吊销列表生效（安装 + 启动前检查）
 - [x] 设置页只渲染 schema，不执行任意代码；host 侧按 schema 校验 type/enum/大小/深度

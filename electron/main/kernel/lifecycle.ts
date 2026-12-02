@@ -8,6 +8,7 @@
 
 import { pluginIpcChannel, type PluginContext, type PluginJobs, type PluginModule } from './plugin'
 import type { PluginRecord, PluginRegistry } from './registry'
+import { HOST_API_VERSION, apiVersionSupport } from './manifest'
 import type { PluginServiceBag, ServiceFactories } from './services'
 import { traceIpcCall } from '../services/trace'
 
@@ -30,6 +31,10 @@ export interface PluginStatus {
   jobCount: number
   /** 清单贡献点（渲染端注册用） */
   contributes: PluginRecord['manifest']['contributes']
+  /** C3：清单 apiVersion 与宿主支持状态 */
+  apiVersion: number
+  /** 非 current 时的告警（N-1 弃用），UI 可展示 */
+  deprecation?: string
 }
 
 export interface PluginHostOptions {
@@ -122,7 +127,13 @@ export class PluginHost {
       ipcMethods: [...record.ipcMethods].sort(),
       channels: [...record.channels].sort(),
       jobCount: record.jobCount,
-      contributes: record.manifest.contributes
+      contributes: record.manifest.contributes,
+      apiVersion: record.manifest.apiVersion,
+      ...(apiVersionSupport(record.manifest.apiVersion, HOST_API_VERSION) === 'deprecated'
+        ? {
+            deprecation: `apiVersion ${record.manifest.apiVersion} 已弃用，请升级到 ${HOST_API_VERSION}`
+          }
+        : {})
     }
   }
 
@@ -148,6 +159,7 @@ export class PluginHost {
         version: targets[index].manifest.version,
         state: 'failed' as const,
         enabled: targets[index].enabled,
+        apiVersion: targets[index].manifest.apiVersion,
         error: {
           code: 'PLUGIN_ACTIVATION_FAILED',
           message: result.reason instanceof Error ? result.reason.message : String(result.reason)

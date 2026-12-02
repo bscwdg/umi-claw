@@ -83,6 +83,7 @@
         </label>
         <!-- 安装前把 manifest 权限翻成人话：能读什么/写什么/能否联网/要哪些宿主能力 -->
         <div v-if="pendingInspect" class="perm-panel">
+          <p v-if="pendingInspect.deprecation" class="meta perm-warn">⚠️ {{ pendingInspect.deprecation }}</p>
           <p class="meta"><strong>安装后申请（文件权限随安装生效；宿主服务需再点「授权」）：</strong></p>
           <ul v-if="pendingInspect.permissionSummary?.items?.length" class="perm-list">
             <li v-for="item in pendingInspect.permissionSummary.items" :key="item.key">
@@ -127,6 +128,9 @@
           {{ String(item.trustLevel) }}
           <span v-if="item.status === 'broken'" class="perm-risk risk-high" :title="String(item.lastError || '插件上次启动失败')">
             运行失败
+          </span>
+          <span v-if="item.deprecation" class="perm-risk risk-medium" :title="String(item.deprecation)">
+            旧 API
           </span>
           <span class="pc-perm">{{ installedPermissionText(item) }}</span>
         </div>
@@ -230,6 +234,7 @@
         <span class="state" :class="'state-' + p.state">{{ stateLabel(p) }}</span>
       </div>
 
+      <p v-if="p.deprecation" class="meta perm-warn">⚠️ {{ p.deprecation }}</p>
       <p class="meta">
         通道 {{ p.ipcMethods.length + (p.channels?.length ?? 0) }} 个 · 定时任务 {{ p.jobCount }} 个
         <template v-if="p.contributes?.routes?.length">
@@ -486,6 +491,8 @@ const installUrl = ref('')
 const pendingInspect = ref<{
   id: string
   version: string
+  apiVersion?: number
+  deprecation?: string
   trust: string
   fingerprint: string
   tofu: 'new' | 'known'

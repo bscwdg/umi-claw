@@ -88,7 +88,7 @@ export interface PluginModule {
 校验规则：
 
 - `id`：`^[a-z][a-z0-9-]*$`；保留字 `host`/`plugin`/`system`/`app`/`umi` 及后续登记项禁止。
-- `apiVersion` 必须为 >=1 的整数（**缺省 1**）；`engines.host` 若声明必须可解析（缺省不限制）；声明了但宿主不满足 → 注册期拒绝（`MANIFEST_INVALID`，field=apiVersion/engines.host）。
+- `apiVersion` 允许 `0..宿主 HOST_API_VERSION` 的整数（**缺省 HOST_API_VERSION**）；宿主只支持 N/N-1：`0` 可用但标记弃用，`N+1`/过旧拒绝。`engines.host` 若声明必须可解析（缺省不限制）；声明了但宿主不满足 → 注册期拒绝（`MANIFEST_INVALID`，field=apiVersion/engines.host）。
 - `permissions` 形状固定为 `{fs:{read?,write?}, network?, http?, services?}`：
   - `fs` 只允许插件目录/数据目录内的相对路径，禁绝对路径、`..`、盘符、空白/控制字符；未知键 fail-closed。
   - `network` 为域名 allowlist；`*.` 只匹配子域，不匹配裸域。
@@ -326,8 +326,8 @@ interface PluginDbApiV1 {
 
 - `apiVersion` major：v1 插件只能在声明 `engines.host` 匹配的宿主运行。
 - 宿主升级：N/N-1 兼容；不兼容明确拒绝，不静默加载。
-- 弃用：至少 6 个月/两个 minor；弃用告警写入日志与插件详情。
-- 契约测试：`test/plugin-contract.accept.mjs` 用 `templates/plugin` 跑 v1 公开面（A5 已落地；N/N-1 矩阵待 Phase 1）。
+- 弃用：至少 6 个月/两个 minor；N-1 插件在 `PluginStatus.deprecation`、安装态 `apiVersion`、预览/安装详情与「旧 API」徽标提示（当前不额外写日志）。
+- 契约测试：`test/plugin-contract.accept.mjs` 用 `templates/plugin` 跑 v1 公开面（A5）；`test/plugin.accept.mjs` P63 锁 N/N-1 矩阵，`plugin-installer` C2-15/C2-16 锁安装/预览/回滚 apiVersion。
 - 状态：`plugins-state.json` 带 `schema: 1` wrapper，旧 flat 格式可读（A4 已落地）。
 
 ---

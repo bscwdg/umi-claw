@@ -13,9 +13,13 @@ const pkg = await import(
   pathToFileURL(bundleEntry('electron/main/services/pluginPackage.ts', 'installer-pkg.mjs', { externals: ['adm-zip'] })).href
 )
 
-function makeSource(dir, version = '1.0.0', main = 'module.exports={activate(){}}') {
+function makeSource(dir, version = '1.0.0', main = 'module.exports={activate(){}}', apiVersion = undefined) {
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: 'demo', version, name: 'Demo' }), 'utf8')
+  writeFileSync(
+    join(dir, 'plugin.json'),
+    JSON.stringify({ id: 'demo', version, name: 'Demo', ...(apiVersion === undefined ? {} : { apiVersion }) }),
+    'utf8'
+  )
   writeFileSync(join(dir, 'main.js'), main, 'utf8')
 }
 
@@ -430,6 +434,102 @@ await r.check('C2-14', '安装态：installed → broken 落盘；更新恢复 i
     assertEq(rb.ok, true, JSON.stringify(rb))
     assertEq(mod.readInstallState(dataDir).plugins.demo.status, 'installed', '回滚后 installed')
     return '安装态 broken ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await r.check('C2-15', 'C3 N/N-1：apiVersion 0 可安装并记入安装态；N+1 拒绝', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-inst-apiver-'))
+  try {
+    const okSrc = join(root, 'src-ok')
+    makeSource(okSrc, '1.0.0', 'module.exports={activate(){}}', 0)
+    const okPkg = await pack(root, okSrc, '1.0.0')
+    const dataDir = join(root, 'data-ok')
+    const installed = mod.installPlugin({
+      dataDir,
+      packageFile: okPkg.out,
+      allowSelfSigned: true,
+      hostVersion: '5.0.0',
+      stagingChildSource: join(root, 'child.js')
+    })
+    assertEq(installed.ok, true, JSON.stringify(installed))
+    assertEq(installed.record.apiVersion, 0, 'apiVersion 0 记入安装态')
+    assertEq(mod.readInstallState(dataDir).plugins.demo.apiVersion, 0, '状态文件带 apiVersion')
+
+    const badSrc = join(root, 'src-bad')
+    makeSource(badSrc, '2.0.0', 'module.exports={activate(){}}', 2)
+    const badPkg = await pack(root, badSrc, '2.0.0')
+    const bad = mod.installPlugin({
+      dataDir: join(root, 'data-bad'),
+      packageFile: badPkg.out,
+      allowSelfSigned: true,
+      hostVersion: '5.0.0',
+      stagingChildSource: join(root, 'child.js')
+    })
+    assertEq(bad.ok, false, 'apiVersion N+1 拒绝安装')
+    assertEq(bad.code, 'PLUGIN_INCOMPATIBLE', '拒绝码')
+    return 'N/N-1 安装 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await r.check('C2-16', 'C3 预览/更新/回滚 apiVersion：预览拦 N+1、N-1 告警；回滚恢复旧版本 apiVersion', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-inst-apiver2-'))
+  try {
+    const src0 = join(root, 'src-0')
+    makeSource(src0, '1.1.0', 'module.exports={activate(){}}', 0)
+    const pkg0 = await pack(root, src0, '1.1.0')
+    const dataDir = join(root, 'data')
+    const keyring = undefined
+    const inspect0 = mod.inspectPluginPackage({
+      packageFile: pkg0.out,
+      allowSelfSigned: true,
+      dataDir
+    })
+    assertEq(inspect0.ok, true, JSON.stringify(inspect0))
+    assertEq(inspect0.apiVersion, 0, '预览返回 apiVersion')
+    assert(/弃用/.test(inspect0.deprecation ?? ''), '预览带弃用告警')
+
+    const srcBad = join(root, 'src-bad')
+    makeSource(srcBad, '2.0.0', 'module.exports={activate(){}}', 2)
+    const pkgBad = await pack(root, srcBad, '2.0.0')
+    const inspectBad = mod.inspectPluginPackage({ packageFile: pkgBad.out, allowSelfSigned: true })
+    assertEq(inspectBad.ok, false, '预览拒绝 N+1')
+    assertEq(inspectBad.code, 'PLUGIN_INCOMPATIBLE', '预览错误码')
+
+    // v1.0(api1) → v1.1(api0) 更新，回滚应恢复 api1
+    const src1 = join(root, 'src-1')
+    makeSource(src1, '1.0.0', 'module.exports={activate(){}}', 1)
+    const pkg1 = await pack(root, src1, '1.0.0', pkg0.kp)
+    const first = await mod.installPlugin({
+      dataDir,
+      packageFile: pkg1.out,
+      allowSelfSigned: true,
+      hostVersion: '5.0.0',
+      stagingChildSource: join(root, 'child.js')
+    })
+    assertEq(first.ok, true, JSON.stringify(first))
+    assertEq(mod.readInstallState(dataDir).plugins.demo.apiVersion, 1, 'v1 api1')
+
+    const key = first.record
+    const second = mod.installPlugin({
+      dataDir,
+      packageFile: pkg0.out,
+      allowSelfSigned: true,
+      hostVersion: '5.0.0',
+      stagingChildSource: join(root, 'child.js')
+    })
+    assertEq(second.ok, true, JSON.stringify(second))
+    assertEq(mod.readInstallState(dataDir).plugins.demo.apiVersion, 0, 'v1.1 api0')
+    assertEq(mod.readInstallState(dataDir).plugins.demo.previous?.apiVersion, 1, 'previous 保存 api1')
+
+    const rolled = mod.rollbackPlugin(dataDir, 'demo')
+    assertEq(rolled.ok, true, JSON.stringify(rolled))
+    assertEq(mod.readInstallState(dataDir).plugins.demo.apiVersion, 1, '回滚恢复 api1')
+    assert(key, 'record 可用')
+    return '预览/回滚 apiVersion ✓'
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -94,6 +94,21 @@ const KNOWN_ACTIVATIONS = new Set(['onStartup'])
 /** 宿主当前插件 API major（apiVersion 只允许 <= 此值） */
 export const HOST_API_VERSION = 1
 
+/**
+ * C3 兼容承诺：宿主只支持 N（当前）与 N-1（弃用）。
+ * 返回 'current' | 'deprecated' | 'unsupported'，供注册期拒绝与运行时告警共用。
+ */
+export function apiVersionSupport(
+  apiVersion: number,
+  hostApiVersion: number = HOST_API_VERSION
+): 'current' | 'deprecated' | 'unsupported' {
+  if (!Number.isInteger(apiVersion) || apiVersion < 0 || !Number.isInteger(hostApiVersion)) return 'unsupported'
+  if (apiVersion > hostApiVersion) return 'unsupported'
+  if (apiVersion === hostApiVersion) return 'current'
+  if (apiVersion === hostApiVersion - 1) return 'deprecated'
+  return 'unsupported'
+}
+
 interface SemVer {
   major: number
   minor: number
@@ -340,9 +355,9 @@ export function parseManifest(raw: unknown, source = '<inline>'): PluginManifest
     fail(`version 必须是 x.y.z 形式（实际 ${JSON.stringify(version)}）`, 'version', id)
   }
 
-  const apiVersion = obj.apiVersion === undefined ? 1 : obj.apiVersion
-  if (!Number.isInteger(apiVersion) || (apiVersion as number) < 1) {
-    fail('apiVersion 必须是 >=1 的整数', 'apiVersion', id)
+  const apiVersion = obj.apiVersion === undefined ? HOST_API_VERSION : obj.apiVersion
+  if (!Number.isInteger(apiVersion) || (apiVersion as number) < 0 || (apiVersion as number) > HOST_API_VERSION) {
+    fail(`apiVersion 必须是 0..${HOST_API_VERSION} 的整数（仅支持 N/N-1）`, 'apiVersion', id)
   }
 
   let engines: { host?: string } | undefined
