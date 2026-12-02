@@ -820,24 +820,3 @@ function minimalEnv(): NodeJS.ProcessEnv {
     NODE_OPTIONS: process.env.NODE_OPTIONS
   }
 }
-
-// ── 单例（硬规则 8：整个应用只有一个 DB Worker） ──────────────────────────────
-let singleton: DatabaseClient | null = null
-
-export function configureDatabaseClient(options: DatabaseClientOptions): DatabaseClient {
-  if (singleton) return singleton
-  singleton = new DatabaseClient(options)
-  return singleton
-}
-
-export function getDatabaseClient(): DatabaseClient {
-  if (!singleton) {
-    throw new AppError(ERROR_CODES.DB_ERROR, 'DatabaseClient 尚未配置（请先在主进程 wiring 中调用 configureDatabaseClient）')
-  }
-  return singleton
-}
-
-/** 仅供测试/退出清理：丢弃单例引用 */
-export function resetDatabaseClient(): void {
-  singleton = null
-}

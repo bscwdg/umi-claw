@@ -4367,3 +4367,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① S2 标题大于断言（聚合转发 push/listPushChannels/listPushTargets/locateOldDbs/readOldDb/resolveImageApiKey/describeImageModel 未被调用）→ 补逐方法转发断言 + 缺省可选键断言；② `notificationsService.ts` 缺「为什么」段 → 补；③ barrel 注释误称 pluginRuntime 为消费者 → 改为 index.ts；④ S1 的 `!includes('class ')` 无证明力 → 改为「无函数实现」断言。
 - 前提不成立/已覆盖：ensureReady 脱敏由既有 `plugin-service-bridge` S14 覆盖（实测变异红）；通知 `Notification.isSupported` 行为无独立断言，登记为后续（代码逐字节搬移无回归）。
 - 登记/边界：`typecheck:vue` ratchet 49<52（非 0 错）；全量 114 套 accept 未跑（只跑相关套件）。
+
+---
+
+### 5.x 增量 33 · C 宿主契约债：死代码清理（2026-12-02）
+
+**计划口径**：C「死代码」。全仓扫描单次出现导出（排除测试/SDK 公开面）后逐项核实调用方。
+
+**改动**
+- 删除 6 个无调用方宿主导出：
+  - `database.ts`：`getDatabaseClient` / `resetDatabaseClient` / `configureDatabaseClient`（`singleton` 一并删；宿主实际用 `new DatabaseClient`）；
+  - `gatewayClient.ts`：`isGatewayAbortedError`（`GATEWAY_ABORT_REASON` 保留，生产仍发 reason）；
+  - `plugins/shared/hostBridge.ts`：`pluginsApi` / `consentApi`（插件 UI 无引用；宿主自身走 `window.api`）。
+- 新增 `test/host-dead-code.accept.mjs` D1–D4 并注册 run-all：**全仓源码递归零命中**（防只扫三文件假绿）、保留导出（`GATEWAY_ABORT_REASON`/四 domain 入口）、hostBridge bundle 精确导出、PLAN 精确条目；counts 115/ACCEPT110/111。
+
+**验收**：`host-dead-code` 4/4；`plugin` 74/74；`plugin-runtime-isolation` 18/18；`plugin-service-bridge` 18/18；`plugin-api-async` 4/4；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① `configureDatabaseClient` 零调用却被 D2 锁成契约 → 一并删除；② D1 只扫 3 文件（第 4 文件加回死符号仍绿）→ 递归扫 electron/plugins/src/test 全仓源码并断言扫描文件数 >300；③ PLAN 写「删除 4 个」实际 6 个 → 修正并让 D4 精确匹配「6 个 + ✅」；④ D4 去 ✅ 仍绿 → 收紧正则。
+- 未误删：5 个符号全仓仅定义 + 历史 PROGRESS 文案；hostBridge 删除不影响插件 UI（宿主 `window.api`/SDK 各自通道）；保留四入口均有真实消费者。
+- 登记/边界：`typecheck:vue` ratchet 49<52（非 0 错）；全量 115 套 accept 未跑（只跑相关套件）。

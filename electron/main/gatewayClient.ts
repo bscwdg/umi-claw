@@ -403,11 +403,6 @@ export function buildConversationUser(projectId: string, conversationKey: string
   return `${CONVERSATION_USER_PREFIX}${pid}:${key}`
 }
 
-/** abort 判别（前端据此区分「我停的」与「超时」） */
-export function isGatewayAbortedError(e: unknown): boolean {
-  const details = (e as { details?: { reason?: unknown } } | null | undefined)?.details
-  return details?.reason === GATEWAY_ABORT_REASON
-}
 
 // ── 内部工具 ─────────────────────────────────────────────────────────────────
 
