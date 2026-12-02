@@ -1312,6 +1312,165 @@ export function setPluginKillSwitch(
   return { enabled: true, ...state }
 }
 
+interface InstallJournalEntry {
+  id: string
+  version?: string
+  phase: 'install' | 'update'
+  startedAt: number
+  pid: number
+  packageDir?: string
+}
+
+interface InstallJournal {
+  schema: 1
+  entries: Record<string, InstallJournalEntry>
+}
+
+function installJournalPath(dataDir: string): string {
+  return join(dataDir, 'plugin-install-journal.json')
+}
+
+function readInstallJournal(dataDir: string): InstallJournal {
+  try {
+    const raw = JSON.parse(readFileSync(installJournalPath(dataDir), 'utf8')) as InstallJournal
+    if (raw.schema === 1 && raw.entries && typeof raw.entries === 'object') return raw
+  } catch {
+    /* 无/坏文件按空 */
+  }
+  return { schema: 1, entries: {} }
+}
+
+function writeInstallJournal(dataDir: string, journal: InstallJournal): void {
+  const file = installJournalPath(dataDir)
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  writeFileSync(tmp, JSON.stringify(journal, null, 2), 'utf8')
+  renameSync(tmp, file)
+}
+
+/** 打开安装事务：进程崩溃后由 recoverInterruptedInstalls 收尾 */
+export function beginInstallTransaction(
+  dataDir: string,
+  id: string,
+  phase: 'install' | 'update',
+  packageDir?: string,
+  version?: string
+): void {
+  // journal 只是辅助簿记：写失败不能反噬安装本身
+  try {
+    const journal = readInstallJournal(dataDir)
+    journal.entries[id] = {
+      id,
+      ...(version ? { version } : {}),
+      phase,
+      startedAt: Date.now(),
+      pid: process.pid,
+      ...(packageDir ? { packageDir } : {})
+    }
+    writeInstallJournal(dataDir, journal)
+  } catch {
+    /* 忽略：安装主流程继续 */
+  }
+}
+
+export function endInstallTransaction(dataDir: string, id: string): void {
+  try {
+    const journal = readInstallJournal(dataDir)
+    if (!journal.entries[id]) return
+    delete journal.entries[id]
+    writeInstallJournal(dataDir, journal)
+  } catch {
+    /* 忽略：恢复逻辑会用 version/packageDir 判断事务是否已完成 */
+  }
+}
+
+/**
+ * 启动时收尾「上次进程中断留下的事务」：
+ * - 已有安装记录 → 标记 broken（lastError 说明安装/更新中断）；
+ * - 没有记录但包目录已落 → 删除半装目录；
+ * - 同一进程内仍活跃的事务（pid 相同且 <5min）跳过，避免误伤正在安装的请求。
+ */
+export function recoverInterruptedInstalls(
+  dataDir: string,
+  now = Date.now()
+): { recovered: string[] } {
+  const recovered: string[] = []
+  const packagesRoot = join(dataDir, 'plugin-packages')
+
+  // 解包阶段崩溃不会写 journal，但会留下 <id>/.staging-*；启动时统一清
+  try {
+    if (existsSync(packagesRoot)) {
+      for (const pluginDir of readdirSync(packagesRoot, { withFileTypes: true })) {
+        if (!pluginDir.isDirectory() || !/^[a-z][a-z0-9-]*$/.test(pluginDir.name)) continue
+        const dir = join(packagesRoot, pluginDir.name)
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !entry.name.startsWith('.staging-')) continue
+          rmSync(join(dir, entry.name), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+        }
+      }
+    }
+  } catch {
+    /* 清扫失败不阻断启动 */
+  }
+
+  const journal = readInstallJournal(dataDir)
+  const state = readInstallState(dataDir)
+  let stateChanged = false
+  let journalChanged = false
+  for (const [key, entry] of Object.entries(journal.entries)) {
+    if (!entry || typeof entry !== 'object' || !/^[a-z][a-z0-9-]*$/.test(key)) continue
+    const id = key
+    const phase = entry.phase === 'update' ? 'update' : 'install'
+    const startedAt = Number(entry.startedAt)
+    const activeSameProcess =
+      Number(entry.pid) === process.pid && Number.isFinite(startedAt) && now - startedAt < 5 * 60 * 1000
+    if (activeSameProcess) continue
+    const record = state.plugins[id]
+    const completed =
+      record && typeof entry.version === 'string' && entry.version && record.version === entry.version
+    if (completed) {
+      // 安装已写状态但 end 失败：事务完成，直接清 journal，不误标 broken
+      delete journal.entries[key]
+      journalChanged = true
+      continue
+    }
+    if (record) {
+      state.plugins[id] = {
+        ...record,
+        status: 'broken',
+        lastError: `上次${phase === 'update' ? '更新' : '安装'}未完成（进程中断）`
+      }
+      stateChanged = true
+    }
+    const entryPackageDir = typeof entry.packageDir === 'string' ? entry.packageDir : undefined
+    if (entryPackageDir) {
+      const target = resolve(entryPackageDir)
+      const idRoot = join(packagesRoot, id)
+      // 只清该 id 的包目录，且不能是记录当前正在用的目录
+      const insideIdRoot =
+        target.startsWith(idRoot + sep) ||
+        (process.platform === 'win32' && target.toLowerCase().startsWith((idRoot + sep).toLowerCase()))
+      if (insideIdRoot && !(record && samePath(target, record.packageDir))) {
+        try {
+          rmSync(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+        } catch {
+          /* 清不掉也不阻断启动 */
+        }
+      }
+    }
+    delete journal.entries[key]
+    journalChanged = true
+    recovered.push(id)
+  }
+  try {
+    if (stateChanged) writeInstallState(dataDir, { schema: 1, plugins: state.plugins })
+    if (journalChanged) writeInstallJournal(dataDir, journal)
+  } catch {
+    /* 簿记写失败：下次启动最多重复清理一次，不影响插件启动 */
+  }
+  return { recovered }
+}
+
 export function installPlugin(options: InstallOptions): InstallResult {
   const result = installPluginImpl(options)
   if (!result.ok) {
@@ -1409,6 +1568,8 @@ function installPluginImpl(options: InstallOptions): InstallResult {
     // 同版本重装：覆盖前先移除旧目录
     rmSync(finalDir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 })
   }
+  // 进程若在解包/落目录/写状态之间崩溃，下次启动据此把记录标 broken 并清半装目录
+  beginInstallTransaction(options.dataDir, id, isUpdate ? 'update' : 'install', finalDir, manifest.version)
   mkdirSync(dirname(finalDir), { recursive: true })
   rmSync(finalDir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 })
   renameSync(stagingDir, finalDir)
@@ -1471,6 +1632,7 @@ function installPluginImpl(options: InstallOptions): InstallResult {
     version: record.version,
     ok: true
   })
+  endInstallTransaction(options.dataDir, id)
   return { ok: true, record, updated: isUpdate }
 }
 

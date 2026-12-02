@@ -77,6 +77,7 @@ import {
   readInstallState,
   readPluginRevocations,
   markPluginRuntimeStatus,
+  recoverInterruptedInstalls,
   rollbackPlugin as rollbackInstalledPlugin,
   uninstallPlugin as uninstallInstalledPlugin,
   exportPluginDataForRecord,
@@ -1123,6 +1124,16 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
             logger: pluginLogger
           })
 
+          // C2：上次进程若在安装/更新中崩溃，先收尾事务（标 broken / 清半装目录），再启动插件。
+          try {
+            const recovered = recoverInterruptedInstalls(dataDir)
+            if (recovered.recovered.length) {
+              pluginLogger(`[plugin:host] 已收尾 ${recovered.recovered.length} 个中断的安装事务：${recovered.recovered.join(',')}`)
+            }
+          } catch (e) {
+            // 恢复是辅助路径：失败只记日志，不能让插件子系统整体进入零插件模式
+            pluginLogger(`[plugin:host] 安装事务恢复失败（继续启动）：${(e as Error)?.message ?? e}`)
+          }
           // 安装器写入 plugin-install-state.json 后，启动启用中的隔离插件。
           // 必须走 startInstalledRecord：否则启动失败/成功不会落 broken/installed，
           // 与手动启动的语义分叉（审查 F1）。

@@ -4948,3 +4948,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **高**：`startup-app-protocol` A5 仍断言 1,930，全量 accept 必红 → 改 1,918 并收紧阈值，5/5；② **中**：演练原为 6 个独立 dataDir、kill switch/safe mode 未测安装期、吊销未测安装期、审计 `/install/` 会命中 `uninstall` 假绿 → 重写为**单 dataDir 链路**，D4 加安装期 `PLUGIN_REVOKED`，D6 按 JSON `action` 精确断言；③ **中**：E6 取消分支/选项转发未锁 → fake canceled 同时给 filePath/filePaths 且断言 null，补 title/filters/默认名断言；④ **文档**：README/PLAN 仍写 1,930、PROGRESS 缺条目 → 同步。
 - 前提不成立/已覆盖：`pluginDialogs` 三处选项与旧实现逐字一致、取消 null 语义未变；D4 吊销隔离用独立 key；计数 128/127/132 一致。
 - 登记/边界：演练是服务层自动化，不含真机 UI/runtime stopAll 运行中插件；D6 的 ctx.db 为路径级删除断言（不打开 SQLite 句柄）；全量 132 套 accept 未跑。
+
+---
+
+### 5.x 增量 63 · C2 安装事务日志 + 崩溃恢复（2026-12-02）
+
+**计划口径**：B/C2 安装态——补「安装/更新中断后的恢复」（`installing` 中间态仍不做）。
+
+**改动**
+- `pluginInstaller.ts`：新增 `plugin-install-journal.json` 事务日志（`begin/end/recoverInterruptedInstalls`，原子 tmp+rename，写失败 best-effort 不反噬安装）；`installPluginImpl` 在落包目录前 begin（带 version/packageDir），写状态/审计成功后 end。
+- 恢复语义：清所有 `<id>/.staging-*`（解包期崩溃无 journal）；有记录且版本不一致 → 标 `broken` + lastError 并清该 id 的新包孤儿目录；无记录 → 清该 id 包目录；**版本一致（end 失败）视为已完成只清 journal**；同 pid 且 <5min 视为活跃跳过；恢复异常只记日志，不阻断插件启动。
+- `pluginRuntime`：init 启动插件前调用恢复，异常 guarded。
+- 测试：`plugin-installer` C2-17（半装/更新中断/活跃/成功无事务）、C2-18（已完成事务、更新孤儿、staging 清扫、非法 id 不越界、journal 写失败不反噬）；`plugin-runtime-isolation` R23（init 真接线）；18/18、22/22。
+- PLAN 安装态行改为精确边界（journal 为本地明文，非安全边界；broken 不阻止启动）。
+
+**验收**：`plugin-installer` 18/18；`plugin-runtime-isolation` 22/22；`plugin` 74/74；startup 三套通过；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P2**：恢复路径任一 rmSync/writeState 抛错会拖垮整个插件启动 → runtime try/catch + 恢复内部清理失败不冒泡；② **P2**：begin/end 写 journal 失败会反噬安装（抛异常/装好却报失败）→ 两处 best-effort try/catch，C2-18 用「journal 路径被目录占用」锁；③ **P3**：begin 在解包后，解包期崩溃无 journal → 启动无条件清 `.staging-*`；④ **P3**：更新中断不清新包目录 → 按 entry.packageDir 仅清该 id 根内孤儿；⑤ **P3**：journal id 未校验可越界删（`..`）→ 恢复只接受 `^[a-z][a-z0-9-]*$`，C2-18 锁外部目录不删；⑥ **P3**：end 失败后下次启动误标 broken → 记录 version 与 journal 一致视为已完成；⑦ 措辞过度概括 → PLAN 精确化。
+- 前提不成立/已覆盖：新装中断清目录不会删活目录（单实例、无记录不启动）；journal 明文含绝对路径但不入日志；并发安装当前不可达（同步安装+单实例）。
+- 登记/边界：`installing` 中间态未做；broken 不阻止启动（成功启动清 broken）；伪造 journal 的本地攻击面（已限 id 形状与 id 根内）非安全边界；全量 132 套 accept 未跑。

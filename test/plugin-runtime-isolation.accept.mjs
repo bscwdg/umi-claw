@@ -863,6 +863,36 @@ await r.check('R22', '导出 IPC：pick 目标 + 导出安装态插件（含 ctx
   }
 })
 
+await r.check('R23', 'init 收尾上次中断的安装事务（标 broken + 清 journal）', async () => {
+  const fx = createInstalledFixture({ enabled: false })
+  process.env.UMI_PLUGIN_ISOLATION = '1'
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    throw new Error('should not fork')
+  })
+  writeFileSync(
+    join(fx.dir, 'plugin-install-journal.json'),
+    JSON.stringify({
+      schema: 1,
+      entries: { cfg: { id: 'cfg', phase: 'update', startedAt: 1, pid: 999999 } }
+    }),
+    'utf8'
+  )
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  try {
+    await runtime.init()
+    const state = JSON.parse(readFileSync(join(fx.dir, 'plugin-install-state.json'), 'utf8'))
+    assertEq(state.plugins.cfg.status, 'broken', '中断事务标 broken')
+    assert(/进程中断/.test(state.plugins.cfg.lastError ?? ''), 'lastError 说明中断')
+    const journal = JSON.parse(readFileSync(join(fx.dir, 'plugin-install-journal.json'), 'utf8'))
+    assertEq(Object.keys(journal.entries).length, 0, 'journal 已清')
+    return 'init 安装恢复 ✓'
+  } finally {
+    process.env.UMI_PLUGIN_ISOLATION = '0'
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
 const result = r.toJSON()
 const ok = printResult(result)
 writeJson(join(__dirname, 'accept-result-plugin-runtime-isolation.json'), result)

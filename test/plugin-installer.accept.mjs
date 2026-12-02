@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Recorder, bundleEntry, assert, assertEq, printResult, writeJson, __dirname } from './_lib.mjs'
+import { Recorder, bundleEntry, assert, assertDeepEq, assertEq, printResult, writeJson, __dirname } from './_lib.mjs'
 
 const r = new Recorder('Phase 2 · 插件安装/更新/回滚（C2）')
 const mod = await import(
@@ -530,6 +530,157 @@ await r.check('C2-16', 'C3 预览/更新/回滚 apiVersion：预览拦 N+1、N-1
     assertEq(mod.readInstallState(dataDir).plugins.demo.apiVersion, 1, '回滚恢复 api1')
     assert(key, 'record 可用')
     return '预览/回滚 apiVersion ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await r.check('C2-17', '安装事务崩溃恢复：半装目录清理 / 已有记录标 broken / 活跃事务不误伤', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-inst-journal-'))
+  try {
+    const dataDir = join(root, 'data')
+    const journalFile = join(dataDir, 'plugin-install-journal.json')
+    mkdirSync(dataDir, { recursive: true })
+
+    // 1) 新装中断：无记录，留下半装目录
+    const half = join(dataDir, 'plugin-packages', 'ghost', '1.0.0')
+    mkdirSync(half, { recursive: true })
+    writeFileSync(join(half, 'main.js'), 'x', 'utf8')
+    writeFileSync(
+      journalFile,
+      JSON.stringify({
+        schema: 1,
+        entries: {
+          ghost: { id: 'ghost', phase: 'install', startedAt: 1, pid: 999999, packageDir: half }
+        }
+      }),
+      'utf8'
+    )
+    let recovered = mod.recoverInterruptedInstalls(dataDir, Date.now())
+    assertDeepEq(recovered.recovered, ['ghost'], '回收 ghost')
+    assert(!existsSync(half), '半装目录已清')
+    assertEq(Object.keys(JSON.parse(readFileSync(journalFile, 'utf8')).entries).length, 0, 'journal 已清')
+
+    // 2) 更新中断：已有记录 → broken
+    const installed = await installFromFixture(root)
+    assertEq(installed.ok, true, '先正常安装')
+    writeFileSync(
+      join(dataDir, 'plugin-install-journal.json'),
+      JSON.stringify({
+        schema: 1,
+        entries: {
+          demo: { id: 'demo', phase: 'update', startedAt: 1, pid: 999999 }
+        }
+      }),
+      'utf8'
+    )
+    recovered = mod.recoverInterruptedInstalls(dataDir, Date.now())
+    assertDeepEq(recovered.recovered, ['demo'], '回收 demo')
+    const broken = mod.readInstallState(dataDir).plugins.demo
+    assertEq(broken.status, 'broken', '中断更新标 broken')
+    assert(/进程中断/.test(broken.lastError ?? ''), 'lastError 说明中断')
+
+    // 3) 同进程活跃事务不误伤
+    mod.beginInstallTransaction(dataDir, 'demo', 'update')
+    recovered = mod.recoverInterruptedInstalls(dataDir, Date.now())
+    assertDeepEq(recovered.recovered, [], '活跃事务不回收')
+    mod.endInstallTransaction(dataDir, 'demo')
+
+    // 4) 正常安装结束不留事务
+    const ok = await installFromFixture(root, '2.0.0', join(root, 'data2'))
+    assertEq(ok.ok, true, '再次安装')
+    const journal2 = JSON.parse(readFileSync(join(root, 'data2', 'plugin-install-journal.json'), 'utf8'))
+    assertEq(Object.keys(journal2.entries).length, 0, '成功安装后 journal 为空')
+    return '安装崩溃恢复 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+async function installFromFixture(root, version = '1.0.0', dataDir = join(root, 'data')) {
+  const src = join(root, `src-${version}`)
+  makeSource(src, version)
+  const p = await pack(root, src, version)
+  return mod.installPlugin({
+    dataDir,
+    packageFile: p.out,
+    allowSelfSigned: true,
+    hostVersion: '5.0.0',
+    stagingChildSource: join(root, 'child.js')
+  })
+}
+
+await r.check('C2-18', '安装恢复边界：已完成事务/更新孤儿/staging 清扫/坏 journal 不反噬安装', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-inst-journal2-'))
+  try {
+    const dataDir = join(root, 'data')
+    const journalFile = join(dataDir, 'plugin-install-journal.json')
+    mkdirSync(dataDir, { recursive: true })
+
+    // 1) 事务已完成但 end 失败（记录版本与 journal 一致）→ 不标 broken，只清 journal
+    const installed = await installFromFixture(root, '1.0.0', dataDir)
+    assertEq(installed.ok, true, '先安装')
+    writeFileSync(
+      journalFile,
+      JSON.stringify({
+        schema: 1,
+        entries: { demo: { id: 'demo', version: '1.0.0', phase: 'install', startedAt: 1, pid: 999999 } }
+      }),
+      'utf8'
+    )
+    mod.recoverInterruptedInstalls(dataDir, Date.now())
+    assertEq(mod.readInstallState(dataDir).plugins.demo.status, 'installed', '已完成事务不误标 broken')
+    assertEq(Object.keys(JSON.parse(readFileSync(journalFile, 'utf8')).entries).length, 0, 'journal 清空')
+
+    // 2) 更新孤儿：包目录 + journal phase=update → broken 并清孤儿目录
+    const orphan = join(dataDir, 'plugin-packages', 'demo', '2.0.0')
+    mkdirSync(orphan, { recursive: true })
+    writeFileSync(
+      journalFile,
+      JSON.stringify({
+        schema: 1,
+        entries: { demo: { id: 'demo', version: '2.0.0', phase: 'update', startedAt: 1, pid: 999999, packageDir: orphan } }
+      }),
+      'utf8'
+    )
+    mod.recoverInterruptedInstalls(dataDir, Date.now())
+    assertEq(mod.readInstallState(dataDir).plugins.demo.status, 'broken', '更新中断标 broken')
+    assert(!existsSync(orphan), '更新孤儿包目录已清')
+
+    // 3) staging 清扫（解包期崩溃无 journal）
+    const staging = join(dataDir, 'plugin-packages', 'demo', '.staging-123')
+    mkdirSync(staging, { recursive: true })
+    mod.recoverInterruptedInstalls(dataDir, Date.now())
+    assert(!existsSync(staging), 'staging 已清')
+
+    // 4) 非法 journal id 不越界删目录
+    const victim = join(root, 'victim')
+    mkdirSync(victim, { recursive: true })
+    writeFileSync(
+      journalFile,
+      JSON.stringify({
+        schema: 1,
+        entries: {
+          '..\\victim': {
+            id: '..\\victim',
+            phase: 'install',
+            startedAt: 1,
+            pid: 999999,
+            packageDir: join(dataDir, 'plugin-packages', '..', '..', 'victim')
+          }
+        }
+      }),
+      'utf8'
+    )
+    mod.recoverInterruptedInstalls(dataDir, Date.now())
+    assert(existsSync(victim), '非法 id 不删外部目录')
+
+    // 5) journal 写失败不反噬安装（journal 路径被目录占用）
+    const dataDir2 = join(root, 'data2')
+    mkdirSync(join(dataDir2, 'plugin-install-journal.json'), { recursive: true })
+    const ok = await installFromFixture(root, '3.0.0', dataDir2)
+    assertEq(ok.ok, true, 'journal 写失败仍安装成功')
+    return '恢复边界 ✓'
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
