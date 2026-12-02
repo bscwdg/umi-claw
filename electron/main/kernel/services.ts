@@ -100,16 +100,35 @@ export interface OpenClawStreamDelta {
   delta: string
 }
 
+/** 原始 usage 的窄契约（与网关 snake_case 一致；标准化视图在 services/aiUsage） */
+export interface OpenClawUsage {
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
+  [key: string]: unknown
+}
+
 export interface OpenClawStreamHandle {
   iterator: AsyncIterable<OpenClawStreamDelta>
-  result: Promise<{ text: string; chunks: number; aborted: boolean }>
+  result: Promise<{
+    text: string
+    chunks: number
+    aborted: boolean
+    usage?: OpenClawUsage | null
+    /** 路由 id（openclaw/<agentId>） */
+    model?: string | null
+  }>
   cancel(): void
 }
 
 export interface OpenClawApi {
   status(): Promise<OpenClawStatus>
   ensureReady(): Promise<OpenClawStatus>
-  chat(input: OpenClawChatInput): Promise<{ text: string; model: string | null }>
+  chat(input: OpenClawChatInput): Promise<{
+    text: string
+    model: string | null
+    usage?: OpenClawUsage | null
+  }>
   stream(input: OpenClawChatInput): OpenClawStreamHandle
 }
 

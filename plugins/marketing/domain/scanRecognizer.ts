@@ -53,6 +53,7 @@ import {
 import type {
   GatewayChatMessage,
   GatewayStreamHandle,
+  GatewayUsage
 } from '@umi/plugin-sdk/official-gateway'
 import { loadPdfjsModule, asPdfjsDirUrl, type PdfjsAssets } from '@umi/plugin-sdk/official-knowledge'
 
@@ -206,9 +207,9 @@ export interface RecognitionResult {
   pages: ScanPageText[]
   /** 转发给渲染端的增量数（与 07 GatewayStreamResult 字段对齐） */
   chunks: number
-  /** 对齐 07 句柄形状：识别链路不碰 usage/model（§六：usage 恒 0，不参与任何判定） */
-  usage: null
-  model: null
+  /** 多页/多次尝试的 usage 累加（单轮模型调用口径；缺失时 null，不伪造 0） */
+  usage: GatewayUsage | null
+  model: string | null
   aborted: boolean
   ms: number
   /** 本地正则判定「疑似含价格」→ UI 显著提示「价格数字请人工核对」 */
@@ -429,6 +430,20 @@ class DeltaQueue implements AsyncIterable<{ index: number; delta: string }> {
 
 let scanTaskSeq = 0
 
+/** 多页/多次尝试的 usage 累加（只累加 token 三项；缺失字段保持缺失，不伪造 0） */
+function addUsage(current: GatewayUsage | null, next: GatewayUsage): GatewayUsage {
+  const out: GatewayUsage = {}
+  for (const key of ['prompt_tokens', 'completion_tokens', 'total_tokens'] as const) {
+    const aRaw = current ? current[key] : undefined
+    const bRaw = next[key]
+    const a = typeof aRaw === 'number' && Number.isFinite(aRaw) ? aRaw : null
+    const b = typeof bRaw === 'number' && Number.isFinite(bRaw) ? bRaw : null
+    if (a === null && b === null) continue
+    out[key] = (a ?? 0) + (b ?? 0)
+  }
+  return out
+}
+
 export function createScanRecognizer(options: ScanRecognizerOptions): ScanRecognizer {
   if (!options || typeof options !== 'object') {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'ScanRecognizer 需要注入式依赖配置')
@@ -601,6 +616,8 @@ export function createScanRecognizer(options: ScanRecognizerOptions): ScanRecogn
         // 进度头按**页**推一次（小瑕疵①：同页多图不再重复推「正在识别第 N 页」；
         // 干净文本本来就会剥掉它们，这里修的是直播流的观感）
         let headerPage = 0
+        let usage: GatewayUsage | null = null
+        let model: string | null = null
         try {
           for (let i = 0; i < images.length; i++) {
             if (cancelled || controller.signal.aborted) break
@@ -638,6 +655,9 @@ export function createScanRecognizer(options: ScanRecognizerOptions): ScanRecogn
                 const res = await handle.result
                 currentHandle = null
                 if (cancelled || res.aborted || controller.signal.aborted) break
+                // 多页/多次尝试的 usage 累加；单轮模型调用口径，不冒充整轮成本。
+                if (res.usage) usage = addUsage(usage, res.usage)
+                if (typeof res.model === 'string' && res.model) model = res.model
                 lastError = null
                 break // 本图成功
               } catch (e) {
@@ -690,8 +710,8 @@ export function createScanRecognizer(options: ScanRecognizerOptions): ScanRecogn
           text,
           pages: pageTexts,
           chunks: outIndex,
-          usage: null,
-          model: null,
+          usage,
+          model,
           aborted,
           ms: Date.now() - startedAt,
           priceSuspected,

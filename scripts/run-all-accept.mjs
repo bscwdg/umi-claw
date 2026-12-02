@@ -25,6 +25,7 @@ const ACCEPT = [
   ['style-tokens', 'test/style-tokens.accept.mjs'],
   ['db-worker', 'test/db-worker.accept.mjs'],
   ['gateway', 'test/gateway.accept.mjs'],
+  ['ai-usage', 'test/ai-usage.accept.mjs'],
   ['node-runtime', 'test/node-runtime.accept.mjs'],
   ['maintenance', 'test/claw-maintenance.accept.mjs'],
   // 网关日志落盘（管道 tee / detached 直写 / fd 生命周期），与 maintenance 共用 ClawManager 打桩口径

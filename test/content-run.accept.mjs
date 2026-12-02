@@ -59,6 +59,9 @@ const db = new DatabaseClient({
 })
 
 const runMod = await import(pathToFileURL(bundleEntry('plugins/marketing/domain/contentRun.ts', 'run-content-run.mjs')).href)
+const usageMod = await import(
+  pathToFileURL(bundleEntry('plugins/marketing/domain/generationUsage.ts', 'run-generation-usage.mjs')).href
+)
 const {
   createContentRunManager,
   RUN_INTERRUPTED_CODE,
@@ -277,11 +280,21 @@ try {
       cursor: { genTaskId: 'g1', platform: 'xiaohongshu' }
     })
     assert(typeof okRun === 'string', 'beginGeneration 返回 runId')
-    await manager.endGeneration(okRun, { ok: true, durationMs: 1234 })
+    await manager.endGeneration(okRun, {
+      ok: true,
+      durationMs: 1234,
+      inputTokens: 120,
+      outputTokens: 30,
+      model: 'openclaw/main'
+    })
     const okView = await manager.getRun(okRun)
     assertEq(okView.status, 'done', '成功收敛 done')
     assertEq(okView.steps.length, 1, '落一条 generate 步骤')
     assertEq(okView.steps[0].duration_ms, 1234, '耗时落库')
+    // PLAN-5.0-AI P1-7：营销生成落 tokens/model（已有列，不改表）
+    assertEq(okView.steps[0].input_tokens, 120, 'input_tokens 落库')
+    assertEq(okView.steps[0].output_tokens, 30, 'output_tokens 落库')
+    assertEq(okView.steps[0].model, 'openclaw/main', 'model 落库')
     assertEq(okView.cursor.genTaskId, 'g1', '游标可用于重试')
 
     const badRun = await manager.beginGeneration({ projectId: 'p1', kind: 'post', stage: 'generate', cursor: {} })
@@ -485,6 +498,22 @@ try {
     const ledgerRow = await db.request('content_run.get', { keys: { run_id: ledgerId } })
     assertEq(ledgerRow.cursor_json, '{}', '观测记录超限置空')
     return '边界/收口/损坏恢复/降级 ✓'
+  })
+
+  // R9：三路 usage 汇总（PLAN-5.0-AI P1-7 的调用方规则，纯函数直测）
+  await r.check('R9', '三路 usage 汇总：tokens 求和、model 取首个非空、缺失不伪造 0', () => {
+    const agg = usageMod.aggregateGenerationUsage([
+      { usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }, model: 'openclaw/main' },
+      { usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 }, model: null },
+      { aborted: true, usage: null, model: null }
+    ])
+    assertEq(agg.inputTokens, 15, 'inputTokens 求和（10+5）')
+    assertEq(agg.outputTokens, 3, 'outputTokens 求和（2+1）')
+    assertEq(agg.model, 'openclaw/main', 'model 取首个非空')
+    const none = usageMod.aggregateGenerationUsage([{ usage: null }, { aborted: true }])
+    assertEq(none.inputTokens, undefined, '全部缺失不伪造 0（落 null）')
+    assertEq(none.outputTokens, undefined, '全部缺失不伪造 0（落 null）')
+    return '汇总规则 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

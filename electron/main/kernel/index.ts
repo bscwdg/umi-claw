@@ -85,6 +85,7 @@ export {
   type OpenClawChatInput,
   type OpenClawStatus,
   type OpenClawStreamHandle,
+  type OpenClawUsage,
   type PluginDbApi,
   type PluginHttpApi,
   type PluginDialogApi,

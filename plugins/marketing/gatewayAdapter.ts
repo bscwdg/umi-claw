@@ -16,23 +16,24 @@ export function buildOpenClawGateway(openclaw: OpenClawApi): GatewayClient {
       return {
         text: res.text,
         chunks: 0,
-        usage: null,
+        usage: res.usage ?? null,
         model: res.model ?? null,
         aborted: false,
         ms: Date.now() - started
       }
     },
     createChatStream: (input) => {
+      const started = Date.now()
       const handle = openclaw.stream(input)
       return {
         iterator: handle.iterator,
         result: handle.result.then((r) => ({
           text: r.text,
           chunks: r.chunks,
-          usage: null,
-          model: null,
+          usage: r.usage ?? null,
+          model: r.model ?? null,
           aborted: r.aborted,
-          ms: 0
+          ms: Date.now() - started
         })),
         cancel: () => handle.cancel()
       }

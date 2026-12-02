@@ -21,7 +21,13 @@
 import type { IpcMainInvokeEventLike as IpcMainInvokeEvent } from './ipcTypes'
 import { channelHandleEvent } from './channelRegistrar'
 import { toErrorEnvelope, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
-import { forwardGatewayStream, MARKETING_STREAM_EVENTS, type GatewayStreamSink } from '@umi/plugin-sdk/official-gateway'
+import {
+  forwardGatewayStream,
+  MARKETING_STREAM_EVENTS,
+  type GatewayStreamSink,
+  type GatewayUsage
+} from '@umi/plugin-sdk/official-gateway'
+import { aggregateGenerationUsage } from '../../domain/generationUsage'
 import type { AdvisorPackSummary } from './advisor'
 import { summarizePack } from './advisor'
 import type {
@@ -187,11 +193,22 @@ export function registerContentIpc(manager: ContentManager): void {
                 }
           )
         )
+        // 三路流各自是独立的单次模型调用：tokens 求和、model 取第一个非空。
+        // 这是「单轮模型调用」口径，不等于整轮 Agent 成本（PLAN §6.1）。
+        const fulfilled = settled.flatMap((item) =>
+          item.status === 'fulfilled' && item.value
+            ? [item.value as { aborted?: boolean; usage?: GatewayUsage | null; model?: string | null }]
+            : []
+        )
+        const aggregate = aggregateGenerationUsage(fulfilled)
         await registeredRuns?.endGeneration(ledgerRunId, {
           ok: outcome.ok,
           cancelled: outcome.cancelled,
           errorCode: outcome.errorCode,
-          durationMs: Date.now() - startedAt
+          durationMs: Date.now() - startedAt,
+          model: aggregate.model,
+          inputTokens: aggregate.inputTokens,
+          outputTokens: aggregate.outputTokens
         })
       })()
         .catch(() => undefined)

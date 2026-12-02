@@ -1,7 +1,7 @@
 // electron/main/services/openclawService.ts —— 插件 ctx.services.openclaw 适配器（脱敏/会话隔离）
 
 import { randomUUID } from 'node:crypto'
-import type { OpenClawApi } from '../kernel'
+import type { OpenClawApi, OpenClawUsage } from '../kernel'
 import { ERROR_CODES, errorCodeOf } from './errors'
 
 /**
@@ -38,7 +38,13 @@ function safeOpenClawErrorMessage(code: string | null): string {
 
 export interface OpenClawStreamHandle {
   iterator: AsyncIterable<unknown> & AsyncIterator<unknown>
-  result: Promise<{ text: string; chunks: number; aborted: boolean }>
+  result: Promise<{
+    text: string
+    chunks: number
+    aborted: boolean
+    usage?: OpenClawUsage | null
+    model?: string | null
+  }>
   cancel: () => void
 }
 
@@ -208,7 +214,9 @@ export function createOpenClawService(
         // 不能漏出原始异常口径。
         const scoped = { ...scope(input), stream: false }
         const res = await getGateway().chat(scoped)
-        return { text: res.text, model: res.model }
+        // 本轮只接官方内置插件；第三方 public 面 chat 不承诺 usage（避免和 isolated stream 不对称）。
+        if (isolated) return { text: res.text, model: res.model }
+        return { text: res.text, model: res.model, usage: res.usage ?? null }
       } catch (e) {
         if (!isolated) throw e
         // 第三方只拿 code + 固定安全文案：原始 message 可能含 URL/内网 IP/宿主路径。
@@ -235,10 +243,12 @@ export function createOpenClawService(
           : gateway.stream(scoped)
       return {
         iterator: handle.iterator,
-        result: handle.result.then((r: { text: string; chunks?: number; aborted?: boolean }) => ({
+        result: handle.result.then((r: { text: string; chunks?: number; aborted?: boolean; usage?: OpenClawUsage | null; model?: string | null }) => ({
           text: r.text,
           chunks: r.chunks ?? 0,
-          aborted: r.aborted === true
+          aborted: r.aborted === true,
+          usage: r.usage ?? null,
+          model: r.model ?? null
         })),
         cancel: () => handle.cancel()
       }

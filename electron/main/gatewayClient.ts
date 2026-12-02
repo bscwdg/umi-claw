@@ -64,6 +64,13 @@ export const GATEWAY_ENDPOINTS = {
 /** §六 实测：`model` 取值是 `openclaw`（默认 agent）或 `openclaw/<agentId>` */
 export const GATEWAY_MODEL_DEFAULT = 'openclaw'
 
+/**
+ * 回滚开关（PLAN-5.0-AI Phase 1 门槛 4）：false 时流式请求不带
+ * `stream_options.include_usage`，恢复 5.x 之前的请求体。
+ * 刻意用常量而不是环境变量：运行期外部改不到，回滚需要重新构建。
+ */
+const ENABLE_STREAM_USAGE = true
+
 /** `openclaw` / `openclaw/<agentId>`；agentId 段不允许再出现 `/`（`model` 是路由键，不是路径） */
 export const GATEWAY_MODEL_PATTERN = /^openclaw(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/
 
@@ -587,6 +594,13 @@ export class GatewayClient {
   private lastError: ErrorEnvelope | null = null
   /** 单飞：并发的 ensureReady 共享同一个在途 promise（starter 只可能被调一次） */
   private inflightEnsure: Promise<GatewayStatusSnapshot> | null = null
+  /**
+   * 网关不支持 `stream_options.include_usage` 时置 true（PLAN-5.0-AI P1-2）。
+   *
+   * 只在「HTTP 400 + 明确提及该参数 + 未出 token」时降级一次；之后本客户端所有流式请求
+   * 都不再携带该字段，避免每次调用都白跑一次 400。新进程/新客户端重新探测。
+   */
+  private streamUsageUnsupported = false
 
   constructor(options: GatewayClientOptions) {
     if (!options || typeof options !== 'object') {
@@ -682,6 +696,28 @@ export class GatewayClient {
       `无法连接 OpenClaw Gateway（${this.baseUrl}）：${asErrorMessage(e)}`,
       { reason: GATEWAY_TIMEOUT_REASONS.connect, path, cause: asErrorMessage(e) }
     )
+  }
+
+  /**
+   * 是否允许因 `stream_options.include_usage` 降级重试。
+   *
+   * 只认 HTTP 400 + 响应明确提及该参数 + 请求尚未取消/超时：
+   * - 400 发生在响应体开始之前，重试不会重复执行/重复扣费；
+   * - 超时、连接中断、流中错误、已出 token 一律不重试（那会重复执行与工具副作用）。
+   */
+  private shouldRetryWithoutStreamUsage(
+    status: number,
+    rawBody: string,
+    scope: RequestScope,
+    hasStreamOptions: boolean
+  ): boolean {
+    if (!hasStreamOptions || this.streamUsageUnsupported) return false
+    if (status !== 400) return false
+    if (scope.cancelled || scope.timedOut) return false
+    // 措辞无关：不同网关对“不认识的参数”用 unsupported/unknown/invalid/unexpected...
+    // 不可枚举，所以只要求 400 响应里提到该参数；是否真的不支持由“去掉参数后能否成功”决定。
+    const text = String(rawBody ?? '').toLowerCase()
+    return text.includes('stream_options') || text.includes('include_usage')
   }
 
   /** HTTP 状态码 → §五 码（§六 实测：401 unauthorized / 400 invalid_request_error 都是结构化 JSON） */
@@ -1074,6 +1110,11 @@ export class GatewayClient {
         : normalizeGatewayModel(input.model)
     const user = await this.resolveConversationUser(input)
     const body: Record<string, unknown> = { model, messages, stream, user }
+    // 只有流式请求需要 include_usage；非流式网关一直返回 usage。
+    // 已确认不支持的网关不再携带，避免每次调用都 400 后重试。
+    if (ENABLE_STREAM_USAGE && stream && !this.streamUsageUnsupported) {
+      body.stream_options = { include_usage: true }
+    }
     if (input.temperature !== undefined && input.temperature !== null) {
       // 超范围/非法值 → VALIDATION_ERROR，不静默丢弃：
       // 静默丢会把「配置写错了」变成「参数设了没反应」的幽灵 bug（与 businessManager 同口径）
@@ -1159,8 +1200,8 @@ export class GatewayClient {
 
     const result: Promise<GatewayStreamResult> = (async () => {
       try {
-        const body = await this.buildChatBody({ ...input, stream: true }, true)
-        const res = await this.send(
+        let body = await this.buildChatBody({ ...input, stream: true }, true)
+        let res = await this.send(
           GATEWAY_ENDPOINTS.chatCompletions,
           {
             method: 'POST',
@@ -1172,7 +1213,34 @@ export class GatewayClient {
           'idle'
         )
         if (!res.ok) {
-          throw this.mapHttpError(res.status, await this.readBody(res), GATEWAY_ENDPOINTS.chatCompletions)
+          const rawBody = await this.readBody(res)
+          if (this.shouldRetryWithoutStreamUsage(res.status, rawBody, scope, body.stream_options !== undefined)) {
+            // 400 表示请求未进入执行、未产出 token；去掉参数重试一次不会重复扣费。
+            // 只有“去掉参数后真的成功”才记住不支持；否则不记忆，避免回显/无关 400 把
+            // 本进程后续流式 usage 永久降级掉。
+            body = { ...body }
+            delete body.stream_options
+            res = await this.send(
+              GATEWAY_ENDPOINTS.chatCompletions,
+              {
+                method: 'POST',
+                headers: this.headers({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
+                body: JSON.stringify(body)
+              },
+              scope,
+              streamIdleMs,
+              'idle'
+            )
+            if (res.ok) {
+              this.streamUsageUnsupported = true
+              this.log(
+                '[gateway] 网关不支持 stream_options.include_usage（HTTP 400），已降级并记住；后续流式请求不再携带该字段'
+              )
+            }
+          }
+          if (!res.ok) {
+            throw this.mapHttpError(res.status, await this.readBody(res), GATEWAY_ENDPOINTS.chatCompletions)
+          }
         }
         const bodyStream = res.body
         if (!bodyStream) {

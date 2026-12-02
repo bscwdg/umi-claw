@@ -25,6 +25,7 @@ import {
   type FactRecord
 } from './factAggregator'
 import type { GatewayChatInput, GatewayClient, GatewayStreamHandle } from '@umi/plugin-sdk/official-gateway'
+import { fromGatewayUsage } from '@umi/plugin-sdk/official-gateway'
 import { describeStreamFailure } from './streamFailure'
 import {
   WORK_STREAM_TIMEOUT_DEFAULTS,
@@ -286,6 +287,11 @@ export class ReportManager {
         memory_snapshot: snapshot.memory_snapshot,
         prompt: meta.prompt,
         model: result.model,
+        // usage 是 stream 末轮模型调用的口径，不是整轮 Agent 成本（PLAN §6.1）
+        usage: fromGatewayUsage(result.usage, {
+          source: 'stream-final-turn',
+          model: result.model
+        }),
         content: result.text,
         contextSnapshot: snapshot
       }

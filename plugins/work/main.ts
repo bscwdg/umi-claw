@@ -39,7 +39,7 @@ function gatewayAdapter(openclaw: NonNullable<PluginContext['services']['opencla
       return {
         text: res.text,
         chunks: 0,
-        usage: null,
+        usage: res.usage ?? null,
         // model 必须透传：报告落库的 generation_context.model 依赖它（审查 P2 附注）
         model: res.model ?? null,
         aborted: false,
@@ -47,16 +47,17 @@ function gatewayAdapter(openclaw: NonNullable<PluginContext['services']['opencla
       }
     },
     createChatStream: (input) => {
+      const started = Date.now()
       const handle = openclaw.stream(input)
       return {
         iterator: handle.iterator,
         result: handle.result.then((r) => ({
           text: r.text,
           chunks: r.chunks,
-          usage: null,
-          model: null,
+          usage: r.usage ?? null,
+          model: r.model ?? null,
           aborted: r.aborted,
-          ms: 0
+          ms: Date.now() - started
         })),
         cancel: () => handle.cancel()
       }

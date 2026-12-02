@@ -20,12 +20,38 @@ export interface GatewayChatMessage {
   content: string | GatewayContentPart[]
 }
 
-/** `usage` 恒为 0（§六 实测）—— 只做透传，绝不据此做预算或计费 */
+/** 网关原始 usage（snake_case，可能缺字段）；标准化视图见 `AiUsage`。 */
 export interface GatewayUsage {
   prompt_tokens?: number
   completion_tokens?: number
   total_tokens?: number
   [key: string]: unknown
+}
+
+/** usage 来自哪条调用路径 */
+export type AiUsageSource = 'stream-final-turn' | 'non-stream-response' | 'unknown'
+
+/** usage 的统计范围：单次模型调用 / 整轮 Agent（Phase 3 前恒为单次） */
+export type AiUsageScope = 'single-model-turn' | 'agent-run' | 'unknown'
+
+/**
+ * 统一 usage 视图（PLAN-5.0-AI-CAPABILITY §3.1 P1-3）。
+ *
+ * 为什么要有：网关给 snake_case 原始字段，营销/日报/eval 各自映射会漂移；
+ * 这里只做纯数据结构，不新增表/IPC，也不进第三方 public SDK。
+ * `complete: false` 是诚实口径：usage 帧只反映末轮模型调用，不等于整轮 Agent 成本。
+ */
+export interface AiUsage {
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+  /** 路由 id（openclaw/<agentId>），不是上游真实模型 */
+  model: string | null
+  source: AiUsageSource
+  scope: AiUsageScope
+  complete: boolean
+  /** 原始 usage（保留 cached_tokens 等字段） */
+  raw?: Record<string, unknown>
 }
 
 /** 模型选择配置（写死规则见 `selectGatewayModel`） */

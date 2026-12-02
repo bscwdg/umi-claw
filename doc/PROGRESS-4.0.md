@@ -5270,3 +5270,39 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 复核子代理 `80d9a692-2499-4828-8e6b-de8361c3338e`：冻结快照 MD5 记录于其消息；P1×1（G7 命令 `npm run eval --fail-under` 会被 npm 吞参数）→已改为 `npm run eval -- --fail-under`；P2 数据根、B §5.1 `[~]`、eval-in-accept、模板 engines/“不要发源码”、吊销引用、cwd 提示等 → 已修或明确接受。
 - 末检子代理 `49adf4c6-eb35-40e8-a7f7-34cb9eb7a6c7`：无 P0；P1×1（§5.0/§180 第三方数据根未注明 ctx.db/secrets 例外）→已补「config/logs 根在 plugin-data，ctx.db/secrets 仍在 plugins/<id>」；P2 的 GUIDE id/apiVersion、AI `:95`、B 标签、PROGRESS 末检记录、PLAN-4.0 引用 → 已修或明确接受；末检结论为「无 P0 阻断，仅 1 项 P1，建议补一行后冻结」。
 - 范围说明：Step 1 代码为同期并行的范围外改动，不纳入本次文档审查结论。快照与 MD5 以三次审查消息为准；本条目只记录 Step 0 的文档/模板提交。
+
+---
+
+### 5.x 增量 79 · AI Phase 1：work/marketing usage 接线（2026-12-03）
+
+**范围**：只接 work / marketing 两个官方内置插件；不改 `plugin-sdk/src/public.ts`、不接 isolated 第三方（B 方向未来再补）。
+
+**改动**
+- `gatewayClient.ts`：流式请求加 `stream_options.include_usage`；网关 400 且响应提及该参数（PLAN P1-2 口径）时去掉字段重试一次；**仅当重试成功**才置实例记忆位并打一次降级日志，后续流式请求不再携带；重试失败不记忆（避免回显/无关 400 永久降级）。重试仅限 400 + 未出 token + 未取消/超时；超时/断连/流中错误不重试；新增回滚常量 `ENABLE_STREAM_USAGE`。
+- `services/aiUsage.ts`（新）：`AiUsage`（input/output/total、model、source/scope/complete、raw）+ `fromGatewayUsage` 纯函数；缺失不伪造 0，raw 保留 `cached_tokens`。
+- `gateway/types.ts`：新增 `AiUsage` 类型；`kernel/services.ts`/`kernel/index.ts` 契约加可选 usage/model；`openclawService.ts` chat/stream 透传（第三方 chat 不承诺 usage）。
+- `plugins/work/main.ts`、`plugins/marketing/gatewayAdapter.ts`：删写死 `usage:null`/`model:null`，stream 补 `ms`。
+- `plugins/marketing/main/ipc/content.ts` + 新 `domain/generationUsage.ts`：三路流 tokens 求和、model 取首个非空；`content_run_step` 落已有三列。
+- `plugins/work/domain/reportManager.ts`：`generation_context.usage` 落完整 `AiUsage`（source=stream-final-turn、scope=single-model-turn、complete=false）。
+- `plugins/marketing/domain/scanRecognizer.ts`：OCR 多页 usage/model 累加，不再写死 null（原 `test/scan.accept.mjs` 旧断言已改）。
+- `scripts/probe-gateway-usage.mjs`（新）：非流式/流式无参/流式 include_usage 三组探针，手动跑、不进 accept。
+- 计数：新增 `test/ai-usage.accept.mjs`，run-all ACCEPT 127→128、总 132→133、accept 文件 128→129；AGENTS/README/startup 三套断言同步。
+
+**测试改动说明（AGENTS §11.3）**
+- `gateway.accept`：G6 从“usage 恒 0”改为非零透传 + 请求体 `stream_options`；新增 G6b（400 降级/记忆位/日志只一次）、G6c（非 400 不重试）、G6d（非流式零变化；400 未提及参数不重试；400 回显允许去参数重试但失败不记忆；流内 error 不重试；try/finally 复位 fake 状态）；fake 网关 usage 改为非零。
+- `plugin-service-bridge` S14/S18：builtin stream 结果断言 usage/model 非空透传；第三方 chat 断言不承诺 usage。
+- `plugin-service-bridge`/`plugin-api`/`startup-*`：同步新契约与 133/128/129 计数；`scan.accept` 的“usage 恒 0”旧断言改为多页累加。
+
+**验收（真实输出）**
+- `npm run typecheck:node` / `typecheck:web` 0 错；`typecheck:vue` 49<52 绿；`check:boundary` 0/0/0/0；`npm run build` 通过。
+- 相关套件：gateway 40/40（含 G6/G6b/G6c/G6d）、ai-usage 6/6、report 14/14、content-run 10/10（含 R9 汇总）、plugin-service-bridge 18/18、plugin-openclaw-stream 5/5、plugin-api 4/4、scan 18/18。
+- 全量 `npm run accept`：**133/133 通过（accept×128 + e2e×4 + smoke）**，Windows + 短 TEMP + 便携 Node 副本（`C:\Temp\umi-node\node.exe`；直接 `npm run accept` 会被系统 Node 24 的套件挂起/计数差异干扰，已在命令口径中注明）。
+- 真机探针（2026-12-03）：非流式 usage total=17271；流式无参数 usageHits=0；流式 include_usage total=17313、usageHits=1；报告 `data/tmp/probe-gateway-usage.json`（gitignore）。
+
+**审查（三轮独立只读，reviewer-phase1）**
+- 首轮：P0=0；P1×3 均属实→已修（G5 服务层正向断言缺失、scanRecognizer 写死 null、回滚常量缺失）；P2 中已修：400 子串假阳性、日志只一次、非流式/400 未提及/流内 error 断言、第三方 chat usage 不对称。
+- 第二轮：P0=0；P1×1（400 语义白名单过严）→已改为“措辞无关 + 结果判定”：400 提及参数即去参数重试，**重试成功才记忆**；G6d 更新为“回显 400 允许重试但失败不记忆、下一次仍带参数”。
+- 第三轮：**P0=0、P1=0**；G6d 三个变异均可红（重试失败仍记忆/去掉 mention/重试仍带参数），G5 chat 变异可红，400 措辞矩阵 7 种全部降级成功。
+- 明确接受（P2，不阻断）：① 3 路并发首调旧网关会多付 3 个 400 + 3 条降级日志（无 token 成本；单飞合并留后续）；② 一次性/非参数 400 且去参数重试恰好成功会误记忆（概率低，已知边界）；③ 营销部分 usage 求和无“缺失”字段（列结构限制，Phase 2 再评估）；④ scan 的 usage 仍无消费面（IPC/done/落库不带）；⑤ 两个插件适配器的 usage 映射无独立行为覆盖（服务层 G5 与业务记录已覆盖）。
+- 变异证据：M1 去记忆位→G6b 红；M2 非法 token→0→A3/A5 红；M6 report usage→null→P8 红；M7 contentRun tokens→null→R6 红；M8 放宽重试→G6c 红；M-A openclawService usage→null→bridge 16/18；M-B builtin chat 去 usage→bridge 17/18。
+- 范围说明：Step 3（pluginRuntime/PluginManager/plugin-runtime-isolation）为独立批次，另行提交与审查；不在本增量内。

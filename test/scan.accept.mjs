@@ -183,6 +183,9 @@ function createFakeGateway() {
         res.write(`data: ${JSON.stringify({ model: 'openclaw', choices: [{ delta: { content: piece } }] })}\n\n`)
         await sleep(state.mode === 'slow' ? 10 : state.delayMs)
       }
+      res.write(
+        `data: ${JSON.stringify({ usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } })}\n\n`
+      )
       res.write('data: [DONE]\n\n')
       finished = true
       res.end()
@@ -370,7 +373,10 @@ try {
     assert(seen.length > 0 && seen.every((d, i) => d.index === i + 1), '增量 index 应严格递增')
     assertEq(res.pages.length, 3, 'pages 三页')
     assertEq(res.chunks, seen.length, 'chunks = 转发增量数')
-    assertEq(res.usage, null, 'usage 恒 0 → 直接给 null，不参与任何判定')
+    assertEq(res.usage?.prompt_tokens, 30, '多页 usage 累加 prompt_tokens（3 页 × 10）')
+    assertEq(res.usage?.completion_tokens, 6, '多页 usage 累加 completion_tokens（3 页 × 2）')
+    assertEq(res.usage?.total_tokens, 36, '多页 usage 累加 total_tokens（3 页 × 12）')
+    assertEq(res.model, 'openclaw', 'model 透传（路由 id）')
     ctx.s2 = { run, res }
     return `3 页 × (model=openclaw/mm-ocr, png dataURI, conv:…:${run.taskId.slice(0, 10)}…)；文本 ${res.text.length} 字`
   })

@@ -544,7 +544,11 @@ await r.check('S14', 'adapter：生产形状（inner OpenClawApi，无 getStatus
     ensureReady: async () => ({ ...fullStatus, ready: true }),
     chat: async (input) => {
       calls.push(['chat', input])
-      return { text: 'pong', model: 'm' }
+      return {
+        text: 'pong',
+        model: 'm',
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+      }
     },
     stream: (input) => {
       calls.push(['stream', input])
@@ -552,7 +556,13 @@ await r.check('S14', 'adapter：生产形状（inner OpenClawApi，无 getStatus
         iterator: (async function* () {
           yield { index: 0, delta: 'x' }
         })(),
-        result: Promise.resolve({ text: 'streamed', chunks: 1, aborted: false }),
+        result: Promise.resolve({
+          text: 'streamed',
+          chunks: 1,
+          aborted: false,
+          usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+          model: 'openclaw/x'
+        }),
         cancel: () => calls.push(['cancel'])
       }
     }
@@ -584,6 +594,7 @@ await r.check('S14', 'adapter：生产形状（inner OpenClawApi，无 getStatus
   const chatRes = await third.chat({ conversationKey: 'conv:work:qa', messages: [] })
   assertEq(chatRes.text, 'pong', 'chat 正常返回')
   assertEq(chatRes.model, 'm', 'chat model 透传')
+  assertEq(chatRes.usage, undefined, '第三方 chat 不承诺 usage（本轮只接官方内置）')
   assertEq(calls.find(([name]) => name === 'chat')[1].conversationKey, 'conv:plugin:third:work:qa', 'chat 会话键隔离')
   // 4) stream：第三方 v1 不支持流式（S18 详测传输层），adapter 侧直接安全拒绝
   let streamDenied = null
@@ -596,11 +607,23 @@ await r.check('S14', 'adapter：生产形状（inner OpenClawApi，无 getStatus
   // 5) 官方 builtin 用同一形状时保持全量，stream 仍可用
   const official = adapterMod.createOpenClawService(() => inner, 'work', false)
   assertDeepEq(await official.status(), fullStatus, 'builtin 全量不变')
+  // G5 的 chat 侧：builtin 必须透传 usage（第三方 chat 已在上面断言不承诺）
+  assertDeepEq(
+    await official.chat({ conversationKey: 'conv:work:qa', messages: [] }),
+    { text: 'pong', model: 'm', usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+    'builtin chat usage 透传'
+  )
   const builtinHandle = official.stream({ conversationKey: 'conv:work:s', messages: [] })
   assertDeepEq(
     await builtinHandle.result,
-    { text: 'streamed', chunks: 1, aborted: false },
-    'builtin stream 正常（OpenClawApi 形状）'
+    {
+      text: 'streamed',
+      chunks: 1,
+      aborted: false,
+      usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+      model: 'openclaw/x'
+    },
+    'builtin stream 正常：usage/model 必须透传（本计划 G5）'
   )
   return '生产 OpenClawApi 形状兼容 ✓'
 })
@@ -820,7 +843,13 @@ await r.check('S18', 'stream 收口：bridge 拒绝、第三方 adapter 抛安�
         iterator: (async function* () {
           yield { index: 0, delta: 'x' }
         })(),
-        result: Promise.resolve({ text: 's', chunks: 2, aborted: false }),
+        result: Promise.resolve({
+          text: 's',
+          chunks: 2,
+          aborted: false,
+          usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+          model: 'openclaw/main'
+        }),
         cancel: () => {}
       }
     }
@@ -828,7 +857,17 @@ await r.check('S18', 'stream 收口：bridge 拒绝、第三方 adapter 抛安�
   const builtin = adapterMod.createOpenClawService(() => gatewayClient, 'work', false)
   const handle = builtin.stream({ conversationKey: 'conv:work:s', messages: [] })
   assertEq(typeof handle.cancel, 'function', 'builtin stream 返回 cancel')
-  assertDeepEq(await handle.result, { text: 's', chunks: 2, aborted: false }, 'builtin stream result 收口')
+  assertDeepEq(
+    await handle.result,
+    {
+      text: 's',
+      chunks: 2,
+      aborted: false,
+      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+      model: 'openclaw/main'
+    },
+    'builtin stream result 收口：usage/model 透传（本计划 G5）'
+  )
   assertEq(streamedCalls[0].conversationKey, 'conv:work:s', 'builtin 不改写会话键')
   assertEq(streamedCalls[0].stream, true, 'builtin 传 stream:true')
   return 'stream 收口 ✓'

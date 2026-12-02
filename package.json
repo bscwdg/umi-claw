@@ -17,6 +17,7 @@
     "typecheck:web": "tsc -p tsconfig.web.json --noEmit --composite false",
     "accept:db": "node test/db-worker.accept.mjs",
     "accept:gateway": "node test/gateway.accept.mjs",
+    "accept:ai-usage": "node test/ai-usage.accept.mjs",
     "accept:node-runtime": "node test/node-runtime.accept.mjs",
     "accept:maintenance": "node test/claw-maintenance.accept.mjs",
     "accept:gateway-log": "node test/gateway-log-files.accept.mjs",

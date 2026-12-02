@@ -92,7 +92,9 @@ function fakeGateway(chunkCount = 6) {
         res.write(`data: ${JSON.stringify({ model: 'openclaw', choices: [{ delta: { content: `片${i}` } }] })}\n\n`)
         await sleep(1)
       }
-      res.write(`data: ${JSON.stringify({ usage: { total_tokens: 0 } })}\n\n`)
+      res.write(
+        `data: ${JSON.stringify({ usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 } })}\n\n`
+      )
       res.write('data: [DONE]\n\n')
       res.end()
       return
@@ -300,7 +302,16 @@ try {
     assert(g.memory_snapshot, '含 memory_snapshot')
     assert(typeof g.prompt === 'string' && g.prompt.includes('事实清单'), '含当时 prompt')
     assert(g.contextSnapshot, '含 contextSnapshot（供 context.snapshot report）')
-    return '冗余快照完整 ✓'
+    // PLAN-5.0-AI P1-7：usage 以结构化视图落 generation_context
+    assert(g.usage, 'generation 含 usage')
+    assertEq(g.usage.inputTokens, 120, 'usage.inputTokens')
+    assertEq(g.usage.outputTokens, 30, 'usage.outputTokens')
+    assertEq(g.usage.totalTokens, 150, 'usage.totalTokens')
+    assertEq(g.usage.model, 'openclaw', 'usage.model 是路由 id')
+    assertEq(g.usage.source, 'stream-final-turn', 'usage.source')
+    assertEq(g.usage.scope, 'single-model-turn', 'usage.scope')
+    assertEq(g.usage.complete, false, 'usage.complete=false（末轮口径）')
+    return '冗余快照完整 + usage ✓'
   })
 
   await r.check('P9', 'regenerate：追加新 generation（不覆盖；current 推进；旧版本可回看）', async () => {

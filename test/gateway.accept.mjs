@@ -112,6 +112,13 @@ function createFakeGateway() {
     chatBodies: [],
     chunkFramesSent: 0,
     clientClosedEarly: 0,
+    // 5.x AI usage：默认返回非零 usage，G6 才能证明「透传」而不是「恒 0 不炸」
+    usage: { prompt_tokens: 17, completion_tokens: 5, total_tokens: 22, cached_tokens: 8 },
+    // G6b：模拟旧网关不认 stream_options.include_usage
+    rejectStreamOptions: false,
+    streamOptionsRejects: 0,
+    // 服务端回显请求体（schema 400 常见形态）：不得被误判成“参数不支持”
+    echo400: false,
     port: 0
   }
   const server = createServer(async (req, res) => {
@@ -149,6 +156,28 @@ function createFakeGateway() {
         /* 保留 null，由断言暴露 */
       }
       state.chatBodies.push({ headers: req.headers, body, raw })
+      if (state.echo400 && body?.stream === true) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              message: `Invalid request body: ${raw.slice(0, 300)}`
+            }
+          })
+        )
+        return
+      }
+      if (state.rejectStreamOptions && body?.stream === true && body?.stream_options?.include_usage === true) {
+        state.streamOptionsRejects += 1
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: { type: 'invalid_request_error', message: 'Unsupported parameter: stream_options.include_usage' }
+          })
+        )
+        return
+      }
       if (state.mode === 'auth') {
         res.writeHead(401, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ type: 'unauthorized' }))
@@ -171,7 +200,7 @@ function createFakeGateway() {
           JSON.stringify({
             model: 'openclaw',
             choices: [{ message: { role: 'assistant', content: '非流式回复' } }],
-            usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+            usage: state.usage
           })
         )
         return
@@ -203,9 +232,7 @@ function createFakeGateway() {
         state.chunkFramesSent += 1
         await sleep(state.chunkDelayMs)
       }
-      res.write(
-        `data: ${JSON.stringify({ usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } })}\n\n`
-      )
+      res.write(`data: ${JSON.stringify({ usage: state.usage })}\n\n`)
       res.write('data: [DONE]\n\n')
       finished = true
       res.end()
@@ -509,9 +536,10 @@ try {
   })
 
   // ── G6 流式 ──
-  await r.check('G6', 'SSE 流式：增量顺序与拼接正确、usage 全 0 透传不炸、result 字段齐', async () => {
+  await r.check('G6', 'SSE 流式：增量顺序正确、usage 非零透传、请求带 stream_options.include_usage', async () => {
     fake.state.mode = 'ok'
     fake.state.chunkCount = 6
+    fake.state.rejectStreamOptions = false
     const client = makeClient(baseUrl)
     const handle = client.createChatStream({
       conversationKey: 'conv:work:qa',
@@ -527,13 +555,146 @@ try {
     assertEq(res.chunks, 6, 'result.chunks 应为 6')
     assertEq(res.aborted, false, '正常收尾不应是 aborted')
     assertEq(res.model, 'openclaw', '应回显 model')
-    assertEq(res.usage.total_tokens, 0, 'usage 恒 0 也要原样透传（§六 实测）')
-    // 请求体是流式
+    assertEq(res.usage.total_tokens, 22, 'usage 非零必须原样透传')
+    assertEq(res.usage.prompt_tokens, 17, 'prompt_tokens 透传')
+    // 请求体是流式，且带 include_usage
     const body = fake.state.chatBodies[fake.state.chatBodies.length - 1].body
     assertEq(body.stream, true, '流式请求 stream 应为 true')
     assertEq(body.model, 'openclaw', '默认 model 应为 openclaw')
     assertEq(body.messages.length, 1, '应带 1 条消息')
-    return `6 个增量按序；text=${res.text}；usage.total_tokens=0 透传`
+    assertEq(body.stream_options?.include_usage, true, '流式请求应带 stream_options.include_usage')
+    return `6 个增量按序；usage=${res.usage.total_tokens} 透传；include_usage 已带`
+  })
+
+  // ── G6b：旧网关不认 stream_options 时的降级（只 400 一次，后续不带） ──
+  await r.check('G6b', 'stream_options 400 降级：首次带→重试不带→成功；记住不支持后后续不再带', async () => {
+    fake.state.mode = 'ok'
+    fake.state.chunkCount = 3
+    fake.state.rejectStreamOptions = true
+    fake.state.streamOptionsRejects = 0
+    fake.state.chatBodies.length = 0
+    const fallbackLogBefore = logs.filter((m) => m.includes('include_usage') && m.includes('降级')).length
+    const client = makeClient(baseUrl)
+    const handle = client.createChatStream({
+      conversationKey: 'conv:work:qa',
+      messages: [{ role: 'user', content: '旧网关' }]
+    })
+    const res = await handle.result
+    assertEq(res.text, '片1片2片3', '降级后仍应成功')
+    assertEq(fake.state.streamOptionsRejects, 1, '只应被拒绝一次')
+    const bodies = fake.state.chatBodies
+    assertEq(bodies.length, 2, '应发生两次请求（带参数 → 不带参数）')
+    assertEq(bodies[0].body.stream_options?.include_usage, true, '第一次应带 include_usage')
+    assertEq(bodies[1].body.stream_options, undefined, '第二次应去掉 stream_options')
+    // 同一 client 的后续流式请求：直接不带，不再触发 400
+    fake.state.chatBodies.length = 0
+    const handle2 = client.createChatStream({
+      conversationKey: 'conv:work:qa',
+      messages: [{ role: 'user', content: '第二次' }]
+    })
+    await handle2.result
+    assertEq(fake.state.streamOptionsRejects, 1, '记住不支持后不再被拒绝')
+    assertEq(fake.state.chatBodies.length, 1, '后续只发一次请求')
+    assertEq(fake.state.chatBodies[0].body.stream_options, undefined, '后续请求不再带 include_usage')
+    assertEq(
+      logs.filter((m) => m.includes('include_usage') && m.includes('降级')).length - fallbackLogBefore,
+      1,
+      '同一进程只应打一次降级日志'
+    )
+    fake.state.rejectStreamOptions = false
+    return '400 降级一次并记住 ✓'
+  })
+
+  // ── G6c：非 400 / 流中错误不得降级重试（避免重复执行/重复扣费） ──
+  await r.check('G6c', '非 400 与流中错误不触发降级重试：每次只发一次请求', async () => {
+    fake.state.mode = 'server500'
+    fake.state.rejectStreamOptions = false
+    fake.state.chatBodies.length = 0
+    const client500 = makeClient(baseUrl)
+    const r500 = await outcome(
+      client500.createChatStream({ conversationKey: 'conv:work:qa', messages: [{ role: 'user', content: '500' }] }).result
+    )
+    assertEq(r500.ok, false, '500 应失败')
+    assertEq(fake.state.chatBodies.length, 1, '500 不应重试')
+
+    fake.state.mode = 'truncate'
+    fake.state.chunkCount = 6
+    fake.state.chatBodies.length = 0
+    const clientTrunc = makeClient(baseUrl)
+    const rTrunc = await outcome(
+      clientTrunc.createChatStream({
+        conversationKey: 'conv:work:qa',
+        messages: [{ role: 'user', content: 'truncate' }]
+      }).result
+    )
+    assertEq(rTrunc.ok, false, '截断应失败')
+    assertEq(fake.state.chatBodies.length, 1, '流中错误不应重发请求')
+    fake.state.mode = 'ok'
+    return '非 400 / 流中错误不重试 ✓'
+  })
+
+  // ── G6d：非流式零变化 + 400 未提及/回显不降级 + 流内 error 不重试 ──
+  await r.check('G6d', '非流式零变化；400 回显重试但不记忆；流内 error 不重试', async () => {
+    try {
+    // 1) 非流式：请求体保持旧形状
+    fake.state.mode = 'ok'
+    fake.state.echo400 = false
+    fake.state.chatBodies.length = 0
+    const clientChat = makeClient(baseUrl)
+    await clientChat.chat({ conversationKey: 'conv:work:qa', messages: [{ role: 'user', content: '非流式' }] })
+    const chatBody = fake.state.chatBodies[fake.state.chatBodies.length - 1].body
+    assertEq(chatBody.stream, false, '非流式 stream=false')
+    assertEq(chatBody.stream_options, undefined, '非流式不得带 stream_options')
+
+    // 2) 400 未提及该参数（unknown model）：不降级、只发一次
+    fake.state.mode = 'badModel'
+    fake.state.chatBodies.length = 0
+    const clientBad = makeClient(baseUrl)
+    const rBad = await outcome(
+      clientBad.createChatStream({ conversationKey: 'conv:work:qa', messages: [{ role: 'user', content: 'bad' }] }).result
+    )
+    assertEq(rBad.ok, false, 'badModel 应失败')
+    assertEq(fake.state.chatBodies.length, 1, '400 未提及参数不应重试')
+
+    // 3) 400 回显请求体（schema 校验常见形态）：
+    //    允许“去参数重试一次”，但重试仍失败时不得记住“不支持”（否则后续 usage 永久丢失）。
+    fake.state.mode = 'ok'
+    fake.state.echo400 = true
+    fake.state.chatBodies.length = 0
+    const clientEcho = makeClient(baseUrl)
+    const rEcho = await outcome(
+      clientEcho.createChatStream({ conversationKey: 'conv:work:qa', messages: [{ role: 'user', content: 'echo' }] }).result
+    )
+    assertEq(rEcho.ok, false, 'echo400 应失败')
+    assertEq(fake.state.chatBodies.length, 2, '回显 400 允许去参数重试一次')
+    assertEq(fake.state.chatBodies[1].body.stream_options, undefined, '重试请求去掉 stream_options')
+    // 同一 client 下一次请求：因为重试失败没记忆，仍应带参数
+    fake.state.echo400 = false
+    fake.state.chatBodies.length = 0
+    const handleEcho2 = clientEcho.createChatStream({
+      conversationKey: 'conv:work:qa',
+      messages: [{ role: 'user', content: 'echo2' }]
+    })
+    await handleEcho2.result
+    assertEq(fake.state.chatBodies[0].body.stream_options?.include_usage, true, '假阳性不得永久降级')
+
+    // 4) 流内 error 帧：只发一次请求
+    fake.state.echo400 = false
+    fake.state.mode = 'streamError'
+    fake.state.chunkCount = 6
+    fake.state.chatBodies.length = 0
+    const clientErr = makeClient(baseUrl)
+    const rErr = await outcome(
+      clientErr.createChatStream({ conversationKey: 'conv:work:qa', messages: [{ role: 'user', content: 'err' }] }).result
+    )
+    assertEq(rErr.ok, false, '流内 error 应失败')
+    assertEq(fake.state.chatBodies.length, 1, '流内 error 不应重发请求')
+    return '非流式零变化 + 400 边界 + 流内 error ✓'
+    } finally {
+      // 断言失败时也别把 mode/echo 留给后续用例（否则级联假 FAIL）
+      fake.state.mode = 'ok'
+      fake.state.echo400 = false
+    }
   })
 
   // ── G7 半途 abort（上游真断连） ──

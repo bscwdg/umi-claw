@@ -84,6 +84,7 @@ await r.check('A4', 'SDK 门禁盲区收口：official-* 只允许列出的宿�
     'services/gateway/types',
     'services/gateway/stream',
     'services/gateway/parts',
+    'services/aiUsage',
     'services/context/tokens',
     'services/context/assemble',
     'services/context/budget',
