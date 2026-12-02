@@ -4533,3 +4533,17 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① PROGRESS 缺第八刀 → 本条补记；② 未测 `launchOnBoot=false` 映射 → L2 加断言；③ 未测默认 `closeAction=ask` → L3 加默认分支；④ fake window `isDestroyed` 恒 false → L3 加已销毁窗口；⑤ show→focus→send 顺序未锁 → 记录 order 断言；⑥ pending 只断言不重发 → 加不 show/focus；⑦ catch 静默吞网关停止异常 → 新增 logger 落错误、index 注入 console.error；⑧ 注释「开发环境由调用方保证」不实 → 改为「index 调用点沿用旧行为，未按 isPackaged 过滤」。
 - 前提不成立/已覆盖：三函数与 HEAD 逐分支等价（仅合并两个同体分支与加 catch）；薄包装调用点 874/927/986/1770 正常。
 - 登记/边界：`typecheck:vue` ratchet 49<52；全量 123 套 accept 未跑。因加 logger，index 行数为 1,930（阈值/计数同步）。
+
+---
+
+### 5.x 增量 42 · C 口径调整：index.ts 拆分目标 1,800 → 2,000（2026-12-02）
+
+**决定**：index.ts 八刀后实测 **1,930 行**，剩余主体是 whenReady 内的窗口/IPC 注册与跨模块依赖组装（createWindow/registerIpcHandlers/退出清理），继续拆需要大量 deps 穿透、收益递减且回归面大。经确认把出口判据从「≤1,800」调整为「≤2,000 行」，**当前 1,930 已达标，C 的 index.ts 拆分收口**。
+
+**同步口径**
+- AGENTS §2：目标 ≤ 2,000 行（2026-12-02 拆分后 1,930，已达标）。
+- README 目录树：目标 ≤ 2,000；index 说明改为 2026-12-02 实测 1,930 行。
+- PLAN-5.0 C 条：记录八刀行数链与目标调整理由，标记收口。
+- 历史 1,800 口径保留在 archive（PLAN-4.1-DEBT / PLAN-4.2），不回改历史文档。
+
+**验收**：文档改动不影响代码；startup-lifecycle 4/4、startup-tray 7/7、startup-app-protocol 5/5、startup-gateway-config 5/5（这些套件锁 AGENTS 行数 1,930，仍绿）；typecheck 不涉及。

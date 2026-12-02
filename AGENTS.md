@@ -51,7 +51,7 @@ electron/main/
 ├── marketing/       # 已删除：marketing 域代码在 plugins/marketing/domain/
 ├── claw/            # clawManager 拆出的纯模块（reclaim/doctor/migrations/gatewayRuntime/skills/probe/status/…；J2（clawManager 2543→1484）拆分产物，详见 doc/archive/PLAN-4.2.md §四 #7）
 ├── clawManager.ts / configManager.ts / downloadManager.ts / channelManager.ts ...
-└── index.ts         # 只做组装；目标 ≤ 1,800 行（2026-12-02 拆分后 1,930 行）
+└── index.ts         # 只做组装；目标 ≤ 2,000 行（2026-12-02 拆分后 1,930 行，已达标）
 
 plugins/             # 官方内置插件（同仓源码，参与宿主构建）
 ├── work/  main.ts + renderer.ts + ui/

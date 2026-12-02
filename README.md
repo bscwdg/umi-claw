@@ -148,8 +148,8 @@
 ```
 umi-claw/
 ├── electron/
-│   ├── main/                 # 宿主主进程（只做组装；目标 ≤ 1800 行）
-│   │   ├── index.ts          # 入口 / 窗口 / 托盘 / IPC 组装（2026-12-01 实测 2,418 行 / 非空 2,296，已超 1,800 目标，待拆）
+│   ├── main/                 # 宿主主进程（只做组装；目标 ≤ 2,000 行）
+│   │   ├── index.ts          # 入口 / 窗口 / 托盘 / IPC 组装（2026-12-02 实测 1,930 行，≤2,000 目标已达成）
 │   │   ├── kernel/           # 插件内核（manifest / registry / lifecycle / plugin）
 │   │   ├── services/         # 宿主能力（pluginDb / pluginRuntime / gateway / approvalRoute / approvalNotifier …）
 │   │   ├── database/         # schema / migration / db-worker 封装
