@@ -4659,3 +4659,20 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **中**：启动期退出不写 `lastExit`（child 启动失败无法归因）→ 记 `reason:'startup'`、不计崩溃预算，补 C5；② **中**：注释「本进程会话内」不成立（stop/重启清空）→ 改为「supervisor 实例生命周期内」并写 PLAN 限定；③ **中**：PLAN 称 kill-switch isolated「直接可见」但 stopAll 清表 → 文案限定并注明未落盘；④ **低**：`lastExit` 实为「最近异常退出」、心跳 hang 归因不可区分 → 增加 `reason`（startup/heartbeat/crash）；⑤ **测试**：C1 只验 number、C2 未验 disabled 后不增、C3 依赖 3s 超时 → C1 加 `at>0`/reason、C2 等待后计数不变、C3 `stopTimeoutMs:50`、新增 C5。
 - 前提不成立/已覆盖：新增字段无仓内字面量消费者，不 breaking；`lastExit` 只含 code/at/reason，不泄漏路径。
 - 登记/边界：计数不持久化（应用/插件重启归零）；渲染端尚无消费新字段（PluginManager 仅展示状态）；C8 仍缺安全模式、吊销归因；全量 127 套 accept 未跑。
+
+---
+
+### 5.x 增量 49 · C2 快照可校验（2026-12-02）
+
+**计划口径**：B/C2「数据快照回滚」出口判据「快照可校验」。
+
+**改动**
+- `pluginInstaller.ts`：备份后生成**快照同级** `<ts>.manifest.json`（`schema/pluginId/createdAt/files[{path,sha256}]`，路径 posix 相对、文件升序）；`verifyBackupSnapshot(root, expectedPluginId?)` 校验清单存在/结构/pluginId 匹配/文件集合精确匹配/逐文件 sha256，拒绝 `..`/绝对/盘符/反斜杠/重复路径（允许 `a..b.txt` 这类合法名）；`rollbackPlugin` 恢复前校验，失败 `PLUGIN_OPERATION_FAILED` fail-closed，当前数据不动；裁剪旧快照同时删清单。
+- 新增 `test/plugin-snapshot-verify.accept.mjs` V1–V4 并注册 run-all：清单生成/校验、篡改/增删/缺清单/非法路径、**真实回滚行为（篡改拒绝且不覆盖、正常恢复且 manifest 不污染活数据目录）**、安装器接线；counts 128/ACCEPT123/124。
+
+**验收**：`plugin-snapshot-verify` 4/4；`plugin-installer` 13/13；`plugin` 74/74；`plugin-package` 7/7；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **F1 中**：`rel.includes('..')` 误拒 `a..b.txt` 合法文件（备份成功但回滚永久失败）→ 改为按 `/` 分段判 `.`/`..` + 盘符/反斜杠/前导斜杠，V1 加 `a..b.txt`；② **F2 中**：V3 仅源码 grep，闸门收窄/校验后置变异仍绿 → V3 改为真实 install-state + 篡改快照回滚行为断言（拒绝且数据未覆盖；正常快照恢复），源码接线移 V4；③ **F3 低**：manifest 原在快照目录内会被复制进活数据目录 → 改同级 `<ts>.manifest.json`，裁剪时同删；④ **F5 低**：verify 不校验 pluginId → 增加 expectedPluginId，回滚传入；⑤ **F4 兼容**：旧快照无清单回滚 fail-closed → PLAN 登记已知边界（需重装/手动清快照）；⑥ **F7**：hash 读取包 try 返回可读 reason。
+- 前提不成立/已覆盖：清单是完整性提示、非防篡改/来源认证（本地可写者可重写清单），已在 PLAN 写明；symlink 守卫有效（junction 的 Dirent.isSymbolicLink=true），但 copyDir 源侧 junction 会跳过，见登记。
+- 登记/边界：update 成功路径不校验快照（rollback 才校验）；manifest 写失败会中止安装但可能留无清单半快照；全量 128 套 accept 未跑。

@@ -6,7 +6,7 @@
 import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
 import type { PluginPermissions } from '../kernel/manifest'
 import { describePermissions, diffPermissions, normalizePermissionList } from './pluginPermissionText'
@@ -276,6 +276,96 @@ function copyDir(source: string, target: string): void {
   }
 }
 
+const SNAPSHOT_MANIFEST_SUFFIX = '.manifest.json'
+const toPosix = (p: string): string => p.split(sep).join('/')
+export interface SnapshotManifest {
+  schema: 1
+  pluginId: string
+  createdAt: number
+  files: Array<{ path: string; sha256: string }>
+}
+
+function walkSnapshotFiles(root: string, current = root, out: string[] = []): string[] {
+  for (const entry of readdirSync(current, { withFileTypes: true })) {
+    const full = join(current, entry.name)
+    const rel = toPosix(relative(root, full))
+    if (entry.isSymbolicLink()) {
+      throw new Error(`快照不允许符号链接：${rel}`)
+    }
+    if (entry.isDirectory()) walkSnapshotFiles(root, full, out)
+    else if (entry.isFile()) out.push(rel)
+  }
+  return out
+}
+
+/** 清单路径 = 快照目录同级，避免把 manifest 复制进插件活数据目录 */
+function snapshotManifestPath(root: string): string {
+  return root + SNAPSHOT_MANIFEST_SUFFIX
+}
+
+/** 生成快照清单（路径 + sha256）；C2「快照可校验」 */
+export function writeBackupSnapshotManifest(root: string, pluginId: string, createdAt = Date.now()): SnapshotManifest {
+  const files = walkSnapshotFiles(root)
+    .sort()
+    .map((rel) => ({ path: rel, sha256: createHash('sha256').update(readFileSync(join(root, rel))).digest('hex') }))
+  const manifest: SnapshotManifest = { schema: 1, pluginId, createdAt, files }
+  writeFileSync(snapshotManifestPath(root), JSON.stringify(manifest, null, 2), 'utf8')
+  return manifest
+}
+
+/** 校验快照：清单存在/结构合法/pluginId 匹配/文件集合精确匹配/逐文件 sha256 一致 */
+export function verifyBackupSnapshot(
+  root: string,
+  expectedPluginId?: string
+): { ok: true } | { ok: false; reason: string } {
+  let manifest: SnapshotManifest
+  try {
+    manifest = JSON.parse(readFileSync(snapshotManifestPath(root), 'utf8')) as SnapshotManifest
+  } catch {
+    return { ok: false, reason: '缺少或无法解析快照清单' }
+  }
+  if (!manifest || manifest.schema !== 1 || !Array.isArray(manifest.files)) {
+    return { ok: false, reason: '快照清单结构不合法' }
+  }
+  if (expectedPluginId && manifest.pluginId !== expectedPluginId) {
+    return { ok: false, reason: `快照插件 id 不匹配：${String(manifest.pluginId)}` }
+  }
+  const listed = new Map<string, string>()
+  for (const item of manifest.files) {
+    const rel = String(item?.path ?? '')
+    const invalid =
+      !rel ||
+      rel.startsWith('/') ||
+      rel.includes('\\') ||
+      /^[A-Za-z]:/.test(rel) ||
+      rel.split('/').some((part) => part === '' || part === '.' || part === '..')
+    if (invalid) return { ok: false, reason: `快照清单路径不合法：${rel}` }
+    if (listed.has(rel)) return { ok: false, reason: `快照清单重复路径：${rel}` }
+    listed.set(rel, String(item?.sha256 ?? ''))
+  }
+  let actual: string[]
+  try {
+    actual = walkSnapshotFiles(root).sort()
+  } catch (e) {
+    return { ok: false, reason: (e as Error)?.message ?? String(e) }
+  }
+  if (actual.length !== listed.size) {
+    return { ok: false, reason: `快照文件数不匹配（清单 ${listed.size} / 实际 ${actual.length}）` }
+  }
+  for (const rel of actual) {
+    const expected = listed.get(rel)
+    if (!expected) return { ok: false, reason: `快照多出未登记文件：${rel}` }
+    let actualHash: string
+    try {
+      actualHash = createHash('sha256').update(readFileSync(join(root, rel))).digest('hex')
+    } catch (e) {
+      return { ok: false, reason: `快照文件读取失败：${rel}（${(e as Error)?.message ?? e}）` }
+    }
+    if (actualHash !== expected) return { ok: false, reason: `快照文件校验失败：${rel}` }
+  }
+  return { ok: true }
+}
+
 function backupData(dataDir: string, pluginId: string, now: number, maxBackups: number): string | null {
   const source = join(dataDir, 'plugin-data', pluginId)
   if (!existsSync(source)) return null
@@ -283,6 +373,7 @@ function backupData(dataDir: string, pluginId: string, now: number, maxBackups: 
   mkdirSync(root, { recursive: true })
   const target = join(root, timestamp(now))
   copyDir(source, target)
+  writeBackupSnapshotManifest(target, pluginId, now)
   const all = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
@@ -290,6 +381,7 @@ function backupData(dataDir: string, pluginId: string, now: number, maxBackups: 
   while (all.length > maxBackups) {
     const oldest = all.shift()!
     rmSync(join(root, oldest), { recursive: true, force: true })
+    rmSync(snapshotManifestPath(join(root, oldest)), { force: true })
   }
   return target
 }
@@ -748,6 +840,10 @@ export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResul
     return { ok: false, code: 'PLUGIN_PREVIOUS_MISSING', message: current.previous.packageDir }
   }
   if (current.previous.backupDir && existsSync(current.previous.backupDir)) {
+    const verified = verifyBackupSnapshot(current.previous.backupDir, pluginId)
+    if (!verified.ok) {
+      return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `备份快照校验失败：${verified.reason}` }
+    }
     rmSync(current.dataDir, { recursive: true, force: true })
     copyDir(current.previous.backupDir, current.dataDir)
   }
