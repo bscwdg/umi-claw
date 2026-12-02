@@ -4387,3 +4387,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① `configureDatabaseClient` 零调用却被 D2 锁成契约 → 一并删除；② D1 只扫 3 文件（第 4 文件加回死符号仍绿）→ 递归扫 electron/plugins/src/test 全仓源码并断言扫描文件数 >300；③ PLAN 写「删除 4 个」实际 6 个 → 修正并让 D4 精确匹配「6 个 + ✅」；④ D4 去 ✅ 仍绿 → 收紧正则。
 - 未误删：5 个符号全仓仅定义 + 历史 PROGRESS 文案；hostBridge 删除不影响插件 UI（宿主 `window.api`/SDK 各自通道）；保留四入口均有真实消费者。
 - 登记/边界：`typecheck:vue` ratchet 49<52（非 0 错）；全量 115 套 accept 未跑（只跑相关套件）。
+
+---
+
+### 5.x 增量 34 · C 小债：index.ts 拆分第一刀（日志/状态转发）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（目标 ≤1,800 行）。
+
+**改动**
+- 新增 `electron/main/startup/logForwarding.ts`：`createLogForwarding(deps)` 绑定 claw 日志 / channel 日志 / download 进度 / claw 状态；`gateway_ready` 按 `startedAt` 去重（无窗口也记录）、停止播报只在窗口存在时触发（与原实现一致）。
+- `index.ts`：删除原 58 行 `setupLogForwarding` 实现，改为薄包装注入 deps；删除已无用的 `telemetryGatewayGeneration`。**2,426 → 2,377 行**。
+- 新增 `test/startup-log-forwarding.accept.mjs` L1–L4 并注册 run-all：转发通道/日志时间戳、状态九字段全量、telemetry 无窗仍记录/同 startedAt 去重、index 无重复监听且行数下降、文档；counts 116/ACCEPT111/112。
+
+**验收**：`startup-log-forwarding` 4/4；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；`host-dead-code` 4/4；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① L2「全量字段」只断言 5/9（`ready/starting/startedAt/startupMs` 缺失，变异仍绿）→ 补全九字段；② telemetry 无窗仍记录未锁（变异绿）→ 补 noWindow+ready 断言；③ L3 只匹配旧字面量、index 多绑一条仍绿 → 断言 index 不直接绑定 claw/channel/download 日志三类事件；④ L1 未断言 log 时间戳 → 补 `typeof time === 'number'`；⑤ AGENTS 的 index 行数旧值 2,418 → 更新为 2,377。
+- 前提不成立/已覆盖：生产行为逐字段等价（审查方 HEAD 原件 vs 新模块实测）；`getWindow` 每事件取等价原晚绑定；manager 赋值先于 setup。
+- 登记/边界：`telemetry` 在 setup 时快照、`LogForwardingStatus` 字段改名不触发 tsc（审查方 P3），当前调用点无置空/改名；`typecheck:vue` ratchet 49<52；全量 116 套 accept 未跑。

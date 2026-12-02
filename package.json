@@ -75,6 +75,7 @@
     "accept:plugin-api-async": "node test/plugin-api-async.accept.mjs",
     "accept:plugin-service-split": "node test/plugin-service-split.accept.mjs",
     "accept:host-dead-code": "node test/host-dead-code.accept.mjs",
+    "accept:startup-log-forwarding": "node test/startup-log-forwarding.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",
     "e2e:startup": "node test/startup.e2e.mjs",
     "smoke": "node test/packaged.smoke.mjs",

@@ -66,6 +66,7 @@ import { registerAppRouteIpc } from './ipc/host/appRoute'
 import { createApprovalClient, readGatewayToken } from './services/approvalClient'
 import { createApprovalRoute } from './services/approvalRoute'
 import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
+import { createLogForwarding } from './startup/logForwarding'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
 import {
@@ -115,8 +116,6 @@ let tray: Tray | null = null
 let clawManager: ClawManager
 let configManager: ConfigManager
 let telemetry: TelemetryService | null = null
-/** 网关就绪事件代际：用 startedAt 去重，重启后重新记一次 */
-let telemetryGatewayGeneration: number | null = null
 let downloadManager: DownloadManager
 let channelManager: ChannelManager
 let obsidianManager: ObsidianManager
@@ -1536,65 +1535,17 @@ function registerIpcHandlers(): void {
   })
 }
 
-// ─── 推送日志到渲染进程 ────────────────────────────────────────────────────────
+// ─── 推送日志到渲染进程（实现在 startup/logForwarding.ts） ─────────────────────
 
 function setupLogForwarding(): void {
-  // 确保移除旧监听器以防止重复绑定（如果此函数可能被多次调用）
-  // 由于是在 app.whenReady 中调用一次，通常没问题，但加上保护更好
-
-  const logHandler = (line: string, type: 'stdout' | 'stderr') => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('claw:log', { line, type, time: Date.now() })
-    }
-  }
-
-  const statusHandler = (running: boolean, port?: number) => {
-    const full = clawManager.getStatus()
-    // 5.x P1：网关就绪事件（只记真实冷启动耗时；adopt 复用的网关没有 startupMs，跳过）
-    if (
-      telemetry &&
-      running &&
-      full.ready &&
-      full.startedAt &&
-      typeof full.startupMs === 'number' &&
-      telemetryGatewayGeneration !== full.startedAt
-    ) {
-      telemetryGatewayGeneration = full.startedAt
-      telemetry.record('gateway_ready', { spawnToReadyMs: Math.round(full.startupMs) })
-    }
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      // 转发全量状态（含 maintenance）：doctor 修复期间 running 不变，
-      // 但前端要能据此把「已停止」细化为「修复中」，避免用户以为卡死。
-      mainWindow.webContents.send('claw:statusChange', {
-        running,
-        port,
-        maintenance: full.maintenance,
-        // ready/starting 一起推：长启动（分钟级）期间前端要能实时从「启动中」翻到「已就绪」
-        ready: full.ready,
-        starting: full.starting,
-        startedAt: full.startedAt,
-        startupMs: full.startupMs,
-        bootPhase: full.bootPhase,
-        estimateStartupMs: full.estimateStartupMs
-      })
-      // 2.0 营销域：网关停止时播一句提示（eventId 可省，见 triggerVoiceAutoSpeak 签名）
-      if (!running) void triggerVoiceAutoSpeak('OpenClaw 已停止')
-    }
-  }
-
-  clawManager.on('log', logHandler)
-  channelManager.on('log', (line: string, type: string) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('claw:log', { line, type, time: Date.now() })
-    }
-  })
-  clawManager.on('statusChange', statusHandler)
-
-  downloadManager.on('progress', (progress: any) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('env:progress', progress)
-    }
-  })
+  createLogForwarding({
+    getWindow: () => mainWindow,
+    clawManager,
+    channelManager,
+    downloadManager,
+    telemetry: telemetry ?? undefined,
+    triggerVoiceAutoSpeak
+  }).setup()
 }
 
 protocol.registerSchemesAsPrivileged([
