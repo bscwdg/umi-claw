@@ -1113,7 +1113,7 @@ await rec.check('qqbot-channel', 'QQ 机器人：渠道状态识别 + 应用侧�
   assert(/prepareQQBotLogin/.test(cmSrc), 'channelManager 暴露 prepareQQBotLogin')
   assert(/ensureOpenClawPluginEnabled/.test(cmSrc), 'prepareQQBotLogin 必须补启用插件')
   assert(/ensureOpenClawPluginEnabled/.test(cfg), 'configManager 提供 ensureOpenClawPluginEnabled')
-  assert(/channels:prepareQQBotLogin/.test(chanIpc), 'IPC 暴露 channels:prepareQQBotLogin')
+  assert(/HOST_IPC\.channelsPrepareQQBotLogin/.test(chanIpc), 'IPC 暴露 channels:prepareQQBotLogin')
   assert(/prepareQQBotLogin/.test(preloadSrc), 'preload 暴露 prepareQQBotLogin')
   assert(/prepareQQBotLogin/.test(page), '渠道页扫码按钮先调 prepareQQBotLogin')
 

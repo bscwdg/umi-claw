@@ -148,17 +148,17 @@ export interface ConsentStatus {
 const api = {
   // 窗口控制
   window: {
-    minimize: () => ipcRenderer.invoke('window:minimize'),
-    maximize: () => ipcRenderer.invoke('window:maximize'),
-    close: () => ipcRenderer.invoke('window:close'),
+    minimize: () => ipcRenderer.invoke(HOST_IPC.windowMinimize),
+    maximize: () => ipcRenderer.invoke(HOST_IPC.windowMaximize),
+    close: () => ipcRenderer.invoke(HOST_IPC.windowClose),
     onCloseRequest: (cb: () => void) => {
       const handler = () => cb()
       ipcRenderer.on('window:close-request', handler)
       return () => ipcRenderer.off('window:close-request', handler)
     },
     resolveClose: (action: 'tray' | 'exit', remember?: boolean) =>
-      ipcRenderer.invoke('window:close-resolve', { action, remember }),
-    cancelClose: () => ipcRenderer.invoke('window:close-cancel')
+      ipcRenderer.invoke(HOST_IPC.windowCloseResolve, { action, remember }),
+    cancelClose: () => ipcRenderer.invoke(HOST_IPC.windowCloseCancel)
   },
 
   // OpenClaw 进程管理
@@ -189,7 +189,7 @@ const api = {
     reset: () => ipcRenderer.invoke(HOST_IPC.configReset),
     getDataDir: () => ipcRenderer.invoke(HOST_IPC.configGetDataDir),
     openDataDir: () => ipcRenderer.invoke(HOST_IPC.configOpenDataDir),
-    testConnection: (config) => ipcRenderer.invoke('test-connection', config),
+    testConnection: (config) => ipcRenderer.invoke(HOST_IPC.testConnection, config),
     getPresetModels: (configName: string) =>
       ipcRenderer.invoke(HOST_IPC.configGetPresetModels, configName),
     refreshModelPresets: () => ipcRenderer.invoke(HOST_IPC.configRefreshModelPresets),
@@ -285,34 +285,34 @@ const api = {
 
   // 日志
   log: {
-    getLogs: () => ipcRenderer.invoke('log:getLogs'),
-    clearLogs: () => ipcRenderer.invoke('log:clearLogs')
+    getLogs: () => ipcRenderer.invoke(HOST_IPC.logGetLogs),
+    clearLogs: () => ipcRenderer.invoke(HOST_IPC.logClearLogs)
   },
 
   // 技能
   skills: {
-    list: () => ipcRenderer.invoke('skills:list'),
-    install: (id: string) => ipcRenderer.invoke('skills:install', id),
-    uninstall: (id: string) => ipcRenderer.invoke('skills:uninstall', id),
-    getInstalledSkills: () => ipcRenderer.invoke('skills:getInstalledSkills'),
+    list: () => ipcRenderer.invoke(HOST_IPC.skillsList),
+    install: (id: string) => ipcRenderer.invoke(HOST_IPC.skillsInstall, id),
+    uninstall: (id: string) => ipcRenderer.invoke(HOST_IPC.skillsUninstall, id),
+    getInstalledSkills: () => ipcRenderer.invoke(HOST_IPC.skillsGetInstalledSkills),
     toggleSkillStatus: (id: string, enabled: boolean) =>
-      ipcRenderer.invoke('skills:toggleSkillStatus', id, enabled),
-    removeSkill: (id: string) => ipcRenderer.invoke('skills:removeSkill', id),
-    importSkillZip: () => ipcRenderer.invoke('skills:importSkillZip'),
-    probeRemote: () => ipcRenderer.invoke('skills:probeRemote'),
-    installSkills: (ids: string[]) => ipcRenderer.invoke('skills:installSkills', ids),
-    applyUpdates: (ids: string[]) => ipcRenderer.invoke('skills:applyUpdates', ids),
-    getPendingUpdates: () => ipcRenderer.invoke('skills:getPendingUpdates')
+      ipcRenderer.invoke(HOST_IPC.skillsToggleSkillStatus, id, enabled),
+    removeSkill: (id: string) => ipcRenderer.invoke(HOST_IPC.skillsRemoveSkill, id),
+    importSkillZip: () => ipcRenderer.invoke(HOST_IPC.skillsImportSkillZip),
+    probeRemote: () => ipcRenderer.invoke(HOST_IPC.skillsProbeRemote),
+    installSkills: (ids: string[]) => ipcRenderer.invoke(HOST_IPC.skillsInstallSkills, ids),
+    applyUpdates: (ids: string[]) => ipcRenderer.invoke(HOST_IPC.skillsApplyUpdates, ids),
+    getPendingUpdates: () => ipcRenderer.invoke(HOST_IPC.skillsGetPendingUpdates)
   },
 
   // 工具
   shell: {
-    openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url)
+    openExternal: (url: string) => ipcRenderer.invoke(HOST_IPC.shellOpenExternal, url)
   },
 
   // 应用信息
   app: {
-    getVersion: () => ipcRenderer.invoke('app:getVersion'),
+    getVersion: () => ipcRenderer.invoke(HOST_IPC.appGetVersion),
     /** 渲染端订阅完成：主进程重放启动早期点击通知丢失的 approvals:open */
     rendererReady: () => ipcRenderer.send('app:renderer:ready'),
     /** 上报当前路由：主进程据此在「聚焦且停在 /logs」时不弹审批通知 */
@@ -322,7 +322,7 @@ const api = {
   },
 
   dialog: {
-    showMessage: (options: any) => ipcRenderer.invoke('dialog:showMessage', options)
+    showMessage: (options: any) => ipcRenderer.invoke(HOST_IPC.dialogShowMessage, options)
   },
 
   // 用户协议（宿主单源）：与 work 插件启停解耦，work 停用也能读写。
@@ -336,17 +336,17 @@ const api = {
   // 渠道
   channels: {
     isPluginInstalled: (pluginId: string) =>
-      ipcRenderer.invoke('channels:isPluginInstalled', pluginId),
+      ipcRenderer.invoke(HOST_IPC.channelsIsPluginInstalled, pluginId),
     installPlugin: (pluginPkg: string) =>
-      ipcRenderer.invoke('channels:installPlugin', pluginPkg),
+      ipcRenderer.invoke(HOST_IPC.channelsInstallPlugin, pluginPkg),
     // QQ 扫码登录前置：装缺失插件 + 启用 openclaw-qqbot（否则 channels login 会当成未安装）
     prepareQQBotLogin: (): Promise<{
       success: boolean
       installed: boolean
       enabled: boolean
       error?: string
-    }> => ipcRenderer.invoke('channels:prepareQQBotLogin'),
-    getStatuses: (): Promise<ChannelStatus[]> => ipcRenderer.invoke('channels:getStatuses'),
+    }> => ipcRenderer.invoke(HOST_IPC.channelsPrepareQQBotLogin),
+    getStatuses: (): Promise<ChannelStatus[]> => ipcRenderer.invoke(HOST_IPC.channelsGetStatuses),
     // 通用安装/重装：缺失就装、装了没启用就启用（所有渠道插件共用）
     ensurePlugin: (
       key: ChannelPluginKey,
@@ -358,10 +358,10 @@ const api = {
       installedNow: boolean
       enabled: boolean
       error?: string
-    }> => ipcRenderer.invoke('channels:ensurePlugin', key, force),
+    }> => ipcRenderer.invoke(HOST_IPC.channelsEnsurePlugin, key, force),
     // 全部渠道插件安装态（渠道页/Setup 一次取完）
     getPluginPresence: (): Promise<ChannelPluginPresence[]> =>
-      ipcRenderer.invoke('channels:getPluginPresence')
+      ipcRenderer.invoke(HOST_IPC.channelsGetPluginPresence)
   },
 
   // 终端
@@ -796,34 +796,34 @@ const api = {
   // Obsidian 知识库
 
   obsidian: {
-    getConfig: () => ipcRenderer.invoke('obsidian:getConfig'),
-    saveConfig: (cfg: any) => ipcRenderer.invoke('obsidian:saveConfig', cfg),
-    selectVault: () => ipcRenderer.invoke('obsidian:selectVault'),
+    getConfig: () => ipcRenderer.invoke(HOST_IPC.obsidianGetConfig),
+    saveConfig: (cfg: any) => ipcRenderer.invoke(HOST_IPC.obsidianSaveConfig, cfg),
+    selectVault: () => ipcRenderer.invoke(HOST_IPC.obsidianSelectVault),
     openVault: (path?: string) =>
-      ipcRenderer.invoke('obsidian:openVault', path) as Promise<{
+      ipcRenderer.invoke(HOST_IPC.obsidianOpenVault, path) as Promise<{
         ok: boolean
         path: string
         error?: string
       }>,
-    getIndexStatus: () => ipcRenderer.invoke('obsidian:getIndexStatus'),
-    rebuildIndex: () => ipcRenderer.invoke('obsidian:rebuildIndex'),
-    cancelIndex: () => ipcRenderer.invoke('obsidian:cancelIndex'),
-    testEmbedding: (arg: any) => ipcRenderer.invoke('obsidian:testEmbedding', arg),
-    getEmbeddingPresets: () => ipcRenderer.invoke('obsidian:getEmbeddingPresets'),
+    getIndexStatus: () => ipcRenderer.invoke(HOST_IPC.obsidianGetIndexStatus),
+    rebuildIndex: () => ipcRenderer.invoke(HOST_IPC.obsidianRebuildIndex),
+    cancelIndex: () => ipcRenderer.invoke(HOST_IPC.obsidianCancelIndex),
+    testEmbedding: (arg: any) => ipcRenderer.invoke(HOST_IPC.obsidianTestEmbedding, arg),
+    getEmbeddingPresets: () => ipcRenderer.invoke(HOST_IPC.obsidianGetEmbeddingPresets),
     testSearch: (arg: { query: string; limit?: number; tag?: string }) =>
-      ipcRenderer.invoke('obsidian:testSearch', arg),
+      ipcRenderer.invoke(HOST_IPC.obsidianTestSearch, arg),
     onIndexProgress: (cb: (data: any) => void) => {
       const handler = (_: unknown, data: any) => cb(data)
       ipcRenderer.on('obsidian:index-progress', handler)
       return () => ipcRenderer.off('obsidian:index-progress', handler)
     },
     // 本地向量模型（模型本体下载到数据目录，不随安装包）
-    getLocalModelStatus: () => ipcRenderer.invoke('obsidian:localModel:status'),
-    installLocalModel: () => ipcRenderer.invoke('obsidian:localModel:install'),
-    cancelLocalModelInstall: () => ipcRenderer.invoke('obsidian:localModel:cancel'),
-    removeLocalModel: () => ipcRenderer.invoke('obsidian:localModel:remove'),
-    selectLocalModelZip: () => ipcRenderer.invoke('obsidian:localModel:selectZip'),
-    importLocalModel: (zipPath: string) => ipcRenderer.invoke('obsidian:localModel:import', zipPath),
+    getLocalModelStatus: () => ipcRenderer.invoke(HOST_IPC.obsidianLocalModelStatus),
+    installLocalModel: () => ipcRenderer.invoke(HOST_IPC.obsidianLocalModelInstall),
+    cancelLocalModelInstall: () => ipcRenderer.invoke(HOST_IPC.obsidianLocalModelCancel),
+    removeLocalModel: () => ipcRenderer.invoke(HOST_IPC.obsidianLocalModelRemove),
+    selectLocalModelZip: () => ipcRenderer.invoke(HOST_IPC.obsidianLocalModelSelectZip),
+    importLocalModel: (zipPath: string) => ipcRenderer.invoke(HOST_IPC.obsidianLocalModelImport, zipPath),
     onLocalModelProgress: (cb: (data: any) => void) => {
       const handler = (_: unknown, data: any) => cb(data)
       ipcRenderer.on('obsidian:local-model-progress', handler)

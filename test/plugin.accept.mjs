@@ -2084,38 +2084,38 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     'utf-8'
   )
   const miscChannels = [
-    'window:minimize',
-    'window:maximize',
-    'window:close',
-    'window:close-resolve',
-    'window:close-cancel',
-    'app:getVersion',
-    'log:getLogs',
-    'log:clearLogs',
-    'shell:openExternal',
-    'dialog:showMessage',
-    'obsidian:getConfig',
-    'obsidian:saveConfig',
-    'obsidian:selectVault',
-    'obsidian:openVault',
-    'obsidian:getIndexStatus',
-    'obsidian:rebuildIndex',
-    'obsidian:cancelIndex',
-    'obsidian:testEmbedding',
-    'obsidian:getEmbeddingPresets',
-    'obsidian:testSearch',
-    'obsidian:localModel:status',
-    'obsidian:localModel:install',
-    'obsidian:localModel:cancel',
-    'obsidian:localModel:remove',
-    'obsidian:localModel:selectZip',
-    'obsidian:localModel:import'
-  ]
-  // 通道注册是「api.handle(\s*'<channel>'」形状（可能换行），不能只匹配单行字面量
-  const hasIpcHandler = (src, ch, api = 'ipcMain') =>
-    new RegExp(`${api}\\.handle\\(\\s*'${ch}'`).test(src)
-  for (const ch of miscChannels) {
-    assert(hasIpcHandler(miscSrc, ch), 'misc.ts 应注册 ' + ch)
+  "windowMinimize",
+  "windowMaximize",
+  "windowClose",
+  "windowCloseResolve",
+  "windowCloseCancel",
+  "appGetVersion",
+  "logGetLogs",
+  "logClearLogs",
+  "shellOpenExternal",
+  "dialogShowMessage",
+  "obsidianGetConfig",
+  "obsidianSaveConfig",
+  "obsidianSelectVault",
+  "obsidianOpenVault",
+  "obsidianGetIndexStatus",
+  "obsidianRebuildIndex",
+  "obsidianCancelIndex",
+  "obsidianTestEmbedding",
+  "obsidianGetEmbeddingPresets",
+  "obsidianTestSearch",
+  "obsidianLocalModelStatus",
+  "obsidianLocalModelInstall",
+  "obsidianLocalModelCancel",
+  "obsidianLocalModelRemove",
+  "obsidianLocalModelSelectZip",
+  "obsidianLocalModelImport"
+]
+  const hasHostHandler = (src, key) =>
+    new RegExp('(?:ipc|ipcMain)\\.handle\\(\\s*HOST_IPC\\.' + key + '\\b').test(src)
+  // 通道注册是「api.handle(\s*HOST_IPC.<key>」形状（可能换行）
+  for (const key of miscChannels) {
+    assert(hasHostHandler(miscSrc, key), 'misc.ts 应注册 HOST_IPC.' + key)
   }
   for (const prefix of ['window:', 'app:', 'log:', 'shell:', 'dialog:', 'obsidian:']) {
     assert(!hostSrc.includes(`ipcMain.handle('${prefix}`), 'index.ts 不应再直接注册 ' + prefix)
@@ -2128,34 +2128,34 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     'utf-8'
   )
   const skillsChannels = [
-    'skills:list',
-    'skills:install',
-    'skills:uninstall',
-    'skills:getInstalledSkills',
-    'skills:toggleSkillStatus',
-    'skills:removeSkill',
-    'skills:importSkillZip',
-    'skills:probeRemote',
-    'skills:installSkills',
-    'skills:applyUpdates',
-    'skills:getPendingUpdates'
+    'skillsList',
+    'skillsInstall',
+    'skillsUninstall',
+    'skillsGetInstalledSkills',
+    'skillsToggleSkillStatus',
+    'skillsRemoveSkill',
+    'skillsImportSkillZip',
+    'skillsProbeRemote',
+    'skillsInstallSkills',
+    'skillsApplyUpdates',
+    'skillsGetPendingUpdates'
   ]
-  for (const ch of skillsChannels) {
-    assert(hasIpcHandler(skillsSrc, ch, 'ipc'), 'skills.ts 应注册 ' + ch)
+  for (const key of skillsChannels) {
+    assert(hasHostHandler(skillsSrc, key), 'skills.ts 应注册 HOST_IPC.' + key)
   }
   const channelsSrc = readFileSync(
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'channels.ts'),
     'utf-8'
   )
-  for (const ch of [
-    'channels:isPluginInstalled',
-    'channels:installPlugin',
-    'channels:prepareQQBotLogin',
-    'channels:getStatuses',
-    'channels:ensurePlugin',
-    'channels:getPluginPresence'
-  ]) {
-    assert(hasIpcHandler(channelsSrc, ch, 'ipc'), 'channels.ts 应注册 ' + ch)
+  for (const key of [
+  "channelsIsPluginInstalled",
+  "channelsInstallPlugin",
+  "channelsPrepareQQBotLogin",
+  "channelsGetStatuses",
+  "channelsEnsurePlugin",
+  "channelsGetPluginPresence"
+]) {
+    assert(hasHostHandler(channelsSrc, key), 'channels.ts 应注册 HOST_IPC.' + key)
   }
   for (const prefix of ['skills:', 'channels:']) {
     assert(!hostSrc.includes(`ipcMain.handle('${prefix}`), 'index.ts 不应再直接注册 ' + prefix)
@@ -2164,7 +2164,6 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
   assert(/registerChannelsIpc\(\s*ipcMain/.test(hostSrc), 'index.ts 应调用 registerChannelsIpc(ipcMain')
 
   // C 类型化 IPC：config/claw 通道已收口到 HOST_IPC 常量
-  const hasHostHandler = (src, key) => new RegExp('ipc\\.handle\\(HOST_IPC\\.' + key + '\\b').test(src)
   // 4.1 WP5-a 第三批：应用配置 8 个通道拆到 ipc/host/config.ts
   const configSrc = readFileSync(
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'config.ts'),
@@ -2205,7 +2204,7 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     join(repoRoot, 'electron', 'main', 'ipc', 'host', 'modelConnection.ts'),
     'utf-8'
   )
-  assert(hasIpcHandler(modelConnSrc, 'test-connection', 'ipc'), 'modelConnection.ts 应注册 test-connection')
+  assert(hasHostHandler(modelConnSrc, 'testConnection'), 'modelConnection.ts 应注册 test-connection')
   for (const prefix of ['claw:', 'test-connection']) {
     assert(!hostSrc.includes(`ipcMain.handle('${prefix}`), 'index.ts 不应再直接注册 ' + prefix)
   }

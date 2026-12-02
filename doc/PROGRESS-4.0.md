@@ -5050,3 +5050,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1**：e2e 不是环境问题——A3a 后 `ctx.config` 仅在 services 含 config 注入，probe 仍传 `['kv']` → 补 `'config'`，e2e 转绿；② **P1**：PROGRESS 原稿把 127 全绿/e2e 环境失败写早 → 以最终全量实测改正（132 全绿）；③ **P2**：claw-maintenance 注释「第九刀」错、求和重复计数、只读 logForwarding → 分别改为第八刀/分锁两处/补 setupLogForwarding；④ **P3**：trace-id/db-worker 陈旧注释 23/22 → 24；K19 去掉不存在的 `plugin-sdk/official-host` 路径；H5 强锁 `pickPluginFile` 内部调 `showOpenDialog`。
 - 前提不成立/已覆盖：6 处 test 断言确为过期（对照 HEAD 源码与变异：删 SAFE_MODE→红、删 handleAppQuit→红、删 bootPhase→红、K19 改无关路径→红、H5 改回内联→红、S3 改回「未实现」→红）。
 - 登记/边界：e2e/smoke 依赖 Electron/打包环境（本次短 TEMP + 便携 Node 已绿）；全量 accept 单次实测，未做多次稳定性回归。
+
+---
+
+### 5.x 增量 68 · C 类型化 IPC 收口：宿主全部 80 通道（2026-12-02）
+
+**计划口径**：C 宿主契约债「类型化 IPC」——宿主 handler 通道全量收口。
+
+**改动**
+- `electron/shared/hostIpc.ts`：36→**80 通道（75 handle + 5 push）**；新增 obsidian 16、skills 11、channels 6、window 5、app/log/dialog/shell/modelConnection 等 44。
+- `ipc/host/{channels,misc,modelConnection,skills}.ts`、preload 全部改用 `HOST_IPC.*`；契约值代回后与 HEAD 逐字节等价，preload 方法名/参数/监听/移除零变化。
+- `host-ipc` E12：契约恰好 80、key/通道去重；**先剥注释**再扫裸串/使用（注释掉 handler 不再算绿）；只禁契约内通道裸串并明示边界。
+- `host-ipc` **E13**：bundle 真实 `channels/skills/modelConnection` 注册器 + Proxy deps，断言注册通道集合与契约逐通道一致（杀掉键互换假绿）。
+- 测试同步：`plugin` P44（misc/skills/channels/modelConnection 改常量 + 允许换行/ipcMain）、`claw-maintenance` 渠道通道、`channel-plugins`、`ui` U35/U36；修复 modelConnection import 置底/EOF、4 个文件 import 提前。
+- PLAN/头注释精确化：80=75 handle+5 push；approvals/consent/diagnostics/importStatus/telemetry 12 个 handle 与 3 个裸 push 未纳入；E12 边界明示。
+
+**验收**：`npm run accept`（TEMP=D:\t3、`UMI_ALLOW_PACKAGE_SKIP=1`）→ **✅ 全部 132 套验收通过（accept×127 + e2e×4 + smoke）**；`host-ipc` 34/34；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」，迁移语义正确）**：
+- 属实→已修：① **中**：只查 key 存在不查映射（preload 键互换仍绿）→ E13 真实注册集合断言；② **中**：注释 handler 仍绿 → E12 先剥注释；③ **中**：E12 只禁契约内通道、新增未入契约不拦 → PLAN/头注释明示边界（不扩大扫描避免误伤域通道）；④ **低**：modelConnection import 置底/EOF 无换行、4 文件 import 提前 → 修；⑤ **低**：hostIpc 头注释/PLAN「全部 80 个 handler、含 push」不准确 → 改为 80=75 handle+5 push 并列出 12+3 未纳入项；⑥ PROGRESS 缺条目 → 本条目。
+- 前提不成立/已覆盖：80 key/通道唯一、44 新增与 HEAD handle 逐一相等；preload 191 处序完全一致；`skills:uninstall` 真 handler；正则连字符/词界实测无假绿。
+- 登记/边界：E12 不拦「新增未入契约」的宿主管道；域通道未纳入；`defineIpc` 生成/类型推导未做；全量 accept 为最终树实测。

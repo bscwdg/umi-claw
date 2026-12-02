@@ -2385,12 +2385,12 @@ await r.check('U35', '知识/人格「查看文件」：按钮、通道与打开
   assert(charSrc.includes('window.api.obsidian.openVault()'), '角色页调用 obsidian.openVault')
   assert(/async function openPersonaFolder/.test(charSrc), '人格卡也要有查看文件入口')
   assert(charSrc.includes('window.api.character.persona.open()'), '人格查看调用 character.persona.open')
-  assert(preloadSrc.includes("'obsidian:openVault'"), 'preload 应暴露 obsidian:openVault')
+  assert(preloadSrc.includes('HOST_IPC.obsidianOpenVault'), 'preload 应暴露 obsidian:openVault')
   assert(preloadSrc.includes("'character:persona:open'"), 'preload 应暴露 character:persona:open')
   assert(charTypesSrc.includes("personaOpen: 'character:persona:open'"), 'channel 常量应注册 personaOpen')
   assert(charIpcSrc.includes('CHARACTER_CHANNELS.personaOpen'), 'character ipc 应注册 personaOpen handler')
   assert(/shell\.openPath\(workspaceDir\)/.test(charWiringSrc), '人格查看应打开 workspaceDir')
-  assert(miscSrc.includes("'obsidian:openVault'"), '主进程应注册 obsidian:openVault')
+  assert(miscSrc.includes('HOST_IPC.obsidianOpenVault'), '主进程应注册 obsidian:openVault')
   assert(/shell\.openPath/.test(readFileSync(join(repoRoot, 'electron', 'main', 'obsidian', 'obsidianManager.ts'), 'utf-8')), 'openVault 用系统文件管理器打开')
   return '知识查看文件入口 + IPC 全链路 ✓'
 })
@@ -2406,9 +2406,17 @@ await r.check('U36', '本地向量模型：下载安装/离线导入/卸载入�
   assert(/async function importLocalModel/.test(obsSrc), '应有离线包导入入口')
   assert(/async function confirmRemoveLocalModel/.test(obsSrc), '应有卸载确认链路')
   assert(obsSrc.includes('ConfirmDialog'), '卸载必须走宿主 ConfirmDialog')
-  for (const ch of ['status', 'install', 'cancel', 'remove', 'selectZip', 'import']) {
-    assert(preloadSrc.includes(`'obsidian:localModel:${ch}'`), 'preload 应暴露 obsidian:localModel:' + ch)
-    assert(miscSrc.includes(`'obsidian:localModel:${ch}'`), '主进程应注册 obsidian:localModel:' + ch)
+  const localModelKeys = {
+    status: 'obsidianLocalModelStatus',
+    install: 'obsidianLocalModelInstall',
+    cancel: 'obsidianLocalModelCancel',
+    remove: 'obsidianLocalModelRemove',
+    selectZip: 'obsidianLocalModelSelectZip',
+    import: 'obsidianLocalModelImport'
+  }
+  for (const [ch, key] of Object.entries(localModelKeys)) {
+    assert(preloadSrc.includes('HOST_IPC.' + key), 'preload 应暴露 obsidian:localModel:' + ch)
+    assert(miscSrc.includes('HOST_IPC.' + key), '主进程应注册 obsidian:localModel:' + ch)
   }
   assert(managerSrc.includes('getLocalModelStatus'), 'Manager 应暴露状态查询')
   assert(managerSrc.includes('removeLocalModel'), 'Manager 应暴露卸载')

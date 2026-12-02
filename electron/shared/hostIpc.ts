@@ -1,8 +1,10 @@
-// electron/shared/hostIpc.ts —— 宿主 env/claw/config/terminal IPC 通道单一真源
+// electron/shared/hostIpc.ts —— 宿主管道单一真源（80 通道 = 75 handle + 5 push）
 //
-// 为什么独立：这四组通道是宿主壳最常用的一组（36 个），过去 main 注册与 preload
-// 调用各写一份字符串。这里收口通道名；accept 侧再扫两份源码，禁止裸字符串回退。
-// 其余宿主域（obsidian/skills/channels/...）仍手写，后续按域迁移。
+// 为什么独立：宿主 main 注册与 preload 调用过去各写一份字符串。这里收口通道名；
+// accept 的 E12 再扫两份源码，禁止契约内通道的裸字符串回退。
+// 边界：approvals/consent/diagnostics/importStatus/telemetry 的 12 个 handle 用各自
+// 模块常量，window:close-request / obsidian:index-progress / obsidian:local-model-progress
+// 3 个 push 未纳入；域通道（work/marketing/character/voice 等）由插件/域自注册。
 
 export const HOST_IPC = {
   envCheck: 'env:check',
@@ -40,5 +42,51 @@ export const HOST_IPC = {
   configDataDirRestart: 'config:dataDir:restart',
   envProgress: 'env:progress',
   termPtyChunk: 'term:pty-chunk',
-  termPtyExit: 'term:pty-exit'
+  termPtyExit: 'term:pty-exit',
+
+  // 其余宿主 handler 通道（obsidian/skills/channels/window/log/app/dialog/shell）
+  appGetVersion: 'app:getVersion',
+  channelsEnsurePlugin: 'channels:ensurePlugin',
+  channelsGetPluginPresence: 'channels:getPluginPresence',
+  channelsGetStatuses: 'channels:getStatuses',
+  channelsInstallPlugin: 'channels:installPlugin',
+  channelsIsPluginInstalled: 'channels:isPluginInstalled',
+  channelsPrepareQQBotLogin: 'channels:prepareQQBotLogin',
+  dialogShowMessage: 'dialog:showMessage',
+  logClearLogs: 'log:clearLogs',
+  logGetLogs: 'log:getLogs',
+  obsidianCancelIndex: 'obsidian:cancelIndex',
+  obsidianGetConfig: 'obsidian:getConfig',
+  obsidianGetEmbeddingPresets: 'obsidian:getEmbeddingPresets',
+  obsidianGetIndexStatus: 'obsidian:getIndexStatus',
+  obsidianLocalModelCancel: 'obsidian:localModel:cancel',
+  obsidianLocalModelImport: 'obsidian:localModel:import',
+  obsidianLocalModelInstall: 'obsidian:localModel:install',
+  obsidianLocalModelRemove: 'obsidian:localModel:remove',
+  obsidianLocalModelSelectZip: 'obsidian:localModel:selectZip',
+  obsidianLocalModelStatus: 'obsidian:localModel:status',
+  obsidianOpenVault: 'obsidian:openVault',
+  obsidianRebuildIndex: 'obsidian:rebuildIndex',
+  obsidianSaveConfig: 'obsidian:saveConfig',
+  obsidianSelectVault: 'obsidian:selectVault',
+  obsidianTestEmbedding: 'obsidian:testEmbedding',
+  obsidianTestSearch: 'obsidian:testSearch',
+  shellOpenExternal: 'shell:openExternal',
+  skillsApplyUpdates: 'skills:applyUpdates',
+  skillsGetInstalledSkills: 'skills:getInstalledSkills',
+  skillsGetPendingUpdates: 'skills:getPendingUpdates',
+  skillsImportSkillZip: 'skills:importSkillZip',
+  skillsInstall: 'skills:install',
+  skillsInstallSkills: 'skills:installSkills',
+  skillsList: 'skills:list',
+  skillsProbeRemote: 'skills:probeRemote',
+  skillsRemoveSkill: 'skills:removeSkill',
+  skillsToggleSkillStatus: 'skills:toggleSkillStatus',
+  skillsUninstall: 'skills:uninstall',
+  testConnection: 'test-connection',
+  windowClose: 'window:close',
+  windowCloseCancel: 'window:close-cancel',
+  windowCloseResolve: 'window:close-resolve',
+  windowMaximize: 'window:maximize',
+  windowMinimize: 'window:minimize'
 } as const

@@ -3,6 +3,8 @@
 // 纯 HTTP：把 baseUrl/modelsListUrl 拼成模型列表地址，带 Bearer 探测；
 // 超时默认 900s（与模型配置默认一致），失败时把「超时」与一般错误分开提示。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
+
 export interface ModelConnectionIpcDeps {
   /** fetch 实现（仅测试注入；生产用全局 fetch，注册时取一次） */
   fetchImpl?: typeof fetch
@@ -15,7 +17,7 @@ export function registerModelConnectionIpc(
   deps: ModelConnectionIpcDeps = {}
 ): void {
   const doFetch = deps.fetchImpl ?? fetch
-  ipc.handle('test-connection', async (_e, config: Record<string, unknown>) => {
+  ipc.handle(HOST_IPC.testConnection, async (_e, config: Record<string, unknown>) => {
     try {
       // 模型列表接口：modelsListUrl 支持完整 URL 或路径，留空默认 {baseUrl}/models
       const customListUrl = String(config.modelsListUrl || '').trim()

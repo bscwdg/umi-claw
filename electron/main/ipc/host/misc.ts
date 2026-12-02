@@ -5,6 +5,7 @@
 // obsidianManager」五个窄能力，不牵扯 env 更新等大块状态；拆出后 index.ts 只剩组装。
 // deps 用 getter：宿主是晚初始化（mainWindow/clawManager 在 whenReady 里才赋值）。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { EMBEDDING_PRESETS } from '../../modelConfig'
 
@@ -42,16 +43,16 @@ export interface MiscIpcDeps {
 
 export function registerMiscIpc(deps: MiscIpcDeps): void {
   // ── 窗口控制 ──
-  ipcMain.handle('window:minimize', () => deps.getMainWindow()?.minimize())
-  ipcMain.handle('window:maximize', () => {
+  ipcMain.handle(HOST_IPC.windowMinimize, () => deps.getMainWindow()?.minimize())
+  ipcMain.handle(HOST_IPC.windowMaximize, () => {
     const win = deps.getMainWindow()
     if (win?.isMaximized()) win.unmaximize()
     else win?.maximize()
   })
-  ipcMain.handle('window:close', () => deps.getMainWindow()?.close())
+  ipcMain.handle(HOST_IPC.windowClose, () => deps.getMainWindow()?.close())
   // 关闭确认对话框的用户选择回传：tray=最小化到托盘，exit=退出并停止 OpenClaw
   ipcMain.handle(
-    'window:close-resolve',
+    HOST_IPC.windowCloseResolve,
     (_e, payload: { action: 'tray' | 'exit'; remember?: boolean }) => {
       deps.setCloseConfirmPending(false)
       const action = payload?.action ?? 'tray'
@@ -69,19 +70,19 @@ export function registerMiscIpc(deps: MiscIpcDeps): void {
     }
   )
   // 用户取消关闭
-  ipcMain.handle('window:close-cancel', () => {
+  ipcMain.handle(HOST_IPC.windowCloseCancel, () => {
     deps.setCloseConfirmPending(false)
   })
 
   // ── 应用版本：以 package.json 的 version 为唯一真相源 ──
-  ipcMain.handle('app:getVersion', () => app.getVersion())
+  ipcMain.handle(HOST_IPC.appGetVersion, () => app.getVersion())
 
   // ── 网关日志 ──
-  ipcMain.handle('log:getLogs', () => deps.getLogs())
-  ipcMain.handle('log:clearLogs', () => deps.clearLogs())
+  ipcMain.handle(HOST_IPC.logGetLogs, () => deps.getLogs())
+  ipcMain.handle(HOST_IPC.logClearLogs, () => deps.clearLogs())
 
   // ── 外部链接：只放行 http(s)，防止 file:// 等危险协议 ──
-  ipcMain.handle('shell:openExternal', (_e, url: string) => {
+  ipcMain.handle(HOST_IPC.shellOpenExternal, (_e, url: string) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       return shell.openExternal(url)
     }
@@ -89,7 +90,7 @@ export function registerMiscIpc(deps: MiscIpcDeps): void {
   })
 
   // ── 通用对话框：优先挂主窗口做 sheet ──
-  ipcMain.handle('dialog:showMessage', (_e, options) => {
+  ipcMain.handle(HOST_IPC.dialogShowMessage, (_e, options) => {
     const win = deps.getMainWindow() || BrowserWindow.getFocusedWindow()
     if (!win) {
       // 无窗口时用不带父窗口的重载（Electron 会创建临时窗口；有父窗口更稳）
@@ -99,33 +100,33 @@ export function registerMiscIpc(deps: MiscIpcDeps): void {
   })
 
   // ── Obsidian 知识库 ──
-  ipcMain.handle('obsidian:getConfig', () => deps.obsidian().getObsidianConfig())
-  ipcMain.handle('obsidian:saveConfig', (_e, cfg) => deps.obsidian().saveObsidianConfig(cfg))
-  ipcMain.handle('obsidian:selectVault', async () => deps.obsidian().selectVault())
-  ipcMain.handle('obsidian:openVault', async (_e, path?: string) => deps.obsidian().openVault(path))
-  ipcMain.handle('obsidian:getIndexStatus', () => deps.obsidian().getIndexStatus())
-  ipcMain.handle('obsidian:rebuildIndex', async () => {
+  ipcMain.handle(HOST_IPC.obsidianGetConfig, () => deps.obsidian().getObsidianConfig())
+  ipcMain.handle(HOST_IPC.obsidianSaveConfig, (_e, cfg) => deps.obsidian().saveObsidianConfig(cfg))
+  ipcMain.handle(HOST_IPC.obsidianSelectVault, async () => deps.obsidian().selectVault())
+  ipcMain.handle(HOST_IPC.obsidianOpenVault, async (_e, path?: string) => deps.obsidian().openVault(path))
+  ipcMain.handle(HOST_IPC.obsidianGetIndexStatus, () => deps.obsidian().getIndexStatus())
+  ipcMain.handle(HOST_IPC.obsidianRebuildIndex, async () => {
     try {
       return await deps.obsidian().rebuildIndex()
     } catch (e) {
       return { success: false, error: (e as Error)?.message ?? String(e) }
     }
   })
-  ipcMain.handle('obsidian:cancelIndex', async () => deps.obsidian().cancelIndex())
-  ipcMain.handle('obsidian:testEmbedding', async (_e, arg) => {
+  ipcMain.handle(HOST_IPC.obsidianCancelIndex, async () => deps.obsidian().cancelIndex())
+  ipcMain.handle(HOST_IPC.obsidianTestEmbedding, async (_e, arg) => {
     // 不吞异常：失败时抛出，由渲染进程 try/catch 统一捕获。
     // 否则返回 {success:false} 会被前端当作成功（r.dim 为 undefined 仍显示「连通」）。
     return await deps.obsidian().testEmbedding(arg)
   })
-  ipcMain.handle('obsidian:getEmbeddingPresets', () => EMBEDDING_PRESETS)
+  ipcMain.handle(HOST_IPC.obsidianGetEmbeddingPresets, () => EMBEDDING_PRESETS)
   // 检索测试：失败时抛出，由渲染进程统一捕获展示
-  ipcMain.handle('obsidian:testSearch', async (_e, arg) => deps.obsidian().testSearch(arg))
+  ipcMain.handle(HOST_IPC.obsidianTestSearch, async (_e, arg) => deps.obsidian().testSearch(arg))
 
   // ── 本地向量模型（下载/卸载/离线导入；模型本体在数据目录，不随安装包） ──
-  ipcMain.handle('obsidian:localModel:status', () => deps.obsidian().getLocalModelStatus())
-  ipcMain.handle('obsidian:localModel:install', async () => deps.obsidian().installLocalModel())
-  ipcMain.handle('obsidian:localModel:cancel', () => deps.obsidian().cancelLocalModelInstall())
-  ipcMain.handle('obsidian:localModel:remove', async () => deps.obsidian().removeLocalModel())
-  ipcMain.handle('obsidian:localModel:selectZip', async () => deps.obsidian().selectLocalModelZip())
-  ipcMain.handle('obsidian:localModel:import', async (_e, zipPath: string) => deps.obsidian().importLocalModel(zipPath))
+  ipcMain.handle(HOST_IPC.obsidianLocalModelStatus, () => deps.obsidian().getLocalModelStatus())
+  ipcMain.handle(HOST_IPC.obsidianLocalModelInstall, async () => deps.obsidian().installLocalModel())
+  ipcMain.handle(HOST_IPC.obsidianLocalModelCancel, () => deps.obsidian().cancelLocalModelInstall())
+  ipcMain.handle(HOST_IPC.obsidianLocalModelRemove, async () => deps.obsidian().removeLocalModel())
+  ipcMain.handle(HOST_IPC.obsidianLocalModelSelectZip, async () => deps.obsidian().selectLocalModelZip())
+  ipcMain.handle(HOST_IPC.obsidianLocalModelImport, async (_e, zipPath: string) => deps.obsidian().importLocalModel(zipPath))
 }

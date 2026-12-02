@@ -5,6 +5,7 @@
 // 4.5：新增 channels:ensurePlugin（装缺失插件 + 启用，所有渠道共用）与
 // channels:getPluginPresence（一次取全部渠道安装态），安装/重装不再按渠道各写一套。
 
+import { HOST_IPC } from '../../../shared/hostIpc'
 import { isChannelPluginKey } from '../../claw/channelPlugins'
 import type { HostIpcRegistrar } from './types'
 
@@ -24,10 +25,10 @@ export function registerChannelsIpc(
   ipc: HostIpcRegistrar,
   deps: ChannelsIpcDeps
 ): void {
-  ipc.handle('channels:isPluginInstalled', (_e, pluginId: string) =>
+  ipc.handle(HOST_IPC.channelsIsPluginInstalled, (_e, pluginId: string) =>
     deps.isPluginInstalled(pluginId)
   )
-  ipc.handle('channels:installPlugin', async (_e, pluginPkg: string) => {
+  ipc.handle(HOST_IPC.channelsInstallPlugin, async (_e, pluginPkg: string) => {
     try {
       await deps.installPlugin(pluginPkg)
       return { success: true }
@@ -37,7 +38,7 @@ export function registerChannelsIpc(
   })
   // QQ 扫码登录前置：插件「装了但没启用」时 channels login 会当成未安装，
   // 现场走 npm 安装且最后报 does not support login。这里先把启用态补齐再跳终端。
-  ipc.handle('channels:prepareQQBotLogin', async () => {
+  ipc.handle(HOST_IPC.channelsPrepareQQBotLogin, async () => {
     try {
       return await deps.prepareQQBotLogin()
     } catch (err) {
@@ -45,9 +46,9 @@ export function registerChannelsIpc(
     }
   })
   // 渠道已接入状态（只读，依据 openclaw.json 与插件登录态）
-  ipc.handle('channels:getStatuses', () => deps.getChannelStatuses())
+  ipc.handle(HOST_IPC.channelsGetStatuses, () => deps.getChannelStatuses())
   // 安装/重装渠道插件：key 白名单校验放在这里，避免渲染端传入任意 npm 包名
-  ipc.handle('channels:ensurePlugin', async (_e, key: unknown, force?: unknown) => {
+  ipc.handle(HOST_IPC.channelsEnsurePlugin, async (_e, key: unknown, force?: unknown) => {
     if (!isChannelPluginKey(key)) {
       return { success: false, error: `未知渠道插件：${String(key)}` }
     }
@@ -58,5 +59,5 @@ export function registerChannelsIpc(
     }
   })
   // 全部渠道插件安装态（渠道页/Setup 一次取完，避免逐渠道往返）
-  ipc.handle('channels:getPluginPresence', () => deps.getChannelPluginPresence())
+  ipc.handle(HOST_IPC.channelsGetPluginPresence, () => deps.getChannelPluginPresence())
 }

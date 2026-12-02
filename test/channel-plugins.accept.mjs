@@ -488,8 +488,8 @@ try {
       /isChannelPluginInstalled\(openClawPaths\.configDir\(dataDir\), 'qqbot'\)/.test(dm),
       '初始化/更新的 QQ 安装必须用「包完整」判定'
     )
-    assert(/channels:ensurePlugin/.test(preload), 'preload 暴露 channels:ensurePlugin')
-    assert(/channels:getPluginPresence/.test(preload), 'preload 暴露 channels:getPluginPresence')
+    assert(/HOST_IPC\.channelsEnsurePlugin/.test(preload), 'preload 暴露 channels:ensurePlugin')
+    assert(/HOST_IPC\.channelsGetPluginPresence/.test(preload), 'preload 暴露 channels:getPluginPresence')
     assert(/buildFeishuChannelPatch/.test(cfgSrc), 'configManager 用纯函数决定飞书配置写/删')
     assert(/isChannelPluginInstalled/.test(cfgSrc), 'configManager 的插件判定走注册表')
     assert(

@@ -1570,12 +1570,11 @@ await r.check('E11', '插件 IPC 通道单一真源：main/preload 不再写裸 
   }))
   const keys = entries.map((e) => e.key)
   const channels = entries.map((e) => e.channel)
-  assertEq(keys.length, 33, `契约必须恰好 33 通道（实际 ${keys.length}）`)
-  assertEq(new Set(keys).size, keys.length, '契约 key 不重复')
-  assertEq(new Set(channels).size, channels.length, '契约通道名不重复')
+  assertEq(keys.length, 33, `插件契约必须恰好 33 通道（实际 ${keys.length}）`)
+  assertEq(new Set(keys).size, keys.length, '插件契约 key 不重复')
+  assertEq(new Set(channels).size, channels.length, '插件契约通道名不重复')
   for (const channel of channels) assert(/^plugin:[a-zA-Z0-9:_-]+$/.test(channel), `通道形状不合法：${channel}`)
 
-  // 全 electron 目录扫描（除 shared 契约本身）：裸单/双引号通道都拦，避免只锁几个文件
   const walk = (dir) => {
     const out = []
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -1602,23 +1601,27 @@ await r.check('E11', '插件 IPC 通道单一真源：main/preload 不再写裸 
     .join('\n')
   const wordUse = (text, key) => new RegExp('PLUGIN_IPC\\.' + key + '\\b').test(text)
   const missing = keys.filter((key) => !wordUse(preload, key) || !wordUse(mainText, key))
-  assertDeepEq(missing, [], '每个契约通道都在 preload 与 main 以词界精确使用')
+  assertDeepEq(missing, [], '每个插件通道都在 preload 与 main 以词界精确使用')
   return `插件 IPC 契约 ${keys.length} 通道 ✓`
 })
 
-await r.check('E12', '宿主 env/claw/config/terminal 通道单一真源（36 通道）', () => {
+await r.check('E12', '宿主 IPC 通道单一真源（80 通道，含 obsidian/skills/channels/window 等）', () => {
   const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8')
   const contract = read('electron/shared/hostIpc.ts')
   const preload = read('electron/preload/index.ts')
-  const entries = [...contract.matchAll(/^\s{2}(\w+):\s*['"]((?:env|claw|config|term):[^'"]+)['"]/gm)].map((m) => ({
+  // 剥注释再验：注释掉 handler/preload 行不能算绿
+  const stripComments = (src) =>
+    src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const entries = [...contract.matchAll(/^\s{2,}(\w+):\s*['"]([^'"]+)['"]/gm)].map((m) => ({
     key: m[1],
     channel: m[2]
   }))
   const keys = entries.map((e) => e.key)
   const channels = entries.map((e) => e.channel)
-  assertEq(keys.length, 36, `宿主契约必须恰好 36 通道（实际 ${keys.length}）`)
+  assertEq(keys.length, 80, `宿主契约必须恰好 80 通道（实际 ${keys.length}）`)
   assertEq(new Set(keys).size, keys.length, '宿主契约 key 不重复')
   assertEq(new Set(channels).size, channels.length, '宿主契约通道名不重复')
+  for (const channel of channels) assert(/^[a-zA-Z0-9:_-]+$/.test(channel), `通道形状不合法：${channel}`)
 
   const walk = (dir, out = []) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -1629,21 +1632,78 @@ await r.check('E12', '宿主 env/claw/config/terminal 通道单一真源（36 �
     return out
   }
   const scanned = [...walk(join(repoRoot, 'electron', 'main')), ...walk(join(repoRoot, 'electron', 'preload'))]
+  // 只禁契约内通道的裸字符串（其余域通道如 telemetry/character 仍手写）
+  const bare = channels.map((channel) => channel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const bareRe = new RegExp(`['"](${bare.join('|')})['"]`)
   for (const file of scanned) {
-    const text = readFileSync(file, 'utf8')
-    assert(
-      !/['"](?:env|claw|config|term):[^'"]+['"]/.test(text),
-      `${file.replace(repoRoot + '\\', '')} 仍有裸宿主管道字符串`
-    )
+    const text = stripComments(readFileSync(file, 'utf8'))
+    const match = text.match(bareRe)
+    assert(!match, `${file.replace(repoRoot + '\\', '')} 仍有裸宿主管道字符串 ${match?.[1] ?? ''}`)
   }
   const mainText = scanned
     .filter((file) => !file.replace(/\\/g, '/').endsWith('/preload/index.ts'))
-    .map((file) => readFileSync(file, 'utf8'))
+    .map((file) => stripComments(readFileSync(file, 'utf8')))
     .join('\n')
   const wordUse = (text, key) => new RegExp('HOST_IPC\\.' + key + '\\b').test(text)
-  const missing = keys.filter((key) => !wordUse(preload, key) || !wordUse(mainText, key))
+  const missing = keys.filter((key) => !wordUse(stripComments(preload), key) || !wordUse(mainText, key))
   assertDeepEq(missing, [], '每个宿主通道都在 preload 与 main 以词界精确使用')
-  return `宿主管道契约 ${keys.length} 通道 ✓`
+  return `宿主 IPC 契约 ${keys.length} 通道 ✓`
+})
+
+await r.check('E13', '宿主纯模块真实注册：channels/skills/modelConnection 通道与契约一一对应', async () => {
+  const { pathToFileURL } = await import('node:url')
+  const collect = async (entry, outName, registerName, expected) => {
+    const mod = await import(pathToFileURL(bundleEntry(entry, outName)).href)
+    const handlers = new Map()
+    const ipc = {
+      handle(channel, listener) {
+        assert(!handlers.has(channel), `通道重复注册: ${channel}`)
+        handlers.set(channel, listener)
+      }
+    }
+    const deps = new Proxy({}, { get: () => async () => ({}) })
+    mod[registerName](ipc, deps)
+    assertDeepEq([...handlers.keys()].sort(), [...expected].sort(), `${outName} 通道集合`)
+    return handlers.size
+  }
+  const channels = await collect(
+    'electron/main/ipc/host/channels.ts',
+    'host-channels.mjs',
+    'registerChannelsIpc',
+    [
+      'channels:isPluginInstalled',
+      'channels:installPlugin',
+      'channels:prepareQQBotLogin',
+      'channels:getStatuses',
+      'channels:ensurePlugin',
+      'channels:getPluginPresence'
+    ]
+  )
+  const skills = await collect(
+    'electron/main/ipc/host/skills.ts',
+    'host-skills.mjs',
+    'registerSkillsIpc',
+    [
+      'skills:list',
+      'skills:install',
+      'skills:uninstall',
+      'skills:getInstalledSkills',
+      'skills:toggleSkillStatus',
+      'skills:removeSkill',
+      'skills:importSkillZip',
+      'skills:probeRemote',
+      'skills:installSkills',
+      'skills:applyUpdates',
+      'skills:getPendingUpdates'
+    ]
+  )
+  const model = await collect(
+    'electron/main/ipc/host/modelConnection.ts',
+    'host-model-connection.mjs',
+    'registerModelConnectionIpc',
+    ['test-connection']
+  )
+  return `channels ${channels} / skills ${skills} / modelConnection ${model} 真实注册 ✓`
 })
 
 const result = r.toJSON({ bundle: bundlePaths })
