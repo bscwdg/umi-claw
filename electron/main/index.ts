@@ -65,6 +65,11 @@ import { readActualGatewayPort } from './startup/gatewayPort'
 import { runStartupProbes } from './startup/probes'
 import { registerAppProtocol } from './startup/appProtocol'
 import { createAppTray } from './startup/tray'
+import {
+  applyLoginItemSettings as applyLoginItemSettingsImpl,
+  handleWindowClose as handleWindowCloseImpl,
+  quitApp as quitAppImpl
+} from './startup/lifecycle'
 import { getOpenClawRuntimeConfig as getOpenClawRuntimeConfigFrom, resolveGatewayModelsFromConfig } from './startup/gatewayConfig'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
@@ -843,83 +848,37 @@ const UPDATE_IN_PROGRESS_ERROR = 'OpenClaw 正在更新，请等待更新完成�
 /** 数据目录「立即重启」只允许触发一次：连点/双发不能把 relaunch 排两次（会拉起两个实例） */
 let dataDirRestartPending = false
 
-/**
- * 统一的应用退出流程：标记退出、清理终端会话并停止 OpenClaw
- */
 function quitApp(): void {
-  ;(app as any).isQuiting = true
-  terminalSessions.killAll()
-  // 按设置决定「停止网关」还是「保留网关后台运行」（保留时下次启动直接复用，跳过冷启动）
-  clawManager.handleAppQuit().finally(() => app.quit())
+  quitAppImpl({
+    markQuitting: () => {
+      ;(app as any).isQuiting = true
+    },
+    killTerminals: () => terminalSessions.killAll(),
+    handleAppQuit: () => clawManager.handleAppQuit(),
+    quit: () => app.quit(),
+    logger: (message, error) => console.error(message, error)
+  })
 }
 
-/**
- * 根据配置同步系统开机自启项。
- * openAtLogin=true 时随系统启动；openAsHidden 让应用启动后直接驻留托盘（后台运行）。
- * 打包环境下才真正生效，开发环境跳过以免把 electron.exe 注册进启动项。
- */
 function applyLoginItemSettings(launchOnBoot: boolean): void {
-  if (process.platform === 'darwin' || process.platform === 'win32') {
-    try {
-      app.setLoginItemSettings({
-        openAtLogin: launchOnBoot,
-        openAsHidden: launchOnBoot
-      })
-    } catch (err) {
-      console.error('[Main] 设置开机自启失败:', err)
-    }
-  }
+  applyLoginItemSettingsImpl(launchOnBoot, {
+    platform: process.platform,
+    setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
+    logger: (message, error) => console.error(message, error)
+  })
 }
 
-/**
- * 处理主窗口关闭事件，根据配置项 closeAction 决定行为：
- *  - 'exit' : 退出应用并停止 OpenClaw
- *  - 'tray' : 最小化到系统托盘后台运行
- *  - 'ask'  : 弹出确认对话框询问用户（可记住选择）
- * 当 minimizeToTray 为 false 时，'ask'/'tray' 一律直接退出。
- */
 function handleWindowClose(e: Electron.Event): void {
-  // 已进入退出流程（托盘退出、before-quit 等），放行让窗口真正关闭
-  if ((app as any).isQuiting) {
-    return
-  }
-
-  const config = configManager.getConfig()
-  const closeAction = config.closeAction ?? 'ask'
-  const minimizeToTray = config.minimizeToTray !== false
-
-  // 未开启托盘驻留时，关闭即退出
-  if (!minimizeToTray) {
-    e.preventDefault()
-    quitApp()
-    return
-  }
-
-  if (closeAction === 'exit') {
-    e.preventDefault()
-    quitApp()
-    return
-  }
-
-  if (closeAction === 'tray') {
-    e.preventDefault()
-    mainWindow?.hide()
-    return
-  }
-
-  // closeAction === 'ask'：交给渲染层弹出确认对话框
-  e.preventDefault()
-  if (closeConfirmPending) {
-    return
-  }
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    closeConfirmPending = true
-    mainWindow.show()
-    mainWindow.focus()
-    mainWindow.webContents.send('window:close-request')
-  } else {
-    quitApp()
-  }
+  handleWindowCloseImpl(e, {
+    isQuitting: () => Boolean((app as any).isQuiting),
+    getConfig: () => configManager.getConfig(),
+    quitApp,
+    getWindow: () => mainWindow,
+    isCloseConfirmPending: () => closeConfirmPending,
+    setCloseConfirmPending: (pending) => {
+      closeConfirmPending = pending
+    }
+  })
 }
 
 function createWindow(): void {

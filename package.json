@@ -82,6 +82,7 @@
     "accept:startup-probes": "node test/startup-probes.accept.mjs",
     "accept:startup-app-protocol": "node test/startup-app-protocol.accept.mjs",
     "accept:startup-tray": "node test/startup-tray.accept.mjs",
+    "accept:startup-lifecycle": "node test/startup-lifecycle.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",
     "e2e:startup": "node test/startup.e2e.mjs",
     "smoke": "node test/packaged.smoke.mjs",

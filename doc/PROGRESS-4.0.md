@@ -4515,3 +4515,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① PROGRESS 缺第七刀 → 本条补记；② AGENTS §10 仍 121/116 → 统一 122/117；③ 菜单 `type?: string` + cast 使非法 type 不报错 → 收窄字面量联合；④ 测试缺口：空图 resize、图标异常抛错、打包/开发图标精确路径、退出 handleAppQuit 顺序、启动被拒精确日志、PLAN/AGENTS 计数 → T1–T7 补齐；⑤ `getActiveTray` 零消费 → T7 断言 activeTray 保引用（防 GC）。
 - 前提不成立/已覆盖：tray.ts 与 HEAD createTray 逐项等价（图标兜底/resize/菜单/启停闸门/退出/状态联动/click/tooltip）；`clawManager` 先于 createTray、单次调用；旧 import 仍被注入使用。
 - 登记/边界：缺图标日志 `console.warn`→注入 logger 的 error（无功能影响）；`typecheck:vue` ratchet 49<52；全量 122 套 accept 未跑。
+
+---
+
+### 5.x 增量 41 · C 小债：index.ts 拆分第八刀（窗口关闭/退出/开机自启）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（原目标 ≤1,800 行；下一增量按实测调整为 ≤2,000）。
+
+**改动**
+- 新增 `electron/main/startup/lifecycle.ts`：`quitApp(deps)`（mark → kill 终端 → handleAppQuit → quit；**新增 catch 记录失败**，原 `.finally` 会漏 unhandled rejection 且不 quit）、`applyLoginItemSettings(launchOnBoot,deps)`（darwin/win32、异常日志）、`handleWindowClose(event,deps)`（已退出放行；minimizeToTray=false 一律退出；exit/tray/ask；ask pending/无窗口/已销毁窗口）。
+- `index.ts` 删除原三函数实现，改薄包装；**1,971 → 1,930 行**。
+- 新增 `test/startup-lifecycle.accept.mjs` L1–L4 并注册 run-all：退出顺序与失败仍 quit/记录、开机自启 true/false 映射与平台门、默认 ask、三态关闭、pending 不重复 show、已销毁/无窗口退出、index/PLAN/AGENTS 计数；counts 123/ACCEPT118/119。
+
+**验收**：`startup-lifecycle` 4/4；`startup-tray` 7/7；`startup-app-protocol` 5/5；`startup-gateway-config` 5/5；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，结论「代码可提交；文档与测试需修」）**：
+- 属实→已修：① PROGRESS 缺第八刀 → 本条补记；② 未测 `launchOnBoot=false` 映射 → L2 加断言；③ 未测默认 `closeAction=ask` → L3 加默认分支；④ fake window `isDestroyed` 恒 false → L3 加已销毁窗口；⑤ show→focus→send 顺序未锁 → 记录 order 断言；⑥ pending 只断言不重发 → 加不 show/focus；⑦ catch 静默吞网关停止异常 → 新增 logger 落错误、index 注入 console.error；⑧ 注释「开发环境由调用方保证」不实 → 改为「index 调用点沿用旧行为，未按 isPackaged 过滤」。
+- 前提不成立/已覆盖：三函数与 HEAD 逐分支等价（仅合并两个同体分支与加 catch）；薄包装调用点 874/927/986/1770 正常。
+- 登记/边界：`typecheck:vue` ratchet 49<52；全量 123 套 accept 未跑。因加 logger，index 行数为 1,930（阈值/计数同步）。
