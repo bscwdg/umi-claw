@@ -373,7 +373,7 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 
 ### 5.1 Phase 2 出口判据
 
-- [~] URL 侧载（2026-12-02，**下载 API 完成、安装 IPC/UI 未接**）：`downloadPluginPackage` 只允许 https（localhost 可显式放行 http）、64MB 上限、超时、`expectedSha256`、临时文件+rename；`installPluginFromUrl` 复用 `installPlugin` 并清理临时包；`test/plugin-download.accept.mjs` D1–D6
+- [x] URL 侧载（2026-12-02）：`downloadPluginPackage` 只允许 https（localhost 可显式放行 http）、**手写重定向循环（每跳校验协议/最终 URL）+ SSRF 内网/解析地址拦截（IPv4/IPv6）**、64MB **流式累计上限（超限 abort）**、超时、`expectedSha256`、临时文件+rename；`plugin:inspect-url` 下载到 `<dataDir>/plugin-downloads/` 后复用 `inspectPluginPackage` 返回预览（含 packageFile），UI「从 URL 预览」确认后走原 `plugin:install`（不跳过 TOFU/权限确认），取消/安装后清理临时包、init 时 `purgePluginDownloads` 清 1h 前残留；`test/plugin-download.accept.mjs` D1–D17。**已知边界**：DNS 解析与 fetch 之间仍可能 rebinding（未 pin IP）；allowInsecureLocalhost 下远程 302→localhost 可打本地服务（dev-only）；无真实下载 e2e（D16 为接线断言）
 - [~] 卸载导出数据（2026-12-02，API/IPC 已通、**UI 入口未接**）：`exportPluginData` 只打包普通文件（拒绝 symlink/junction/200MB 上限/目标需绝对路径且 realpath 后不得在源目录内）；`uninstallPlugin(..., keepData=false, exportPath)` 先导出再删、失败中止；`plugin:uninstall`/preload 已透传 `exportPath`，但 PluginManager 尚未提供导出按钮；`test/plugin-export-data.accept.mjs` E1–E4
 - [x] 自签包需 TOFU 指纹确认；未签名包拒绝；官方/伙伴根密钥由发布流水线注入（本仓库不含根密钥，未注入时 official/partner 按未知 key 拒绝）
 - [x] 回滚同时覆盖二进制与数据快照（`plugin-backups/<id>/<ts>`；previous 恢复 permissions/configSchema）；**快照可校验 ✅ 2026-12-02**：快照同级 `<ts>.manifest.json`（路径+sha256+pluginId），回滚前逐文件校验，失败 fail-closed（`plugin-snapshot-verify` V1–V4）。**已知边界**：旧快照（升级前无 manifest）回滚会 fail-closed，需重新安装/手动清快照；清单是完整性提示，不是防篡改/来源认证（本地可写者可重写清单）

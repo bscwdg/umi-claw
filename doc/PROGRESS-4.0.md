@@ -4785,3 +4785,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **高**：安装/更新未受安全模式约束（真 runtime 实测 `plugin:install`/`plugin:update` 仍成功）→ `installPluginImpl` 首先挡 `PLUGIN_SAFE_MODE`，R6 断言；② **中**：`PLUGIN_SAFE_MODE` 未登记 `ERROR_CODES`（被兜底成 `PLUGIN_OPERATION_FAILED`）→ 登记第 24 项，AGENTS 同步；③ **中**：R6 咬合不足（优先级未测、安装未测）→ 补安全模式优先 + 安装阻断 + 错误码断言；④ **低**：无全局启动日志 → init 加一条；⑤ **低**：preload `safeMode` 类型未加 → 补；⑥ **文档**：PLAN「R1–R5」与「安装/启动统一阻断」不实/重复 → 同步为 R1–R6 并写清安装也阻断、无 UI。
 - 前提不成立/已覆盖：init/start/rollback/config 重启已在安全模式阻断（审查方实测 forks=0）；官方内置不受影响；插件子进程 env allowlist 不含 `UMI_*`；env 每次调用读取（无需重启已有进程）。
 - 登记/边界：**无 UI 开关/事故演练**；测试不隔离 `UMI_SAFE_MODE` 全局（跑 kill-switch 套件需清 env）；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 55 · C2 URL 预览安装（UI）+ 临时包清理 + zip bomb 上限（2026-12-02）
+
+**计划口径**：B/C2「侧载 URL」——把下载 API 接到可运营链路。
+
+**改动**
+- `pluginRuntime`：`plugin:inspect-url` —— 安全模式/kill switch 下**禁止预览**；下载到 `<dataDir>/plugin-downloads/`，`inspectPluginPackage` 预览（含 `packageFile`），失败/异常删临时包；新增 `plugin:cleanup-download`（只允许删下载目录内文件）；init 调 `purgePluginDownloads`（1h TTL）。
+- `preload`：`plugins.inspectUrl(url)`、`plugins.cleanupDownload(file)`。
+- `PluginManager.vue`：URL 输入 + 「从 URL 预览…」；**预览前 `cancelPick()` 重置 TOFU 勾选**（防上一包信任状态放行另一密钥）；取消/安装后清理临时包。
+- `pluginInstaller`：`purgePluginDownloads(dataDir, ttlMs, now)` 按 mtime 清过期包。
+- `pluginPackage`：验签前卡 **2000 条目 / 解压 256MB**（zip bomb），返回 `PACKAGE_TOO_LARGE`。
+- 测试：`plugin-download` D16 改为分段断言（handler 内下载+验签+清理+门禁、init purge、UI 预览重置/confirm 回传 sha+TOFU/cancel 清理）、D17 purge 行为；`plugin-package` C1-8 zip bomb；17/17、8/8。
+
+**验收**：`plugin-download` 17/17；`plugin-package` 8/8；`plugin-installer` 13/13；`plugin` 74/74；`plugin-revocation` 6/6；`plugin-kill-switch` 6/6；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **P2**：`previewFromUrl` 未重置 `selfTrust`，可把上一自签包勾选状态带到另一密钥包 → 预览前 `cancelPick()`；② **P2**：D16 全文正则可被相邻 `inspect-package` 命中（删验签块仍绿）→ 改为 handler 分段断言 + `confirmInstall` sha/TOFU + init purge；③ **P2**：验签无解压上限（URL 远程可达）→ `pluginPackage` 加条目数/解压总量上限，C1-8；④ **P3**：临时包取消/安装后不删 → `cleanup-download` + UI 取消/安装清理；⑤ **P3**：预览不受总闸/安全模式约束 → handler 返回 `PLUGIN_SAFE_MODE`/`PLUGIN_KILL_SWITCH`；⑥ **P3/文档**：PLAN 仍含已删 `installPluginFromUrl`/D1–D6、无 PROGRESS → 行重写 + 本条目。
+- 前提不成立/已覆盖：TOFU/换包链路成立（confirm 回传 sha+fingerprint，安装器先比 sha 再验签）；下载 staging/验签失败清理；`plugin-downloads` 不进 backup/诊断；URL 不入日志。
+- 登记/边界：无真实下载/UI e2e（D16 为接线断言）；DNS rebinding 未 pin IP；`allowInsecureLocalhost` 远程 302→localhost 为 dev-only；全量 131 套 accept 未跑。

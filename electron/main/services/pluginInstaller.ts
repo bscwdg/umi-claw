@@ -380,6 +380,30 @@ export async function downloadPluginPackage(
   }
 }
 
+/** C2 URL 预览下载的临时包 TTL 清理（默认 1h；崩溃残留不会无限增长） */
+export function purgePluginDownloads(dataDir: string, ttlMs = 60 * 60 * 1000, now = Date.now()): number {
+  const dir = join(dataDir, 'plugin-downloads')
+  if (!existsSync(dir)) return 0
+  let removed = 0
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const full = join(dir, entry.name)
+      try {
+        if (now - statSync(full).mtimeMs > ttlMs) {
+          rmSync(full, { force: true })
+          removed++
+        }
+      } catch {
+        /* 单文件清理失败不影响其它 */
+      }
+    }
+  } catch {
+    return removed
+  }
+  return removed
+}
+
 export type InstallResult =
   | { ok: true; record: InstallRecord; updated: boolean }
   | { ok: false; code: string; message: string }

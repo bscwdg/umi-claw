@@ -708,6 +708,27 @@ const api = {
         'plugin:revocations:get'
       ),
     pickPackage: () => call<string | null>('plugin:pick-package'),
+    cleanupDownload: (packageFile: string) =>
+      call<boolean>('plugin:cleanup-download', { packageFile }),
+    inspectUrl: (url: string) =>
+      call<{
+        id: string
+        version: string
+        trust: string
+        fingerprint: string
+        tofu: 'new' | 'known'
+        packageSha256: string
+        packageFile: string
+        permissionSummary?: {
+          items: Array<{ key: string; label: string; detail: string; risk: 'medium' | 'high' }>
+          riskLevel: 'none' | 'medium' | 'high'
+        }
+        permissionDiff?: {
+          added: Array<{ key: string; label: string; detail: string }>
+          removed: Array<{ key: string; label: string; detail: string }>
+          requiresReconfirm: boolean
+        }
+      }>('plugin:inspect-url', { url }),
     inspectPackage: (packageFile: string) =>
       call<{
         id: string

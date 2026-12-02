@@ -81,6 +81,13 @@
           </p>
         </div>
         <button class="btn" :disabled="installBusy" @click="pickInstall">选择安装包…</button>
+        <input
+          v-model="installUrl"
+          class="form-input url-input"
+          placeholder="https://…/plugin.umi-plugin"
+          :disabled="installBusy"
+        />
+        <button class="btn" :disabled="installBusy || !installUrl.trim()" @click="previewFromUrl">从 URL 预览…</button>
         <span v-if="pendingPackage" class="meta">{{ pendingPackage.split(/[\\/]/).pop() }}</span>
         <button
           v-if="pendingPackage && !pendingInspect?.permissionDiff?.requiresReconfirm"
@@ -440,6 +447,7 @@ async function startInstalled(item: Record<string, unknown>): Promise<void> {
   }
 }
 const pendingPackage = ref('')
+const installUrl = ref('')
 const pendingInspect = ref<{
   id: string
   version: string
@@ -820,9 +828,33 @@ async function pickInstall(): Promise<void> {
 }
 
 function cancelPick(): void {
+  const file = pendingPackage.value
   pendingPackage.value = ''
   pendingInspect.value = null
   selfTrust.value = false
+  // URL 预览下载的临时包在取消/安装后立即清，避免长驻进程堆积（IPC 侧限制只能删下载目录）
+  if (file) void window.api.plugins.cleanupDownload(file).catch(() => undefined)
+}
+
+async function previewFromUrl(): Promise<void> {
+  if (installBusy.value) return
+  const url = installUrl.value.trim()
+  if (!url) return
+  // 换包必须重置 TOFU 勾选：否则上一包勾过「信任自签」，换到另一密钥的新自签包会被直接放行
+  cancelPick()
+  installBusy.value = true
+  installError.value = ''
+  installNotice.value = ''
+  try {
+    const inspect = await window.api.plugins.inspectUrl(url)
+    pendingInspect.value = inspect
+    pendingPackage.value = inspect.packageFile
+    installNotice.value = '已下载并通过验签，请确认权限后安装。'
+  } catch (e) {
+    installError.value = (e as Error)?.message ?? 'URL 预览失败'
+  } finally {
+    installBusy.value = false
+  }
 }
 
 async function confirmInstall(): Promise<void> {
@@ -1131,5 +1163,8 @@ onUnmounted(() => {
 .pc-perm {
   margin-left: var(--space-2);
   color: var(--text-muted);
+}
+.url-input {
+  min-width: 260px;
 }
 </style>

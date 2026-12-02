@@ -6,7 +6,7 @@
 //
 // 用法：node test/plugin-download.accept.mjs
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -387,6 +387,58 @@ await r.check('D15', 'isPrivateAddress 网段判定', () => {
     assertEq(mod.isPrivateAddress(address), expected, `${address} => ${expected}`)
   }
   return '网段判定 ✓'
+})
+
+await r.check('D16', 'URL 预览链路接线：inspect-url → preload → PluginManager', () => {
+  const runtime = read('electron/main/services/pluginRuntime.ts')
+  const handlerStart = runtime.indexOf("plugin:inspect-url")
+  const handlerEnd = runtime.indexOf("plugin:config:get", handlerStart)
+  assert(handlerStart > 0 && handlerEnd > handlerStart, 'inspect-url handler 存在')
+  const block = runtime.slice(handlerStart, handlerEnd)
+  assert(/downloadPluginPackage\(url, packageFile/.test(block), 'handler 内先下载')
+  assert(/inspectPluginPackage\(\{[\s\S]{0,160}packageFile/.test(block), 'handler 内验签')
+  assert(/rmSync\(packageFile, \{ force: true \}\)/.test(block), '失败/异常清理临时包')
+  assert(/PLUGIN_SAFE_MODE/.test(block) && /PLUGIN_KILL_SWITCH/.test(block), '预览受总闸/安全模式约束')
+  assert(/purgePluginDownloads\(deps\.dataDir\(\)\)/.test(runtime), 'init 清理过期临时包')
+
+  const preload = read('electron/preload/index.ts')
+  assert(/inspectUrl: \(url: string\)/.test(preload) && /plugin:inspect-url/.test(preload), 'preload 暴露')
+  assert(/cleanupDownload: \(packageFile: string\)/.test(preload), 'preload 清理入口')
+
+  const ui = read('src/views/PluginManager.vue')
+  const preview = ui.slice(ui.indexOf('async function previewFromUrl'), ui.indexOf('async function confirmInstall'))
+  assert(/cancelPick\(\)/.test(preview), '预览前重置 TOFU/旧包')
+  assert(/inspectUrl\(url\)/.test(preview), 'UI 调 inspectUrl')
+  assert(/pendingPackage\.value = inspect\.packageFile/.test(preview), 'UI 用预览临时包')
+  const confirmStart = ui.indexOf('async function confirmInstall')
+  const confirm = ui.slice(confirmStart, ui.indexOf('\nfunction ', confirmStart + 10))
+  assert(/expectedSha256: inspect\.packageSha256/.test(confirm), '安装回传 sha')
+  assert(/tofuFingerprint: inspect\.fingerprint/.test(confirm), '安装回传 TOFU 指纹')
+  const cancel = ui.slice(ui.indexOf('function cancelPick'), ui.indexOf('async function previewFromUrl'))
+  assert(/cleanupDownload\(file\)/.test(cancel), '取消清理临时包')
+  return 'URL 预览接线 ✓'
+})
+
+await r.check('D17', 'purgePluginDownloads：按 mtime 清过期临时包', () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-download-purge-'))
+  try {
+    const dir = join(root, 'plugin-downloads')
+    mkdirSync(dir, { recursive: true })
+    const oldFile = join(dir, 'old.umi-plugin')
+    const newFile = join(dir, 'new.umi-plugin')
+    writeFileSync(oldFile, 'old', 'utf8')
+    writeFileSync(newFile, 'new', 'utf8')
+    const now = Date.now()
+    utimesSync(oldFile, new Date(now - 2 * 60 * 60 * 1000), new Date(now - 2 * 60 * 60 * 1000))
+    const removed = mod.purgePluginDownloads(root, 60 * 60 * 1000, now)
+    assertEq(removed, 1, '清掉 1 个过期包')
+    assert(!existsSync(oldFile), '旧包已删')
+    assert(existsSync(newFile), '新包保留')
+    assertEq(mod.purgePluginDownloads(join(root, 'nope')), 0, '无目录返回 0')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  return 'TTL 清理 ✓'
 })
 
 const result = r.toJSON()

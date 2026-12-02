@@ -116,6 +116,20 @@ export function verifyPluginPackage(file: string, options: VerifyOptions = {}): 
     return { ok: false, code: 'PACKAGE_INVALID_ZIP', message: (e as Error).message }
   }
   const entries = zip.getEntries()
+  // C2：URL/文件侧载都会把外部包交给验签；解压前先卡条目数/解压后总量（zip bomb）
+  const MAX_ENTRIES = 2000
+  const MAX_UNCOMPRESSED = 256 * 1024 * 1024
+  if (entries.length > MAX_ENTRIES) {
+    return { ok: false, code: 'PACKAGE_TOO_LARGE', message: `安装包条目过多（${entries.length} > ${MAX_ENTRIES}）` }
+  }
+  let uncompressed = 0
+  for (const entry of entries) {
+    if (entry.isDirectory) continue
+    uncompressed += Number((entry as unknown as { header?: { size?: number } }).header?.size ?? 0)
+    if (uncompressed > MAX_UNCOMPRESSED) {
+      return { ok: false, code: 'PACKAGE_TOO_LARGE', message: '安装包解压后超过 256MB' }
+    }
+  }
   const names: string[] = []
   for (const entry of entries) {
     if (entry.isDirectory) continue

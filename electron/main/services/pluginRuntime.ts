@@ -64,6 +64,8 @@ import {
   appendPluginAudit,
   collectPluginDiagnostics,
   inspectPluginPackage,
+  downloadPluginPackage,
+  purgePluginDownloads,
   installPlugin as installPluginPackage,
   isPluginBlockedByPolicy,
   isPluginSafeModeEnabled,
@@ -160,8 +162,9 @@ export interface PluginRuntimeDeps {
   logger: (line: string) => void
 }
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
+import { dirname } from 'node:path'
 
 export interface PluginRuntime {
   init(): Promise<void>
@@ -703,6 +706,57 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         : { ok: false, error: { code: result.code, message: result.message } }
     })
 
+    deps.ipc.removeHandler('plugin:inspect-url')
+    deps.ipc.handle('plugin:inspect-url', async (_e, payload: { url?: string }) => {
+      const url = String(payload?.url ?? '').trim()
+      if (!url) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少下载 URL' } }
+      // 预览也会把外部包拉进主进程（验签解压），总闸/安全模式下不应继续下载
+      if (isPluginSafeModeEnabled()) {
+        return { ok: false, error: { code: 'PLUGIN_SAFE_MODE', message: '安全模式已开启，禁止下载/预览第三方插件' } }
+      }
+      if (readPluginKillSwitch(deps.dataDir()).enabled) {
+        return { ok: false, error: { code: 'PLUGIN_KILL_SWITCH', message: '第三方插件总开关已开启，禁止下载/预览' } }
+      }
+      const dir = join(deps.dataDir(), 'plugin-downloads')
+      mkdirSync(dir, { recursive: true })
+      const packageFile = join(dir, `url-${Date.now()}-${process.pid}.umi-plugin`)
+      const downloaded = await downloadPluginPackage(url, packageFile)
+      if (!downloaded.ok) {
+        return { ok: false, error: { code: downloaded.code, message: downloaded.message } }
+      }
+      try {
+        const result = inspectPluginPackage({
+          packageFile,
+          keyring: loadInstallKeyring(deps.dataDir()),
+          allowSelfSigned: true,
+          dataDir: deps.dataDir()
+        })
+        if (!result.ok) {
+          rmSync(packageFile, { force: true })
+          return { ok: false, error: { code: result.code, message: result.message } }
+        }
+        return { ok: true, data: { ...result, packageFile } }
+      } catch (e) {
+        rmSync(packageFile, { force: true })
+        return { ok: false, error: { code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? '安装包解析失败' } }
+      }
+    })
+
+    deps.ipc.removeHandler('plugin:cleanup-download')
+    deps.ipc.handle('plugin:cleanup-download', (_e, payload: { packageFile?: string }) => {
+      const file = resolve(String(payload?.packageFile ?? ''))
+      const dir = resolve(join(deps.dataDir(), 'plugin-downloads'))
+      if (!file.startsWith(dir + sep)) {
+        return { ok: false, error: { code: 'VALIDATION_ERROR', message: '只能清理下载目录内的临时包' } }
+      }
+      try {
+        rmSync(file, { force: true })
+        return { ok: true, data: true }
+      } catch (e) {
+        return { ok: false, error: { code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? '清理失败' } }
+      }
+    })
+
     deps.ipc.removeHandler('plugin:config:get')
     deps.ipc.handle('plugin:config:get', (_e, payload: { id?: string }) => {
       const id = String(payload?.id ?? '')
@@ -896,6 +950,8 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
       if (isPluginSafeModeEnabled()) {
         pluginLogger('[plugin:host] 安全模式已开启：第三方插件安装/更新/启动全部阻断（官方内置不受影响）')
       }
+      const purgedDownloads = purgePluginDownloads(deps.dataDir())
+      if (purgedDownloads > 0) pluginLogger(`[plugin:host] 已清理 ${purgedDownloads} 个过期 URL 预览包`)
       try {
         const dataDir = deps.dataDir()
         const stateStore = createJsonStateStore(join(dataDir, 'plugins-state.json'))

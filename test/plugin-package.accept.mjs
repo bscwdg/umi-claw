@@ -49,6 +49,29 @@ await r.check('C1-1', 'keygen → pack：SIGNATURE 存在，files 覆盖 plugin.
   }
 })
 
+await r.check('C1-8', 'zip bomb：条目数超限验签拒绝（PACKAGE_TOO_LARGE）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'umi-pkg-bomb-'))
+  try {
+    const src = join(dir, 'src')
+    makeSource(src)
+    const kp = pkg.generateSigningKeyPair()
+    for (let i = 0; i < 2001; i++) writeFileSync(join(src, `f${i}.txt`), '', 'utf8')
+    const out = join(dir, 'bomb.umi-plugin')
+    pkg.packPlugin({ sourceDir: src, outFile: out, keyId: kp.keyId, privateKeyPem: kp.privateKeyPem })
+    const res = pkg.verifyPluginPackage(out, {
+      keyring: {
+        schema: 1,
+        keys: { [kp.keyId]: { publicKey: kp.publicKeyBase64, trust: 'official', fingerprint: kp.fingerprint } }
+      }
+    })
+    assertEq(res.ok, false, '超限拒绝')
+    assertEq(res.code, 'PACKAGE_TOO_LARGE', '错误码')
+    return 'zip bomb ✓'
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 await r.check('C1-2', '篡改任意文件 → PACKAGE_HASH_MISMATCH；多文件 → FILESET_MISMATCH', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'umi-pkg-'))
   try {
