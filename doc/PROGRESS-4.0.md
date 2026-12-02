@@ -5203,3 +5203,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - `doc/PLAN-5.0-EXTENSIBILITY.md` 新增 §0.5 范围调整 + 原因表；实现状态标注 B=自签自用。
 
 **验收**：纯文档（零源码/测试改动），`git diff --check` 通过；CLI 用法与 `scripts/umi-plugin.mjs` 实际命令一致（keygen/pack --include-public-key/verify --allow-self-signed）。
+
+---
+
+### 5.x 增量 76 · C2 代理下载暂缓 + 开发提速约定（2026-12-03）
+
+**代理下载（C2）暂缓**
+
+- 本轮尝试实现 `HTTP(S)_PROXY/NO_PROXY` + CONNECT 隧道（D31–D33 真代理测试），主链路可跑，但安全复审发现必修项：代理凭据曾与 GET 共用 headers（会泄漏给源站）、CONNECT/TLS 阶段 abort 未挂 signal、超时未覆盖、https 代理/http 目标/NO_PROXY 语法边界未收口。
+- 修复过程中 CONNECT→TLS 交接反复出现 `ECONNRESET`（代理可建立但 TLS 握手被重置），继续排查收益低、且自签分发可直连或由系统代理处理。
+- **决定：回退未提交代理代码，登记为“暂不做”**；已提交的真 HTTPS e2e（D28/D29/D30）保留。原因与边界写入 `PLAN §0.5`。后续要做需单独立项并重新安全复审。
+
+**开发提速约定（本轮起）**
+
+1. **按批而不是按项审查**：一个主题（如自签插件链路）攒 1–2 个相关改动后一次对抗审查，审查 prompt 限定 4–5 分钟内给结论；不再每个小提交派一次。
+2. **审查只做定向回归**：要求 reviewer 跑相关套件 + 1 个变异，不跑全量；全量 `npm run accept` 只在批次收口跑。
+3. **先自测再送审**：typecheck + 相关 accept + boundary + build 全绿才派审，减少审查往返。
+4. **能自动化的门禁优先**：把“能靠断言/脚本锁”的规则写成 E12/E13/C4-7 这类检查，减少人工审查依赖。
+5. **明确非目标**：官方/伙伴市场、PROXY、installing、typed IPC 生成器不阻塞 B，不再反复开新坑。
+
+**本轮状态**：工作树干净；PLAN 0.5 已记录“代理暂缓+原因”；后续按 B 的 P0（TOFU/升级/回滚验收、自签真包干净机验收、开发规范细节）推进。
