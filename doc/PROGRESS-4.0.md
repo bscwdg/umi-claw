@@ -4968,3 +4968,23 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P2**：恢复路径任一 rmSync/writeState 抛错会拖垮整个插件启动 → runtime try/catch + 恢复内部清理失败不冒泡；② **P2**：begin/end 写 journal 失败会反噬安装（抛异常/装好却报失败）→ 两处 best-effort try/catch，C2-18 用「journal 路径被目录占用」锁；③ **P3**：begin 在解包后，解包期崩溃无 journal → 启动无条件清 `.staging-*`；④ **P3**：更新中断不清新包目录 → 按 entry.packageDir 仅清该 id 根内孤儿；⑤ **P3**：journal id 未校验可越界删（`..`）→ 恢复只接受 `^[a-z][a-z0-9-]*$`，C2-18 锁外部目录不删；⑥ **P3**：end 失败后下次启动误标 broken → 记录 version 与 journal 一致视为已完成；⑦ 措辞过度概括 → PLAN 精确化。
 - 前提不成立/已覆盖：新装中断清目录不会删活目录（单实例、无记录不启动）；journal 明文含绝对路径但不入日志；并发安装当前不可达（同步安装+单实例）。
 - 登记/边界：`installing` 中间态未做；broken 不阻止启动（成功启动清 broken）；伪造 journal 的本地攻击面（已限 id 形状与 id 根内）非安全边界；全量 132 套 accept 未跑。
+
+---
+
+### 5.x 增量 64 · C 类型化 IPC 基础（插件域通道单一真源 + 漂移门禁）（2026-12-02）
+
+**计划口径**：C 宿主契约债「类型化 IPC」——先收口插件管理域，剩余宿主域仍手写（`[~]`）。
+
+**改动**
+- 新增 `electron/shared/pluginIpc.ts`：`PLUGIN_IPC` **33 个 `plugin:*` 通道** `as const` 单一真源。
+- `pluginRuntime.ts`、`electron/preload/index.ts`、`ipc/host/importStatus.ts` 全部改用 `PLUGIN_IPC.*`（行为逐字节等价，仅多 import；契约值代回后与 HEAD 一致）。
+- `host-ipc` E11 漂移门禁：契约**恰好 33 通道**、key/通道名去重与形状校验；扫描 `electron/main` + `electron/preload` 全量禁止裸单/双引号 `plugin:*` 字符串；每个 key 在 preload 与 main 以 `\b` 词界精确使用。
+- 测试契约同步：P44 改断言 `deps.ipc.handle(PLUGIN_IPC.list/setEnabled`；P67/K6 改断言 `PLUGIN_IPC.retryFailed/killSwitch*`（替换等价的源码断言，非放宽）。
+- PLAN 标 `[~]`：插件域已收口，env/claw/config/terminal 等其余宿主域仍未全量生成/类型推导。
+
+**验收**：`host-ipc` 32/32；`plugin` 74/74（新 TEMP，旧 D:\t 有 P56 陈旧目录 flake）；`plugin-installer` 18/18；`plugin-runtime-isolation` 22/22；`plugin-kill-switch` 6/6；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过（preload/main 均内联契约，无外部 require）。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **中**：P44 仍断言裸 `'plugin:list'/'plugin:setEnabled'`，改动后只剩注释（假绿）→ 改断言 `handle(PLUGIN_IPC.*)`；② **中**：E11 仅 2 空格/单引号/`>=30`/子串 includes → 改恰好 33、单双引号均可、`\b` 词界、全 electron 扫描；③ **中**：原门禁只扫 3 文件 → 已全量扫 `electron/main`+`preload`；④ **低**：未使用 `PluginIpcChannel/Envelope` → 删除；`pluginRuntime` import 顶到 header 前 → 移回 import 区；⑤ **流程**：测试断言同步未披露 → 本条目与提交信息列明两个测试文件及理由。
+- 前提不成立/已覆盖：契约 33 通道与 HEAD preload 集合逐一相等；代回契约值后源码逐字节等价；preload/main 打包均内联契约；main 32 个 handle + changed broadcast 每 key 一次。
+- 登记/边界：preload 仍有 `plugin:${id}:${method}` 动态第三方通道（设计内、非宿主通道）；`defineIpc` 生成器/其余宿主域未做；全量 132 套 accept 未跑。

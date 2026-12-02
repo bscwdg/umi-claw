@@ -2069,10 +2069,10 @@ await r.check('P44', '宿主入口不再注册 marketing 5 组 IPC，装配只�
     'utf-8'
   )
   for (const needle of [
-    'plugin:list',
-    'plugin:setEnabled',
+    'deps.ipc.handle(PLUGIN_IPC.list',
+    'deps.ipc.handle(PLUGIN_IPC.setEnabled',
     'registry.enabledSnapshot()',
-    "broadcast('plugin:changed'"
+    "broadcast(PLUGIN_IPC.changed"
   ]) {
     assert(runtimeSrc.includes(needle), 'pluginRuntime 应包含 ' + needle)
   }
@@ -2534,8 +2534,8 @@ await r.check('P43', '两个插件都在 inject 里声明 legacyDb，且激活�
 
     // 宿主壳接线：preload 暴露通道、App 横幅有重试按钮
     const preloadSrc = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf-8')
-    assert(preloadSrc.includes("'plugin:import:status'"), 'preload 暴露 plugin:import:status')
-    assert(preloadSrc.includes("'plugin:import:retry'"), 'preload 暴露 plugin:import:retry')
+    assert(preloadSrc.includes('PLUGIN_IPC.importStatus'), 'preload 暴露 plugin:import:status')
+    assert(preloadSrc.includes('PLUGIN_IPC.importRetry'), 'preload 暴露 plugin:import:retry')
     const appSrc = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf-8')
     assert(appSrc.includes('重试导入') && appSrc.includes('importFailures'), 'App 有失败横幅 + 重试按钮')
   } finally {
@@ -3627,7 +3627,7 @@ await r.check(
       'utf8'
     )
     assert(/retryFailedPlugins\(\): Promise<PluginStatus\[\]>/.test(runtimeSrc), 'runtime 暴露 retryFailedPlugins')
-    assert(/deps\.ipc\.handle\('plugin:retryFailed'/.test(runtimeSrc), 'runtime 注册 plugin:retryFailed')
+    assert(/deps\.ipc\.handle\(PLUGIN_IPC\.retryFailed/.test(runtimeSrc), 'runtime 注册 plugin:retryFailed')
     assert(
       /dbService\?\.disposeFor\(id\)/.test(runtimeSrc),
       '重试前按插件清库缓存（不能 disposeAll 误伤已激活插件）'
@@ -3668,9 +3668,9 @@ await r.check(
     assert(/disposeFor\(pluginId: string\): Promise<void>/.test(pluginDbSrc), 'pluginDb 提供 disposeFor')
 
     const preloadSrc = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
-    assert(preloadSrc.includes("'plugin:retryFailed'"), 'preload 暴露 plugin:retryFailed')
+    assert(preloadSrc.includes('PLUGIN_IPC.retryFailed'), 'preload 暴露 plugin:retryFailed')
     assert(
-      /retryFailed: \(\) => call<PluginStatus\[\]>\('plugin:retryFailed'\)/.test(preloadSrc),
+      /retryFailed: \(\) => call<PluginStatus\[\]>\(PLUGIN_IPC\.retryFailed\)/.test(preloadSrc),
       'preload 的 plugins.retryFailed(): Promise<PluginStatus[]>'
     )
 

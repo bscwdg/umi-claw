@@ -1,3 +1,4 @@
+import { PLUGIN_IPC } from '../shared/pluginIpc'
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { TerminalRuntime } from '../../src/types/terminal'
@@ -659,22 +660,22 @@ const api = {
   // 渲染端不直连别的插件，只通过这个入口按 id 调；宿主保证「未启用/未注册」时
   // 该通道根本没有 handler（invoke 会失败，而不是打到别人的实现上）。
   plugins: {
-    list: () => call<PluginStatus[]>('plugin:list'),
+    list: () => call<PluginStatus[]>(PLUGIN_IPC.list),
     // A3a：contributes.settings/commands（只读可发现性）
-    contributions: () => call<{ settings: Array<{ pluginId: string; pluginName: string; path: string }>; commands: Array<{ pluginId: string; pluginName: string; command: string }> }>('plugin:contributions'),
+    contributions: () => call<{ settings: Array<{ pluginId: string; pluginName: string; path: string }>; commands: Array<{ pluginId: string; pluginName: string; command: string }> }>(PLUGIN_IPC.contributions),
     // 5.0：重试「启用但运行时失败」的内置插件（环境初始化成功后自动恢复，也能手动点）
-    retryFailed: () => call<PluginStatus[]>('plugin:retryFailed'),
+    retryFailed: () => call<PluginStatus[]>(PLUGIN_IPC.retryFailed),
     setEnabled: (id: string, enabled: boolean) =>
-      call<PluginStatus[]>('plugin:setEnabled', { id, enabled }),
+      call<PluginStatus[]>(PLUGIN_IPC.setEnabled, { id, enabled }),
     // B2：权限授权只授予 manifest 已申请的权限（主进程再次校验，渲染端不能凭空扩权）
-    permissions: () => call<Array<{ id: string; granted: boolean; grantedAt: number | null; requested: unknown }>>('plugin:permissions:list'),
-    grantPermissions: (id: string) => call<unknown>('plugin:permissions:grant', { id }),
-    revokePermissions: (id: string) => call<unknown>('plugin:permissions:revoke', { id }),
-    devMode: () => call<{ plugins: boolean; build: boolean; reason: string; warning: string | null }>('plugin:dev-mode'),
-    isolatedStatuses: () => call<Array<{ pluginId: string; state: string }>>('plugin:isolated:list'),
+    permissions: () => call<Array<{ id: string; granted: boolean; grantedAt: number | null; requested: unknown }>>(PLUGIN_IPC.permissionsList),
+    grantPermissions: (id: string) => call<unknown>(PLUGIN_IPC.permissionsGrant, { id }),
+    revokePermissions: (id: string) => call<unknown>(PLUGIN_IPC.permissionsRevoke, { id }),
+    devMode: () => call<{ plugins: boolean; build: boolean; reason: string; warning: string | null }>(PLUGIN_IPC.devMode),
+    isolatedStatuses: () => call<Array<{ pluginId: string; state: string }>>(PLUGIN_IPC.isolatedList),
     // 启动/重试：保存配置后进程停在 stopped、或 supervisor 熔断时的恢复入口
     startInstalled: (id: string) =>
-      call<Array<{ pluginId: string; state: string }>>('plugin:isolated:start', { id }),
+      call<Array<{ pluginId: string; state: string }>>(PLUGIN_IPC.isolatedStart, { id }),
     // 原始信封版：contextBridge 会丢 Error 自定义属性（electron#25596），需要按 code
     // 分支的 UI 只能读纯 JSON 信封，不能依赖 preload 抛出的 e.code。
     startInstalledEnvelope: (
@@ -682,9 +683,9 @@ const api = {
     ): Promise<
       | { ok: true; data: Array<{ pluginId: string; state: string }> }
       | { ok: false; error: { code: string; message: string; details?: unknown } }
-    > => ipcRenderer.invoke('plugin:isolated:start', { id }),
+    > => ipcRenderer.invoke(PLUGIN_IPC.isolatedStart, { id }),
     invokeIsolated: <T = unknown>(id: string, method: string, payload?: unknown): Promise<T> =>
-      call<T>('plugin:isolated:invoke', { id, method, payload }),
+      call<T>(PLUGIN_IPC.isolatedInvoke, { id, method, payload }),
     // 原始信封入口：contextBridge 跨桥只保留 Error 的 message/name，自定义 code 会丢
     // （electron#25596）。需要按 code 分支的调用方必须自己拿纯 JSON 信封，不能依赖抛错对象。
     invokeIsolatedEnvelope: (
@@ -694,25 +695,25 @@ const api = {
     ): Promise<
       | { ok: true; data: unknown }
       | { ok: false; error: { code: string; message: string; details?: unknown } }
-    > => ipcRenderer.invoke('plugin:isolated:invoke', { id, method, payload }),
+    > => ipcRenderer.invoke(PLUGIN_IPC.isolatedInvoke, { id, method, payload }),
     install: (packageFile: string, options?: { allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) =>
-      call<unknown>('plugin:install', { packageFile, ...options }),
+      call<unknown>(PLUGIN_IPC.install, { packageFile, ...options }),
     update: (packageFile: string, options?: { allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) =>
-      call<unknown>('plugin:update', { packageFile, ...options }),
-    rollback: (id: string) => call<unknown>('plugin:rollback', { id }),
+      call<unknown>(PLUGIN_IPC.update, { packageFile, ...options }),
+    rollback: (id: string) => call<unknown>(PLUGIN_IPC.rollback, { id }),
     uninstall: (id: string, keepData = true, exportPath?: string) =>
-      call<unknown>('plugin:uninstall', { id, keepData, exportPath }),
-    pickExportTarget: (id?: string) => call<string | null>('plugin:pick-export-target', { id }),
+      call<unknown>(PLUGIN_IPC.uninstall, { id, keepData, exportPath }),
+    pickExportTarget: (id?: string) => call<string | null>(PLUGIN_IPC.pickExportTarget, { id }),
     exportData: (id: string, targetFile: string) =>
-      call<{ path: string; files: number; bytes: number }>('plugin:export-data', { id, targetFile }),
-    installed: () => call<{ schema: 1; plugins: Record<string, unknown> }>('plugin:installed'),
+      call<{ path: string; files: number; bytes: number }>(PLUGIN_IPC.exportData, { id, targetFile }),
+    installed: () => call<{ schema: 1; plugins: Record<string, unknown> }>(PLUGIN_IPC.installed),
     revocations: () =>
       call<{ schema: 1; keys: Record<string, unknown>; fingerprints: Record<string, unknown> }>(
-        'plugin:revocations:get'
+        PLUGIN_IPC.revocationsGet
       ),
-    pickPackage: () => call<string | null>('plugin:pick-package'),
+    pickPackage: () => call<string | null>(PLUGIN_IPC.pickPackage),
     cleanupDownload: (packageFile: string) =>
-      call<boolean>('plugin:cleanup-download', { packageFile }),
+      call<boolean>(PLUGIN_IPC.cleanupDownload, { packageFile }),
     inspectUrl: (url: string) =>
       call<{
         id: string
@@ -733,7 +734,7 @@ const api = {
           removed: Array<{ key: string; label: string; detail: string }>
           requiresReconfirm: boolean
         }
-      }>('plugin:inspect-url', { url }),
+      }>(PLUGIN_IPC.inspectUrl, { url }),
     inspectPackage: (packageFile: string) =>
       call<{
         id: string
@@ -757,17 +758,17 @@ const api = {
           removed: Array<{ key: string; label: string; detail: string; risk: 'medium' | 'high' }>
           requiresReconfirm: boolean
         }
-      }>('plugin:inspect-package', { packageFile }),
-    diagnostics: () => call<{ installed: number; backups: number; auditLines: number }>('plugin:diagnostics'),
+      }>(PLUGIN_IPC.inspectPackage, { packageFile }),
+    diagnostics: () => call<{ installed: number; backups: number; auditLines: number }>(PLUGIN_IPC.diagnostics),
     // C8：第三方插件总开关（kill switch）。开启后拒绝第三方安装/启动，并停掉运行中的隔离进程。
     killSwitch: () =>
       call<{
         state: { enabled: boolean; enabledAt?: string; reason?: string }
         isolated: Array<{ pluginId: string; state: string }>
         safeMode?: boolean
-      }>('plugin:kill-switch:get'),
+      }>(PLUGIN_IPC.killSwitchGet),
     setSafeMode: (enabled: boolean, reason?: string) =>
-      call<{ state: unknown; isolated: unknown[]; safeMode: boolean }>('plugin:safe-mode:set', {
+      call<{ state: unknown; isolated: unknown[]; safeMode: boolean }>(PLUGIN_IPC.safeModeSet, {
         enabled,
         reason
       }),
@@ -775,10 +776,10 @@ const api = {
       call<{
         state: { enabled: boolean; enabledAt?: string; reason?: string }
         isolated: Array<{ pluginId: string; state: string }>
-      }>('plugin:kill-switch:set', { enabled, reason }),
-    indexEntries: () => call<Array<{ id: string; version: string; url: string; sha256: string }>>('plugin:index'),
-    getConfig: (id: string) => call<Record<string, unknown>>('plugin:config:get', { id }),
-    setConfig: (id: string, config: Record<string, unknown>) => call<Record<string, unknown>>('plugin:config:set', { id, config }),
+      }>(PLUGIN_IPC.killSwitchSet, { enabled, reason }),
+    indexEntries: () => call<Array<{ id: string; version: string; url: string; sha256: string }>>(PLUGIN_IPC.index),
+    getConfig: (id: string) => call<Record<string, unknown>>(PLUGIN_IPC.configGet, { id }),
+    setConfig: (id: string, config: Record<string, unknown>) => call<Record<string, unknown>>(PLUGIN_IPC.configSet, { id, config }),
     invoke: <T = unknown>(id: string, method: string, payload?: unknown): Promise<T> => {
       if (!/^[a-z][a-z0-9-]*$/.test(id)) return Promise.reject(new Error(`插件 id 非法：${id}`))
       if (!method || /[\s:]/.test(method)) return Promise.reject(new Error(`插件方法名非法：${method}`))
@@ -786,8 +787,8 @@ const api = {
     },
     onChanged: (cb: (statuses: PluginStatus[]) => void) => {
       const handler = (_e: unknown, statuses: PluginStatus[]): void => cb(statuses)
-      ipcRenderer.on('plugin:changed', handler)
-      return () => ipcRenderer.off('plugin:changed', handler)
+      ipcRenderer.on(PLUGIN_IPC.changed, handler)
+      return () => ipcRenderer.off(PLUGIN_IPC.changed, handler)
     }
   },
 
@@ -1434,8 +1435,8 @@ const api = {
           counts?: Record<string, number>
           at: number
         }>
-      >('plugin:import:status'),
-    retry: (pluginId: string) => call<boolean>('plugin:import:retry', pluginId)
+      >(PLUGIN_IPC.importStatus),
+    retry: (pluginId: string) => call<boolean>(PLUGIN_IPC.importRetry, pluginId)
   }
 }
 

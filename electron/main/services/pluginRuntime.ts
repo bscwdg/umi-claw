@@ -12,6 +12,7 @@
 //   - plugin:list / plugin:setEnabled 由宿主注册（插件停用也不摘）；
 //   - 状态变化广播 `plugin:changed` 给所有窗口。
 
+import { PLUGIN_IPC } from '../../shared/pluginIpc'
 import {
   availableServices,
   createJsonStateStore,
@@ -273,7 +274,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
   const contributionsSnapshot = () => collectPluginContributions(registry?.list() ?? [])
 
   const broadcastStatus = (): void => {
-    deps.broadcast('plugin:changed', statuses())
+    deps.broadcast(PLUGIN_IPC.changed, statuses())
   }
 
   // 失败插件重试编排（5.0）：单飞 + 逐目标复核，避免「env 自动重试」与「插件页刷新重试」
@@ -427,14 +428,14 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     return { ok: true, record: result.record, updated: result.updated, started, warning }
   }
 
-  const registerHostIpc = (stateStore: ReturnType<typeof createJsonStateStore>): void => {    deps.ipc.removeHandler('plugin:list')
-    deps.ipc.handle('plugin:list', () => ({ ok: true, data: statuses() }))
+  const registerHostIpc = (stateStore: ReturnType<typeof createJsonStateStore>): void => {    deps.ipc.removeHandler(PLUGIN_IPC.list)
+    deps.ipc.handle(PLUGIN_IPC.list, () => ({ ok: true, data: statuses() }))
 
-    deps.ipc.removeHandler('plugin:contributions')
-    deps.ipc.handle('plugin:contributions', () => ({ ok: true, data: contributionsSnapshot() }))
+    deps.ipc.removeHandler(PLUGIN_IPC.contributions)
+    deps.ipc.handle(PLUGIN_IPC.contributions, () => ({ ok: true, data: contributionsSnapshot() }))
 
-    deps.ipc.removeHandler('plugin:retryFailed')
-    deps.ipc.handle('plugin:retryFailed', async () => {
+    deps.ipc.removeHandler(PLUGIN_IPC.retryFailed)
+    deps.ipc.handle(PLUGIN_IPC.retryFailed, async () => {
       try {
         return { ok: true, data: await retryFailedPlugins() }
       } catch (e) {
@@ -450,13 +451,13 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:permissions:list')
-    deps.ipc.handle('plugin:permissions:list', () => ({ ok: true, data: permissionGrants() }))
+    deps.ipc.removeHandler(PLUGIN_IPC.permissionsList)
+    deps.ipc.handle(PLUGIN_IPC.permissionsList, () => ({ ok: true, data: permissionGrants() }))
 
     // C8：第三方插件总开关（kill switch）——出事故时一键止血。
     // 读：给管理页回显状态；写：落盘 + 审计 + 立即停掉正在运行的隔离进程。
-    deps.ipc.removeHandler('plugin:kill-switch:get')
-    deps.ipc.handle('plugin:kill-switch:get', () => ({
+    deps.ipc.removeHandler(PLUGIN_IPC.killSwitchGet)
+    deps.ipc.handle(PLUGIN_IPC.killSwitchGet, () => ({
       ok: true,
       data: {
         state: readPluginKillSwitch(deps.dataDir()),
@@ -465,9 +466,9 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     }))
 
-    deps.ipc.removeHandler('plugin:kill-switch:set')
+    deps.ipc.removeHandler(PLUGIN_IPC.killSwitchSet)
     deps.ipc.handle(
-      'plugin:kill-switch:set',
+      PLUGIN_IPC.killSwitchSet,
       async (_e, payload: { enabled?: unknown; reason?: unknown }) => {
         const enabled = Boolean(payload?.enabled)
         const reason =
@@ -496,9 +497,9 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     )
 
-    deps.ipc.removeHandler('plugin:safe-mode:set')
+    deps.ipc.removeHandler(PLUGIN_IPC.safeModeSet)
     deps.ipc.handle(
-      'plugin:safe-mode:set',
+      PLUGIN_IPC.safeModeSet,
       async (_e, payload: { enabled?: unknown; reason?: unknown }) => {
         const enabled = Boolean(payload?.enabled)
         const reason = typeof payload?.reason === 'string' ? payload.reason.slice(0, 200) : ''
@@ -534,20 +535,20 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     )
 
-    deps.ipc.removeHandler('plugin:dev-mode')
-    deps.ipc.handle('plugin:dev-mode', () => ({
+    deps.ipc.removeHandler(PLUGIN_IPC.devMode)
+    deps.ipc.handle(PLUGIN_IPC.devMode, () => ({
       ok: true,
       data: resolveDevMode({ isPackaged: deps.appInfo().isPackaged, env: process.env })
     }))
 
-    deps.ipc.removeHandler('plugin:isolated:list')
-    deps.ipc.handle('plugin:isolated:list', () => ({
+    deps.ipc.removeHandler(PLUGIN_IPC.isolatedList)
+    deps.ipc.handle(PLUGIN_IPC.isolatedList, () => ({
       ok: true,
       data: isolationManager?.statuses() ?? []
     }))
 
-    deps.ipc.removeHandler('plugin:isolated:invoke')
-    deps.ipc.handle('plugin:isolated:invoke', async (_e, payload: { id?: string; method?: string; payload?: unknown }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.isolatedInvoke)
+    deps.ipc.handle(PLUGIN_IPC.isolatedInvoke, async (_e, payload: { id?: string; method?: string; payload?: unknown }) => {
       const id = String(payload?.id ?? '')
       const method = String(payload?.method ?? '')
       if (!id || !method || /[\s:]/.test(method)) {
@@ -565,8 +566,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:isolated:start')
-    deps.ipc.handle('plugin:isolated:start', async (_e, payload: { id?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.isolatedStart)
+    deps.ipc.handle(PLUGIN_IPC.isolatedStart, async (_e, payload: { id?: string }) => {
       const id = String(payload?.id ?? '')
       const record = readInstallState(deps.dataDir()).plugins[id]
       if (!record) return { ok: false, error: { code: ERROR_CODES.NOT_FOUND, message: '插件未安装：' + id } }
@@ -604,8 +605,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:install')
-    deps.ipc.handle('plugin:install', async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.install)
+    deps.ipc.handle(PLUGIN_IPC.install, async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) => {
       const packageFile = String(payload?.packageFile ?? '')
       if (!packageFile) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少 packageFile' } }
       const result = await installFromPackageInternal({
@@ -626,8 +627,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '安装失败' } }
     })
-    deps.ipc.removeHandler('plugin:update')
-    deps.ipc.handle('plugin:update', async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.update)
+    deps.ipc.handle(PLUGIN_IPC.update, async (_e, payload: { packageFile?: string; allowSelfSigned?: boolean; tofuFingerprint?: string; expectedSha256?: string }) => {
       const packageFile = String(payload?.packageFile ?? '')
       if (!packageFile) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少 packageFile' } }
       const result = await installFromPackageInternal({
@@ -648,8 +649,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '更新失败' } }
     })
-    deps.ipc.removeHandler('plugin:rollback')
-    deps.ipc.handle('plugin:rollback', async (_e, payload: { id?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.rollback)
+    deps.ipc.handle(PLUGIN_IPC.rollback, async (_e, payload: { id?: string }) => {
       const rollbackId = String(payload?.id ?? '')
       // 总开关语义是「拒绝第三方安装/更新/回滚/启动」：回滚会换版本，等同于一次安装变更，
       // 开启期间必须拒绝（而不是换完版本再让启动失败、IPC 还回 ok）。
@@ -674,8 +675,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '回滚失败' } }
     })
-    deps.ipc.removeHandler('plugin:uninstall')
-    deps.ipc.handle('plugin:uninstall', async (_e, payload: { id?: string; keepData?: boolean; exportPath?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.uninstall)
+    deps.ipc.handle(PLUGIN_IPC.uninstall, async (_e, payload: { id?: string; keepData?: boolean; exportPath?: string }) => {
       const pluginId = String(payload?.id ?? '')
       try {
         await isolationManager?.stop(pluginId)
@@ -695,8 +696,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         ? { ok: true, data: result }
         : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '卸载失败' } }
     })
-    deps.ipc.removeHandler('plugin:pick-export-target')
-    deps.ipc.handle('plugin:pick-export-target', async (_e, payload: { id?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.pickExportTarget)
+    deps.ipc.handle(PLUGIN_IPC.pickExportTarget, async (_e, payload: { id?: string }) => {
       if (!deps.pickSaveFile) return { ok: true, data: null }
       const id = String(payload?.id ?? '').trim()
       const suggested = /^[a-z][a-z0-9-]*$/.test(id) ? `plugin-${id}-data.zip` : 'plugin-data.zip'
@@ -707,8 +708,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:export-data')
-    deps.ipc.handle('plugin:export-data', (_e, payload: { id?: string; targetFile?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.exportData)
+    deps.ipc.handle(PLUGIN_IPC.exportData, (_e, payload: { id?: string; targetFile?: string }) => {
       const id = String(payload?.id ?? '')
       const targetFile = String(payload?.targetFile ?? '')
       if (!id || !targetFile) {
@@ -728,13 +729,13 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         : { ok: false, error: { code: result.code, message: result.message } }
     })
 
-    deps.ipc.removeHandler('plugin:installed')
-    deps.ipc.removeHandler('plugin:revocations:get')
-    deps.ipc.handle('plugin:revocations:get', () => ({
+    deps.ipc.removeHandler(PLUGIN_IPC.installed)
+    deps.ipc.removeHandler(PLUGIN_IPC.revocationsGet)
+    deps.ipc.handle(PLUGIN_IPC.revocationsGet, () => ({
       ok: true,
       data: readPluginRevocations(deps.dataDir())
     }))
-    deps.ipc.handle('plugin:installed', () => {
+    deps.ipc.handle(PLUGIN_IPC.installed, () => {
       // 列表页要展示"这个插件能做什么"：把 manifest 权限翻成人话随记录返回（不落盘）
       const state = readInstallState(deps.dataDir())
       const plugins = Object.fromEntries(
@@ -754,10 +755,10 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       return { ok: true, data: { ...state, plugins } }
     })
 
-    deps.ipc.removeHandler('plugin:pick-package')
+    deps.ipc.removeHandler(PLUGIN_IPC.pickPackage)
     // 必须回信封：preload 的 call() 按 {ok,data} 解包，直接返回 null/路径会让
     // 「取消选择」变成 `IPC plugin:pick-package 失败`（取消是正常路径，不是错误）。
-    deps.ipc.handle('plugin:pick-package', async () => {
+    deps.ipc.handle(PLUGIN_IPC.pickPackage, async () => {
       if (!deps.pickPackage) return { ok: true, data: null }
       try {
         return { ok: true, data: await deps.pickPackage() }
@@ -766,11 +767,11 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:diagnostics')
-    deps.ipc.handle('plugin:diagnostics', () => ({ ok: true, data: collectPluginDiagnostics(deps.dataDir()) }))
+    deps.ipc.removeHandler(PLUGIN_IPC.diagnostics)
+    deps.ipc.handle(PLUGIN_IPC.diagnostics, () => ({ ok: true, data: collectPluginDiagnostics(deps.dataDir()) }))
 
-    deps.ipc.removeHandler('plugin:index')
-    deps.ipc.handle('plugin:index', () => {
+    deps.ipc.removeHandler(PLUGIN_IPC.index)
+    deps.ipc.handle(PLUGIN_IPC.index, () => {
       const envelope = readPluginIndex(join(deps.dataDir(), 'plugin-index.json'))
       if (!envelope) return { ok: true, data: [] }
       const result = verifyPluginIndex(envelope, loadInstallKeyring(deps.dataDir()))
@@ -779,8 +780,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         : { ok: false, error: { code: result.code, message: result.message } }
     })
 
-    deps.ipc.removeHandler('plugin:inspect-package')
-    deps.ipc.handle('plugin:inspect-package', (_e, payload: { packageFile?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.inspectPackage)
+    deps.ipc.handle(PLUGIN_IPC.inspectPackage, (_e, payload: { packageFile?: string }) => {
       const packageFile = String(payload?.packageFile ?? '')
       if (!packageFile) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少 packageFile' } }
       const result = inspectPluginPackage({
@@ -794,8 +795,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         : { ok: false, error: { code: result.code, message: result.message } }
     })
 
-    deps.ipc.removeHandler('plugin:inspect-url')
-    deps.ipc.handle('plugin:inspect-url', async (_e, payload: { url?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.inspectUrl)
+    deps.ipc.handle(PLUGIN_IPC.inspectUrl, async (_e, payload: { url?: string }) => {
       const url = String(payload?.url ?? '').trim()
       if (!url) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少下载 URL' } }
       // 预览也会把外部包拉进主进程（验签解压），总闸/安全模式下不应继续下载
@@ -830,8 +831,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:cleanup-download')
-    deps.ipc.handle('plugin:cleanup-download', (_e, payload: { packageFile?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.cleanupDownload)
+    deps.ipc.handle(PLUGIN_IPC.cleanupDownload, (_e, payload: { packageFile?: string }) => {
       const file = resolve(String(payload?.packageFile ?? ''))
       const dir = resolve(join(deps.dataDir(), 'plugin-downloads'))
       if (!file.startsWith(dir + sep)) {
@@ -845,8 +846,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:config:get')
-    deps.ipc.handle('plugin:config:get', (_e, payload: { id?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.configGet)
+    deps.ipc.handle(PLUGIN_IPC.configGet, (_e, payload: { id?: string }) => {
       const id = String(payload?.id ?? '')
       const record = readInstallState(deps.dataDir()).plugins[id]
       if (!record) return { ok: false, error: { code: 'NOT_FOUND', message: '插件未安装：' + id } }
@@ -857,8 +858,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         return { ok: true, data: {} }
       }
     })
-    deps.ipc.removeHandler('plugin:config:set')
-    deps.ipc.handle('plugin:config:set', async (_e, payload: { id?: string; config?: unknown }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.configSet)
+    deps.ipc.handle(PLUGIN_IPC.configSet, async (_e, payload: { id?: string; config?: unknown }) => {
       const id = String(payload?.id ?? '')
       const record = readInstallState(deps.dataDir()).plugins[id]
       if (!record) return { ok: false, error: { code: 'NOT_FOUND', message: '插件未安装：' + id } }
@@ -921,8 +922,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       }
     })
 
-    deps.ipc.removeHandler('plugin:permissions:grant')
-    deps.ipc.handle('plugin:permissions:grant', (_e, payload: { id?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.permissionsGrant)
+    deps.ipc.handle(PLUGIN_IPC.permissionsGrant, (_e, payload: { id?: string }) => {
       const id = String(payload?.id ?? '')
       const builtinRecord = registry?.get(id)
       const installedRecord = builtinRecord ? null : readInstallState(deps.dataDir()).plugins[id]
@@ -935,8 +936,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       return { ok: true, data: { id, grantedAt: grant.grantedAt, permissions: grant.permissions } }
     })
 
-    deps.ipc.removeHandler('plugin:permissions:revoke')
-    deps.ipc.handle('plugin:permissions:revoke', async (_e, payload: { id?: string }) => {
+    deps.ipc.removeHandler(PLUGIN_IPC.permissionsRevoke)
+    deps.ipc.handle(PLUGIN_IPC.permissionsRevoke, async (_e, payload: { id?: string }) => {
       const id = String(payload?.id ?? '')
       permissionStore!.revoke(id)
       // 撤销授权后运行中进程仍持有旧 NODE_OPTIONS；C2 语义要求停/重启，
@@ -945,8 +946,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       return { ok: true, data: permissionGrants() }
     })
 
-    deps.ipc.removeHandler('plugin:setEnabled')
-    deps.ipc.handle('plugin:setEnabled', async (_e, payload: { id?: string; enabled?: boolean }) => {      const id = String(payload?.id ?? '')
+    deps.ipc.removeHandler(PLUGIN_IPC.setEnabled)
+    deps.ipc.handle(PLUGIN_IPC.setEnabled, async (_e, payload: { id?: string; enabled?: boolean }) => {      const id = String(payload?.id ?? '')
       const enabled = Boolean(payload?.enabled)
       try {
         if (!host || !registry) throw new Error('插件宿主未初始化')

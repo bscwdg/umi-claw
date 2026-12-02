@@ -15,7 +15,7 @@
 // 用法：node test/host-ipc.accept.mjs    （npm run accept:host-ipc）
 
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
@@ -1556,6 +1556,55 @@ try {
 } catch (e) {
   console.error('验收脚本自身异常:', e)
 }
+
+await r.check('E11', '插件 IPC 通道单一真源：main/preload 不再写裸 plugin:* 字符串', () => {
+  const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8')
+  const contract = read('electron/shared/pluginIpc.ts')
+  const preload = read('electron/preload/index.ts')
+  const runtime = read('electron/main/services/pluginRuntime.ts')
+  const importStatus = read('electron/main/ipc/host/importStatus.ts')
+
+  const entries = [...contract.matchAll(/^\s{2,}(\w+):\s*['"](plugin:[^'"]+)['"]/gm)].map((m) => ({
+    key: m[1],
+    channel: m[2]
+  }))
+  const keys = entries.map((e) => e.key)
+  const channels = entries.map((e) => e.channel)
+  assertEq(keys.length, 33, `契约必须恰好 33 通道（实际 ${keys.length}）`)
+  assertEq(new Set(keys).size, keys.length, '契约 key 不重复')
+  assertEq(new Set(channels).size, channels.length, '契约通道名不重复')
+  for (const channel of channels) assert(/^plugin:[a-zA-Z0-9:_-]+$/.test(channel), `通道形状不合法：${channel}`)
+
+  // 全 electron 目录扫描（除 shared 契约本身）：裸单/双引号通道都拦，避免只锁几个文件
+  const walk = (dir) => {
+    const out = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) out.push(...walk(full))
+      else if (entry.isFile() && full.endsWith('.ts') && !full.replace(/\\/g, '/').includes('/shared/')) out.push(full)
+    }
+    return out
+  }
+  const scanned = [...walk(join(repoRoot, 'electron', 'main')), ...walk(join(repoRoot, 'electron', 'preload'))]
+  for (const file of scanned) {
+    const text = readFileSync(file, 'utf8')
+    assert(
+      !/'plugin:[a-zA-Z0-9:_-]+'|"plugin:[a-zA-Z0-9:_-]+"/.test(text),
+      `${file.replace(repoRoot + '\\', '')} 仍有裸 plugin 通道字符串`
+    )
+  }
+  for (const [name, text] of [['preload', preload], ['pluginRuntime', runtime], ['importStatus', importStatus]]) {
+    assert(/PLUGIN_IPC/.test(text), `${name} 引用契约`)
+  }
+  const mainText = scanned
+    .filter((file) => !file.replace(/\\/g, '/').endsWith('/preload/index.ts'))
+    .map((file) => readFileSync(file, 'utf8'))
+    .join('\n')
+  const wordUse = (text, key) => new RegExp('PLUGIN_IPC\\.' + key + '\\b').test(text)
+  const missing = keys.filter((key) => !wordUse(preload, key) || !wordUse(mainText, key))
+  assertDeepEq(missing, [], '每个契约通道都在 preload 与 main 以词界精确使用')
+  return `插件 IPC 契约 ${keys.length} 通道 ✓`
+})
 
 const result = r.toJSON({ bundle: bundlePaths })
 const ok = printResult(result)
