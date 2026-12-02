@@ -91,6 +91,7 @@
     "accept:plugin-export-data": "node test/plugin-export-data.accept.mjs",
     "accept:plugin-download": "node test/plugin-download.accept.mjs",
     "accept:plugin-revocation": "node test/plugin-revocation.accept.mjs",
+    "accept:plugin-incident-drill": "node test/plugin-incident-drill.accept.mjs",
     "e2e:day": "node test/one-day.e2e.mjs",
     "e2e:startup": "node test/startup.e2e.mjs",
     "smoke": "node test/packaged.smoke.mjs",

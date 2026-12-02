@@ -281,8 +281,58 @@ await r.check('E5', '导出 UI/IPC 接线：pick-export-target → export-data �
   assert(/exportInstalledData/.test(ui) && /pickExportTarget\(pluginId\)/.test(ui), 'UI 导出入口')
   assert(/exportData\(pluginId, target\)/.test(ui), 'UI 调导出 IPC')
   const idx = read('electron/main/index.ts')
-  assert(/pickSaveFile: async \(suggestedName\?: string\)/.test(idx) && /showSaveDialog/.test(idx), 'index 注入保存对话框')
+  assert(/pickPluginExportTarget\(dialog, suggestedName\)/.test(idx), 'index 注入保存对话框薄包装')
+  assert(/from '\.\/startup\/pluginDialogs'/.test(idx), 'index 引入 pluginDialogs')
+  const dialogs = read('electron/main/startup/pluginDialogs.ts')
+  assert(/showSaveDialog/.test(dialogs) && /plugin-data\.zip/.test(dialogs), '保存对话框在插件对话框模块')
   return '导出 UI/IPC ✓'
+})
+
+await r.check('E6', 'pluginDialogs：选包/选文件/保存位置（fake dialog 行为）', async () => {
+  const mod = await import(
+    pathToFileURL(
+      bundleEntry('electron/main/startup/pluginDialogs.ts', 'c-plugin-dialogs.mjs')
+    ).href
+  )
+  const calls = []
+  const dialog = {
+    showOpenDialog: async (options) => {
+      calls.push({ kind: 'open', options })
+      return { canceled: false, filePaths: ['C:/pkg/demo.umi-plugin'] }
+    },
+    showSaveDialog: async (options) => {
+      calls.push({ kind: 'save', options })
+      return { canceled: false, filePath: 'C:/out/demo.zip' }
+    }
+  }
+  assertEq(await mod.pickPluginPackage(dialog), 'C:/pkg/demo.umi-plugin', '选安装包')
+  assertEq(calls[0].options.filters[0].extensions[0], 'umi-plugin', '安装包过滤器')
+  const pickFileOptions = { title: 't', filters: [{ name: 'x', extensions: ['x'] }] }
+  assertDeepEq(await mod.pickPluginFile(dialog, pickFileOptions), {
+    canceled: false,
+    filePaths: ['C:/pkg/demo.umi-plugin']
+  }, 'pickFile 原样返回')
+  const pickFileCall = calls.filter((c) => c.kind === 'open').at(-1)
+  assertEq(pickFileCall.options.title, 't', 'pickFile 转发 title')
+  assertDeepEq(pickFileCall.options.filters, pickFileOptions.filters, 'pickFile 转发 filters')
+
+  assertEq(await mod.pickPluginExportTarget(dialog, 'plugin-demo-data.zip'), 'C:/out/demo.zip', '保存位置')
+  const saveCall = calls.find((c) => c.kind === 'save')
+  assertEq(saveCall.options.defaultPath, 'plugin-demo-data.zip', '建议文件名')
+  assertEq(saveCall.options.title, '导出插件数据', '保存标题')
+  assertEq(saveCall.options.filters[0].extensions[0], 'zip', 'zip 过滤器')
+
+  // 未传建议名 → 回退 plugin-data.zip（不因空串写出非法默认名）
+  await mod.pickPluginExportTarget(dialog, undefined)
+  assertEq(calls.filter((c) => c.kind === 'save').at(-1).options.defaultPath, 'plugin-data.zip', '回退默认名')
+
+  const canceledDialog = {
+    showOpenDialog: async () => ({ canceled: true, filePaths: ['C:/should/not/use'] }),
+    showSaveDialog: async () => ({ canceled: true, filePath: 'C:/should/not/use.zip' })
+  }
+  assertEq(await mod.pickPluginPackage(canceledDialog), null, '取消选包回 null（忽略 filePaths）')
+  assertEq(await mod.pickPluginExportTarget(canceledDialog), null, '取消保存回 null（忽略 filePath）')
+  return 'pluginDialogs 行为 ✓'
 })
 
 const result = r.toJSON()

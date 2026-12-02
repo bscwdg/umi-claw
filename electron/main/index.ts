@@ -71,6 +71,7 @@ import {
   quitApp as quitAppImpl
 } from './startup/lifecycle'
 import { getOpenClawRuntimeConfig as getOpenClawRuntimeConfigFrom, resolveGatewayModelsFromConfig } from './startup/gatewayConfig'
+import { pickPluginExportTarget, pickPluginFile, pickPluginPackage } from './startup/pluginDialogs'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
 import {
@@ -418,30 +419,9 @@ async function initPlugins(): Promise<void> {
       isPackaged: app.isPackaged
     }),
     pluginChildEntry: () => join(__dirname, 'pluginProcessChild.js'),
-    pickPackage: async () => {
-      const result = await dialog.showOpenDialog({
-        title: '选择 .umi-plugin 安装包',
-        properties: ['openFile'],
-        filters: [{ name: '.umi-plugin', extensions: ['umi-plugin'] }]
-      })
-      return result.canceled ? null : (result.filePaths[0] ?? null)
-    },
-    pickSaveFile: async (suggestedName?: string) => {
-      const result = await dialog.showSaveDialog({
-        title: '导出插件数据',
-        defaultPath: suggestedName || 'plugin-data.zip',
-        filters: [{ name: 'Zip', extensions: ['zip'] }]
-      })
-      return result.canceled ? null : (result.filePath ?? null)
-    },
-    pickFile: async (options) => {
-      const result = await dialog.showOpenDialog({
-        ...(options?.title ? { title: options.title } : {}),
-        ...(options?.filters ? { filters: options.filters } : {}),
-        properties: ['openFile']
-      })
-      return { canceled: result.canceled, filePaths: result.filePaths }
-    },
+    pickPackage: () => pickPluginPackage(dialog),
+    pickSaveFile: (suggestedName) => pickPluginExportTarget(dialog, suggestedName),
+    pickFile: (options) => pickPluginFile(dialog, options),
     subscribeResume: (callback) => {
       powerMonitor.on('resume', callback)
       return () => powerMonitor.removeListener('resume', callback)

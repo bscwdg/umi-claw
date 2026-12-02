@@ -4929,3 +4929,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① **P1**：previous 快照未存 apiVersion，回滚用当前值导致「版本回退但 API 版本不回退」→ previous 记 `existing.apiVersion`，C2-16 实测 v1→v1.1(api0) 回滚回 api1；② **P2**：`inspectPluginPackage` 不校验 apiVersion/N+1 预览成功 → 预览即拒 + 返回 `apiVersion/deprecation`；③ **P2**：PLUGIN-API 仍写「>=1」「N/N-1 待 Phase 1」「弃用写日志」→ 文档同步（告警在 status/UI，不额外写日志）；④ **P2**：lifecycle deprecation/UI 徽标零断言 → P63 锁 status/UI/preload；⑤ **P3**：内核缺省 1 与安装器缺省 HOST 分叉、UI 硬编码 `===0`、support 无负数下界 → 统一 HOST 缺省、UI 用 `deprecation` 字段、负数/NaN unsupported，P63 覆盖。
 - 前提不成立/已覆盖：`apiVersion 0` 只是 N-1 契约放宽（SDK 面未变，运行能力无差异风险由后续灰度验证）；`apiVersion N+1` 在 parse/registry/install 三处一致拒绝。
 - 登记/边界：未做「真实 API v0 插件激活」端到端（只测校验/安装/预览/回滚）；failed 兜底无 deprecation（坏清单无可靠 apiVersion）；C7/Phase 3 另计；全量 131 套 accept 未跑。
+
+---
+
+### 5.x 增量 62 · C8 事故演练（单链路）+ index 第九刀（2026-12-02）
+
+**计划口径**：B/C8「出事可禁用/回滚/保留证据」+ C「index.ts 拆分」。
+
+**改动**
+- 新增 `test/plugin-incident-drill.accept.mjs` D1–D6：**同一个 dataDir** 走完「安装 → kill switch → 安全模式 → 吊销（启动策略 + 安装期）→ 卸载后换 key 重装 → 卸载清两处数据 + 审计 action 精确断言」；注册 run-all。
+- 新增 `electron/main/startup/pluginDialogs.ts`（结构化 dialog 接口，不 import electron）：`pickPluginPackage/pickPluginFile/pickPluginExportTarget`；`index.ts` 三处 `pick*` 改薄包装，**index 1,938 → 1,918 行**。
+- `plugin-export-data` E5 改断言 index 薄包装 + 模块；**E6** 用 fake dialog 锁选包/选文件/保存（title/filters/默认名/取消语义）。
+- 计数 128 accept 文件 / ACCEPT 127 / 总 132；AGENTS/README/run-all/package/startup 四套断言同步；AGENTS/README/PLAN 行数 1,930→1,918。
+
+**验收**：`plugin-incident-drill` 6/6；`plugin-export-data` 6/6；`plugin` 74/74；`plugin-installer` 16/16；startup `app-protocol` 5/5、`lifecycle` 4/4、`tray` 7/7、`gateway-config` 5/5；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① **高**：`startup-app-protocol` A5 仍断言 1,930，全量 accept 必红 → 改 1,918 并收紧阈值，5/5；② **中**：演练原为 6 个独立 dataDir、kill switch/safe mode 未测安装期、吊销未测安装期、审计 `/install/` 会命中 `uninstall` 假绿 → 重写为**单 dataDir 链路**，D4 加安装期 `PLUGIN_REVOKED`，D6 按 JSON `action` 精确断言；③ **中**：E6 取消分支/选项转发未锁 → fake canceled 同时给 filePath/filePaths 且断言 null，补 title/filters/默认名断言；④ **文档**：README/PLAN 仍写 1,930、PROGRESS 缺条目 → 同步。
+- 前提不成立/已覆盖：`pluginDialogs` 三处选项与旧实现逐字一致、取消 null 语义未变；D4 吊销隔离用独立 key；计数 128/127/132 一致。
+- 登记/边界：演练是服务层自动化，不含真机 UI/runtime stopAll 运行中插件；D6 的 ctx.db 为路径级删除断言（不打开 SQLite 句柄）；全量 132 套 accept 未跑。

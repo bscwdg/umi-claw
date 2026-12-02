@@ -161,6 +161,8 @@ const ACCEPT = [
   ['plugin-download', 'test/plugin-download.accept.mjs'],
   // C8：吊销归因
   ['plugin-revocation', 'test/plugin-revocation.accept.mjs'],
+  // C8：事故演练（安装→止血→恢复→卸载）
+  ['plugin-incident-drill', 'test/plugin-incident-drill.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],
