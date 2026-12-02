@@ -478,6 +478,10 @@ export const HOST_CAPABILITIES = [
   'host.db.v1',
   'host.openclaw.v1',
   'host.notifications.v1',
+  'host.kv.v1',
+  'host.secrets.v1',
+  'host.http.v1',
+  'host.dialog.v1',
   'host.ui.slot.v1'
 ] as const
 

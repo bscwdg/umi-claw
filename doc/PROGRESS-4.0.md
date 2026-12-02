@@ -4284,3 +4284,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（A3a 独立只读子代理，首轮判「需修」）**：
 - 属实→已修：① P1 真实 manifest 无生产者、卡片永不出现 → work 设置页 + hello 命令成为真实生产者，C5 用真实 plugin.json 断言；② P1 settings 可指向 `/terminal`/`/config` 等宿主路由 → 强制 `/<pluginId>/` 前缀（manifest + collector 共享校验）+ UI resolve；③ P1 未匹配路由白屏 `.catch` 不触发 → `router.resolve(...).matched` 守卫 + 未安装提示；④ P1 启用/停用后卡片陈旧 → toggle/onChanged 后刷新 contributions；⑤ P2 只过滤 enabled 不看 state → 只收 activated，覆盖 failed；⑥ P2 `activation: []` 静默不激活 → 拒绝空数组；⑦ P2 onDemand 错误文案不友好 → 特判「已删除/onStartup」并断言；⑧ P2 安装器仍接受 onDemand → installer 同口径校验；⑨ P2 测试自证（删 loadContributions/改 preload 通道/`//`/长度/矛盾文档仍绿）→ C2/C3/C4 精确断言覆盖；⑩ P3 重复项不去重 → Set 去重；⑪ P3 两套校验复制 → manifest 复用 contributions 校验函数；⑫ P3 runtime `contributions()` 死方法 + 双源 → handler/方法共用 snapshot；⑬ P3 注释 typo/`A||A` 正则/`process.cwd` → 修；⑭ P3 文档状态漂移 → PLUGIN-API/PLAN-5.0 更新。
 - 登记/边界：`contributes` 只覆盖 builtin（第三方 UI 到 Phase 3，隔离插件不产生 UI 入口）；命令只展示不执行（快捷键/命令面板后续小批）；`.btn-link` 需 U38 登记，已在测试与提交里说明；`typecheck:vue` 仍是 ratchet（49<52），不是 0 错。
+
+---
+
+### 5.x 增量 29 · B / A3a 小批：capabilities 与 inject 合并校验（2026-12-02）
+
+**计划口径**：A3a「capabilities 与 inject 合并：allowlist；官方插件声明但不 inject 的能力要能解释」。
+
+**改动**
+- 新增 `electron/main/kernel/capabilityConsistency.ts`：`CAPABILITY_SERVICE_MAP`（db/config/openclaw/notifications/kv/secrets/http/dialog）、`CAPABILITY_SURFACE`（ipc/jobs/ui.slot 免注入）、`PUBLIC_INJECT`（与 `PUBLIC_SERVICE_NAMES` 同源）、`validateCapabilityConsistency(manifest,{thirdParty,authorizedServices})`：
+  - 官方：服务能力必须在 `inject` 中；
+  - 第三方：服务能力必须在 `permissions.services`（运行期真正注入的服务）中，`inject` 只做格式/公开 allowlist 校验；内部服务拒绝。
+- `kernel/registry.ts`：注册期校验一致性，issue → `MANIFEST_INVALID` field=inject。
+- `services/pluginInstaller.ts`：新增 `checkThirdPartyCapabilityConsistency(raw, authorizedServices)`（纯函数，类型畸形 fail-closed，`capabilities` 必须匹配 `host.*.vN`）；`parseManifest` 按 `permissions.services` 授权校验；`inspectPluginPackage` 预览阶段同样拒绝；失败 message 按 code 区分（不再一律 apiVersion/engines）。
+- `HOST_CAPABILITIES` 与映射对齐：补 `host.kv.v1/host.secrets.v1/host.http.v1/host.dialog.v1`；移除无生产工厂的 `host.voice.v1` 映射；`plugins/work` 移除未 inject/未使用的 `host.notifications.v1`（resources 同步）。
+- 新增 `test/plugin-capabilities.accept.mjs`（Q1–Q5）并注册 run-all：映射全量（每个映射注入/缺失双向）、表面能力、`PUBLIC_INJECT` 同源、真实清单、map↔HOST_CAPABILITIES 全量对齐、registry 注册拒绝、**真实签名包 installPlugin 端到端**（未授权 db 拒绝 / 已授权 db 通过 / 畸形类型拒绝 / 预览拒绝 / 错误文案）、文档精确标记。
+- PLUGIN-API/PLAN-5.0 更新；counts 111 套 / ACCEPT 106 / 107 个 `.accept.mjs`。
+
+**验收**：`plugin-capabilities` 5/5；`plugin` 74/74；`plugin-contract` 3/3；`plugin-api` 4/4；`plugin-installer` 13/13；`plugin-contributes` 5/5；`plugin-sdk-alias` 6/6；`boundary` 10/10；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（A3a 独立只读子代理，首轮判「需修」）**：
+- 属实→已修：① F1 高：第三方校验字段错位（运行期由 permissions.services 注入，却校验 inject）→ 校验改为 `authorizedServices = permissions.services`，inject 只做格式/公开 allowlist；Q1/Q4 覆盖「inject 有 db 但未授权拒绝、inject 空但已授权通过」；② F2 映射/HOST_CAPABILITIES 脱节 → 补 kv/secrets/http/dialog 能力、移除无工厂 voice 映射、Q2 双向全量对齐（map⊆HOST、HOST⊆map∪surface）；③ F3 无映射完整性门禁 → Q1 遍历全部映射双向断言，Q2 反向校验 HOST_CAPABILITIES，删映射/新能力漏映射会红；④ F4 Q4 未覆盖安装器接线 → 真实签名包 `packPlugin` + `installPlugin` 端到端（含预览 inspect 拒绝），不再只静态 grep；⑤ F5 安装器畸形类型静默归一 → `capabilities/inject` 非数组/非字符串/格式非法 fail-closed；⑥ F6 失败文案误导 + 预览不校验 → message 按 code 区分，inspect 同口径；⑦ F7 文档口径漂移 → 写明单向规则、第三方权限生效字段、inspect 一次校验边界；⑧ F8 Q5 可被回退绕过 → 精确断言 PLAN `✅ A3a — 服务能力必须 inject 对应服务`；⑨ F9 PUBLIC_INJECT 手抄 → Q1 断言与 `PUBLIC_SERVICE_NAMES` 相等；⑩ F10 第三方不走 registry → 文档登记「仅预览/安装一次，启动不重读」。
+- 登记/边界：官方 builtin 与第三方校验入口不同（registry vs installer）；voice 服务/能力仍为契约预留，无生产工厂，故不提供映射；`typecheck:vue` 仍 ratchet 49<52（非 0 错）。

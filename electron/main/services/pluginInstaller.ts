@@ -11,6 +11,7 @@ import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
 import type { PluginPermissions } from '../kernel/manifest'
 import { describePermissions, diffPermissions, normalizePermissionList } from './pluginPermissionText'
 import { parsePluginPermissions, satisfiesHostRange } from '../kernel/manifest'
+import { validateCapabilityConsistency } from '../kernel/capabilityConsistency'
 
 export interface PluginTrustEntry {
   fingerprint: string
@@ -172,6 +173,34 @@ function extractPackage(packageFile: string, targetDir: string): { ok: true } | 
   }
 }
 
+/** 第三方安装前能力一致性校验（纯函数，供 parseManifest 与验收复用） */
+export function checkThirdPartyCapabilityConsistency(
+  raw: { id?: string; capabilities?: unknown; inject?: unknown },
+  authorizedServices: string[] = []
+): 'PACKAGE_MANIFEST_INVALID' | null {
+  const pattern = /^host\.[a-z0-9-]+\.v\d+$/
+  const strings = (value: unknown, pattern?: RegExp): string[] | null => {
+    if (value === undefined) return []
+    if (!Array.isArray(value)) return null
+    const out: string[] = []
+    for (const item of value) {
+      if (typeof item !== 'string') return null
+      if (pattern && !pattern.test(item)) return null
+      out.push(item)
+    }
+    return out
+  }
+  const capabilities = strings(raw.capabilities, pattern)
+  if (capabilities === null) return 'PACKAGE_MANIFEST_INVALID'
+  const inject = strings(raw.inject, /^[a-z][a-z0-9-]*$/)
+  if (inject === null) return 'PACKAGE_MANIFEST_INVALID'
+  const issues = validateCapabilityConsistency(
+    { id: raw.id, capabilities, inject },
+    { thirdParty: true, authorizedServices }
+  )
+  return issues.length ? 'PACKAGE_MANIFEST_INVALID' : null
+}
+
 const RESERVED_PLUGIN_IDS = new Set(['work', 'marketing', 'hello', 'host', 'plugin', 'system', 'app', 'umi'])
 
 function parseManifest(
@@ -186,11 +215,14 @@ function parseManifest(
       apiVersion?: number
       engines?: { host?: string }
       activation?: unknown
+      capabilities?: unknown
+      inject?: unknown
       permissions?: PluginPermissions
       configSchema?: Record<string, unknown>
     }
     if (!raw.id || !/^[a-z][a-z0-9-]*$/.test(raw.id)) return null
     if (RESERVED_PLUGIN_IDS.has(raw.id)) return { code: 'PLUGIN_ID_RESERVED' }
+    let parsedPermissions: PluginPermissions | undefined
     if (raw.permissions !== undefined) {
       // 与内核 parseManifest 同一套校验：fs 安全路径、network 域名、services allowlist、未知键
       const parsed = parsePluginPermissions(raw.permissions, raw.id)
@@ -198,6 +230,7 @@ function parseManifest(
         // 保留历史语义：非公开服务仍是 PLUGIN_PERMISSION_DENIED（其余按清单非法处理）
         return { code: /services/i.test(parsed.message) ? 'PLUGIN_PERMISSION_DENIED' : 'PACKAGE_MANIFEST_INVALID' }
       }
+      parsedPermissions = parsed.value
     }
     // A3a：第三方也不得声明 onDemand / 空 activation（隔离 runtime 不按 activation 启动，声明无意义）
     if (raw.activation !== undefined) {
@@ -214,12 +247,13 @@ function parseManifest(
     if (raw.engines?.host && !satisfiesHostRange(hostVersion, raw.engines.host)) {
       return { code: 'PLUGIN_INCOMPATIBLE' }
     }
-    const permissions = raw.permissions === undefined ? undefined : parsePluginPermissions(raw.permissions, raw.id)
+    const capabilityError = checkThirdPartyCapabilityConsistency(raw, parsedPermissions?.services ?? [])
+    if (capabilityError) return { code: capabilityError }
     return {
       id: raw.id,
       version: raw.version,
       name: raw.name ?? raw.id,
-      permissions: permissions && permissions.ok ? permissions.value : undefined,
+      permissions: parsedPermissions,
       configSchema: raw.configSchema
     }
   } catch {
@@ -446,6 +480,8 @@ export function inspectPluginPackage(options: {
     const raw = JSON.parse(new AdmZip(options.packageFile).getEntry('plugin.json')!.getData().toString('utf8')) as {
       id?: string
       version?: string
+      capabilities?: unknown
+      inject?: unknown
     }
     if (!raw.id || !raw.version) return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: '缺少 id/version' }
     const permissionResult = readPackagePermissions(options.packageFile)
@@ -454,6 +490,14 @@ export function inspectPluginPackage(options: {
       return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: `权限声明非法：${permissionResult.message}` }
     }
     const permissions = permissionResult.permissions
+    const capabilityError = checkThirdPartyCapabilityConsistency(raw, permissions?.services ?? [])
+    if (capabilityError) {
+      return {
+        ok: false,
+        code: capabilityError,
+        message: '插件能力声明非法：capabilities 对应的服务必须在 permissions.services 中，且 inject 只能使用公开服务'
+      }
+    }
     const permissionSummary = describePermissions(permissions)
     let permissionDiff: ReturnType<typeof diffPermissions> | undefined
     if (options.dataDir) {
@@ -605,7 +649,15 @@ function installPluginImpl(options: InstallOptions): InstallResult {
   }
   if ('code' in manifest) {
     rmSync(stagingDir, { recursive: true, force: true })
-    return { ok: false, code: manifest.code, message: 'apiVersion/engines 与宿主不兼容' }
+    const message =
+      manifest.code === 'PLUGIN_ID_RESERVED'
+        ? '插件 id 是宿主保留字'
+        : manifest.code === 'PLUGIN_INCOMPATIBLE'
+          ? 'apiVersion/engines 与宿主不兼容'
+          : manifest.code === 'PLUGIN_PERMISSION_DENIED'
+            ? '插件申请了未公开服务（permissions.services）'
+            : '插件清单非法（capabilities/inject/activation 与宿主契约不一致）'
+    return { ok: false, code: manifest.code, message }
   }
   if (existing && !isSubsetPermissions(manifest.permissions, existing.permissions)) {
     rmSync(stagingDir, { recursive: true, force: true })

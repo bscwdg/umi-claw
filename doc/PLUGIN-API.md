@@ -94,6 +94,13 @@ export interface PluginModule {
   - `services` 只允许公开服务清单（`db/openclaw/notifications/config/kv/secrets/voice/http/dialog`）。
   - 未知键/未知服务 **fail-closed**，不做静默忽略。
 - `configSchema` 仅 JSON Schema 子集（见 §七）；超限拒绝。
+- `capabilities` 与 `inject` 必须一致（A3a 合并校验）：
+  - 服务能力映射：`host.db.v1`→`db`、`host.config.v1`→`config`、`host.openclaw.v1`→`openclaw`、`host.notifications.v1`→`notifications`、`host.kv.v1`→`kv`、`host.secrets.v1`→`secrets`、`host.voice.v1`→`voice`、`host.http.v1`→`http`、`host.dialog.v1`→`dialog`；声明了服务能力就**必须**把对应服务放进 `inject`，否则注册期 `MANIFEST_INVALID`（field=inject）。
+  - 表面能力 `host.ipc.v1` / `host.jobs.v1` / `host.ui.slot.v1` 由 `ctx`/renderer 直接提供，不需要 inject 服务。
+  - **第三方运行期注入的是 `permissions.services`（不是 `inject`）**：声明服务能力时，对应服务必须出现在 `permissions.services`；`inject` 只做格式/公开 allowlist 校验。官方内置仍按 `inject` 注入。
+  - 第三方校验只在**预览/安装时**执行一次：`InstallRecord` 不存 capabilities/inject，启动不再重读清单；若未来把 inject 变成第三方生效字段，必须在启动时从包目录重校验。
+  - 第三方 `inject` 只允许 `host` + 公开服务 allowlist；内部能力（`consent/abort/hostOps/legacyDb`）安装期直接拒绝（`PACKAGE_MANIFEST_INVALID`）。
+  - `contributions.settings/commands`：宿主收集并展示；settings 必须是本插件路由（`/<id>/` 前缀），commands 只做可发现性。
 - 官方插件可省略 `permissions`（可信默认），第三方必须显式声明。
 - `channels` 仅官方可租用；第三方必须为空。
 - `trust` 不是 manifest 字段；由包签名/内置来源决定。
@@ -109,7 +116,7 @@ interface PluginContextV1 {
   readonly host: { version: string; platform: string }
   readonly logger: PluginLogger
   readonly jobs: PluginJobs
-  /** 仅 manifest.inject 含 config 时存在；未声明时为 undefined */
+  /** 官方：仅 manifest.inject 含 config 时存在；第三方：仅 permissions.services 含 config 时存在 */
   readonly config?: PluginConfigApi
   readonly services: {
     db?: PluginDbApiV1

@@ -136,7 +136,7 @@ renderer
 2. **事件/流式 RPC**：9 处 `handleEvent` 依赖 `event.sender`；第三方不得拿 Electron event；插件流通过 supervisor 的事件通道投递。
 3. **`onDemand`**：✅ A3a 删除（懒激活入口未实现；manifest 声明即 `MANIFEST_INVALID`）。
 4. **`contributes.settings` / `commands`**：✅ A3a 宿主收集并在插件管理页展示（设置页入口 + 命令列表；命令只做可发现性）。
-5. **`capabilities` 与 `inject` 合并**：allowlist；工作插件声明但不 inject 的能力要能解释。
+5. **`capabilities` 与 `inject` 合并**：✅ A3a — 服务能力必须 inject 对应服务（官方按 inject、第三方按 permissions.services）、表面能力免注入；第三方 inject 仅公开 allowlist；work 已移除未 inject 的 notifications 能力。
 6. **`voice`**：补工厂或移除类型；不留给第三方。
 7. **`migrations`**：字段与实现对齐；第三方迁移只允许 `CREATE TABLE/INDEX`、`ALTER TABLE ADD COLUMN`，禁 `ATTACH/PRAGMA/VACUUM/INSERT` 等；宿主执行前白名单校验。
 8. **`ctx.host` 拆分**：公开 `version/platform`；`dataDir/paths` 仅官方 internal。
@@ -205,7 +205,7 @@ Phase 0 出口评审：B0 ADR 通过 → API v1-final 冻结（后续不兼容�
 Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；以下计划项**未在 Phase 0 完成**，明确移交 Phase 1，不阻塞 4.3.0：
 
 - A2（2026-12-02 已落地）：`@umi/plugin-sdk/*` alias 在 tsconfig/vite/esbuild 统一；仓内插件/模板全部迁移，`pluginSdkLegacy=0` ratchet 锁死；第三方 pack 把 public SDK 静态打进 main.js（official/client 拒绝）。
-- A3a 剩余：async/事件流 RPC、`capabilities`/`inject` 合并、`ctx.host` 公开/内部拆分、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand` 与 `contributes.settings/commands` 消费已于 2026-12-02 落地。
+- A3a 剩余：async/事件流 RPC、`ctx.host` 公开/内部拆分、hostBridge 收窄（13 consumers）、consent host→work 反向读、marketing `knowledge.search` 缺口、数据根统一 `<dataDir>/plugins/<id>/`/保留 id；`onDemand`、`contributes.settings/commands`、`capabilities`/`inject` 合并已于 2026-12-02 落地。
 - A6：host import 0；UI 仅 4 处 ConfirmDialog `.vue` 直连（`.ts` SDK 无法 re-export SFC；由 ratchet 锁死，不再新增）。
 - A7：文档/PLAN/AGENTS 已评审；4.3.0 **只升版本号，未生成 tag/安装包**（发布产物待用户真机验收后出）。
 - 门禁扩容（`plugins/**` 的 node:fs/child_process、templates/plugin-sdk typecheck）与 SDK 内部 host import 白名单已部分落地；完整负向门禁随 Phase 1 B2/B4。

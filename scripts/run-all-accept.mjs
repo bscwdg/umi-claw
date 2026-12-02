@@ -119,6 +119,8 @@ const ACCEPT = [
   ['plugin-sdk-alias', 'test/plugin-sdk-alias.accept.mjs'],
   // A3a：contributes.settings/commands 消费 + onDemand 删除
   ['plugin-contributes', 'test/plugin-contributes.accept.mjs'],
+  // A3a：capabilities/inject 合并校验
+  ['plugin-capabilities', 'test/plugin-capabilities.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

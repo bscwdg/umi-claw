@@ -12,6 +12,7 @@ import {
   satisfiesHostRange,
   type PluginManifest
 } from './manifest'
+import { validateCapabilityConsistency } from './capabilityConsistency'
 import type { PluginModule } from './plugin'
 
 export type PluginState = 'discovered' | 'validated' | 'activated' | 'deactivated' | 'disabled' | 'failed'
@@ -124,6 +125,14 @@ export class PluginRegistry {
         'MANIFEST_INVALID',
         `插件 ${manifest.id} 需要宿主未提供的能力：${missing.join(', ')}（宿主支持：${this.hostCapabilities.join(', ')}）`,
         { pluginId: manifest.id, field: 'capabilities' }
+      )
+    }
+    const consistencyIssues = validateCapabilityConsistency(manifest)
+    if (consistencyIssues.length) {
+      throw new PluginManifestError(
+        'MANIFEST_INVALID',
+        `插件 ${manifest.id} 的 capabilities/inject 不一致：${consistencyIssues.map((i) => i.detail).join('；')}`,
+        { pluginId: manifest.id, field: 'inject' }
       )
     }
     const unknownServices = manifest.inject.filter((s) => !this.hostServices.includes(s))
