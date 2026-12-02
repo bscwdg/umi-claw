@@ -121,10 +121,10 @@ await r.check('H4', '文档：PLAN 记录 index.ts 拆分第四刀', () => {
   const plan = read('doc/PLAN-5.0-EXTENSIBILITY.md')
   assert(/第四刀/.test(plan) && /gatewayConfig\.ts/.test(plan), 'PLAN 精确记录第四刀 + 模块名')
   const agents = read('AGENTS.md')
-  assert(agents.includes('2,027 行'), 'AGENTS 行数 2,027')
-  assert(agents.includes('121 套验收（ACCEPT 116') && agents.includes('117 个 `.accept.mjs`、run-all `ACCEPT` 116 项'), 'AGENTS 计数 121/116/117')
+  assert(agents.includes('1,971 行'), 'AGENTS 行数 1,971')
+  assert(agents.includes('122 套验收（ACCEPT 117') && agents.includes('118 个 `.accept.mjs`、run-all `ACCEPT` 117 项'), 'AGENTS 计数 122/117/118')
   const readme = read('README.md')
-  assert(readme.includes('121 套（accept×116'), 'README 计数 121/116')
+  assert(readme.includes('122 套（accept×117'), 'README 计数 122/117')
   return '文档 ✓'
 })
 

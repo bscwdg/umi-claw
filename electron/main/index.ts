@@ -64,6 +64,7 @@ import { configureUserDataPaths } from './startup/userData'
 import { readActualGatewayPort } from './startup/gatewayPort'
 import { runStartupProbes } from './startup/probes'
 import { registerAppProtocol } from './startup/appProtocol'
+import { createAppTray } from './startup/tray'
 import { getOpenClawRuntimeConfig as getOpenClawRuntimeConfigFrom, resolveGatewayModelsFromConfig } from './startup/gatewayConfig'
 import { createApprovalNotifier, shouldSuppressApprovalToast } from './services/approvalNotifier'
 import { createApprovalOpenRelay, type ApprovalOpenRelay } from './services/approvalOpenRelay'
@@ -110,7 +111,6 @@ import { DatabaseClient, WORK_DB_FILENAME } from './database/database'
 import { subprocessRegistry } from './subprocessRegistry'
 
 let mainWindow: BrowserWindow | null = null
-let tray: Tray | null = null
 let clawManager: ClawManager
 let configManager: ConfigManager
 let telemetry: TelemetryService | null = null
@@ -994,79 +994,23 @@ function createWindow(): void {
 }
 
 function createTray(): void {
-  // 增加图标加载的错误处理，防止因图标缺失导致崩溃
-  let icon: Electron.NativeImage
-  try {
-    const iconPath = app.isPackaged
-      ? join(process.resourcesPath, 'resources', 'tray.png')
-      : join(__dirname, '../../resources/tray.png')
-    if (!existsSync(iconPath)) {
-      //  fallback 或者使用默认图标，这里假设必须存在，若不存在则使用空图像防止崩溃
-      console.warn('Tray icon not found at:', iconPath)
-      icon = nativeImage.createEmpty()
-    } else {
-      icon = nativeImage.createFromPath(iconPath)
-    }
-  } catch (e) {
-    console.error('Failed to load tray icon', e)
-    icon = nativeImage.createEmpty()
-  }
-
-  // 确保图标尺寸合适
-  const resizedIcon = icon.isEmpty() ? icon : icon.resize({ width: 16, height: 16 })
-  tray = new Tray(resizedIcon)
-
-  const updateMenu = (running: boolean) => {
-    const menu = Menu.buildFromTemplate([
-      {
-        label: running ? '🟢 OpenClaw 运行中' : '🔴 OpenClaw 已停止',
-        enabled: false
-      },
-      { type: 'separator' },
-      {
-        label: '显示主窗口',
-        click: () => {
-          mainWindow?.show()
-          mainWindow?.focus()
-        }
-      },
-      {
-        label: running ? '停止服务' : '启动服务',
-        click: async () => {
-          if (running) {
-            await clawManager.stop()
-          } else {
-            // 硬性闸门：未同意用户协议不得启动（与 IPC 同口径）
-            try {
-              await assertConsent()
-              await clawManager.start()
-            } catch (e) {
-              console.error('[Tray] 启动被拒:', (e as Error)?.message)
-            }
-          }
-        }
-      },
-      { type: 'separator' },
-      {
-        label: '退出',
-        click: () => {
-          ; (app as any).isQuiting = true
-          clawManager.handleAppQuit().finally(() => app.quit())
-        }
-      }
-    ])
-    tray!.setContextMenu(menu)
-  }
-
-  tray.setToolTip('Umi Claw')
-  updateMenu(false)
-  tray.on('click', () => {
-    mainWindow?.show()
-    mainWindow?.focus()
+  createAppTray({
+    isPackaged: app.isPackaged,
+    devIconPath: join(__dirname, '../../resources/tray.png'),
+    packagedIconPath: join(process.resourcesPath, 'resources', 'tray.png'),
+    exists: existsSync,
+    nativeImage,
+    createTray: (image) => new Tray(image as Electron.NativeImage),
+    buildMenu: (template) => Menu.buildFromTemplate(template as Electron.MenuItemConstructorOptions[]),
+    getWindow: () => mainWindow,
+    clawManager,
+    assertConsent,
+    markQuitting: () => {
+      ;(app as any).isQuiting = true
+    },
+    quit: () => app.quit(),
+    logger: (message) => console.error(message)
   })
-
-  // 监听状态变化更新托盘
-  clawManager.on('statusChange', (running: boolean) => updateMenu(running))
 }
 
 // ─── marketing DB Worker wiring（Electron 相关路径解析集中在这里） ───────────────

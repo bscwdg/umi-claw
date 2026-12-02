@@ -141,6 +141,8 @@ const ACCEPT = [
   ['startup-probes', 'test/startup-probes.accept.mjs'],
   // C：index.ts 拆分（app:// 协议边界）
   ['startup-app-protocol', 'test/startup-app-protocol.accept.mjs'],
+  // C：index.ts 拆分（系统托盘）
+  ['startup-tray', 'test/startup-tray.accept.mjs'],
   // C1（增量 2）：配置 → 能力位派生（推导入参、禁手填、UI 只读能力位）
   ['capabilities', 'test/capabilities.accept.mjs'],
   ['character-content', 'test/character-content.accept.mjs'],

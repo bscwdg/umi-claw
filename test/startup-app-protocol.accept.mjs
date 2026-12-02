@@ -109,7 +109,7 @@ await r.check('A5', 'index 接线：单次注册、旧实现移出、行数继�
   const plan = read('doc/PLAN-5.0-EXTENSIBILITY.md')
   assert(/第六刀/.test(plan) && /startup\/appProtocol\.ts/.test(plan), 'PLAN 记录第六刀 + 模块名')
   const agents = read('AGENTS.md')
-  assert(agents.includes('2,027 行'), 'AGENTS 行数 2,027')
+  assert(agents.includes('1,971 行'), 'AGENTS 行数 1,971')
   const readyAt = index.indexOf('app.whenReady()')
   const registerAt = index.indexOf('registerAppProtocol({')
   assert(readyAt > 0 && registerAt > readyAt, '注册在 whenReady 内')
@@ -117,7 +117,7 @@ await r.check('A5', 'index 接线：单次注册、旧实现移出、行数继�
   const windowCallAt = index.indexOf('\n  createWindow()', readyAt)
   assert(windowCallAt > registerAt, '注册在 createWindow 调用之前')
   const lines = index.replace(/\n$/, '').split('\n').length
-  assert(lines <= 2027, `index 行数继续下降（${lines} <= 2027）`)
+  assert(lines <= 1971, `index 行数继续下降（${lines} <= 1971）`)
   return `index 第六刀（${lines} 行）✓`
 })
 

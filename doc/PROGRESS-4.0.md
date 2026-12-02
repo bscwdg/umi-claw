@@ -4496,3 +4496,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 属实→已修：① P0 H4 仍锁旧计数（AGENTS 2,070/120/115、README 120/115）→ 同步 2,027/121/116/117（AGENTS §9.10 单列说明）；② PROGRESS 缺第六刀 → 本条补记；③ AGENTS:266 与 :17 计数矛盾 → 统一 ACCEPT 116；④ A5 只文本断言、注册块移位仍绿 → 增加「注册在 whenReady 内且在 createWindow 调用之前」位置断言 + PLAN 第六刀/AGENTS 2,027 断言；⑤ junction/symlink 越界与旧实现同源 → 模块头与 PLAN 登记已知边界。
 - 前提不成立/已覆盖：新模块与 HEAD 旧块归一化后逐行等价；安全无绕过（%2e%2e/%2f/%5c、UNC、盘符、短名、ADS/NUL 全部 403 或落回 outDir）；`startsWith(outDir+sep)` 与旧实现逐字相同。
 - 登记/边界：A2 为 Windows 语义（accept 只在 windows-latest 跑）；`typecheck:vue` ratchet 49<52；全量 121 套 accept 未跑。
+
+---
+
+### 5.x 增量 40 · C 小债：index.ts 拆分第七刀（系统托盘）（2026-12-02）
+
+**计划口径**：C「index.ts 拆分」（目标 ≤1,800 行）。
+
+**改动**
+- 新增 `electron/main/startup/tray.ts`：`createAppTray(deps)` —— 图标缺失/异常兜底 empty、resize 16、五项菜单（状态/显示/启停/退出）、启停前 `assertConsent`、退出先 `handleAppQuit` 再 quit、`statusChange` 联动、click 唤窗口；模块内 `activeTray` 保引用 + `getActiveTray`。
+- `index.ts` 删除原 createTray 实现（约 90 行），改薄包装注入 Electron Tray/Menu/nativeImage/clawManager/assertConsent；删除未读的 tray 变量；**2,027 → 1,971 行**。
+- 新增 `test/startup-tray.accept.mjs` T1–T7 并注册 run-all：图标缺失/异常/打包路径、菜单文案与顺序、启动先同意、退出顺序（handleAppQuit→quit）、状态联动、同意被拒日志、click 聚焦、activeTray 引用、index/PLAN/AGENTS 计数；counts 122/ACCEPT117/118。
+- 菜单 `type` 收窄为字面量联合（`'separator' | ...`），避免 cast 掩盖非法值（审查 P2）。
+
+**验收**：`startup-tray` 7/7；`startup-app-protocol` 5/5；`startup-gateway-config` 5/5；`plugin` 74/74；`ui` 42/42；`character.core` 114/114；typecheck node/web/vue 通过；check:boundary 0/0/0/0；`npm run build` 通过。
+
+**对抗审查（独立只读子代理，结论「代码可提交，文档需修」）**：
+- 属实→已修：① PROGRESS 缺第七刀 → 本条补记；② AGENTS §10 仍 121/116 → 统一 122/117；③ 菜单 `type?: string` + cast 使非法 type 不报错 → 收窄字面量联合；④ 测试缺口：空图 resize、图标异常抛错、打包/开发图标精确路径、退出 handleAppQuit 顺序、启动被拒精确日志、PLAN/AGENTS 计数 → T1–T7 补齐；⑤ `getActiveTray` 零消费 → T7 断言 activeTray 保引用（防 GC）。
+- 前提不成立/已覆盖：tray.ts 与 HEAD createTray 逐项等价（图标兜底/resize/菜单/启停闸门/退出/状态联动/click/tooltip）；`clawManager` 先于 createTray、单次调用；旧 import 仍被注入使用。
+- 登记/边界：缺图标日志 `console.warn`→注入 logger 的 error（无功能影响）；`typecheck:vue` ratchet 49<52；全量 122 套 accept 未跑。
