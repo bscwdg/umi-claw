@@ -55,10 +55,8 @@ import { registerSkillsIpc } from './ipc/host/skills'
 import { registerChannelsIpc } from './ipc/host/channels'
 import { registerConfigIpc } from './ipc/host/config'
 import { registerApprovalIpc } from './ipc/host/approvals'
-import { registerSessionUsageIpc } from './ipc/host/sessionUsage'
 import { registerAppRouteIpc } from './ipc/host/appRoute'
 import { createApprovalClient, readGatewayToken } from './services/approvalClient'
-import { createSessionUsageClient } from './services/sessionUsage'
 import { createApprovalRoute } from './services/approvalRoute'
 import { applyApprovalGateConfig, approvalGateTarget } from './services/approvalGateConfig'
 import { createLogForwarding } from './startup/logForwarding'
@@ -66,6 +64,7 @@ import { configureUserDataPaths } from './startup/userData'
 import { readActualGatewayPort } from './startup/gatewayPort'
 import { runStartupProbes } from './startup/probes'
 import { registerAppProtocol } from './startup/appProtocol'
+import { registerSessionUsage } from './startup/sessionUsage'
 import { createAppTray } from './startup/tray'
 import {
   applyLoginItemSettings as applyLoginItemSettingsImpl,
@@ -117,7 +116,6 @@ import { AppError, ERROR_CODES } from './services/errors'
 import { resolveConversationKey } from './services/conversationKeyRegistry'
 import { DatabaseClient, WORK_DB_FILENAME } from './database/database'
 import { subprocessRegistry } from './subprocessRegistry'
-
 let mainWindow: BrowserWindow | null = null
 let clawManager: ClawManager
 let configManager: ConfigManager
@@ -1188,17 +1186,7 @@ function registerIpcHandlers(): void {
     route: approvalRoute,
     setGate: async (enabled) => applyApprovalGateConfig(approvalGateTarget(configManager.getDataDir(), resourcesRoot()), enabled)
   })
-
-  // Phase 2.5：会话用量观测（sessions list CLI + 5 分钟缓存/单飞/降级；只读，不写任何业务数据）
-  registerSessionUsageIpc(ipcMain, {
-    client: createSessionUsageClient({
-      dataDir: () => configManager.getDataDir(),
-      nodePath: () => configManager.getNodePath(),
-      // 同审批面 P0：CLI 默认探 18789，App 网关在 3213，必须显式传端口
-      port: () => configManager.getConfig().port || 3213
-    })
-  })
-
+  registerSessionUsage(ipcMain, configManager) // Phase 2.5 会话用量（薄接线，逻辑在 services/sessionUsage.ts）
   // OpenClaw 进程管理（4.1 WP5-a 第四批拆到 ipc/host/claw.ts）
   registerClawIpc(ipcMain, {
     isEnvUpdateInFlight: () => envUpdateInFlight,

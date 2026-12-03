@@ -562,16 +562,52 @@ await r.check('I2', 'IPC：取数失败映射 OPENCLAW_*；groupBy 非法回落 
   return '错误映射/groupBy 防御 ✓'
 })
 
-// ── W1 接线：宿主注册 + preload 暴露（源码级断言，防回退） ──
-await r.check('W1', '接线：index.ts 注册 IPC/创建 client；preload 暴露 usage.sessionsSummary', async () => {
+// ── W1 接线：薄模块 + index 注册 + preload 暴露（源码级断言，防回退） ──
+await r.check('W1', '接线：startup 薄模块组装 client/IPC；index 一行注册；preload 暴露', async () => {
   const { readFileSync } = await import('node:fs')
   const index = readFileSync(join(__dirname, '..', 'electron', 'main', 'index.ts'), 'utf8')
-  assert(index.includes('registerSessionUsageIpc(ipcMain'), '宿主注册会话用量 IPC')
-  assert(index.includes('createSessionUsageClient'), '宿主创建 client')
+  // index.ts 只做薄装配（守住行数硬门禁），具体 client/IPC 在薄模块里
+  assert(index.includes("from './startup/sessionUsage'"), 'index 引入薄接线模块')
+  assert(/registerSessionUsage\(ipcMain,\s*configManager\)/.test(index), 'index 一行注册会话用量')
+  assert(!index.includes('createSessionUsageClient'), 'client 创建下沉到薄模块，不堆在 index')
+
+  const wiring = readFileSync(join(__dirname, '..', 'electron', 'main', 'startup', 'sessionUsage.ts'), 'utf8')
+  assert(wiring.includes('createSessionUsageClient'), '薄模块创建 client')
+  assert(wiring.includes('registerSessionUsageIpc'), '薄模块注册 IPC')
+  assert(wiring.includes('OPENCLAW_GATEWAY_PORT') || wiring.includes('getConfig().port'), '薄模块传网关端口')
+  assert(!wiring.includes("from 'electron'"), '薄模块不直接 import electron（ipcMain 注入，可纯 Node 测）')
+
   const preload = readFileSync(join(__dirname, '..', 'electron', 'preload', 'index.ts'), 'utf8')
   assert(preload.includes("'usage:sessions:summary'"), 'preload 暴露通道')
   assert(preload.includes('sessionsSummary'), 'preload 暴露 sessionsSummary 方法')
   return '接线 ✓'
+})
+
+// ── W2 薄模块行为：fake config + fake registrar，确认真注册 usage:sessions:summary ──
+const wiringMod = await import(
+  pathToFileURL(bundleEntry('electron/main/startup/sessionUsage.ts', 'session-usage-wiring.mjs')).href
+)
+await r.check('W2', 'startup/sessionUsage 薄模块：注入 config 后注册唯一通道并可处理 summary', async () => {
+  const handlers = new Map()
+  const fakeIpc = { handle: (channel, listener) => handlers.set(channel, listener) }
+  const fakeConfig = {
+    getDataDir: () => join(__dirname, '.tmp', 'su-wiring-data'),
+    getNodePath: () => 'C:/runtime/node.exe',
+    getConfig: () => ({ port: 3213 })
+  }
+  wiringMod.registerSessionUsage(fakeIpc, fakeConfig)
+  assertEq(handlers.size, 1, '薄模块只注册 1 个通道')
+  assert(handlers.has(SESSION_USAGE_CHANNELS.summary), '注册 usage:sessions:summary')
+  // 无网关时取数失败：应回结构化失败信封（OPENCLAW_*），不抛宿主
+  const res = await handlers.get(SESSION_USAGE_CHANNELS.summary)({}, { days: 7 })
+  assertEq(res.ok, false, '无 CLI 环境回失败信封（不抛）')
+  assert(['OPENCLAW_NOT_READY', 'OPENCLAW_TIMEOUT'].includes(res.error.code), '失败码是 OPENCLAW_* 之一')
+
+  // 端口兜底（P2-2）：config 缺省/为 0 都必须回落 3213，CLI 默认探 18789，传错会连错网关
+  assertEq(wiringMod.resolveSessionUsagePort({ getConfig: () => ({ port: 0 }) }), 3213, 'port=0 回落 3213')
+  assertEq(wiringMod.resolveSessionUsagePort({ getConfig: () => ({}) }), 3213, 'port 缺省回落 3213')
+  assertEq(wiringMod.resolveSessionUsagePort({ getConfig: () => ({ port: 4321 }) }), 4321, '显式端口原样使用')
+  return '薄模块注册/降级/端口兜底 ✓'
 })
 
 const result = r.toJSON()
