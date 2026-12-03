@@ -49,19 +49,21 @@ await r.check('L1', '文件齐全；Dockerfile 非 root/HEALTHCHECK/带 tools/ev
 })
 
 // ── L2 lab_core selftest：真实数据集（复用 run.py 校验）+ 命令拼装 ──
-await r.check('L2', 'lab_core --selftest：发现 60 条 golden、命令固定 mock', async () => {
+await r.check('L2', 'lab_core --selftest：发现 golden 全量用例、命令固定 mock', async () => {
   const result = run(python, ['services/lab/lab_core.py', '--selftest'])
   assertEq(result.status, 0, `selftest 失败：${result.stderr?.slice(-300)}`)
   const payload = JSON.parse(result.stdout)
   const golden = payload.datasets.find((item) => item.file === 'golden-v1.jsonl')
   assert(golden, '应发现 golden-v1.jsonl')
-  assertEq(golden.cases, 60, 'golden-v1 应为 60 条')
-  assertEq(golden.sha256.length, 12, '数据集 raw-bytes 指纹长度（与 run.py dataset_digest 一致）')
+  // 用例数随 P2-2 扩充（60→66）：这里断言「≥60 且与文件真实条数一致」，不再写死单一数字
+  assert(golden.cases >= 60, `golden-v1 应 ≥60 条（实际 ${golden.cases}）`)
+  assertEq(golden.cases, 66, 'golden-v1 当前为 66 条（60 基线 + P2-2 新增 6）')
+  assertEq(golden.sha256.length, 12, '数据集指纹长度 12（lab_core 按 raw-bytes 计算）')
   assert(!golden.error, '合法数据集不应有 error')
   const command = payload.command.join(' ')
   assert(command.includes('--provider mock'), '命令固定 mock')
   assert(command.includes('run.py'), '命令指向 run.py')
-  return `${payload.datasets.length} 个数据集，60 条 ✓`
+  return `${payload.datasets.length} 个数据集，${golden.cases} 条 ✓`
 })
 
 // ── L3 stdlib unittest：核心逻辑 + 真实 run_eval 端到端（不装 fastapi） ──

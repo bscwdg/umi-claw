@@ -20,11 +20,12 @@ import lab_core  # noqa: E402
 
 
 class DiscoverDatasetsTest(unittest.TestCase):
-    def test_default_golden_has_60_valid_cases(self) -> None:
+    def test_default_golden_has_valid_cases(self) -> None:
         datasets = lab_core.discover_datasets()
         names = {item["file"]: item for item in datasets}
         self.assertIn("golden-v1.jsonl", names)
-        self.assertEqual(names["golden-v1.jsonl"]["cases"], 60)
+        # 用例数随 P2-2 扩充（60 基线 → 66）：断言「≥60 且无校验错误」，不写死单一数字
+        self.assertGreaterEqual(names["golden-v1.jsonl"]["cases"], 60)
         self.assertNotIn("error", names["golden-v1.jsonl"])
         self.assertEqual(len(names["golden-v1.jsonl"]["sha256"]), 12)
 
