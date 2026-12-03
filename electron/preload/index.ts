@@ -59,6 +59,39 @@ import type {
   PackPreviewSummary,
   SnapshotCurrentResult
 } from '../main/character/packBundle'
+
+/**
+ * 会话用量观测视图（PLAN-5.0 Phase 2.5）。与主进程 services/sessionUsage 的 summary 同形，
+ * 在 preload 侧独立声明（type-only），避免渲染端经 contextBridge 产生跨边界值依赖。
+ */
+export interface SessionUsageSummaryView {
+  days: number
+  groupBy: 'model' | 'plugin'
+  modelFilter: string | null
+  dates: string[]
+  segments: string[]
+  buckets: Array<{
+    segment: string
+    date: string
+    inputTokens: number
+    outputTokens: number
+    totalTokens: number
+    sessionCount: number
+    emptyTokenSessions: number
+  }>
+  totals: {
+    inputTokens: number
+    outputTokens: number
+    totalTokens: number
+    sessionCount: number
+    emptyTokenSessions: number
+    unknownDateSessions: number
+  }
+  models: string[]
+  fetchedAt: number
+  stale: boolean
+  window: { days: number; anchorMs: number; maxDays: number }
+}
 console.log('✅ preload loaded')
 
 // ── work 域信封解包：IPC 返回 {ok,data} / {ok,error} ────────────────────────
@@ -235,6 +268,17 @@ const api = {
       return () => ipcRenderer.off('approvals:open', handler)
     }
   },
+  // 会话用量观测（PLAN-5.0 Phase 2.5；只读，5 分钟缓存/单飞/失败降级在主进程）
+  usage: {
+    sessionsSummary: (params?: {
+      days?: number
+      startMs?: number
+      endMs?: number
+      model?: string
+      groupBy?: 'model' | 'plugin'
+    }) => call<SessionUsageSummaryView>('usage:sessions:summary', params ?? {})
+  },
+
   // 诊断包（一键导出脱敏 zip；includeLogs 默认 false，日志可能含会话/笔记正文）
   diagnostics: {
     exportBundle: (options?: { includeLogs?: boolean; runId?: string }) =>
