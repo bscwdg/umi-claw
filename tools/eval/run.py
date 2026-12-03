@@ -28,6 +28,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import statistics
 import subprocess
@@ -584,6 +585,37 @@ def estimate_cost(usage: dict, model: str, pricing: dict) -> float | None:
     return (prompt * float(table.get("input_per_1m", 0)) + completion * float(table.get("output_per_1m", 0))) / 1_000_000
 
 
+def build_env_snapshot(args: argparse.Namespace, summary: dict, effective_model: str) -> dict:
+    """P2-4：记录「这次评测跑了什么环境」，让同一 golden 的两次运行可解释差异。
+
+    只记录可复现相关的事实：代码/数据/提示词指纹、模型与 provider、温度固定 0、轮次、
+    Python/平台版本、并发无关的运行参数；不记录任何密钥。
+    """
+    return {
+        "schemaVersion": 1,
+        "generated_at": summary.get("generated_at"),
+        "git_rev": summary.get("git_rev"),
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "provider": args.provider,
+        "model": effective_model if args.provider != "mock" else "mock",
+        "temperature": 0,
+        "stream": False,
+        "runs": args.runs,
+        "limit": args.limit,
+        "timeout_s": args.timeout,
+        # gateway 只在 live（openai）模式有意义：mock 下 --gateway 不生效，记 false 避免「声称连网关却没连」
+        "gateway": bool(getattr(args, "gateway", False)) and args.provider == "openai",
+        "dataset_sha256": summary.get("dataset_sha256"),
+        "cases": summary.get("cases"),
+        "prompt_snapshot_sha256": summary.get("prompt_snapshot_sha256"),
+        "prompt_snapshot_count": summary.get("prompt_snapshot_count"),
+        "pricing_file": str(args.pricing.name),
+        # 只记「是否用 EVAL_MODEL 覆盖」这一事实，不记其值（避免把环境里的任意内容写进报告）
+        "env_model_override": bool(os.environ.get("EVAL_MODEL")),
+    }
+
+
 def git_rev() -> str:
     try:
         result = subprocess.run(
@@ -605,6 +637,8 @@ def render_markdown(summary: dict, results: list[dict], args: argparse.Namespace
         + (f"（{summary['prompt_snapshot_count']} 条）" if summary.get("prompt_snapshot_count") else ""),
         f"- 提供方：{args.provider}" + (f" / 模型 {summary['model']}" if args.provider != "mock" else "（自检，不调模型）"),
         f"- 轮次：{args.runs}；git：{summary['git_rev']}",
+        f"- 环境：python {sys.version.split()[0]} / {platform.platform()} / 温度 0 / 非流式"
+        + ("（本机网关）" if args.provider == "openai" and getattr(args, "gateway", False) else ""),
         "",
         "## 总览",
         "",
@@ -731,21 +765,31 @@ def main() -> int:
         costs = [estimate_cost(item["response"]["usage"], effective_model, pricing) for item in attempts]
         known_costs = [cost for cost in costs if cost is not None]
         first_failure = failures[0]["scored"] if failures else attempts[0]["scored"]
-        results.append(
-            {
-                "id": case["id"],
-                "cat": case["cat"],
-                "question": case["question"],
-                "answer": attempts[0]["response"]["answer"],
-                "ok": ok,
-                "flaky": bool(failures) and len(failures) < len(attempts),
-                "checks": attempts[0]["scored"]["checks"],
-                "reasons": first_failure["reasons"],
-                "latency_ms": statistics.median(latencies),
-                "cost_usd": statistics.median(known_costs) if known_costs else None,
-                "error": attempts[0]["response"].get("error"),
-            }
-        )
+        record = {
+            "id": case["id"],
+            "cat": case["cat"],
+            "question": case["question"],
+            "answer": attempts[0]["response"]["answer"],
+            "ok": ok,
+            "flaky": bool(failures) and len(failures) < len(attempts),
+            "checks": attempts[0]["scored"]["checks"],
+            "reasons": first_failure["reasons"],
+            "latency_ms": statistics.median(latencies),
+            "cost_usd": statistics.median(known_costs) if known_costs else None,
+            "error": attempts[0]["response"].get("error"),
+        }
+        # P2-4/PLAN：多轮时保留每轮原始输出，flaky 才能事后回溯（单轮时省略以免报告翻倍）
+        if len(attempts) > 1:
+            record["attempts"] = [
+                {
+                    "answer": item["response"]["answer"],
+                    "ok": item["scored"]["ok"],
+                    "reasons": item["scored"]["reasons"],
+                    "latency_ms": item["response"]["latency_ms"],
+                }
+                for item in attempts
+            ]
+        results.append(record)
 
     total = len(results)
     ok_count = sum(1 for item in results if item["ok"])
@@ -790,6 +834,11 @@ def main() -> int:
 
     (out_dir / "report.json").write_text(
         json.dumps({"summary": summary, "results": results}, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    # P2-4：环境快照，回答「同一 golden 两次运行为什么不一样」
+    (out_dir / "env.json").write_text(
+        json.dumps(build_env_snapshot(args, summary, effective_model), ensure_ascii=False, indent=2),
+        encoding="utf-8",
     )
     markdown = render_markdown(summary, results, args)
     (out_dir / "report.md").write_text(markdown, encoding="utf-8")

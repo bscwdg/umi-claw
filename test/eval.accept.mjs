@@ -10,7 +10,7 @@
 //   不阻断其它套件（跳过原因写进结果文件）。
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Recorder, __dirname, assert, assertEq, printResult, repoRoot, writeJson } from './_lib.mjs'
 
@@ -391,6 +391,34 @@ if (!python) {
     const better = runEval(python, ['--provider', 'mock', '--golden', betterDir, '--baseline', join(baseOut, 'report.json'), '--out', betterOut])
     assertEq(better.status, 0, '当前优于基线（100% > 75%）应通过')
     return '严重层单独上升被拦（成功率相同）；更优结果通过'
+  })
+
+  // ── E12 P2-4 环境快照：env.json 记录可复现要素、不含密钥 ──
+  await r.check('E12', 'P2-4 env.json：含 git/dataset/prompt/温度/平台，且不含任何密钥', async () => {
+    // 每次用干净目录并先删：避免上一轮遗留的 env.json 让断言假绿（审查 P2-1）
+    const out = join(TMP, 'env-json')
+    rmSync(out, { recursive: true, force: true })
+    const res = runEval(python, [
+      '--provider', 'mock',
+      '--prompts', join(repoRoot, 'tools', 'eval', 'prompts', 'prompt-snapshot.json'),
+      '--runs', '2',
+      '--out', out
+    ])
+    assertEq(res.status, 0, `应成功（stderr: ${res.stderr}）`)
+    const envPath = join(out, 'env.json')
+    assert(existsSync(envPath), '必须产出 env.json')
+    const env = JSON.parse(readFileSync(envPath, 'utf8'))
+    for (const key of ['git_rev', 'dataset_sha256', 'prompt_snapshot_sha256', 'model', 'temperature', 'runs', 'python', 'platform']) {
+      assert(env[key] !== undefined && env[key] !== null && env[key] !== '', `env.json 缺 ${key}`)
+    }
+    assertEq(env.temperature, 0, '温度记录为 0')
+    assertEq(env.runs, 2, '轮次如实记录')
+    assert(env.prompt_snapshot_sha256.length === 64, 'prompt 快照 hash 完整')
+    const raw = readFileSync(envPath, 'utf8')
+    assert(!/bscwdg|sk-|Bearer|OPENAI_API_KEY=/i.test(raw), 'env.json 不得含任何密钥')
+    // report.md 也应有一行环境说明
+    assert(/环境：python/.test(readFileSync(join(out, 'report.md'), 'utf8')), 'report.md 含环境行')
+    return 'env.json 字段齐全且无密钥'
   })
 }
 
