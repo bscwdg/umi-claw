@@ -1,9 +1,10 @@
-# Umi Claw 5.x AI 能力计划（PLAN-5.0-AI-CAPABILITY v1.1）
+# Umi Claw 5.x AI 能力计划（PLAN-5.0-AI-CAPABILITY v1.2）
 
-> 状态：决策文档 v1.1（2026-12-03 冻结候选）｜实现状态：整体未开工；Phase 1 已启动（代码另行提交）｜定位：5.x AI 能力「可替换、可验证、可维护」的路线图与工作包拆解
+> 状态：决策文档 v1.2（2026-12-03）｜实现状态：Phase 1 已收口（见 PROGRESS 增量 79）；Phase 2.5 会话用量观测开工；Phase 2 评测待 Phase 2.5 收口后启动｜定位：5.x AI 能力「可替换、可验证、可维护」的路线图与工作包拆解
 > 关系：`PLAN-5.0-EXTENSIBILITY.md` 管第三方插件方向；本文件管 AI 调用、用量观测与评测。架构边界仍以 `PLAN-4.0.md` 为准。
 > 决策输入：2026-12-03 真实网关运行时探针（OpenClaw 2026.11.13，端口 3213）+ 全仓静态审计（基线 `3e153b0`，`release/5.0`）+ 独立评审（建议通过、修改后冻结）。
 > v1.1 修订（2026-12-03）：目标口径收窄到 work/marketing；重试只允许 400 且未出 token；新增 Usage 流转表与内部 `AiUsage`；Phase 2 明确 Smoke/Regression 与分层门槛；Phase 3 删除 20% 阈值；探针脚本可复跑。
+> v1.2 修订（2026-12-03）：新增 **Phase 2.5 会话用量观测（2.5a/2.5b，见 §3.4）**——把原属 Phase 3 的「会话对账」前置为只读观测卡片，不做阈值告警；基于 2026-12-03 真实 `sessions list --json --all-agents --limit all` 样本（243 个会话、冷查询 13.89s、12 条 tokens 为 null）固化统计口径与 key 分类判据。
 > 原则：**先接通，再验证，最后才谈观测。** 不新建平台组件。
 
 ---
@@ -202,11 +203,84 @@ export interface AiUsage {
 
 **边界：** live eval 只手动/定时跑，不进 `npm run accept`；accept 里的 `eval.accept` 只跑 mock 自检（零网关、缺 python 显式跳过）。
 
-### 3.3 Phase 3：可维护（按需，不承诺版本）
+### 3.4 Phase 2.5：会话用量观测（2.5a / 2.5b）
+
+> 定位：把原 Phase 3 的「会话对账研究」中**只读、可观测**的部分前置，先让用户在控制台看到 OpenClaw 侧的会话累计用量；**不做阈值告警、不做账单、不写第二套表**。数据权威仍是 OpenClaw sessions（P1），Umi 只做只读映射、按天聚合与展示。
+> 触发依据（2026-12-03 本机真实样本，`openclaw sessions list --json --all-agents --limit all`，OpenClaw 2026.11.13，端口 3213）：243 个会话；冷查询 **13.89s**（热查询另计）；顶层为 `{ sessions, totalCount, hasMore, ... }`；12 条会话 `totalTokens` 为 `null`（`inputTokens` 字段缺失）；真实模型 3 个（`deepseek-v4.1-flash-economy`×207、`ark-code-latest`×35、`deepseek-v4.1-flash`×1）。
+
+#### 3.4.1 统计口径（硬约束，必须在 UI 文案与本文件中写清）
+
+1. **会话累计，不是单次调用**：每条 session 的 `totalTokens` 是该会话从创建到当前的**累计值**，含系统提示、工具定义、记忆检索、缓存读入（`cached_tokens`）与历史上下文，**不等于一次 chat completion 的用量**；与 Phase 1 的 `AiUsage`（`scope:'single-model-turn'`、`complete:false`）口径不同，两者不可直接相加或对账出「整轮成本」。
+2. **按 `updatedAt` 归日**：以 session 的 `updatedAt`（毫秒时间戳）落到本地时区的自然日；一个会话只计入其最后更新日，不按天拆历史（CLI 不提供逐日序列）。
+3. **`totalTokens` 含缓存/上下文**：直接采用 CLI 的 `totalTokens`，不自行用 `inputTokens + outputTokens` 重算（实测 `totalTokens=17269` 而 `input+output=885`，差额即上下文/缓存）。`inputTokens`/`outputTokens` 仅在 tooltip 中作辅助展示，缺失（`undefined`/`null`）时显示 `--`。
+4. **不做 Images**：本阶段只统计 token 文本用量；OpenClaw sessions JSON 无图像维度，UI 与聚合都不出现图片张数/图像成本。
+5. **空 tokens 单列**：`totalTokens` 为 `null`/`undefined`/非有限数的会话不计入任何模型的 token 合计，单独归入「空 tokens」桶（计数可见，token 记 0 并标注缺失），避免被当成 0 用量稀释均值，也不伪造为 0。
+6. **范围上限 30 天**：IPC 入参天数夹紧到 `1..30`；自定义区间长度 >30 天一律拒绝（`VALIDATION_ERROR`）。
+
+#### 3.4.2 Phase 2.5a：取数、缓存、聚合、IPC、卡片
+
+**取数服务 `electron/main/services/sessionUsage.ts`（新增）：**
+
+- 调 `openclaw sessions list --json --all-agents --limit all`，spawn 口径与 `approvalClient` 同构：**参数数组、不走 shell**；可执行文件走随包便携 Node（`configManager.getNodePath()`），入口 `<dataDir>/openclaw/node_modules/openclaw/openclaw.mjs`；环境用 `buildOpenClawEnv(dataDir, nodePath)`（已含 HOME/USERPROFILE/OPENCLAW_CONFIG_DIR/OPENCLAW_DATA_DIR 与 PATH 隔离），并显式传 `OPENCLAW_GATEWAY_PORT`（App 网关 3213，CLI 默认探 18789，同审批面 P0 坑）。
+- **5 分钟缓存 + 单飞 + 失败降级**（冷查询 13.89s，页面不能每次重拉）：
+  - 进程内缓存存活 `CACHE_TTL_MS = 5*60*1000`，命中且未过期直接返回，不 spawn；
+  - 单飞（in-flight Promise 复用）：并发请求合并为同一个 CLI 调用，禁止 N 个面板触发 N 个 13s 子进程；
+  - 失败降级：CLI 超时/无法启动/JSON 解析失败/网关不可达，返回结构化失败（可读 `code`，不抛到宿主）；**有未过期旧缓存时失败回落旧缓存并标注 `stale:true`**，无缓存则返回失败信封让卡片显示「暂不可用」，不白屏。
+- **纯函数（不 import electron、不 spawn、可被 accept 直接 bundle 测）**：
+  - `classifySessionKey(key): SessionKeyKind`（2.5b 细化，2.5a 先返回基础桶）；
+  - `aggregateSessionUsage(sessions, { nowMs, days, model?, groupBy? })`：过滤（按 `updatedAt` 落在最近 N 天本地日）、归日、按模型/插件维度聚合，产出按天序列 + 每个 key 的 `inputTokens/outputTokens/totalTokens/sessionCount` + 空 tokens 计数。纯函数对时间注入 `nowMs`，测试不依赖系统时钟。
+- 时间/数值防御：`updatedAt` 非法的会话归「未知日期」桶不丢弃；token 字段用 `Number.isFinite` 判定，非法按缺失处理。
+
+**IPC `usage:sessions:summary`（新增宿主通道，信封 `{ok,data}` / `{ok,error}`）：**
+
+- 通道名遵循 `<domain>:<entity>:<method>`；入参 `{ days?: number; startMs?: number; endMs?: number; model?: string; groupBy?: 'model'|'plugin' }`；
+- `days` 与自定义区间二选一，统一夹紧到 **最大 30 天**；非法/越界回 `VALIDATION_ERROR`（code 来自 `services/errors.ts`，渲染端只按 code 分支）；
+- preload 增加 `window.api.usage.sessionsSummary(...)`，走统一 `call()` 解信封。
+
+**Dashboard 卡片「模型用量（按会话累计）」（`src/views/Dashboard.vue`，置于「最新日志」卡片**上方**）：**
+
+- 模型下拉（选项来自返回数据里出现过的真实模型，含「全部模型」）；
+- 范围：快捷 1/7/30 天 + 自定义起止（自定义区间 >30 天客户端即拦截并提示）；
+- **按天堆叠 SVG 柱状图**：一根柱 = 一天，段 = 该维度（模型或插件桶）的 `totalTokens`；纯手写 SVG（不引图表库、不增 npm 依赖，符合零依赖取向与打包约束）；
+- tooltip（鼠标悬停柱/段）展示该桶当天 `input / output / total / 会话数`；空 tokens 桶的会话数可见；
+- 卡片显著位置标注口径：「会话累计 · 按更新时间归日 · 含缓存/上下文 · 非单次调用成本」，并注明数据来自 OpenClaw sessions、刷新受 5 分钟缓存约束；失败/加载/空数据三态都有可读 UI，不用 `window.confirm/alert`。
+
+**验收 `test/session-usage.accept.mjs`（新增，零 npm 依赖、bundle 真源码、不连网关）：**
+
+- 用注入的 fake `run`（不 spawn）覆盖：缓存命中不重复 spawn、TTL 过期重拉、单飞合并（并发 N 次只 1 次 CLI）、失败且无缓存回失败信封、失败但有旧缓存回落 `stale:true`、网关端口/环境变量透传、`--all-agents --limit all` 参数；
+- 纯函数：`aggregateSessionUsage` 的归日（本地时区边界）、30 天夹紧、`totalTokens` 含缓存不重算、空 tokens 单列、未知日期桶、模型过滤、groupBy；
+- IPC：注册通道名、信封形状、`days` 越界/自定义 >30 天回 `VALIDATION_ERROR`；
+- 注册进 `scripts/run-all-accept.mjs` 的 `ACCEPT`（**133→134，ACCEPT 128→129，accept 文件 129→130**），同步 AGENTS.md / README.md / startup-* 计数断言。
+
+#### 3.4.3 Phase 2.5b：会话 key 分类与「按模型/按插件」切换
+
+**`classifySessionKey(key)` 桶（基于 2026-12-03 真实 243 个 key 归纳，未知永远可见、不静默丢弃）：**
+
+| kind | 判据（按优先级，命中即归） | 真实样例 |
+| --- | --- | --- |
+| `plugin:<id>` | 键内含 `:conv:plugin:<id>:` 段（隔离第三方插件会话，`openclawService` 强制的命名空间） | （当前样本无，构造断言覆盖） |
+| `work` | 含 `:conv:work:` 段 | `agent:main:openai-user:conv:work:report:daily:2026-12-03:...`、`...:conv:work:qa` |
+| `marketing` | 含 `:conv:hot-cluster:` 段、或含 `hot-score-` 段（`hotScoreManager` 实际键是 `hot-score-<platform>-<uuid>` 连字符形态、非 `:conv:hot-score`），或 `:conv:<projectId>:...`（projectId 为 8-4-4-4-12 UUID，营销库 project 行的 id；hot-score 带 projectId 时也命中此 UUID 规则） | `...:conv:hot-cluster:<uuid>`、`...:conv:618b3b22-...:content-content-1-...`、`...:hot-score-xiaohongshu-...` |
+| `character` | agentId 为 `feiyu`，或含 `:conv:fish:` 段（大肥鱼宿主模块） | `agent:feiyu:openai-user:conv:fish:daily-memory:2026-12-02`、`agent:feiyu:openai:<uuid>`、`agent:feiyu:main` |
+| `host` | agentId `main` 且无业务 `conv:` 段（dashboard/cron/主 agent 直连/e2e 调试等宿主自身流量） | `agent:main:dashboard:<uuid>`、`agent:main:cron:<uuid>`、`agent:main:main`、`agent:main:explicit:<uuid>` |
+| `unknown` | 以上都不命中（**桶在 UI 可见**，并保留原始 key 前缀便于发现新形态） | 未来新 agent / 新渠道 |
+
+- 判据只依赖键的**段结构与形状**（UUID 用正则，不硬编码本机 projectId），换数据目录/换项目仍成立；分类函数纯、无副作用，对非字符串/空串回 `unknown`。
+- **UI 切换「按模型 / 按插件」**：按模型 = 段为真实模型名；按插件 = 段为上表 6 行分类（5 个具名桶 work/marketing/character/host/unknown + `plugin:<id>` 动态族，后者展开到具体插件 id）。**未知桶始终显示**（含会话数与 token），不藏进「其它」。
+- 验收用**真实 key 做分类断言**：从 2026-12-03 样本摘出的真实键（feiyu openai/openai-user/qqbot、main dashboard/cron/openai-user:conv:work/hot-cluster/UUID project、e2e-* 等）逐一定性；`plugin:<id>` 与若干未知形态用构造键补足；并断言「243 真实样本分类后无丢失（各桶会话数之和 = 输入条数，含 unknown 与空 tokens）」。
+
+#### 3.4.4 Phase 2.5 门槛与边界
+
+- G1 三项 typecheck 0 错；新增 `session-usage` 套件全绿；`check:boundary` 只准降不准升；`npm run build` 通过；批次收口跑全量 accept（**134 套**）。
+- 只读：不写 OpenClaw、不写业务库、不新增状态表（P2：能不建就不建）；缓存只在主进程内存，重启即失。
+- 不做：阈值/告警、成本账单、配额重算、Images、逐日历史回填、与 Phase 1 `AiUsage` 的自动对账（口径不同，对账仍留 Phase 3 研究）。
+- 审查：按 AGENTS §12.5 冻结 scope 送独立对抗审查；取数/spawn/缓存属运行时改动，走完整对抗审查（含变异），文档与纯断言走轻量核对。
+
+### 3.5 Phase 3：可维护（按需，不承诺版本）
 
 候选动作，先不做：
 
-- **会话对账研究**：对比 OpenClaw 会话累计 tokens 与 Umi 记录；先确认会话统计是否含多轮模型调用、工具期间请求、重试、未完成调用、统计周期，口径一致后再谈是否设阈值。**v1.1 删除原 20% 告警阈值**；
+- **会话对账研究**：对比 OpenClaw 会话累计 tokens 与 Umi 记录；先确认会话统计是否含多轮模型调用、工具期间请求、重试、未完成调用、统计周期，口径一致后再谈是否设阈值。**v1.1 删除原 20% 告警阈值；v1.2 已把只读的会话用量观测前置为 Phase 2.5（§3.4），Phase 3 只剩「两侧口径对齐后的对账/阈值研究」，不重复做展示。**
 - 审批面板懒加载 + 列表超时从 20s 提到 40s（实测冷启 25.2s，现超时偏小）；
 - 大肥鱼可选：真实 usage 另存一份「实际成本」，不动现有估算配额。
 
@@ -225,6 +299,7 @@ export interface AiUsage {
 | G7 | 评测门槛会红 | 改坏一条提示词后 `npm run eval -- --fail-under <基线>`（`--` 必须加，否则 npm 吞参数）退出码 1 | 2 |
 | G8 | 回退不越界 | 非 400 / 超时 / 断连 / 已出 token 均不得触发降级重试 | 1 |
 | G9 | 缺失有原因 | 上游无 usage 时结果/日志带 `source:'unknown'` 或缺失原因，不得静默 null | 1 |
+| G10 | 会话观测只读且降级 | `session-usage` 套件：5 分钟缓存 + 单飞（并发 1 次 CLI）+ 失败降级（无缓存失败信封 / 有旧缓存 `stale:true`）；范围 ≤30 天越界回 `VALIDATION_ERROR`；空 tokens 单列、分类无丢失 | 2.5 |
 
 ---
 
@@ -248,7 +323,7 @@ export interface AiUsage {
 
 - `prompt_tokens` 包含 agent 系统提示、工具定义与记忆检索，**不是用户输入长度**；只能当「这次调用花了多少」。
 - 工具型任务会跑多轮模型调用，但 chat completions 的 usage 帧只反映**末轮**（非流式样例 completion=2；工具任务终稿仅 34 字，说明模型跑了工具但 usage 只覆盖末轮）。因此记录必须标 `source: 'stream-final-turn'`、`scope: 'single-model-turn'`、`complete: false`，**不得对外称「整轮成本」**。
-- 整轮成本只能用 `openclaw sessions list --json` 的 `totalTokens` 前后差值做对账，属 Phase 3，不进交互链路（CLI 实测冷启 26s）。
+- 整轮成本只能用 `openclaw sessions list --json` 的 `totalTokens` 前后差值做对账，属 Phase 3，不进交互链路（早期单次探针 CLI 冷启约 26s；2026-12-03 在同机用 `sessions list --json --all-agents --limit all` 实测冷查询 **13.89s**，差异来自命令、版本与机器负载，具体以 §3.4 / 附录 A 的当次实测为准；正因为秒级冷查询，Phase 2.5 强制 5 分钟缓存 + 单飞）。
 - 非流式响应同样只代表单次模型调用，标 `source: 'non-stream-response'`。
 
 ### 6.2 模型标识
@@ -285,6 +360,7 @@ export interface AiUsage {
 | 直连 provider 模型名 | 400：`Invalid model. Use openclaw or openclaw/<agentId>` |
 | `approvals pending --json` | 冷启 25,215ms / 热启 6,191ms；`plugins.load.paths` 含插件、entry 存在、`enabled=false` |
 | `sessions list --json` | 含 `inputTokens/outputTokens/totalTokens/model/modelProvider/usageReport`；key 形如 `agent:feiyu:openai-user:conv:fish:daily-memory:2026-12-02` |
+| `sessions list --json --all-agents --limit all`（v1.2 复测） | 顶层 `{ sessions, totalCount, hasMore }`；243 会话；冷查询 **13.89s**；12 条 `totalTokens=null`（无 inputTokens 字段）；模型 `deepseek-v4.1-flash-economy`×207 / `ark-code-latest`×35 / `deepseek-v4.1-flash`×1；样例 `totalTokens=17269` 而 input+output=885（差额=上下文/缓存，证实会话累计口径）；key 前缀仅 `agent:feiyu`(164)/`agent:main`(79)，业务域在内部 `:conv:` 段 |
 
 > 上表是 2026-12-03 本机实测记录。Phase 1 起由 `scripts/probe-gateway-usage.mjs`（P1-0）可复跑，输出 JSON 留档到 `data/tmp/`（该目录已被 `.gitignore` 忽略，不入库）。
 
@@ -307,7 +383,8 @@ export interface AiUsage {
 | G6 现断言「usage 全 0」 | `test/gateway.accept.mjs:512`、`:530` |
 | 隔离流 result 元数据断言 | `test/plugin-openclaw-stream.accept.mjs:56`（S1 起点 :49） |
 | 评测工具已存在 | `tools/eval/run.py`、`tools/eval/golden/golden-v1.jsonl`（60 条）、`package.json` 的 `eval` script |
-| 新增文件（计划） | `scripts/probe-gateway-usage.mjs`、`electron/main/services/aiUsage.ts`、`test/ai-usage.accept.mjs` |
+| 新增文件（Phase 1，已落地） | `scripts/probe-gateway-usage.mjs`、`electron/main/services/aiUsage.ts`、`test/ai-usage.accept.mjs` |
+| 新增文件（Phase 2.5，计划） | `electron/main/services/sessionUsage.ts`、`electron/main/ipc/host/sessionUsage.ts`、`test/session-usage.accept.mjs`；另改 `electron/preload/index.ts`、`electron/main/index.ts`、`src/views/Dashboard.vue` 与计数文档 |
 
 ## 九、附录 C：术语
 
@@ -324,3 +401,6 @@ export interface AiUsage {
 | trace | 运行与会话的对应关系；靠 conversationKey 映射，不新建表 |
 | golden 集 | 固定输入 + 期望规则的评测用例集合 |
 | Smoke / Regression | Smoke 验证链路；Regression 支撑模型/提示词决策，规模 ≥10–20 条/流 |
+| 会话累计用量 | OpenClaw session 的 `totalTokens`，含缓存/上下文的会话级累计，按 `updatedAt` 归日，非单次调用成本 |
+| 空 tokens 桶 | `totalTokens` 缺失（null/非有限数）的会话单列，不计入 token 合计但保留会话数 |
+| SessionKeyKind | `classifySessionKey` 的归类：`work`/`marketing`/`character`/`plugin:<id>`/`host`/`unknown` |
