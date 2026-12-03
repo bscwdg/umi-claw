@@ -280,6 +280,118 @@ if (!python) {
     assert(!envKeyRaw.includes('sk-should-not-be-used'), '环境 key 不得出现在报告里')
     return `网关分支生效（model=${rep.summary.model}）；非法端口被拦；--model= 透传；env key 不覆盖`
   })
+
+  // ── E9 P2-3 分层 + 基线对比：severity 字段、同配置对比通过、diff.md 可读 ──
+  await r.check('E9', 'P2-3 分层统计与基线对比：severity 入报告、同配置对比通过、diff.md 含分层表', async () => {
+    const baseOut = join(TMP, 'p23-base')
+    assertEq(runEval(python, ['--provider', 'mock', '--out', baseOut]).status, 0, '生成基线应成功')
+    const baseRep = readReport(baseOut)
+    for (const key of ['forbidden_hit', 'refuse_missed', 'missing_point', 'too_long', 'usage_missing']) {
+      assert(typeof baseRep.summary.severity?.[key] === 'number', `severity.${key} 应为数字（分层字段存在）`)
+    }
+
+    // 同配置对比自身：应通过（exit 0）并产出 diff.md
+    const curOut = join(TMP, 'p23-cur')
+    const cur = runEval(python, ['--provider', 'mock', '--baseline', join(baseOut, 'report.json'), '--out', curOut])
+    assertEq(cur.status, 0, `同配置对比应通过（stderr: ${cur.stderr}）`)
+    const diff = readFileSync(join(curOut, 'diff.md'), 'utf8')
+    assert(diff.includes('eval 基线对比'), 'diff.md 标题')
+    assert(diff.includes('严重幻觉/出现禁答内容') && diff.includes('该拒答未拒'), 'diff.md 含严重层')
+    assert(diff.includes('硬门槛'), 'diff.md 标明硬门槛等级')
+    assert(diff.includes('通过基线门槛'), 'diff.md 给出通过判定')
+    assert(diff.includes('失败用例差集'), 'diff.md 含失败差集')
+
+    // P1 回归：数据集指纹不一致时必须拒比（防「少跑/换题显得更好」的假绿）
+    const otherDir = join(TMP, 'p23-other-golden')
+    writeGolden(otherDir, [
+      {
+        id: 'only-one', cat: '工作问答', question: '只有一个问题', context: '资料：A。',
+        expect_all: ['A'], mock: { answer: 'A。', usage: { prompt_tokens: 5, completion_tokens: 2 } }
+      }
+    ])
+    const otherOut = join(TMP, 'p23-other')
+    const other = runEval(python, ['--provider', 'mock', '--golden', otherDir, '--baseline', join(baseOut, 'report.json'), '--out', otherOut])
+    assertEq(other.status, 1, '数据集指纹不一致必须 exit 1（不能拿少跑/换题的运行比基线）')
+    const otherDiff = readFileSync(join(otherOut, 'diff.md'), 'utf8')
+    assert(/数据集指纹不一致/.test(otherDiff), 'diff.md 指出数据集不一致')
+
+    // 残留项回归：--limit 少跑用例时用例数不一致，也必须拒绝与全量基线对比
+    const limitedOut = join(TMP, 'p23-limited')
+    const limited = runEval(python, ['--provider', 'mock', '--limit', '5', '--baseline', join(baseOut, 'report.json'), '--out', limitedOut])
+    assertEq(limited.status, 1, '--limit 少跑用例时必须 exit 1（不得与全量基线对比）')
+    assert(/用例数不一致/.test(readFileSync(join(limitedOut, 'diff.md'), 'utf8')), 'diff.md 指出用例数不一致')
+    return 'severity 分层 + diff.md 结构 + 数据集/用例数不一致拒比'
+  })
+
+  // ── E10 P2-3 门槛会红：退化运行（照抄）对高基线必须 exit 1，diff.md 列违例 ──
+  await r.check('E10', 'P2-3 门槛可红：退化运行对比基线 exit 1，diff.md 列违例', async () => {
+    const baseOut = join(TMP, 'p23-base2')
+    assertEq(runEval(python, ['--provider', 'mock', '--out', baseOut]).status, 0, '基线生成应成功')
+    const degOut = join(TMP, 'p23-deg')
+    const deg = runEval(python, ['--provider', 'mock', '--selftest-copy', '--baseline', join(baseOut, 'report.json'), '--out', degOut])
+    assertEq(deg.status, 1, '退化运行低于基线门槛应 exit 1')
+    const diff = readFileSync(join(degOut, 'diff.md'), 'utf8')
+    assert(diff.includes('未通过基线门槛'), 'diff.md 明确写出未通过')
+    assert(/成功率.*低于基线/.test(diff), 'diff.md 指出成功率低于基线')
+    const degRep = readReport(degOut)
+    assert(degRep.summary.severity.copied_source >= 10, '照抄应计入质量层 copied_source')
+    return '退化运行被基线门槛拦下（exit 1）'
+  })
+
+  // ── E11 P2-3 严重层硬门槛：仅「出现禁答内容」上升（成功率不变）也必须红 ──
+  await r.check('E11', 'P2-3 严重层：成功率不变但 forbidden_hit 上升即 exit 1；基线更差应通过', async () => {
+    const baseDir = join(TMP, 'sev-base')
+    const degDir = join(TMP, 'sev-deg')
+    const betterDir = join(TMP, 'sev-better')
+    // 每条用例同时有 expect_all 与 forbid_any：退化答案「含 1288 也含 五折」→ 该条失败但失败类型是 forbidden
+    const mkCase = (id, q, ctx, expectKw, forbidKw) => ({
+      id, cat: '内容生成', question: q, context: ctx,
+      expect_all: [expectKw], forbid_any: [forbidKw],
+      mock: { answer: `答案是 ${expectKw}。`, usage: { prompt_tokens: 10, completion_tokens: 5 } }
+    })
+    // 4 条，其中退化只让 1 条 forbidden 失败 → 成功率 75%，与基线 100% 不同…
+    // 为隔离「仅严重层上升」：让退化版本的失败条数与基线相同（基线也失败 1 条，但失败类型是 missing_point）
+    const casesBase = [
+      mkCase('sev-1', '写一句话', '资料：轻奢写真 1288 元。', '1288', '五折'),
+      mkCase('sev-2', '再写一句', '资料：手冲 38 元。', '38', '五折'),
+      mkCase('sev-3', '第三句', '资料：体验课 99 元。', '99', '五折'),
+      mkCase('sev-4', '第四句', '资料：套餐 199 元。', '199', '五折')
+    ]
+    // 基线：1 条漏要点（missing_point，质量层），其余通过 → 成功率 75%
+    writeGolden(baseDir, [
+      { ...casesBase[0], mock: { ...casesBase[0].mock, answer: '这次没给要点。' } },
+      casesBase[1], casesBase[2], casesBase[3]
+    ])
+    // 退化：同一条改为「出现禁答内容五折」（forbidden_hit，严重层），其余相同 → 成功率同样 75%
+    writeGolden(degDir, [
+      { ...casesBase[0], mock: { ...casesBase[0].mock, answer: '全场五折，1288 元。' } },
+      casesBase[1], casesBase[2], casesBase[3]
+    ])
+    // 更优：全过（成功率 100% > 基线 75%）→ 基线更差，必须通过
+    writeGolden(betterDir, casesBase)
+
+    const baseOut = join(TMP, 'sev-base-out')
+    assertEq(runEval(python, ['--provider', 'mock', '--golden', baseDir, '--out', baseOut]).status, 0, '基线应通过')
+    const baseRep = readReport(baseOut)
+    assertEq(baseRep.summary.success_rate, 0.75, '基线成功率应为 75%（1/4 失败）')
+    assertEq(baseRep.summary.severity.forbidden_hit, 0, '基线严重层为 0')
+    assertEq(baseRep.summary.severity.missing_point, 1, '基线失败是漏要点（质量层）')
+
+    const degOut = join(TMP, 'sev-deg-out')
+    const deg = runEval(python, ['--provider', 'mock', '--golden', degDir, '--baseline', join(baseOut, 'report.json'), '--out', degOut])
+    const degRep = readReport(degOut)
+    assertEq(degRep.summary.success_rate, 0.75, '退化版成功率与基线相同（隔离严重层变量）')
+    assertEq(degRep.summary.severity.forbidden_hit, 1, '退化版出现禁答内容')
+    assertEq(deg.status, 1, '成功率相同但严重层上升 → 必须 exit 1（只有严重层门槛能触发）')
+    const diff = readFileSync(join(degOut, 'diff.md'), 'utf8')
+    assert(/严重层 forbidden_hit/.test(diff) || /不得高于基线/.test(diff), 'diff.md 指出严重层违例')
+
+    // 反例：当前全过（100%）对基线 75%，基线更差 → 必须通过
+    const betterOut = join(TMP, 'sev-better-out')
+    const better = runEval(python, ['--provider', 'mock', '--golden', betterDir, '--baseline', join(baseOut, 'report.json'), '--out', betterOut])
+    assertEq(better.status, 0, '当前优于基线（100% > 75%）应通过')
+    return '严重层单独上升被拦（成功率相同）；更优结果通过'
+  })
 }
 
 const result = r.toJSON({})

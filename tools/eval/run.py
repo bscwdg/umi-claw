@@ -114,9 +114,16 @@ def load_cases(directory: Path) -> list[dict]:
 
 
 def dataset_digest(directory: Path) -> str:
+    """数据集指纹：只覆盖「考卷内容」（题目/上下文/判据），**排除 mock 字段**。
+
+    为什么排除 mock：mock 只是不调模型时的自测桩答案，改它不改考卷；
+    若把它算进指纹，任何自测数据调整都会被误判成「换了数据集、不可对比」。
+    按 id 排序 + 规范 JSON（sort_keys）保证跨机器/跨平台稳定。
+    """
     digest = hashlib.sha256()
-    for path in sorted(directory.glob("*.jsonl")):
-        digest.update(path.read_bytes())
+    for case in sorted(load_cases(directory), key=lambda c: str(c.get("id", ""))):
+        payload = {key: value for key, value in case.items() if key != "mock"}
+        digest.update(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"))
     return digest.hexdigest()[:12]
 
 
@@ -369,6 +376,178 @@ def score_case(case: dict, response: dict) -> dict:
     return {"ok": ok, "checks": checks, "reasons": reasons}
 
 
+# ── 分层失败分类（P2-3）──────────────────────────────────────────────────────
+# 目的：不是所有失败都等价。「严重幻觉（出现禁答内容）/ 该拒答未拒」是硬红线，
+# 「超长 / usage 缺失」是工程债务，「漏要点 / 照抄」是质量项。分层后门槛才能按严重度卡。
+SEVERITY_SEVERE = ("forbidden_hit", "refuse_missed")
+SEVERITY_QUALITY = ("missing_point", "copied_source", "cite_issue")
+SEVERITY_HYGIENE = ("too_long", "usage_missing")
+
+
+def classify_failure(result: dict) -> set[str]:
+    """把一个失败用例归到各分层桶（一个用例可能命中多桶）。"""
+    buckets: set[str] = set()
+    if result.get("ok"):
+        # usage 缺失即使通过也要单列（成本口径不可信）
+        if result.get("cost_usd") is None:
+            buckets.add("usage_missing")
+        return buckets
+    checks = result.get("checks") or []
+    for check in checks:
+        name = str(check.get("name", ""))
+        if check.get("ok"):
+            continue
+        if name.startswith("不含「"):
+            buckets.add("forbidden_hit")  # 出现了禁答内容：严重幻觉/违规
+        elif name == "明确拒答":
+            buckets.add("refuse_missed")  # 该拒答未拒
+        elif name.startswith("含「") or name.startswith("命中任一"):
+            buckets.add("missing_point")
+        elif name.startswith("长度≤"):
+            buckets.add("too_long")
+        elif name == "未照抄原文":
+            buckets.add("copied_source")
+        elif name == "引用来源" or name.startswith("未引用「"):
+            # 引用类失败：漏标来源/引了不该引的文档，归质量层（不当作严重幻觉，但必须可见）
+            buckets.add("cite_issue")
+    if result.get("cost_usd") is None:
+        buckets.add("usage_missing")
+    return buckets
+
+
+def summarize_severity(results: list[dict]) -> dict:
+    """统计各分层桶命中的用例数（按「用例」计，同一用例多桶各计一次）。"""
+    counts = {key: 0 for key in (*SEVERITY_SEVERE, *SEVERITY_QUALITY, *SEVERITY_HYGIENE)}
+    for result in results:
+        for bucket in classify_failure(result):
+            counts[bucket] = counts.get(bucket, 0) + 1
+    return counts
+
+
+def compare_baseline(current: dict, baseline: dict) -> tuple[list[str], list[str]]:
+    """对比当前与基线，返回 (违例, 说明)。
+
+    硬门槛（不得高于基线）：
+      - 数据集指纹必须一致（否则是不同考卷，对比无意义，直接判违例，防「少跑用例显得更好」的假绿）；
+      - 严重层：forbidden_hit / refuse_missed 的用例数不得高于基线；
+      - 成功率不得低于基线。
+    仅提示（不进违例）：质量层、工程债务层的变化，写进 diff.md 供人判断。
+    """
+    violations: list[str] = []
+    notes: list[str] = []
+    cur_sev = current.get("severity") or {}
+    base_sev = baseline.get("severity") or {}
+
+    # P1：数据集指纹不一致 → 不是同一份考卷，禁止对比（旧基线无该字段也不放行）
+    cur_ds, base_ds = current.get("dataset_sha256"), baseline.get("dataset_sha256")
+    if not base_ds:
+        violations.append("基线缺少 dataset_sha256（旧版报告），无法确认考卷一致，拒绝对比")
+    elif cur_ds != base_ds:
+        violations.append(f"数据集指纹不一致（基线 {base_ds} / 当前 {cur_ds}）：不是同一份考卷，不能对比")
+
+    # P2-2：旧基线缺 severity / success_rate 时明确提示，避免静默当 0 造成假通过
+    if not base_sev:
+        notes.append("基线缺少 severity 字段（旧版报告）：严重层按 0 计，结论仅作参考")
+    if "success_rate" not in baseline:
+        violations.append("基线缺少 success_rate 字段，无法做成功率门槛")
+
+    # 用例数必须一致：--limit 或换题都会让 cases 变少，「少跑几条显得更好」必须拦（审查残留项）
+    cur_cases, base_cases = int(current.get("cases", 0)), int(baseline.get("cases", 0))
+    if base_cases and cur_cases and cur_cases != base_cases:
+        violations.append(
+            f"用例数不一致（基线 {base_cases} / 当前 {cur_cases}）：少跑/多跑用例时不得对比基线（--limit 不适用）"
+        )
+
+    for key in SEVERITY_SEVERE:
+        cur, base = int(cur_sev.get(key, 0)), int(base_sev.get(key, 0))
+        if cur > base:
+            violations.append(f"严重层 {key} 由基线 {base} 升至 {cur}（不得高于基线）")
+    cur_rate = float(current.get("success_rate", 0))
+    base_rate = float(baseline.get("success_rate", 0))
+    if cur_rate < base_rate:
+        violations.append(f"成功率 {cur_rate:.1%} 低于基线 {base_rate:.1%}")
+    for key in (*SEVERITY_QUALITY, *SEVERITY_HYGIENE):
+        cur, base = int(cur_sev.get(key, 0)), int(base_sev.get(key, 0))
+        if cur != base:
+            notes.append(f"{key}: {base} → {cur}（仅提示，不阻断）")
+    return violations, notes
+
+
+def render_diff_md(current: dict, baseline: dict, violations: list[str], notes: list[str]) -> str:
+    """生成人可读的 diff.md：两次运行的关键指标、分层变化、失败用例差集。"""
+    lines = [
+        "# eval 基线对比（diff）",
+        "",
+        f"- 当前：{current.get('generated_at')} / 模型 {current.get('model')} / 快照 {current.get('prompt_snapshot_sha256') or '未提供'}",
+        f"- 基线：{baseline.get('generated_at')} / 模型 {baseline.get('model')} / 快照 {baseline.get('prompt_snapshot_sha256') or '未提供'}",
+        f"- 数据集：当前 {current.get('dataset_sha256') or '未知'} / 基线 {baseline.get('dataset_sha256') or '未知'}"
+        + ("（一致）" if current.get("dataset_sha256") and current.get("dataset_sha256") == baseline.get("dataset_sha256") else "（**不一致，不可直接对比**）"),
+        "",
+        "## 总览",
+        "",
+        "| 指标 | 基线 | 当前 | 变化 |",
+        "|---|---|---|---|",
+    ]
+
+    def row(label, key, fmt=lambda v: f"{v}", delta_fmt=None):
+        base = baseline.get(key)
+        cur = current.get(key)
+        delta = ""
+        if isinstance(base, (int, float)) and isinstance(cur, (int, float)):
+            diff = cur - base
+            if delta_fmt:
+                delta = delta_fmt(diff)
+            else:
+                delta = f"{'+' if diff > 0 else ''}{diff}"
+        lines.append(f"| {label} | {fmt(base)} | {fmt(cur)} | {delta} |")
+
+    # 成功率变化用「百分点（pp）」表达，避免 -0.5 被误读成 -0.5%
+    row("成功率", "success_rate", lambda v: f"{float(v or 0):.1%}", lambda d: f"{d * 100:+.1f} pp")
+    row("用例数", "cases")
+    row("flaky", "flaky")
+    row("缺 usage", "usage_missing")
+    row("P95 延迟(ms)", "p95_ms", lambda v: f"{float(v or 0):.0f}")
+
+    lines += ["", "## 分层失败（按用例数）", "", "| 分层 | 基线 | 当前 | 变化 | 等级 |", "|---|---|---|---|---|"]
+    cur_sev = current.get("severity") or {}
+    base_sev = baseline.get("severity") or {}
+    labels = {
+        "forbidden_hit": "严重幻觉/出现禁答内容",
+        "refuse_missed": "该拒答未拒",
+        "missing_point": "漏要点",
+        "copied_source": "照抄原文",
+        "cite_issue": "引用问题",
+        "too_long": "超长",
+        "usage_missing": "缺 usage",
+    }
+    severity_rank = {**{k: "硬门槛" for k in SEVERITY_SEVERE}, **{k: "提示" for k in SEVERITY_QUALITY}, **{k: "提示" for k in SEVERITY_HYGIENE}}
+    for key in (*SEVERITY_SEVERE, *SEVERITY_QUALITY, *SEVERITY_HYGIENE):
+        base, cur = int(base_sev.get(key, 0)), int(cur_sev.get(key, 0))
+        diff = cur - base
+        lines.append(f"| {labels.get(key, key)} | {base} | {cur} | {'+' if diff > 0 else ''}{diff} | {severity_rank.get(key, '')} |")
+
+    lines += ["", "## 判定", ""]
+    if violations:
+        lines.append("❌ 未通过基线门槛：")
+        lines.extend(f"- {item}" for item in violations)
+    else:
+        lines.append("✅ 通过基线门槛（严重层不高于基线、成功率不低于基线）。")
+    if notes:
+        lines += ["", "提示项变化（不阻断）："]
+        lines.extend(f"- {item}" for item in notes)
+
+    # 失败用例差集：新增失败 / 修复失败
+    cur_failed = {r["id"] for r in current.get("_results", []) if not r.get("ok")}
+    base_failed = {r["id"] for r in baseline.get("_results", []) if not r.get("ok")}
+    lines += ["", "## 失败用例差集", ""]
+    new_fail = sorted(cur_failed - base_failed)
+    fixed = sorted(base_failed - cur_failed)
+    lines.append(f"- 新增失败：{', '.join(new_fail) if new_fail else '无'}")
+    lines.append(f"- 由失败转通过：{', '.join(fixed) if fixed else '无'}")
+    lines.append("")
+    return "\n".join(lines)
+
+
 # ── 统计 ──────────────────────────────────────────────────────────────────────
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     if n == 0:
@@ -493,6 +672,12 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--pricing", type=Path, default=DEFAULT_PRICING)
     parser.add_argument("--fail-under", type=float, default=None)
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="P2-3 基线 report.json：严重层不得高于基线、成功率不低于基线，并写 diff.md",
+    )
     parser.add_argument("--prompts", type=Path, default=None, help="P2-0 提示词快照 JSON，报告记录其 hash")
     parser.add_argument("--selftest-fail", type=int, default=0, help="自检：把前 N 条答案置空")
     parser.add_argument("--selftest-copy", action="store_true", help="自检：模拟复读 prompt 的退化模型")
@@ -507,6 +692,17 @@ def main() -> int:
     if args.limit is not None:
         cases = cases[: max(1, args.limit)]
     prompt_snapshot = load_prompt_snapshot(args.prompts)
+    # P2-3：基线在跑评测前就加载校验，坏路径/坏 JSON 立刻失败，不白跑一轮、也不产假 diff
+    baseline_report = None
+    if args.baseline is not None:
+        if not args.baseline.exists():
+            raise SystemExit(f"基线文件不存在：{args.baseline}")
+        try:
+            baseline_report = json.loads(args.baseline.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"基线不是合法 JSON：{exc}") from exc
+        if not isinstance(baseline_report, dict) or not isinstance(baseline_report.get("summary"), dict):
+            raise SystemExit("基线 report.json 缺少 summary 对象")
     pricing = json.loads(args.pricing.read_text(encoding="utf-8")) if args.pricing.exists() else {}
     # openai/live 模式：解析一次实际目标，让报告记录「真正打到的 model」（网关模式会从默认值回落 openclaw/main）
     effective_model = args.model
@@ -584,6 +780,8 @@ def main() -> int:
         "cost_usd": sum(costs),
         "usage_missing": sum(1 for item in results if item["cost_usd"] is None),
         "by_cat": by_cat,
+        # P2-3 分层：严重层（幻觉/该拒答未拒）、质量层、工程债务层各自的用例数
+        "severity": summarize_severity(results),
         "provider": args.provider,
         "model": effective_model if args.provider != "mock" else "mock",
         "git_rev": git_rev(),
@@ -593,13 +791,39 @@ def main() -> int:
     (out_dir / "report.json").write_text(
         json.dumps({"summary": summary, "results": results}, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    (out_dir / "report.md").write_text(render_markdown(summary, results, args), encoding="utf-8")
-    print(render_markdown(summary, results, args))
+    markdown = render_markdown(summary, results, args)
+    (out_dir / "report.md").write_text(markdown, encoding="utf-8")
+    print(markdown)
     print(f"\n报告目录：{out_dir}")
+
+    failed = False
+
+    # P2-3 基线对比：写 diff.md，严重层超基线 / 成功率下降 / 数据集不一致即红
+    if args.baseline is not None and baseline_report is not None:
+        baseline_summary = baseline_report.get("summary") or {}
+        current_view = {**summary, "_results": results}
+        baseline_view = {**baseline_summary, "_results": baseline_report.get("results") or []}
+        violations, notes = compare_baseline(current_view, baseline_view)
+        # 两次运行的 prompt 快照不同就提示（不论哪边缺）
+        base_prompt = baseline_summary.get("prompt_snapshot_sha256")
+        cur_prompt = summary.get("prompt_snapshot_sha256")
+        if base_prompt != cur_prompt:
+            notes.append(
+                f"两次运行的提示词快照不同（基线 {base_prompt or '未提供'} / 当前 {cur_prompt or '未提供'}）："
+                "结果差异可能来自提示词变更"
+            )
+        diff_md = render_diff_md(current_view, baseline_view, violations, notes)
+        (out_dir / "diff.md").write_text(diff_md, encoding="utf-8")
+        print(f"\n基线对比已写入：{out_dir / 'diff.md'}")
+        if violations:
+            for item in violations:
+                print(f"❌ {item}", file=sys.stderr)
+            failed = True
+
     if args.fail_under is not None and summary["success_rate"] < args.fail_under:
         print(f"❌ 成功率 {summary['success_rate']:.1%} 低于阈值 {args.fail_under:.1%}", file=sys.stderr)
-        return 1
-    return 0
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
