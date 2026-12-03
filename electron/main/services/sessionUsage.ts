@@ -120,17 +120,26 @@ export interface SessionUsageClientDeps {
     args: string[],
     options: { env: NodeJS.ProcessEnv; timeoutMs: number; cwd: string }
   ) => Promise<{ code: number; stdout: string; stderr: string }>
-  /** sessions list 超时（冷查询约 13.5s，默认 30s） */
+  /** sessions list 单次 CLI 超时（冷查询 13–23s，应用冷启动资源争用下留足余量，默认 60s） */
   timeoutMs?: number
+  /** 无缓存首调失败后的自动重试次数（默认 1，吃掉网关冷启动/一次性抖动） */
+  retryCount?: number
+  /** 重试前等待（毫秒，测试可注入为 0） */
+  retryDelayMs?: number
   /** 缓存 TTL（默认 5 分钟） */
   cacheTtlMs?: number
   /** 时钟注入（测试用） */
   now?: () => number
+  /** 延迟注入（测试用，默认真实 setTimeout） */
+  sleep?: (ms: number) => Promise<void>
 }
 
 // ── 常量 ────────────────────────────────────────────────────────────────────
 
 export const SESSION_USAGE_CACHE_TTL_MS = 5 * 60 * 1000
+// 冷查询实测 13–23s；应用/网关冷启动争用 CPU/IO 时上浮明显，60s 给足余量避免误报超时。
+export const SESSION_USAGE_TIMEOUT_MS = 60_000
+export const SESSION_USAGE_RETRY_DELAY_MS = 1_500
 export const SESSION_USAGE_MAX_DAYS = 30
 export const SESSION_USAGE_DEFAULT_DAYS = 7
 /** 模型缺失时的分段占位（UI 显示「未知模型」），与真实模型名命名空间隔离 */
@@ -393,9 +402,12 @@ export function aggregateSessionUsage(
 // ── 取数客户端（缓存 + 单飞 + 降级） ─────────────────────────────────────────
 
 export function createSessionUsageClient(deps: SessionUsageClientDeps) {
-  const timeoutMs = deps.timeoutMs ?? 30_000
+  const timeoutMs = deps.timeoutMs ?? SESSION_USAGE_TIMEOUT_MS
   const cacheTtlMs = deps.cacheTtlMs ?? SESSION_USAGE_CACHE_TTL_MS
+  const retryCount = deps.retryCount ?? 1
+  const retryDelayMs = deps.retryDelayMs ?? SESSION_USAGE_RETRY_DELAY_MS
   const clock = deps.now ?? (() => Date.now())
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
 
   // 最近一次成功结果（即便过期也保留，失败时回落 stale）
   let lastRecords: SessionUsageRecord[] | null = null
@@ -515,21 +527,46 @@ export function createSessionUsageClient(deps: SessionUsageClientDeps) {
   }
 
   /**
-   * 取会话列表（带缓存/单飞/降级）。
+   * 取会话列表（带缓存/单飞/重试/降级）。
    * - 缓存未过期：直接返回，不 spawn；
    * - 过期或首调：单飞合并并发，只起一次 CLI；
-   * - 失败：有旧缓存回落 stale，无缓存回失败信封。
+   * - 无缓存首调失败：自动重试 retryCount 次（网关冷启动/一次性抖动），有旧缓存则直接回落 stale 不重试；
+   * - 重试仍失败：有旧缓存回落 stale，无缓存回失败信封。
    */
-  function summary(): Promise<SessionUsageResult> {
+  async function summary(): Promise<SessionUsageResult> {
     const now = clock()
     if (lastRecords && now - cachedAt < cacheTtlMs) {
-      return Promise.resolve({ ok: true, records: lastRecords, fetchedAt: lastFetchedAt ?? now, stale: false })
+      return { ok: true, records: lastRecords, fetchedAt: lastFetchedAt ?? now, stale: false }
     }
     if (inflight) return inflight
-    inflight = fetchSessions().finally(() => {
+    inflight = fetchWithRetry().finally(() => {
       inflight = null
     })
     return inflight
+  }
+
+  /** 仅在「无任何缓存」时重试：有旧缓存的失败已由 failWithFallback 回落 stale，重试无意义 */
+  async function fetchWithRetry(): Promise<SessionUsageResult> {
+    let last: SessionUsageResult = await fetchSessions()
+    for (let attempt = 0; attempt < retryCount && last.ok === false; attempt++) {
+      await sleep(retryDelayMs)
+      last = await fetchSessions()
+    }
+    return last
+  }
+
+  /**
+   * 预热：网关就绪后静默拉一次填缓存，让用户打开面板时大概率直接命中。
+   * 已在缓存有效期内则跳过；任何失败都吞掉（预热不应抛错打扰主流程，下次 summary 仍会正常尝试）。
+   */
+  async function prewarm(): Promise<void> {
+    const now = clock()
+    if (lastRecords && now - cachedAt < cacheTtlMs) return
+    try {
+      await summary()
+    } catch {
+      // 预热失败静默：缓存仍为空时，用户首次打开会走正常 summary + 重试/降级
+    }
   }
 
   /** 测试/诊断用：只读当前缓存状态，不触发 CLI */
@@ -541,7 +578,7 @@ export function createSessionUsageClient(deps: SessionUsageClientDeps) {
     }
   }
 
-  return { summary, cacheState }
+  return { summary, prewarm, cacheState }
 }
 
 export type SessionUsageClient = ReturnType<typeof createSessionUsageClient>

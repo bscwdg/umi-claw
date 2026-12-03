@@ -114,8 +114,8 @@
       </div>
     </div>
 
-    <!-- Phase 2.5：模型用量（按会话累计）卡片，置于「最新日志」上方；只读观测，5 分钟缓存在主进程 -->
-    <SessionUsageCard />
+    <!-- Phase 2.5：模型用量（按会话累计）卡片，置于「最新日志」上方；ready 门禁由 clawStore 驱动，未就绪不发 CLI -->
+    <SessionUsageCard :gateway-ready="clawStore.ready" />
 
     <!-- Recent Logs Preview -->
     <div class="card" style="margin-top:24px">

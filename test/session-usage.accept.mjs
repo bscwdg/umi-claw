@@ -22,6 +22,8 @@ const {
   localDateKey,
   createSessionUsageClient,
   SESSION_USAGE_MAX_DAYS,
+  SESSION_USAGE_TIMEOUT_MS,
+  SESSION_USAGE_CACHE_TTL_MS,
   NO_MODEL_SEGMENT
 } = svcMod
 const { registerSessionUsageIpc, SESSION_USAGE_CHANNELS, resolveSummaryWindow } = ipcMod
@@ -342,6 +344,9 @@ function makeClient(queue, config = {}) {
     port: () => 3213,
     run: runner.run,
     timeoutMs: 5000,
+    // 默认关重试：既有用例各自精确控制队列；重试行为由 C6 专门覆盖
+    retryCount: 0,
+    retryDelayMs: 0,
     now: () => NOW,
     ...config
   })
@@ -483,6 +488,80 @@ await r.check('C5', '非零退出码：code!=0 即使带合法 JSON 也失败；
   const noCode = makeClient([{ code: -3, stdout: '', stderr: '' }]).client
   assertEq((await noCode.summary()).code, 'CLI_FAILED', '-3 退出 → CLI_FAILED')
   return '非零退出不吞成功 ✓'
+})
+
+// ── C6 无缓存首调失败自动重试一次，第二次成功则整体成功（冷启动抖动） ──
+await r.check('C6', '重试：无缓存首调失败、重试成功 → 共 2 次 CLI 且最终 ok；重试次数可配', async () => {
+  const runner = fakeRunner([
+    { code: -1, stdout: '', stderr: '' }, // 首次超时
+    cliPayload([{ key: REAL_KEYS.workQa, updatedAt: NOW, totalTokens: 9, model: 'm' }]) // 重试成功
+  ])
+  const client = createSessionUsageClient({
+    dataDir: () => join(__dirname, '.tmp', 'su-retry'),
+    nodePath: () => 'C:/runtime/node.exe',
+    run: runner.run,
+    now: () => NOW,
+    retryCount: 1,
+    retryDelayMs: 0
+  })
+  const res = await client.summary()
+  assertEq(res.ok, true, '重试后成功')
+  assertEq(runner.calls.length, 2, '共触发 2 次 CLI（首调 + 1 次重试）')
+  assertEq(res.records[0].totalTokens, 9, '拿到重试成功的数据')
+
+  // 重试也失败：返回最后一次失败信封，总尝试 = 1 + retryCount
+  const failRunner = fakeRunner([
+    { code: -1, stdout: '', stderr: '' },
+    { code: -2, stdout: '', stderr: '' }
+  ])
+  const failClient = createSessionUsageClient({
+    dataDir: () => join(__dirname, '.tmp', 'su-retry-fail'),
+    nodePath: () => 'C:/runtime/node.exe',
+    run: failRunner.run,
+    now: () => NOW,
+    retryCount: 1,
+    retryDelayMs: 0
+  })
+  const failRes = await failClient.summary()
+  assertEq(failRes.ok, false, '重试仍失败 → 失败信封')
+  assertEq(failRes.code, 'CLI_FAILED', '返回最后一次的 code（-2 → CLI_FAILED）')
+  assertEq(failRunner.calls.length, 2, '总尝试 2 次')
+
+  // retryCount=0 时失败不重试（保持单调，兼容旧行为）
+  const noRetry = makeClient([{ code: -1, stdout: '', stderr: '' }], { retryCount: 0 })
+  await noRetry.client.summary()
+  assertEq(noRetry.runner.calls.length, 1, 'retryCount=0 只调 1 次')
+  return '重试/不重试 ✓'
+})
+
+// ── C7 超时阈值与缓存 TTL 常量（冷启动余量，防回退到 30s/5min 之外） ──
+await r.check('C7', '超时 60s 给冷启动余量；缓存 TTL 5 分钟', () => {
+  assertEq(SESSION_USAGE_TIMEOUT_MS, 60_000, '单次 CLI 超时 60s（冷查询 13–23s + 启动争用余量）')
+  assertEq(SESSION_USAGE_CACHE_TTL_MS, 5 * 60 * 1000, '缓存 TTL 5 分钟')
+  return '超时常量 ✓'
+})
+
+// ── C8 prewarm 预热：就绪后静默填缓存；缓存有效期内跳过；失败不抛 ──
+await r.check('C8', 'prewarm：首次触发 CLI 填缓存、二次跳过；失败静默不抛', async () => {
+  const { client, runner } = makeClient(
+    [cliPayload([{ key: REAL_KEYS.workQa, updatedAt: NOW, totalTokens: 3, model: 'm' }])],
+    { retryCount: 0 }
+  )
+  await client.prewarm()
+  assertEq(runner.calls.length, 1, '预热触发 1 次 CLI')
+  await client.prewarm()
+  assertEq(runner.calls.length, 1, '缓存有效期内第二次预热跳过（不重复 spawn）')
+  // 后续 summary 命中预热缓存，不再 spawn
+  const after = await client.summary()
+  assertEq(after.ok && after.records[0].totalTokens, 3, 'summary 命中预热数据')
+  assertEq(runner.calls.length, 1, 'summary 不再额外 spawn')
+
+  // 预热失败（无缓存）也不抛错
+  const failClient = makeClient([{ code: -1, stdout: '', stderr: '' }], { retryCount: 0 }).client
+  await failClient.prewarm() // 不抛即通过
+  const afterFail = await failClient.summary()
+  assertEq(afterFail.ok, false, '预热失败后 summary 仍正常返回失败信封（未被吞掉）')
+  return '预热 ✓'
 })
 
 // ── I1 IPC：通道名、信封、窗口校验（≤30 天/自定义区间） ──

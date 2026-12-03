@@ -61,8 +61,11 @@
       <button type="button" class="btn btn-sm" :disabled="loading" @click="load">刷新</button>
     </div>
 
-    <!-- 三态：加载 / 失败 / 空 / 数据 -->
-    <div v-if="loading" class="su-state text-muted">正在汇总会话用量（冷查询约 13 秒，受 5 分钟缓存约束）…</div>
+    <!-- 四态：网关未就绪 / 加载 / 失败 / 空 / 数据。未 ready 时不发 CLI，避免冷启动期白等超时 -->
+    <div v-if="!gatewayReady" class="su-state text-muted">
+      网关启动中，就绪后自动加载会话用量…
+    </div>
+    <div v-else-if="loading" class="su-state text-muted">正在汇总会话用量（冷查询约 13 秒，受 5 分钟缓存约束）…</div>
     <div v-else-if="errorMsg" class="su-state">
       <span class="su-error-text">⚠️ {{ errorMsg }}</span>
       <button type="button" class="btn btn-sm" @click="load">重试</button>
@@ -116,9 +119,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useToast } from '@/composables/useToast'
 import type { SessionUsageSummaryView } from '../../../electron/preload'
+
+// ready 由父组件（Dashboard，持有 clawStore）通过 prop 注入，卡片不直接耦合 pinia，
+// 既便于单测挂载，也保证「网关未就绪不发请求」的门禁可被外部驱动。
+const props = defineProps<{ gatewayReady: boolean }>()
 
 type GroupBy = 'model' | 'plugin'
 interface ChartSeg {
@@ -189,6 +196,9 @@ const customStart = ref('')
 const customEnd = ref('')
 // 单调递增的请求序号：快速切换维度/范围时，只采纳最后一次回包，防止旧请求后到覆盖新数据
 let loadSeq = 0
+// 首查守卫：网关未 ready 不发请求（冷启动期 CLI 连不上会白白超时）；ready 后只自动首查一次。
+// 后续切换范围/维度/手动刷新不受此守卫限制（那时网关必然已就绪过）。
+let initialLoadDone = false
 
 const modelOptions = computed(() => summary.value?.models ?? [])
 const legendSegments = computed(() => summary.value?.segments ?? [])
@@ -217,6 +227,8 @@ function tooltip(date: string, seg: ChartSeg): string {
 }
 
 async function load() {
+  // 网关未就绪不发 CLI（冷启动期连不上只会白等超时）；就绪后由 watcher 自动首查
+  if (!props.gatewayReady) return
   const seq = ++loadSeq
   loading.value = true
   errorMsg.value = ''
@@ -331,9 +343,24 @@ const chart = computed(() => {
   return { width, height, barWidth, bars }
 })
 
-onMounted(() => {
+// ready 门禁：未就绪不发请求；就绪后自动首查一次（兼作预热，填主进程 5 分钟缓存）。
+// 网关可能在组件挂载前就已 ready，故 onMounted 先判一次，再 watch prop 翻转，两者用 initialLoadDone 去重。
+function ensureInitialLoad() {
+  if (initialLoadDone || !props.gatewayReady) return
+  initialLoadDone = true
   void load()
+}
+
+onMounted(() => {
+  ensureInitialLoad()
 })
+
+watch(
+  () => props.gatewayReady,
+  (isReady) => {
+    if (isReady) ensureInitialLoad()
+  }
+)
 </script>
 
 <style scoped>

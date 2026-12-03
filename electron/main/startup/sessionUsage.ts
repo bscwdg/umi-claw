@@ -30,8 +30,10 @@ export function resolveSessionUsagePort(config: SessionUsageConfigLike): number 
  * 注册会话用量观测通道（usage:sessions:summary）。
  * @param ipc 生产传 ipcMain；验收传 fake registrar
  * @param config 仅依赖 configManager 的三个只读方法，避免把整个 configManager 耦合进来
+ * @returns prewarm 预热函数（静默填缓存、失败不抛）；当前预热由渲染端在网关 ready 后首查等效完成，
+ *          此返回值保留给将来需要主进程侧主动预热的场景，调用方可忽略。
  */
-export function registerSessionUsage(ipc: SessionUsageRegistrar, config: SessionUsageConfigLike): void {
+export function registerSessionUsage(ipc: SessionUsageRegistrar, config: SessionUsageConfigLike): () => Promise<void> {
   const client = createSessionUsageClient({
     dataDir: () => config.getDataDir(),
     nodePath: () => config.getNodePath(),
@@ -39,4 +41,5 @@ export function registerSessionUsage(ipc: SessionUsageRegistrar, config: Session
     port: () => resolveSessionUsagePort(config)
   })
   registerSessionUsageIpc(ipc, { client })
+  return () => client.prewarm()
 }

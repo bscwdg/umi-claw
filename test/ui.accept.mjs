@@ -3005,6 +3005,11 @@ await r.check('U44', '会话用量卡片：口径文案/控件/堆叠 SVG/未知
   assert(cardPos > 0, '模板必须包含 SessionUsageCard 标签')
   assert(logHeadingPos > cardPos, '用量卡片必须在最新日志卡片上方')
   assert(/import SessionUsageCard from '@\/views\/components\/SessionUsageCard\.vue'/.test(dash), 'Dashboard 显式 import 卡片')
+  // ready 门禁：Dashboard 把 clawStore.ready 作为 prop 传入，卡片未就绪不发 CLI
+  assert(/<SessionUsageCard[^>]*:gateway-ready="clawStore\.ready"/.test(tpl), 'Dashboard 通过 gateway-ready prop 驱动 ready 门禁')
+  assert(/defineProps<\{\s*gatewayReady: boolean\s*\}>/.test(card), '卡片声明 gatewayReady prop')
+  assert(card.includes('if (!props.gatewayReady) return'), 'load 在未就绪时直接返回（不发 CLI）')
+  assert(card.includes('网关启动中，就绪后自动加载'), '未就绪有明确提示态')
 
   // 口径文案必须显式（PLAN §3.4.1）
   assert(card.includes('会话累计'), '标注会话累计口径')
@@ -3071,23 +3076,47 @@ await r.check('U45', '会话用量卡片挂载：调 usage:sessions:summary，�
     window: { days: 7, anchorMs: Date.now(), maxDays: 30 }
   }
 
-  async function mountCard(outName, ipcMap) {
+  async function mountCard(outName, ipcMap, props = { gatewayReady: true }) {
     setIpc(ipcMap)
     const bundle = compileVuePage('src/views/components/SessionUsageCard.vue', outName, {
       routerStub: stubs.routerStub
     })
     const mod = await import(pathToFileURL(bundle).href)
-    const mounted = await mountPage(mod.default, { api })
+    const mounted = await mountPage(mod.default, { api, props })
     if (mounted.mountError) throw new Error('用量卡片挂载异常: ' + mounted.mountError.message)
     return mounted
   }
+
+  // ready 门禁：gatewayReady=false 时不发任何 summary 请求，只显示启动中
+  const notReady = await mountCard('ui-session-usage-not-ready', { 'usage:sessions:summary': summaryPayload }, { gatewayReady: false })
+  assert(notReady.html.includes('网关启动中'), '未就绪显示启动中提示')
+  assert(!calls().some((c) => c.channel === 'usage:sessions:summary'), '网关未就绪不得发 summary 请求')
+
+  // 运行时门禁（不只是字符串断言）：未就绪时手动点「刷新」仍被 load 守卫拦住，不发任何请求。
+  // 覆盖「删掉 load 内 ready 守卫」这类无法被静态断言单独守住的回归。
+  const collectButtons = (node) => {
+    const out = []
+    const walk = (n) => {
+      if (n.tag === 'button') out.push(n)
+      for (const c of n.children ?? []) walk(c)
+    }
+    walk(node)
+    return out
+  }
+  const buttonText = (n) =>
+    n.children.map((c) => (c.tag === '#text' ? c.text ?? '' : '')).join('').trim()
+  const refreshBtn = collectButtons(notReady.root).find((b) => buttonText(b) === '刷新')
+  assert(refreshBtn && typeof refreshBtn.props.onClick === 'function', '未就绪态仍渲染可用的刷新按钮（就绪后可点）')
+  await refreshBtn.props.onClick()
+  for (let i = 0; i < 6; i++) await new Promise((s) => setTimeout(s, 0))
+  assert(!calls().some((c) => c.channel === 'usage:sessions:summary'), '未就绪时手动刷新也不得发 summary 请求（load 运行时守卫）')
 
   const res = await mountCard('ui-session-usage', { 'usage:sessions:summary': summaryPayload })
   const invoked = calls().map((c) => c.channel)
   assert(invoked.includes('usage:sessions:summary'), `应调 usage:sessions:summary（实际 ${invoked.join(',')}）`)
   // onMounted 只触发一次请求（竞态防护 loadSeq 之外，确认无重复拉取）
   const summaryCalls = calls().filter((c) => c.channel === 'usage:sessions:summary')
-  assertEq(summaryCalls.length, 1, '挂载只发 1 次 summary 请求')
+  assertEq(summaryCalls.length, 1, '就绪后挂载只发 1 次 summary 请求')
   const reqArgs = summaryCalls[0]?.args
   assert(reqArgs && reqArgs[0] && reqArgs[0].groupBy === 'model', '默认 groupBy=model')
   assert(res.html.includes('模型用量（按会话累计）'), '渲染卡片标题')
@@ -3113,7 +3142,7 @@ await r.check('U45', '会话用量卡片挂载：调 usage:sessions:summary，�
   })
   assert(fail.html.includes('会话用量暂不可用'), '失败态可读文案')
   assert(fail.html.includes('OPENCLAW_NOT_READY'), '失败态展示 code（渲染端按 code 分支）')
-  return '挂载 + 通道 + 三态 ✓'
+  return '挂载 + ready 门禁 + 通道 + 三态 ✓'
 })
 
 const result = r.toJSON({})

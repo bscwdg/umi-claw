@@ -555,7 +555,7 @@ function installDomGlobals() {
  * - flush 若干轮事件循环，让 onMounted 的异步 IPC 落定
  * - 收集 Vue 运行期警告（能抓到模板里引用不存在字段这类真 bug）
  */
-export async function mountPage(component, { api, flush = 8 } = {}) {
+export async function mountPage(component, { api, flush = 8, props } = {}) {
   const renderer = createHostRenderer()
   const root = makeNode('#root')
   // getComputedStyle 仅 transition 收尾时读时长；空值 = 无过渡，立即结束
@@ -577,7 +577,7 @@ export async function mountPage(component, { api, flush = 8 } = {}) {
   let app = null
   let mountError = null
   try {
-    app = renderer.createApp(component)
+    app = renderer.createApp(component, props)
     app.mount(root)
     for (let i = 0; i < flush; i++) await new Promise((r) => setTimeout(r, 0))
   } catch (e) {
