@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -152,12 +153,18 @@ def run_eval(
     with tempfile.TemporaryDirectory(prefix="umi-lab-eval-") as temp:
         out_dir = Path(temp)
         command = build_eval_command(limit=limit, runs=runs, fail_under=fail_under, out_dir=out_dir)
+        # Windows 非 UTF-8 代码页（CI runner 默认 cp1252）下，run.py 打印中文 markdown 会抛
+        # UnicodeEncodeError：report.json 已写出但进程退出 1（run #83 lab L3 实测）。
+        # 显式让子进程走 UTF-8 IO，并按 UTF-8 解码，避免结果又随机器区域设置漂移。
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
         try:
             completed = subprocess.run(
                 command,
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                env=env,
                 timeout=timeout,
                 check=False,
             )
@@ -182,7 +189,10 @@ def selftest() -> int:
     if "--provider" not in command or "mock" not in command:
         print("bad command", file=sys.stderr)
         return 1
-    print(json.dumps({"datasets": datasets, "command": command}, ensure_ascii=False, indent=2))
+    # ensure_ascii=True：Windows 非 UTF-8 代码页（cp1252）下，含中文的 Python 路径
+    # （C:\Users\<中文名>\…）直接 print 会 UnicodeEncodeError；转义后仍是合法 JSON，
+    # 调用方（lab.accept L2 / 服务端）都是 JSON.parse，不影响语义。
+    print(json.dumps({"datasets": datasets, "command": command}, ensure_ascii=True, indent=2))
     return 0
 
 

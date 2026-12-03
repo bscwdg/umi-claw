@@ -5457,3 +5457,10 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 修复：`scripts/run-all-accept.mjs` 启动即 `mkdirSync(join(repoRoot,'data','tmp'),{recursive:true})`（覆盖所有套件/e2e）；`scripts/umi-plugin.mjs` 的 `loadPackageModule` 先建 `data/tmp` 再 `mkdtemp`（CLI 独立运行也安全）。
 - 验收（按干净 checkout 复现，不以本机已有 data/tmp 为证据）：在无 `data/` 的临时 cwd（junction node_modules/electron/plugin-sdk、复制 scripts）复现——HEAD 版 `✗ ENOENT … mkdtemp '<root>\data\tmp\umi-plugin-cli-XXXXXX'`（与 run #82 同形）；修复版 keygen/pack/verify（含 `@umi/plugin-sdk/public` 打包）全通、`data/tmp` 自动创建、退出无 `umi-plugin-cli-*` 残留、已有 `data/tmp` 重跑不被清理。本机 `plugin-package` C1–C8 8/8（该机已有 data/tmp，不单独构成修复证据）。
 - 审查：独立只读（bb24a8b8…）结论「代码 P0/P1=0、clean-room 复现成立」，记录见本次提交正文。
+
+**84 补记 2 · CI 三次失败（run #83，提交 `abc646e`）：lab L3 cp1252 编码**
+- data/tmp 修复后 Accept 跑到 `lab`（第 121/130 套），失败 `L3 python -m unittest`：`RunEvalTest.test_real_mock_eval_produces_report` 断言 `exit_code == 0` 实际 1。
+- 根因：CI runner Python stdout 是 **cp1252**；`lab_core.run_eval` 起 `tools/eval/run.py --provider mock` 时未设编码，run.py 在 `print(markdown)`（中文报告）抛 `UnicodeEncodeError`——`report.json` 已写出、进程退出 1，所以断言看到「有报告但退出码 1」。
+- 修复：`services/lab/lab_core.py` ① run_eval 子进程显式 `PYTHONIOENCODING=utf-8`/`PYTHONUTF8=1` 且 `encoding='utf-8'` 解码；② `selftest()` 的 JSON 改 `ensure_ascii=True`，避免含中文的 Python 路径（Windows 中文用户名）在 cp1252 下 print 崩溃（L2 只做 JSON.parse，不受影响）。
+- 验收：`PYTHONIOENCODING=cp1252` 下 `python -m unittest services.lab.test_lab_core` 12/12、`lab_core.py --selftest` exit 0；`node test/lab.accept.mjs` 5/5。修复前同环境可稳定复现 UnicodeEncodeError（run.py:845 print(markdown)）。
+- 审查：独立只读（见提交正文）；本条目随该修复提交。
