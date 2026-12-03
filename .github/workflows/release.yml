@@ -11,6 +11,10 @@ on:
       - master
       - 'release/**'
 
+# 默认只读（PR/分支都按最小权限）；仅 build job 单独提权到 contents: write。
+permissions:
+  contents: read
+
 jobs:
   verify:
     # 源码级门禁：双 typecheck + 全量验收。与打包解耦，PR 上也要跑。
@@ -65,7 +69,14 @@ jobs:
 
   build:
     needs: verify
+    # 显式护栏：PR 不打包也不授写权限；打包/发布只发生在 push release/** 或 v* tag。
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
+    # verify 用默认只读 token 即可；build 的 electron-builder --publish=onTag 需要写 Release。
+    # run #83 只证明了 verify 默认 token 是 Contents: read（build 0 次运行，403 为预期、待首跑验证）。
+    # 注意 job 级 permissions 是整体替换：未列出的 scope 变 none（当前 npm 走 npmmirror，无影响）。
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -91,19 +102,19 @@ jobs:
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: npx electron-builder --linux --publish=always
+        run: npx electron-builder --linux --publish=onTag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
-        run: npx electron-builder --win --publish=always
+        run: npx electron-builder --win --publish=onTag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: npx electron-builder --mac --publish=always
+        run: npx electron-builder --mac --publish=onTag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
