@@ -5326,3 +5326,36 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **审查**
 - reviewer-phase1 第三轮 Step 3 轻量复核：无 P0/P1；指出 3 个 P2（main 侧兜底不在生产路径、R4c 第一条断言跨成功路径假绿、启动/运行提示仍可能 undefined）→ 均属实→已修；修复后源码级末检（不跑测试，避免与两次全量 accept 抢占）确认：`normalizeInstallStateForUi` 生产 IPC/服务层共用、R4c 失败分支切片可红、提示兜底成立，**P0=0/P1=0**。
 - 明确接受：`ctx.db`/`secrets` 与官方共用 `plugins/<id>` 属既有历史布局（§5.0 已注明）；其余插件管理面 P3（installing、卸载 e2e、dev-plugins 扫描）等首个自签插件再做。
+
+### 5.x 增量 81 · AI 能力 Phase 2.5 会话用量观测（PLAN-5.0-AI §3.4，2026-12-03）
+
+**范围**：把原 Phase 3 的「只读会话用量观测」前置为 Phase 2.5，分 2.5a（取数/聚合/IPC）+ 2.5b（key 分类/按模型按插件）落地。先文档后代码，四个提交：
+- `0ea4a37` docs(5.0)：PLAN-5.0-AI v1.1→v1.2 补 §3.4 Phase 2.5（含真实样本口径、6 类 key 分类、G10 门槛）。
+- `35228b7` feat(5.0)：后端（service/IPC/preload/接线/accept/计数）。
+- `ae73921` feat(ui)：Dashboard「模型用量（按会话累计）」卡片。
+- `42587f5` refactor(5.0)：接线抽薄模块，index.ts 回降到 1918 行硬门禁内。
+
+**真实样本勘察（2026-12-03 本机 `sessions list --json --all-agents --limit all`）**：243 个会话；冷查询 13.89s（同机真 runner 首调 18.8s，二调命中缓存）；12 条 totalTokens=null；3 个真实模型（deepseek-v4-flash-economy 207 / ark-code-latest 35 / deepseek-v4-flash 1）；key 前缀 agent:feiyu 164 + agent:main 79。分类零丢失：character 164 / marketing 39 / work 3 / host 37（unknown 0，现有形态全覆盖）。
+
+**改动**
+- `services/sessionUsage.ts`（新）：spawn 参数数组不走 shell、便携 Node、`buildOpenClawEnv`（HOME/USERPROFILE/OPENCLAW_CONFIG_DIR/OPENCLAW_DATA_DIR）+ `OPENCLAW_GATEWAY_PORT=3213`（CLI 默认探 18789 的 P0）；5 分钟内存缓存 + 单飞（并发合并一次 CLI）+ 失败降级（无缓存回失败信封、有旧缓存回落 stale）；非零退出码不吞成功。纯函数 `classifySessionKey`（work/marketing/character/plugin:<id>/host/unknown，unknown 不吞键）、`normalizeSession`、`parseSessionsOutput`、`aggregateSessionUsage`（本地时区归日、30 天夹紧、空 tokens 单列不进合计、Number.isFinite 防 NaN）、`localDateKey`。
+- `ipc/host/sessionUsage.ts`（新）：`usage:sessions:summary` 信封，days/自定义区间 ≤30 天，越界 VALIDATION_ERROR；取数失败映射 OPENCLAW_TIMEOUT/OPENCLAW_NOT_READY。
+- `startup/sessionUsage.ts`（新，薄接线）：`registerSessionUsage(ipc, config)` 组装 client + IPC，不 import electron；`resolveSessionUsagePort` 端口兜底纯函数。
+- `preload/index.ts`：`window.api.usage.sessionsSummary`（type-only SessionUsageSummaryView，走统一 call() 解信封）。
+- `src/views/components/SessionUsageCard.vue`（新）：模型下拉、1/7/30 天 + 自定义起止（前端先夹 ≤30 天，后端 VALIDATION_ERROR 双保险）、按模型/按插件切换、零依赖手写 SVG 堆叠柱、title tooltip（input/output/total/会话数）、加载/失败/空三态、unknown 与 __no_model__ 始终入图例、loadSeq 防旧响应覆盖；样式块零裸 hex/rem（颜色常量在脚本，style-tokens 只扫样式块）。
+- `Dashboard.vue`：在「最新日志」卡片上方挂载。
+- 计数：新增 `test/session-usage.accept.mjs`（20 check，含真实 key 分类）并注册 run-all；**133→134、ACCEPT 128→129、accept 文件 129→130**；同步 AGENTS.md（4 处）/README.md（3 处）/startup-tray·lifecycle·gateway-config 三个断言。
+
+**口径硬约束（PLAN §3.4.1）**：会话累计（totalTokens 含缓存/上下文，不用 input+output 重算）、按 updatedAt 归本地自然日、不做 Images、空 tokens 单列（计会话数不进合计、不伪造 0）、范围最大 30 天。
+
+**验收（便携 Node C:\Temp\umi-node，TEMP/TMP=C:\Temp，UMI_ALLOW_PACKAGE_SKIP=1）**
+- 全量 `node scripts/run-all-accept.mjs`：**134/134 通过（accept×129 + e2e×4 实跑 + smoke 显式跳过），0 FAIL**，日志 `data/tmp/accept-full-25b.log`；其中 session-usage 20/20、startup-app-protocol 5/5（确认 index 1918 行）、ui 44/44（新增 U44 静态/U45 真挂载）。
+- typecheck node/web 0 错；vue 49<52 基线；check:boundary 0/0/0/0；check:style-tokens src 六项全 0；npm run build 通过。
+- 真机端到端：真 runner 跑 client，首调 18.8s 取 243 条、二调命中缓存；7 天聚合 116 会话、空 tokens 10、3 模型、连续日期轴正确。
+
+**审查（每批独立只读子代理，均含变异）**
+- 文档批（0ea4a37）：两轮（1258253f/bf71a274）无 P0/P1；P2 处置——hot-score 真实键是 `hot-score-<platform>-<uuid>`（连字符带 projectId），原 `:conv:hot-score` 字面永不命中→改 hot-score- 段 + UUID project 兜底；附录 B 补文件清单；6 类措辞与冷启数字加注。编号跳过 3.3（§3.4 刻意对应 Phase 2.5）前提不成立→保留。
+- 后端批（35228b7）：两轮（7d1126d5 含 4 变异/84eb53a3 含 3 变异）无 P0/P1。属实→已修：非零退出码不吞成功（C5）、空 tokens 结构性断言 + Number.isFinite 纵深防御（A6），17→19 check。接受登记：index.ts 行数余量（后由 42587f5 解决）。
+- UI 批（ae73921）：两轮（07b1af4f 含 5 变异/c3b26f3c 六问）无 P0/P1/P2 代码问题。属实→已修：loadSeq 请求序号防竞态、check id 重号 U42→U44/U45、applyCustom 控制流断言 + 单次 IPC 计数（30 天最终兜底是后端 I1 VALIDATION_ERROR）。**scope drift 记录**：c3b26f3c 审查中途该批被提交、用例号 U42/U43→U44/U45，git blob 核对工作区==HEAD==副本完全相同，最终冻结点 `ae73921`。
+- 薄模块批（42587f5）：两轮（85beb65c 含 4 变异/728e2346 限时复核）无 P0/P1。属实→已修：消除同行双 import 分号（拆回标准两行 + 省 1 空行抵消，无新增语句分号）、resolveSessionUsagePort 端口兜底 + W2 断言（删 `||3213` 变异现可红），19→20 check。
+- 明确接受：index.ts 现已顶 1918、余量 0，今后新增接线需先继续拆分（A5 门禁设计意图，非本批技术债）。
