@@ -1,10 +1,11 @@
-# Umi Claw 5.x AI 能力计划（PLAN-5.0-AI-CAPABILITY v1.2）
+# Umi Claw 5.x AI 能力计划（PLAN-5.0-AI-CAPABILITY v1.3）
 
-> 状态：决策文档 v1.2（2026-12-03）｜实现状态：Phase 1 已收口（见 PROGRESS 增量 79）；Phase 2.5 会话用量观测开工；Phase 2 评测待 Phase 2.5 收口后启动｜定位：5.x AI 能力「可替换、可验证、可维护」的路线图与工作包拆解
+> 状态：决策文档 v1.3（2026-12-03）｜实现状态：**Phase 1 已收口**（PROGRESS 增量 79）、**Phase 2.5 会话用量观测已收口**（增量 81）、**Phase 2 可验证评测已收口**（Phase 2 P2-0～P2-4，增量 82）；Phase 3 仍按需、不承诺版本｜定位：5.x AI 能力「可替换、可验证、可维护」的路线图与工作包拆解
 > 关系：`PLAN-5.0-EXTENSIBILITY.md` 管第三方插件方向；本文件管 AI 调用、用量观测与评测。架构边界仍以 `PLAN-4.0.md` 为准。
 > 决策输入：2026-12-03 真实网关运行时探针（OpenClaw 2026.11.13，端口 3213）+ 全仓静态审计（基线 `3e153b0`，`release/5.0`）+ 独立评审（建议通过、修改后冻结）。
 > v1.1 修订（2026-12-03）：目标口径收窄到 work/marketing；重试只允许 400 且未出 token；新增 Usage 流转表与内部 `AiUsage`；Phase 2 明确 Smoke/Regression 与分层门槛；Phase 3 删除 20% 阈值；探针脚本可复跑。
 > v1.2 修订（2026-12-03）：新增 **Phase 2.5 会话用量观测（2.5a/2.5b，见 §3.4）**——把原属 Phase 3 的「会话对账」前置为只读观测卡片，不做阈值告警；基于 2026-12-03 真实 `sessions list --json --all-agents --limit all` 样本（243 个会话、冷查询 13.89s、12 条 tokens 为 null）固化统计口径与 key 分类判据。
+> v1.3 修订（2026-12-03）：**Phase 2.5 与 Phase 2 实现状态同步为已收口**，§3.2 各工作包补「实现口径」与实测结论；全量验收计数 133→135（新增 `prompt-snapshot` 套件、eval 套件扩到 12 check）；登记真实回归（lab 套件的 golden 条数硬编码）与修法。详见 PROGRESS 增量 81/82。
 > 原则：**先接通，再验证，最后才谈观测。** 不新建平台组件。
 
 ---
@@ -52,7 +53,7 @@ OpenClaw 网关
 
 - 营销 `endGeneration` 已支持 `inputTokens/outputTokens/model`，`content_run_step` 也已有对应列；
 - `gatewayClient.consumeSse` 早已解析 `frame.usage` 与 `frame.model`；
-- 评测工具 `tools/eval` 已有 60 条 golden（工作问答 15 / 日报周报 15 / 知识库 20 / 拒答 10）、规则打分、`--fail-under` 门槛。
+- 评测工具 `tools/eval` 已有 golden（立项时 60 条：工作问答 15 / 日报周报 15 / 知识库 20 / 拒答 10；Phase 2 扩充为 **66 条**，新增内容生成/营销顾问各 3）、规则打分、`--fail-under` 门槛。
 
 结论：这不是「缺架构」，是「缺接线 + 缺验证」。
 
@@ -176,34 +177,65 @@ export interface AiUsage {
 4. `feat(5.0): 适配器与业务记录落 usage`（P1-6/P1-7）
 5. `chore(5.0): 修正 usage 过期注释`（P1-8）
 
-### 3.2 Phase 2：可验证（预计 4–6 天，Phase 1 收口后再决策是否开工）
+### 3.2 Phase 2：可验证（✅ 已收口 2026-12-03，见 PROGRESS 增量 82）
 
 **目标：** 换模型 / 改提示词后，10 分钟内知道「变好还是变坏」。
 
-| 工作包 | 做什么 | 验收 |
-| --- | --- | --- |
-| P2-0 | 业务提示词快照：导出 work/marketing 真实 prompt 构建函数为带 sha256 的 JSON；eval 用 `--prompts` 加载 | 改一处业务 prompt → 快照 hash 变、报告可见 |
-| P2-1 | live 档：复用现有 `--provider openai`，指向本机网关、固定 agent、温度 0；不新增依赖 | 一条命令跑完 golden 并出报告 |
-| P2-2 | 补内容生成、营销顾问各 ≥3 条；现有 60 条保留 | 用例能被校验器加载 |
-| P2-3 | 分层门槛 + 基线对比：严重幻觉/事实错误/该拒答未拒不得高于基线；完成率不低于基线；超长、usage 缺失单列；候选模型对比当前生产模型 | 故意改坏提示词 → 门槛变红；`diff.md` 可读 |
-| P2-4 | 报告补 prompt/KB/agent hash、原始输出（`runs` 已有）；`env.json` 记录环境 | 同一 golden 两次运行可解释差异 |
+| 工作包 | 做什么 | 验收 | 实现状态（实测） |
+| --- | --- | --- | --- |
+| P2-0 | 业务提示词快照：导出 work/marketing 真实 prompt 构建函数为带 sha256 的 JSON；eval 用 `--prompts` 加载 | 改一处业务 prompt → 快照 hash 变、报告可见 | ✅ 已落地：`tools/eval/prompts/`（19 条）+ `export-prompts.mjs`（esbuild bundle 真实函数、`--check` 逐字节比对）+ `test/prompt-snapshot.accept.mjs`（5 check）。`--prompts` 已接入 run.py 并写报告 hash |
+| P2-1 | live 档：复用现有 `--provider openai`，指向本机网关、固定 agent、温度 0；不新增依赖 | 一条命令跑完 golden 并出报告 | ✅ 已落地：run.py 新增 `--gateway`/`--gateway-port`，端口以实际启动为准（ASCII 1–65535 校验），token 强制 App 内置值、model 默认 `openclaw/main`；真机 3213 跑通（延迟 5–20s） |
+| P2-2 | 补内容生成、营销顾问各 ≥3 条；现有 60 条保留 | 用例能被校验器加载 | ✅ 已落地：golden 60→66，类别 4→6；`eval.accept` E1 收紧为 ≥66 条 / ≥6 类 |
+| P2-3 | 分层门槛 + 基线对比：严重幻觉/事实错误/该拒答未拒不得高于基线；完成率不低于基线；超长、usage 缺失单列；候选模型对比当前生产模型 | 故意改坏提示词 → 门槛变红；`diff.md` 可读 | ✅ 已落地：`--baseline` + 分层（严重层 forbidden_hit/refuse_missed、质量层 missing_point/copied_source/cite_issue、债务层 too_long/usage_missing）；硬门槛含**数据集指纹与用例数一致**；违例 exit 1 并写 `diff.md`；E9/E10/E11 覆盖 |
+| P2-4 | 报告补 prompt/KB/agent hash、原始输出（`runs` 已有）；`env.json` 记录环境 | 同一 golden 两次运行可解释差异 | ✅ 已落地：每次评测写 `env.json`（git/dataset/prompt hash/provider/model/温度 0/stream/runs/limit/python/platform/gateway，**不含任何密钥**）；多轮保留每轮原始输出；E12 覆盖 |
 
 **规模口径：**
 
-- 现有 60 条是基线；Phase 2 新增内容生成、营销顾问各 ≥3 条（6 条即可补齐四流覆盖）；
+- 现有 60 条是基线；Phase 2 已新增内容生成、营销顾问各 3 条（共 66 条，四流覆盖率补齐）；
 - 这套规模只算 **Smoke Eval**，用于验证生产调用链和评测工具；
 - 要支撑正式模型切换，需要每类 10–20 条的 **Regression Eval**，属后续迭代，不作为 Phase 2 出口；
-- 文档与报告必须写明：Smoke 规模（现有 60 条基线 + 新增 6 条）的结果不足以支持模型切换决策。
+- 文档与报告必须写明：Smoke 规模（66 条）的结果不足以支持模型切换决策。
 
 **可复现要求：**
 
-- 固定 prompt 快照 hash、知识库快照 hash、agent 配置、模型版本、温度、评测环境；
-- 回归评测 `--runs 3`，保留每次原始输出；
+- 固定 prompt 快照 hash（`--prompts`）、知识库/数据集指纹（report 内 `dataset_sha256`）、agent 配置、模型版本、温度、评测环境（`env.json`）；
+- 回归评测 `--runs 3`，保留每次原始输出（report.json 的 `attempts[]`）；
 - 温度 0 不等于完全确定，单轮结果不单独作结论。
 
 **边界：** live eval 只手动/定时跑，不进 `npm run accept`；accept 里的 `eval.accept` 只跑 mock 自检（零网关、缺 python 显式跳过）。
 
-### 3.4 Phase 2.5：会话用量观测（2.5a / 2.5b）
+**已登记的实测回归与修法：** P2-2 扩 golden 后，`test/lab.accept.mjs` 与 `services/lab/test_lab_core.py` 的「恰好 60 条」硬断言变红（全量 accept 在 lab 中止）→ 改为「≥60 且当前 66」/「≥60」，后续扩充不再误伤（提交 `295bd1e`）。
+
+**怎么跑（本机自测，均零外部依赖或只打本机网关）：**
+
+```powershell
+# P2-0 快照：生成 / 漂移检查（改任一业务 prompt 后 --check 会红）
+node tools/eval/export-prompts.mjs
+node tools/eval/export-prompts.mjs --check
+
+# 离线（mock，不调模型）：66 条全过 + 分层/基线/env
+python tools/eval/run.py --provider mock --prompts tools/eval/prompts/prompt-snapshot.json --out data/tmp/eval-mock
+
+# live（打本机网关，端口以实际启动为准；默认 agent=openclaw/main、温度 0）
+python tools/eval/run.py --provider openai --gateway --gateway-port 3213 --prompts tools/eval/prompts/prompt-snapshot.json --out data/tmp/eval-live
+
+# 基线对比（严重层/成功率/数据集/用例数任一违例即 exit 1，写 diff.md）
+python tools/eval/run.py --provider mock --baseline data/tmp/eval-mock/report.json --out data/tmp/eval-diff
+
+# 相关验收
+node test/prompt-snapshot.accept.mjs   # 5 check
+node test/eval.accept.mjs              # 12 check
+```
+
+### 3.4 Phase 2.5：会话用量观测（2.5a / 2.5b）— ✅ 已收口 2026-12-03（见 PROGRESS 增量 81）
+
+**实现落地一览（实测）**
+- 后端：`services/sessionUsage.ts`（CLI 取数 + 5 分钟缓存 + 单飞 + 失败降级 + 纯函数分类/聚合）、`ipc/host/sessionUsage.ts`（`usage:sessions:summary`，≤30 天）、`startup/sessionUsage.ts`（薄接线）。
+- UI：`src/views/components/SessionUsageCard.vue`（模型下拉 / 1·7·30 天 / 自定义 / 堆叠 SVG / tooltip / 按模型按插件 / unknown 与空 tokens 可见），挂在 Dashboard「最新日志」上方。
+- 冷启动修复：**ready 门禁（未就绪不发 CLI）+ 单次 CLI 超时 30s→60s + 无缓存首调失败重试 1 次 + prewarm 预热**（`5bee5f7`），解决应用冷启动时报 `CLI_TIMEOUT` 的问题。
+- 验收：`test/session-usage.accept.mjs` 23 check（缓存/单飞/降级/聚合口径/真实 243 样本分类零丢失）；真机首调 18.8s、二调命中缓存。
+- 计数：新增该套件后 133→134（后续 P2-0 再加 `prompt-snapshot` → 135）。
+
 
 > 定位：把原 Phase 3 的「会话对账研究」中**只读、可观测**的部分前置，先让用户在控制台看到 OpenClaw 侧的会话累计用量；**不做阈值告警、不做账单、不写第二套表**。数据权威仍是 OpenClaw sessions（P1），Umi 只做只读映射、按天聚合与展示。
 > 触发依据（2026-12-03 本机真实样本，`openclaw sessions list --json --all-agents --limit all`，OpenClaw 2026.11.13，端口 3213）：243 个会话；冷查询 **13.89s**（热查询另计）；顶层为 `{ sessions, totalCount, hasMore, ... }`；12 条会话 `totalTokens` 为 `null`（`inputTokens` 字段缺失）；真实模型 3 个（`deepseek-v4.1-flash-economy`×207、`ark-code-latest`×35、`deepseek-v4.1-flash`×1）。

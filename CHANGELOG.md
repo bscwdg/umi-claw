@@ -6,6 +6,27 @@
 
 ---
 
+## [Unreleased]
+
+> 5.1.0 之后的 AI 能力补充：会话用量观测（Phase 2.5）与评测体系（Phase 2）。其余默认行为不变。
+
+### 新增
+- **控制台「模型用量（按会话累计）」卡片**：按模型/按插件两种维度，1/7/30 天与自定义区间（≤30 天），按天堆叠 SVG 柱状图 + tooltip（input/output/total/会话数）。数据来自 OpenClaw `sessions list`，主进程 5 分钟缓存 + 并发单飞 + 失败降级（有旧缓存回落 stale）。口径显式标注：会话累计、按更新时间归日、含缓存/上下文、非单次调用成本、不做 Images、空 tokens 单列。
+- **会话 key 分类**：work / marketing / character / `plugin:<id>` / host / unknown 六类，未知桶始终可见；基于真实 243 样本分类零丢失。
+- **评测：提示词快照**（`tools/eval/export-prompts.mjs`）：esbuild 打包真实 prompt 函数生成 19 条 sha256 快照；`--check` 逐字节比对，改任一业务 prompt 未更新快照即红（防漂移）。
+- **评测：live 档**（`run.py --gateway`）：一条命令打本机 OpenClaw 网关跑完 golden 出报告；端口以实际启动为准（`--gateway-port`/`OPENCLAW_PORT`，默认 3213），固定 App 内置 token、默认 agent `openclaw/main`、温度 0。
+- **评测：分层门槛 + 基线对比**（`--baseline`）：严重层（出现禁答内容 / 该拒答未拒）不得高于基线、成功率不得低于基线、数据集指纹与用例数必须一致；违例 exit 1 并输出人可读 `diff.md`（总览 / 分层表 / 判定 / 失败差集）。
+- **评测：环境快照**（`env.json`）：记录 git/dataset/prompt hash、provider/model、温度 0、runs/limit、Python/平台等，供同 golden 两次运行解释差异；多轮时保留每轮原始输出。
+- **golden 扩充**：60→66 条，新增「内容生成」3 条与「营销顾问」3 条（类别 4→6）。
+
+### 修复
+- **控制台会话用量卡片冷启动报超时**：改为等 OpenClaw 网关 `/health` ready 后才查询（未就绪只显示「网关启动中」），单次 CLI 超时 30s→60s，无缓存首调失败自动重试一次并预热缓存。
+
+### 验收
+- 135 套（accept×130 + e2e×4 + smoke），全量 2026-12-03 实测 135/135 通过；新增 `test/prompt-snapshot.accept.mjs`（5 check），`test/eval.accept.mjs` 扩到 12 check，`test/session-usage.accept.mjs` 23 check。双 typecheck 0 错、`check:boundary` 0、`npm run build` 通过。
+
+---
+
 ## [5.1.0]（2026-12-01）
 
 > 5.0 GA 之后的能力补充与修复：评测/检索度量、本地观测、可信执行与工程证据、内容中心配图与提示词二期、热点雷达 v1.34–v1.36、用户协议/工作须知分工等。其余默认行为不变（审批闸门 beta，默认关闭）。

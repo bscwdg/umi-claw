@@ -100,7 +100,7 @@
 ## 5.x 能力（2026-11 ~ 12，release/5.0）
 
 - **本地向量模型**：知识库可选 bge-small-zh-v1.5 离线 embedding（Windows x64，约 54MB，装好后无需注册 / API Key；模型不随安装包）。
-- **离线评测**：`tools/eval`（60 条 golden、Wilson 95% CI、P50/P95、成本、flaky；mock 门禁 + 真实模型非阻断 CI）。
+- **离线评测**：`tools/eval`（66 条 golden 覆盖四流 + 内容生成/营销顾问、Wilson 95% CI、P50/P95、成本、flaky；mock 门禁 + 真实模型非阻断 CI）。5.x 新增：**提示词快照**（`export-prompts.mjs`，sha256 漂移检测）、**live 档**（`--gateway` 打本机网关，端口以实际启动为准、固定 agent/温度 0）、**分层门槛 + 基线对比**（严重层不得高于基线、写 `diff.md`）、**环境快照**（`env.json`）。
 - **RAG A/B**：`tools/rag-ab`（5 变体、bootstrap CI、语料顺序不变性；当前结论阴性，不默认开混合召回）。
 - **可信执行（beta）**：`resources/openclaw-plugins/umi-approval` + 常驻 WS 审批路由 + 待审批页；真实 agent `write` 工具 allow/deny e2e 已跑通，默认关闭、只拦文件写/删；规则是模式摩擦层（变量拼接/编码可绕过），不是生产级隔离。
 - **可观测**：6 事件本地埋点（可关/轮转/汇总）+ 运行指标页；诊断包默认不含日志、脱敏 zip。
