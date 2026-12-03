@@ -5359,3 +5359,45 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - UI 批（ae73921）：两轮（07b1af4f 含 5 变异/c3b26f3c 六问）无 P0/P1/P2 代码问题。属实→已修：loadSeq 请求序号防竞态、check id 重号 U42→U44/U45、applyCustom 控制流断言 + 单次 IPC 计数（30 天最终兜底是后端 I1 VALIDATION_ERROR）。**scope drift 记录**：c3b26f3c 审查中途该批被提交、用例号 U42/U43→U44/U45，git blob 核对工作区==HEAD==副本完全相同，最终冻结点 `ae73921`。
 - 薄模块批（42587f5）：两轮（85beb65c 含 4 变异/728e2346 限时复核）无 P0/P1。属实→已修：消除同行双 import 分号（拆回标准两行 + 省 1 空行抵消，无新增语句分号）、resolveSessionUsagePort 端口兜底 + W2 断言（删 `||3213` 变异现可红），19→20 check。
 - 明确接受：index.ts 现已顶 1918、余量 0，今后新增接线需先继续拆分（A5 门禁设计意图，非本批技术债）。
+
+### 5.x 增量 82 · AI 能力 Phase 2 可验证评测（P2-0～P2-4，2026-12-03）
+
+**范围**：PLAN §3.2 Phase 2 全量落地（P2-0 提示词快照 → P2-1 live 档 → P2-2 补 golden → P2-3 分层门槛 → P2-4 环境快照），5 个提交：
+- `957f5f0` chore(work)：导出 4 个 work prompt 构建函数（PNG-0 前置，行为不变）。
+- `70eb1d4` feat(eval)：P2-0 提示词快照（esbuild bundle 真实函数 → sha256 快照 + 漂移检测）。
+- `1b9206e` feat(eval)：P2-1 live 档接本机网关 + P2-2 golden 60→66。
+- `688ea6b` feat(eval)：P2-3 分层门槛 + 基线对比 + diff.md。
+- `3ec95fd` feat(eval)：P2-4 env.json 环境快照 + 多轮原始输出。
+
+**P2-0 提示词快照**（`tools/eval/prompts/`、`tools/eval/export-prompts.mjs`、`test/prompt-snapshot.accept.mjs`）
+- 方案 b：esbuild bundle `barrel.ts`（re-export 真实 prompt 函数）→ import 调用生成快照，不手抄、不解析源码。
+- 19 条：marketing promptRegistry 9 条 + knowledgeAnalysis system/user + promptOptimizer system + work 工具箱 6 变体 + 当日总结。
+- 快照入库 `prompt-snapshot.json`（每条 sha256 + overallSha256）；`--check` 逐字节比对；幂等（id 排序/2 空格/末尾 LF/无时间戳）。
+- `test/prompt-snapshot.accept.mjs` S1–S5（check/形状契约/幂等/变异可红/覆盖真源），注册 run-all（**accept 129→130、总 134→135**）。
+- 取舍：依赖 ContextPack 的 B 类（qa/report/advisor/content/hotScore）留后续 fixture；OCR_GUARDRAILS 因模块拖 pdfjs/zlib 致 bundle 2.8mb+Dynamic require 排除（scan.accept 保真断言守护）。
+
+**P2-1 live 档**（`tools/eval/run.py`）
+- 新增 `--gateway` / `--gateway-port` / `--prompts` / `--baseline`。resolve_gateway_target：网关 base=`http://127.0.0.1:<实际端口>/v1`（端口 ASCII 数字 1–65535 校验，空串/畸形显式拒绝），model 默认 `openclaw/main`（网关多 agent 必须显式 owner），显式 `--model`（含 `=` 写法）/EVAL_MODEL 透传；**token 强制用 App 内置 GATEWAY_TOKEN**（env OPENAI_API_KEY 不覆盖，避免 401 与真实 key 外发）。标准 OpenAI 兼容用法保留（自动补 /v1 不重复）。
+- 真机验证：打本机 3213 网关跑通出报告（model=openclaw/main，延迟 5–20s，usage 含 cached_tokens）。
+
+**P2-2 golden 60→66**：新增「内容生成」3 条（cg-001..003，max_chars/禁编造）与「营销顾问」3 条（adv-001..003，可执行建议/禁过度承诺），类别 4→6。
+
+**P2-3 分层门槛 + 基线对比**（`compare_baseline` / `render_diff_md`）
+- 分层：严重层 `forbidden_hit`（出现禁答内容）/`refuse_missed`（该拒答未拒）；质量层 `missing_point`/`copied_source`/`cite_issue`；工程债务 `too_long`/`usage_missing`（通过但缺 usage 也单列）。
+- 硬门槛：严重层不得高于基线、成功率不得低于基线、**数据集指纹必须一致、用例数必须一致**；质量/债务层仅提示。任一违例 exit 1，并写 `diff.md`（总览/分层表/判定/失败差集）。
+- `dataset_digest` 改为按「考卷内容」哈希并**排除 mock 字段**（自测桩变化不误判换题）。
+- 验收对照：故意改坏答案/提示词 → 严重层或成功率违例 → 门槛变红。
+
+**P2-4 环境快照**：每次评测写 `env.json`（git/dataset/prompt hash/provider/model/temperature=0/stream/runs/limit/python/platform/gateway 等，**不含任何密钥/token/base_url**，env_model_override 只记布尔）；`report.md` 加环境行；`report.json` 多轮时保留每轮原始输出 `attempts[]`。
+
+**验收（便携 Node + 短 TEMP）**
+- 全量 `node scripts/run-all-accept.mjs`：**135/135 通过（accept×130 + e2e×4 + smoke）**，日志 `data/tmp/accept-p2.log`；其中 eval 12/12、prompt-snapshot 5/5。
+- typecheck node/web 0 错；vue 49<52；check:boundary 0/0/0/0；style-tokens src 全 0；`npm run build` 通过。
+- eval 套件 6→12 check（E7 --prompts 接线/坏快照、E8 网关分支/--model=/env key/端口、E9 分层+基线+数据集拒比、E10 退化门槛、E11 严重层隔离、E12 env.json）。
+
+**审查（每个工作包独立只读，均含变异/实跑）**
+- P2-0：三轮（2992a45f 含副本端到端变异、af9bab5c 独立复算、8e4ae65b 增量复审）无 P0/P1；P2 已修（optimizer 注释措辞）、OCR 排除登记。
+- P2-1/P2-2：两轮（7b5a1edb 发现 2 P1、5a419346 复核）+ 81511d35 复审 9/9 PASS。**P1 均属实→已修**：`--model=` 等号写法漏识别（改 default=None 判定）、env key 覆盖网关 token（改强制内置）。P2 已修：快照三重校验、成本用 effective_model、端口空串/Unicode 数字、EVAL_MODEL 清理、注释口径。
+- P2-3：两轮（5f4ecf13 发现 1 P1 数据集漂移假绿 + 5 P2、36a7eae0 复审 7/7 PASS）。**P1 属实→已修**：数据集指纹校验（含排除 mock）+ 用例数一致校验；P2 已修：cite_issue 补桶、旧基线兼容提示、基线提前加载、E11 隔离 severe、pp 表达。
+- P2-4：两轮（4caeeea3 完整、7d9e7489/8a9cc3b9 定点）无 P0/P1。P2 已修：E12 先删旧目录防假绿、gateway 与 provider 解耦、多轮原始输出补全。接受登记：pricing 只记文件名、gateway 端口未入 env（可由 `--gateway-port` 复现）。
+- 规模口径（PLAN 明确）：66 条属 **Smoke Eval**，只验证链路与工具；支撑正式模型切换需每类 10–20 条 Regression Eval，属后续迭代。
