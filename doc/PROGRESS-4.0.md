@@ -5403,3 +5403,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - P2-3：两轮（5f4ecf13 发现 1 P1 数据集漂移假绿 + 5 P2、36a7eae0 复审 7/7 PASS）。**P1 属实→已修**：数据集指纹校验（含排除 mock）+ 用例数一致校验；P2 已修：cite_issue 补桶、旧基线兼容提示、基线提前加载、E11 隔离 severe、pp 表达。
 - P2-4：两轮（4caeeea3 完整、7d9e7489/8a9cc3b9 定点）无 P0/P1。P2 已修：E12 先删旧目录防假绿、gateway 与 provider 解耦、多轮原始输出补全。接受登记：pricing 只记文件名、gateway 端口未入 env（可由 `--gateway-port` 复现）。
 - 规模口径（PLAN 明确）：66 条属 **Smoke Eval**，只验证链路与工具；支撑正式模型切换需每类 10–20 条 Regression Eval，属后续迭代。
+
+### 6.x 增量 83 · 本地提交门禁与分档自测（2026-12-03）
+
+**背景**：全量 accept 40–50 分钟，不适合每次提交；而 typecheck/boundary/style-tokens 只要约 20 秒，恰是 CI 最常红的项。把后者放进提交前，可省掉「推上去才红、再回来修」的往返。
+
+**落地**
+- `scripts/precommit.mjs`（新）：顺序跑 `typecheck:node` → `typecheck:web` → `check:boundary` → `check:style-tokens`，失败 exit 1 拦住提交。
+  - **折中口径**：只在暂存区含代码/配置/测试文件时才跑；只改 `*.md`/`doc/**` 自动跳过（文档提交保持秒级）。
+  - **fail-open 仅限「缺工具」**：`node` 不在 PATH、或未 `npm ci`（找不到 typescript）时放行并提示；门禁真的失败仍会拦。
+  - 细节：`-c core.quotepath=false`（否则中文路径被 git 转义后静默漏跑）、`--diff-filter=ACMRD`（删除-only 也要跑）、git 调用默认不开 shell（消除 Node24 DEP0190）、`process.exitCode` 而非 `process.exit`。
+- `.githooks/pre-commit`（新，mode 100755）：sh 包装（git 在 Windows 用 sh 执行钩子），`command -v node` 兜底。
+- 启用：`git config core.hooksPath .githooks`（本机已启用）；紧急跳过：`git commit --no-verify`。
+- `AGENTS.md` §10 重构：新增 **10.0 分档自测表**（一档日常 / 二档提交前 / 三档批次收口 / 按需）、钩子启用与 fail-open 说明、全量 accept 的环境固化写法；原全量自检改为 **10.1** 并把编号补齐为 ①–⑥。
+
+**实测**
+- 跳过分支：空暂存、仅文档 → exit 0 且提示跳过；真实门禁 16.9–21.4s 全过。
+- 失败分支：注入 `TS2322` → 打印 `src/…ts(1,14): error TS2322`、exit 1 拦截（探针已清理）。
+- 分类矩阵：非 ASCII 代码文件名、`.github/workflows/*.yml`、删除-only 均能正确触发；`doc/x.md`/`README.md`/`AGENTS.md` 正确跳过。
+- 平台：`git hook run pre-commit` 走真实钩子链路 exit 0；路径含空格正常；`node` 移出 PATH → exit 0 放行并提示。
+- 既有验收不受影响：4 个 startup 套件读 `AGENTS.md` 的三处计数断言（`1,918 行`/`135 套验收（ACCEPT 130`/`131 个 .accept.mjs…`）仍为 true，实跑 7/7、4/4、5/5、5/5 通过。
+
+**审查**：34d59dc5 独立只读对抗审查，结论 **P0=0 / P1=0（可提交并启用）**。5 个 P2 全部「属实→已修」：删除-only 漏跑、`.github/*.yml` 判 false、非 ASCII 路径静默漏跑、node 缺失 fail-closed、`process.exit` 抢告警 flush；另按意见去掉多余 `NODE_ENV`、文档补 fail-open 与编号。附带修掉每次提交的 DEP0190 警告（`4e50b0e`）。
