@@ -114,6 +114,9 @@
       </div>
     </div>
 
+    <!-- Phase 2.5：模型用量（按会话累计）卡片，置于「最新日志」上方；只读观测，5 分钟缓存在主进程 -->
+    <SessionUsageCard />
+
     <!-- Recent Logs Preview -->
     <div class="card" style="margin-top:24px">
       <div class="flex items-center justify-between" style="margin-bottom:12px">
@@ -167,6 +170,7 @@ import { useClawStore } from '@/stores/claw'
 import { useConfigStore } from '@/stores/config'
 import { useToast } from '@/composables/useToast'
 import { pluginSlots } from '@/renderer/pluginUi'
+import SessionUsageCard from '@/views/components/SessionUsageCard.vue'
 
 const router = useRouter()
 const clawStore = useClawStore()

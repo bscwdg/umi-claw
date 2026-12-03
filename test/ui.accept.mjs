@@ -2991,6 +2991,131 @@ await r.check('U41', '按钮行间距：.btn-row 统一 gap、按钮行与正文
   return '按钮行 gap/上下间距走 token；内联间距 0 ✓'
 })
 
+// ── U44 Phase 2.5 会话用量卡片：静态结构/口径/样式门禁（不挂载） ──
+await r.check('U44', '会话用量卡片：口径文案/控件/堆叠 SVG/未知桶可见/零全局样式冲突', async () => {
+  const card = readFileSync(join(repoRoot, 'src/views/components/SessionUsageCard.vue'), 'utf8')
+  const dash = readFileSync(join(repoRoot, 'src/views/Dashboard.vue'), 'utf8')
+
+  // 挂载位置：在「最新日志」卡片上方（用模板里的组件标签比较，避开 script 区 import 与侧栏同名文案）
+  const tplEnd = dash.indexOf('<script')
+  const tpl = dash.slice(0, tplEnd > 0 ? tplEnd : dash.length)
+  const cardPos = tpl.indexOf('<SessionUsageCard')
+  // 真正的日志卡片标题是 <h3>最新日志</h3>（模板里「最新日志」还在别处出现，不能用裸 indexOf）
+  const logHeadingPos = tpl.indexOf('<h3>最新日志</h3>')
+  assert(cardPos > 0, '模板必须包含 SessionUsageCard 标签')
+  assert(logHeadingPos > cardPos, '用量卡片必须在最新日志卡片上方')
+  assert(/import SessionUsageCard from '@\/views\/components\/SessionUsageCard\.vue'/.test(dash), 'Dashboard 显式 import 卡片')
+
+  // 口径文案必须显式（PLAN §3.4.1）
+  assert(card.includes('会话累计'), '标注会话累计口径')
+  assert(card.includes('按更新时间归日'), '标注按 updatedAt 归日')
+  assert(card.includes('含缓存/上下文'), '标注含缓存/上下文')
+  assert(card.includes('非单次调用成本'), '标注非单次调用成本')
+
+  // 控件：模型下拉、1/7/30 天、自定义、按模型/按插件切换
+  assert(/quickRanges\s*=\s*\[1,\s*7,\s*30\]/.test(card), '快捷范围 1/7/30 天')
+  assert(card.includes('type="date"'), '自定义起止日期控件')
+  assert(card.includes("'model'") && card.includes("'plugin'"), '按模型/按插件两种 groupBy')
+  assert(/MAX_DAYS\s*=\s*30/.test(card), '范围上限 30 天常量')
+  assert(card.includes('spanDays > MAX_DAYS'), '客户端拦截自定义区间 >30 天')
+  // 控制流断言（不只看字符串存在）：超界分支必须在任何 IPC 调用之前 return，
+  // applyCustom 内不允许出现 sessionsSummary 调用（它只做校验 + 落 customRange，真正发请求在 load）
+  const applyBlock = card.slice(card.indexOf('function applyCustom()'), card.indexOf('function applyCustom()') + 600)
+  assert(applyBlock.includes('spanDays > MAX_DAYS') && /return/.test(applyBlock), '超界分支含 return 中断')
+  assert(!applyBlock.includes('sessionsSummary'), 'applyCustom 不直接发 IPC（拦截先于请求；行为兜底见后端 I1 的 VALIDATION_ERROR）')
+
+  // 堆叠 SVG + tooltip（title 元素）+ 图例，零图表库依赖
+  assert(/<svg[\s\S]*?v-for="bar in chart\.bars"/.test(card), '手写 SVG 堆叠柱状图')
+  assert(/<title>\{\{ tooltip\(/.test(card), '每段带 title tooltip（input/output/total/会话数）')
+  assert(card.includes('inputTokens') && card.includes('outputTokens') && card.includes('totalTokens'), 'tooltip 含 input/output/total')
+  assert(card.includes('emptyTokenSessions'), '空 tokens 会话数可见')
+
+  // unknown / 未知模型始终可见（不藏进其它）
+  assert(/FIXED_COLORS[\s\S]*unknown/.test(card), 'unknown 桶有固定语义色')
+  assert(card.includes('__no_model__'), '未知模型占位段参与图例')
+
+  // 三态
+  assert(card.includes('loading') && card.includes('errorMsg'), '加载/失败状态')
+  assert(card.includes('暂无会话用量数据'), '空数据态')
+  assert(!/window\.(confirm|alert)\(/.test(card), '禁止 window.confirm/alert')
+
+  // 样式块不得出现裸 hex（颜色只在脚本常量），不得重定义全局保留类
+  const styleBlocks = [...card.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1])
+  const styleCss = styleBlocks.join('\n')
+  assert(!/#[0-9a-fA-F]{3,8}\b/.test(styleCss), '样式块无裸 hex 颜色')
+  assert(!/[0-9.]+\brem\b/.test(styleCss), '样式块无 rem')
+  for (const cls of ['.btn', '.card', '.badge', '.form-input', '.form-select', '.alert', '.toast']) {
+    const re = new RegExp(`(?:^|\\})\\s*${cls.replace('.', '\\.')}(?![\\w-])[^{]*\\{`, 'm')
+    assert(!re.test(styleCss), `不得在 scoped 重定义全局类 ${cls}`)
+  }
+  return '卡片结构/口径/样式门禁 ✓'
+})
+
+// ── U45 Phase 2.5 会话用量卡片：真挂载，IPC 通道 + 三态渲染（用顶层 compile/mount，不依赖 try 内 mount） ──
+await r.check('U45', '会话用量卡片挂载：调 usage:sessions:summary，渲染柱/图例/空态/失败态', async () => {
+  const summaryPayload = {
+    days: 7,
+    groupBy: 'model',
+    modelFilter: null,
+    dates: ['2026-12-02', '2026-12-03'],
+    segments: ['model-a', 'model-b', '__no_model__'],
+    buckets: [
+      { segment: 'model-a', date: '2026-12-03', inputTokens: 100, outputTokens: 20, totalTokens: 500, sessionCount: 2, emptyTokenSessions: 0 },
+      { segment: 'model-b', date: '2026-12-03', inputTokens: 10, outputTokens: 5, totalTokens: 80, sessionCount: 1, emptyTokenSessions: 0 },
+      { segment: '__no_model__', date: '2026-12-03', inputTokens: 0, outputTokens: 0, totalTokens: 0, sessionCount: 1, emptyTokenSessions: 1 }
+    ],
+    totals: { inputTokens: 110, outputTokens: 25, totalTokens: 580, sessionCount: 4, emptyTokenSessions: 1, unknownDateSessions: 0 },
+    models: ['model-a', 'model-b'],
+    fetchedAt: Date.now(),
+    stale: false,
+    window: { days: 7, anchorMs: Date.now(), maxDays: 30 }
+  }
+
+  async function mountCard(outName, ipcMap) {
+    setIpc(ipcMap)
+    const bundle = compileVuePage('src/views/components/SessionUsageCard.vue', outName, {
+      routerStub: stubs.routerStub
+    })
+    const mod = await import(pathToFileURL(bundle).href)
+    const mounted = await mountPage(mod.default, { api })
+    if (mounted.mountError) throw new Error('用量卡片挂载异常: ' + mounted.mountError.message)
+    return mounted
+  }
+
+  const res = await mountCard('ui-session-usage', { 'usage:sessions:summary': summaryPayload })
+  const invoked = calls().map((c) => c.channel)
+  assert(invoked.includes('usage:sessions:summary'), `应调 usage:sessions:summary（实际 ${invoked.join(',')}）`)
+  // onMounted 只触发一次请求（竞态防护 loadSeq 之外，确认无重复拉取）
+  const summaryCalls = calls().filter((c) => c.channel === 'usage:sessions:summary')
+  assertEq(summaryCalls.length, 1, '挂载只发 1 次 summary 请求')
+  const reqArgs = summaryCalls[0]?.args
+  assert(reqArgs && reqArgs[0] && reqArgs[0].groupBy === 'model', '默认 groupBy=model')
+  assert(res.html.includes('模型用量（按会话累计）'), '渲染卡片标题')
+  assert(res.html.includes('model-a') && res.html.includes('model-b'), '图例含两个模型段')
+  assert(res.html.includes('未知模型'), '__no_model__ 显示为未知模型')
+  assert(res.html.includes('空 tokens 1'), '空 tokens 会话数可见')
+  assert(/<svg/.test(res.html) && /<rect/.test(res.html), '渲染 SVG 柱（rect）')
+  assert(res.html.includes('580'), '渲染累计 totalTokens')
+
+  // 空数据态
+  const empty = await mountCard('ui-session-usage-empty', {
+    'usage:sessions:summary': { ...summaryPayload, totals: { ...summaryPayload.totals, sessionCount: 0 }, buckets: [] }
+  })
+  assert(empty.html.includes('暂无会话用量数据'), '零会话渲染空态')
+
+  // 失败态：IPC 抛带 code 的错误（模拟 preload call() 解信封失败）
+  const fail = await mountCard('ui-session-usage-fail', {
+    'usage:sessions:summary': () => {
+      const e = new Error('bad')
+      e.code = 'OPENCLAW_NOT_READY'
+      throw e
+    }
+  })
+  assert(fail.html.includes('会话用量暂不可用'), '失败态可读文案')
+  assert(fail.html.includes('OPENCLAW_NOT_READY'), '失败态展示 code（渲染端按 code 分支）')
+  return '挂载 + 通道 + 三态 ✓'
+})
+
 const result = r.toJSON({})
 
 const ok = printResult(result)
