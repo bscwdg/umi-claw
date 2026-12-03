@@ -253,7 +253,7 @@ export class ToolManager {
 }
 
 /** 工具 system 指令（按工具定制；加工型给操作约束） */
-function buildToolSystemPrompt(tool: ToolInfo, instruction?: string): string {
+export function buildToolSystemPrompt(tool: ToolInfo, instruction?: string): string {
   const extra = typeof instruction === 'string' && instruction.trim() ? `\n附加要求：${instruction.trim()}` : ''
   const heads: Record<ToolId, string> = {
     minutes:

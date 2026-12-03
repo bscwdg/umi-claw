@@ -191,7 +191,7 @@ function normalizeForDedupe(text: string): string {
  * 提示词：让它**只写能确证的**，并明确排除定时推送与「关于工作流本身」的操作
  *（例如让它写日报这件事，不是业务工作）。
  */
-function buildSummaryPrompt(date: string): string {
+export function buildSummaryPrompt(date: string): string {
   return [
     `你是工作助手。请回忆 ${date} 这一天，用户通过你（桌面对话 / 微信 / 飞书等任意渠道）实际完成或推进的业务工作。`,
     '',

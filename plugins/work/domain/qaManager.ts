@@ -209,7 +209,7 @@ export class QaManager {
   }
 }
 
-function buildQaSystemPrompt(pack: ContextPack): string {
+export function buildQaSystemPrompt(pack: ContextPack): string {
   return [
     '你是工作助手，基于下面的工作记忆回答用户问题。',
     '规则：只依据记忆中的事实作答；记忆里没有依据时，明确说「我手头没有相关记录」并指出缺什么；不编造。',

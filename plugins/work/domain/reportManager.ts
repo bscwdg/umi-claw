@@ -484,7 +484,7 @@ export function isoWeek(date: string): string {
 
 // ── prompt 组装 ─────────────────────────────────────────────────────────────
 
-function buildReportPrompt(type: ReportType, factSheet: string, thinNotice: string, pack: ContextPack): string {
+export function buildReportPrompt(type: ReportType, factSheet: string, thinNotice: string, pack: ContextPack): string {
   const kind = type === 'weekly' ? '周报' : '日报'
   return [
     `你是工作助手，正在帮用户写${kind}。`,
