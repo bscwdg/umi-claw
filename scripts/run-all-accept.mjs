@@ -224,6 +224,8 @@ const ACCEPT = [
   ['plugin-kill-switch', 'test/plugin-kill-switch.accept.mjs'],
   // 5.x P1：golden set 评测 harness（mock 不调模型；验证打分/报告/阈值/坏数据）
   ['eval', 'test/eval.accept.mjs'],
+  // 5.x P2-0：业务提示词快照（漂移检测/幂等/变异，不调模型）
+  ['prompt-snapshot', 'test/prompt-snapshot.accept.mjs'],
   ['ui', 'test/ui.accept.mjs']
 ]
 // 全部单模块绿后

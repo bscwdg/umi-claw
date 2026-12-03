@@ -20,7 +20,8 @@
     "electron/main/services/pluginInstaller.ts",
     "templates/plugin/main.ts",
     "plugins/*/main.ts",
-    "plugins/*/domain/**/*.ts"
+    "plugins/*/domain/**/*.ts",
+    "tools/eval/prompts/**/*.ts"
   ],
   "compilerOptions": {
     "composite": true,
