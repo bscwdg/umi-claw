@@ -4,13 +4,13 @@
 // 用真实 session key（2026-12-03 本机 sessions list 样本摘出）锁分类，用固定 nowMs 锁按天聚合口径。
 // 口径：会话累计（不重算 totalTokens）、按 updatedAt 归本地日、空 tokens 单列、不做 Images、范围 ≤30 天。
 
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Recorder, assert, assertEq, assertDeepEq, bundleEntry, printResult, writeJson, __dirname } from './_lib.mjs'
 
-const svcMod = await import(
-  pathToFileURL(bundleEntry('electron/main/services/sessionUsage.ts', 'session-usage-svc.mjs')).href
-)
+const svcBundle = bundleEntry('electron/main/services/sessionUsage.ts', 'session-usage-svc.mjs')
+const svcMod = await import(pathToFileURL(svcBundle).href)
 const ipcMod = await import(
   pathToFileURL(bundleEntry('electron/main/ipc/host/sessionUsage.ts', 'session-usage-ipc.mjs')).href
 )
@@ -166,11 +166,26 @@ await r.check('K4', 'parseSessionsOutput：{sessions} 包装、裸数组、错�
 
 // ── K5 localDateKey：本地时区归日（非 UTC） ──
 await r.check('K5', 'localDateKey 用本地时区，不用 toISOString（UTC）', () => {
-  // 2026-12-03 本地凌晨 00:30（东八区 UTC 前一天 16:30）；toISOString 会错归到 12-02
-  const localMidnight = new Date(2026, 11, 3, 0, 30, 0).getTime()
-  assertEq(localDateKey(localMidnight), '2026-12-03', '本地日 12-03')
-  assert(new Date(localMidnight).toISOString().startsWith('2026-12-02'), '对照：UTC 确实是 12-02，证明不能用 toISOString')
-  return '本地归日 ✓'
+  // 固定 UTC 瞬间 = 上海 2026-12-03 00:30（UTC 仍是 12-02），子进程显式 TZ=Asia/Shanghai。
+  // 不能依赖 runner 默认时区：CI 是 UTC（本地日=UTC 日，无法区分两种实现），
+  // 且 UTC 以西时区 getTimezoneOffset 为正、UTC 对照方向相反（America/New_York 会红）。
+  const ts = Date.parse('2026-12-02T16:30:00Z')
+  const code = `import(${JSON.stringify(pathToFileURL(svcBundle).href)}).then(m => {
+    const d = new Date(${ts})
+    console.log(JSON.stringify({ key: m.localDateKey(${ts}), iso: d.toISOString(), off: d.getTimezoneOffset() }))
+  })`
+  const probe = spawnSync(process.execPath, ['-e', code], {
+    encoding: 'utf8',
+    env: { ...process.env, TZ: 'Asia/Shanghai' },
+    timeout: 15000,
+    windowsHide: true
+  })
+  assertEq(probe.status, 0, `子进程应成功（stderr: ${String(probe.stderr || '').slice(0, 200)}）`)
+  const out = JSON.parse(String(probe.stdout || '').trim().split(/\r?\n/).pop())
+  assertEq(out.off, -480, '子进程应为 UTC+8')
+  assertEq(out.key, '2026-12-03', '本地日 12-03')
+  assert(out.iso.startsWith('2026-12-02'), '对照：UTC 确实是 12-02，证明不能用 toISOString')
+  return '本地归日 ✓（子进程固定 TZ=Asia/Shanghai）'
 })
 
 // 固定锚点：2026-12-03 12:00 本地

@@ -5425,3 +5425,27 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 既有验收不受影响：4 个 startup 套件读 `AGENTS.md` 的三处计数断言（`1,918 行`/`135 套验收（ACCEPT 130`/`131 个 .accept.mjs…`）仍为 true，实跑 7/7、4/4、5/5、5/5 通过。
 
 **审查**：34d59dc5 独立只读对抗审查，结论 **P0=0 / P1=0（可提交并启用）**。5 个 P2 全部「属实→已修」：删除-only 漏跑、`.github/*.yml` 判 false、非 ASCII 路径静默漏跑、node 缺失 fail-closed、`process.exit` 抢告警 flush；另按意见去掉多余 `NODE_ENV`、文档补 fail-open 与编号。附带修掉每次提交的 DEP0190 警告（`4e50b0e`）。
+
+---
+
+### 6.x 增量 84 · CI verify 真因：session-usage K5 UTC 时区断言（+ 短 TEMP 防御）（2026-12-04）
+
+**背景**：`Release` workflow 自 v5.1.0 起 81 次运行 0 成功，卡在 verify/Accept；本地 135/135 全绿，CI 17 秒失败。用本机 git 凭据只读下载 run #81（`33a25c1`，job `144401113795`）日志后定位。
+
+**真因**
+- `session-usage` K5 断言 `new Date(2026,11,3,0,30).toISOString()` 以 `2026-12-02` 开头，只在 UTC 以东时区成立；GitHub runner 默认 UTC，本地日与 UTC 日相同 → 断言必红（日志 `[FAIL] K5 … 对照：UTC 确实是 12-02`，随后 `❌ accept: session-usage 失败`）。
+- 原断言错在：把「东八区才成立」的 UTC 对照当成通用断言（AGENTS §11.3 登记）。
+
+**修复**
+- `test/session-usage.accept.mjs` K5：固定 UTC 瞬间 `2026-12-02T16:30:00Z`（=上海 12-03 00:30），子进程 `TZ=Asia/Shanghai` 调同一 bundle，断言 off=-480 / key=12-03 / iso=12-02；不依赖 runner 时区，UTC 与西半球均不误红。
+- `.github/workflows/release.yml`：Accept 步 `TEMP/TMP=${{ runner.temp }}`（Windows `D:\a\_temp`，9 字符）作防御性加固——junction link=TEMP+209、上限 247（36→245 仅余 2，39→248 失败；9→218 余 29）；只影响走 `os.tmpdir()` 的用例，`test/.tmp` 不变。**不是 #81 根因**。
+
+**验收**
+- 三时区 session-usage 均 23/23（UTC / Asia/Shanghai / America/New_York，K5 92ms）。
+- Node 22 + `TZ=UTC` + `TEMP=D:\a\_temp` 全量 accept **135/135**（accept×130 + e2e×4 + smoke，`data/tmp/accept-node22-utc-final.log`，0 FAIL）。
+- 说明：run #81 之前 CI 从未跑到 session-usage 之后（首败即中止），本次首次有完整 UTC 证据。
+
+**审查**
+- 独立只读（da5ef404…）：首版 `offsetMin !== 0` 守卫被指出「UTC 以西误红、UTC 下跳过对照」属实→改为子进程固定 TZ；缺 `windowsHide`/最后一行解析 → 已补；「改断言未登记 PROGRESS」→ 本条。
+- 前提不成立/已覆盖：全仓时区扫描除 K5 外无 UTC 必红点；workflow `runner.temp` 在 step.env 合法、只影响 `os.tmpdir()`。
+- 登记（不阻断）：verify 绿后 build job `--publish=always` 在 `Contents: read` token 下可能 403（既有问题，另案）；e2e Electron 在 Windows Server 无桌面会话、imagegen I9b symlink 权限需首个 CI 绿观察。
