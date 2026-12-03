@@ -5,7 +5,7 @@
 // 运行时用 esbuild 打临时 ESM（仓库零额外 CLI 依赖），不把 TS 编译产物提交进仓库。
 
 import { build } from 'esbuild'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -27,7 +27,11 @@ const fail = (message, code = 1) => {
 let packageModule = null
 async function loadPackageModule() {
   if (packageModule) return packageModule
-  const dir = mkdtempSync(join(resolve('data/tmp'), 'umi-plugin-cli-'))
+  // data/tmp 是 gitignore 的运行目录：干净 checkout（CI）里不存在，必须自己补建，
+  // 否则 mkdtemp ENOENT（2026-12-04 run #82 C1-6 实测）。
+  const tmpRoot = resolve('data/tmp')
+  mkdirSync(tmpRoot, { recursive: true })
+  const dir = mkdtempSync(join(tmpRoot, 'umi-plugin-cli-'))
   const outfile = join(dir, 'pluginPackage.mjs')
   await build({
     entryPoints: [resolve('electron/main/services/pluginPackage.ts')],

@@ -7,11 +7,16 @@
 // 退出码：全绿 0；任一失败 1。
 
 import { spawn } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..')
+
+// CI 干净 checkout 没有 gitignore 的 data/tmp；部分套件/e2e/CLI 会写这里（如
+// plugin-install.e2e 的 stderr 日志、umi-plugin CLI 的临时 bundle），先在总入口补建。
+mkdirSync(join(repoRoot, 'data', 'tmp'), { recursive: true })
 
 // 单模块验收（顺序：底座 → 上层）
 // 4.0 合并说明：context / knowledge 在 2.0 与 3.0 各自存在同名脚本（add/add），

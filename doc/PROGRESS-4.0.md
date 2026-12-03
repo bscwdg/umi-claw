@@ -5449,3 +5449,11 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 独立只读（da5ef404…）：首版 `offsetMin !== 0` 守卫被指出「UTC 以西误红、UTC 下跳过对照」属实→改为子进程固定 TZ；缺 `windowsHide`/最后一行解析 → 已补；「改断言未登记 PROGRESS」→ 本条。
 - 前提不成立/已覆盖：全仓时区扫描除 K5 外无 UTC 必红点；workflow `runner.temp` 在 step.env 合法、只影响 `os.tmpdir()`。
 - 登记（不阻断）：verify 绿后 build job `--publish=always` 在 `Contents: read` token 下可能 403（既有问题，另案）；e2e Electron 在 Windows Server 无桌面会话、imagegen I9b symlink 权限需首个 CI 绿观察。
+
+**84 补记 · CI 二次失败（run #82，提交 `6d0c9ab`）**
+- K5 修复后 Accept 已越过 `session-usage`（跑到第 105/130 套），新失败在 `plugin-package` C1-6：
+  `ENOENT: mkdtemp 'D:\a\umi-claw\umi-claw\data\tmp\umi-plugin-cli-XXXXXX'`。
+- 根因：`data/` 被 `.gitignore`（`/data/`），CI 干净 checkout 没有 `data/tmp`；`scripts/umi-plugin.mjs:30` 直接 `mkdtempSync(join(resolve('data/tmp'),…))` 未建父目录。`test/plugin-install.e2e.mjs:80`、`test/plugin-isolation.e2e.mjs:56` 也写 `repoRoot/data/tmp/*.log`，同属 fresh checkout 隐患。
+- 修复：`scripts/run-all-accept.mjs` 启动即 `mkdirSync(join(repoRoot,'data','tmp'),{recursive:true})`（覆盖所有套件/e2e）；`scripts/umi-plugin.mjs` 的 `loadPackageModule` 先建 `data/tmp` 再 `mkdtemp`（CLI 独立运行也安全）。
+- 验收（按干净 checkout 复现，不以本机已有 data/tmp 为证据）：在无 `data/` 的临时 cwd（junction node_modules/electron/plugin-sdk、复制 scripts）复现——HEAD 版 `✗ ENOENT … mkdtemp '<root>\data\tmp\umi-plugin-cli-XXXXXX'`（与 run #82 同形）；修复版 keygen/pack/verify（含 `@umi/plugin-sdk/public` 打包）全通、`data/tmp` 自动创建、退出无 `umi-plugin-cli-*` 残留、已有 `data/tmp` 重跑不被清理。本机 `plugin-package` C1–C8 8/8（该机已有 data/tmp，不单独构成修复证据）。
+- 审查：独立只读（bb24a8b8…）结论「代码 P0/P1=0、clean-room 复现成立」，记录见本次提交正文。
