@@ -39,19 +39,22 @@ const CODE_ROOT_FILES = ['package.json', 'package-lock.json', 'tsconfig.json', '
 // 含 yml/yaml：`.github/workflows/*` 这类配置文件改动也算「要过门禁的改动」（否则 .github/ 前缀形同虚设）
 const CODE_EXT = /\.(ts|tsx|vue|mjs|cjs|js|json|yml|yaml)$/i
 
+/**
+ * 取暂存区文件名。默认不走 shell（否则 Node 24+ 每次提交都打 DEP0190 警告），
+ * 只有 git 不是可直接执行的 .exe（如 .cmd 包装器）时才回退 shell:true。
+ */
+function gitStagedNameOnly() {
+  const args = ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '--diff-filter=ACMRD']
+  const direct = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' })
+  if (!direct.error) return direct
+  return spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', shell: true })
+}
+
 function stagedFiles() {
   // -c core.quotepath=false：否则非 ASCII 路径会被 git 转义成 "\344\270\255..."，
   // 与 CODE_EXT/前缀匹配全失配 → 中文文件名的代码改动会被**静默漏跑**（审查实测）。
   // 含 D（删除）：只删文件也可能弄坏引用，不能因为「没有新增文件」就跳过门禁。
-  const res = spawnSync(
-    'git',
-    ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', '--diff-filter=ACMRD'],
-    {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      shell: process.platform === 'win32'
-    }
-  )
+  const res = gitStagedNameOnly()
   if (res.status !== 0) return []
   return String(res.stdout || '')
     .split('\n')
