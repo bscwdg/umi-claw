@@ -1,0 +1,19 @@
+#!/bin/sh
+# .githooks/pre-commit —— 提交前快速门禁入口
+#
+# 为什么用 sh 包一层：git 在 Windows/MSYS 下用 sh 执行钩子，而门禁逻辑写成 node 脚本
+# 才能跨平台、好维护、好测试。真正的逻辑在 scripts/precommit.mjs。
+#
+# 启用方式（每台机器一次性）：
+#   git config core.hooksPath .githooks
+# 跳过方式（紧急时；CI 仍会兜底）：
+#   git commit --no-verify
+
+# node 不在 PATH（常见于 GUI git 客户端/精简环境）时 fail-open 放行：
+# 钩子是「本地加分项」，不该因为环境缺 node 就把人锁死在提交之外；CI 仍会兜底。
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: 未找到 node，跳过本地门禁（CI 仍会跑 typecheck/accept）。"
+  exit 0
+fi
+
+node "$(git rev-parse --show-toplevel)/scripts/precommit.mjs"

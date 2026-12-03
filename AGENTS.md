@@ -352,6 +352,34 @@ export default { routes, nav, slot, setup } as PluginUiModule
 
 ## 10. 自检（提 PR / 交付前跑一遍）
 
+### 10.0 分档自测（按改动范围选，不必每次都全跑）
+
+| 档位 | 什么时候 | 跑什么 | 耗时 |
+| --- | --- | --- | --- |
+| **一档·日常** | 改了某处代码，想快速确认没写坏 | **只跑改到模块的 accept 套件** + 对应侧 typecheck（改主进程跑 `typecheck:node`，改渲染端跑 `typecheck:web`） | 秒级 |
+| **二档·提交前** | 每次 `git commit` 前（§12.1 硬要求） | 已由 **pre-commit 钩子自动执行**：`typecheck:node` + `typecheck:web` + `check:boundary` + `check:style-tokens`；另需人工补跑「相关 accept 套件 + `npm run build`」 | 钩子约 20–35s |
+| **三档·批次收口 / 发版前** | 一批功能做完、要合并或发版 | 下面 10.1 的 ①–⑥ 全量（含 **全量 135 套 accept**） | 40–50 分钟 |
+| **按需** | 评估模型/提示词效果时 | `tools/eval` live 档（真实网关、花钱）、基线对比；**不是每次提交都要跑** | 视用例数 |
+
+**pre-commit 钩子（已内置）**：
+- 实现：`scripts/precommit.mjs` + `.githooks/pre-commit`；启用一次即可：`git config core.hooksPath .githooks`。
+- **只在暂存区出现代码/配置/测试文件时才跑**；只改 `*.md`/`doc/**` 自动跳过（文档提交保持秒级）。
+- 失败会拦住提交并列出失败项；紧急时 `git commit --no-verify` 跳过（CI 的 verify job 仍会兜底）。
+- **fail-open 边界**（缺工具不该把人锁死在提交之外，CI 仍是最终门禁）：`node` 不在 PATH 时钩子直接放行并提示；本地未 `npm ci`（找不到 typescript）时也放行并提示手动跑。这两条只针对「工具缺失」，**门禁真的失败仍会拦**。
+- 它**不跑 accept 套件**（太慢），accept 仍按 §12.1 人工跑相关套件、§12.5 在批次收口跑全量。
+
+**全量 accept 的环境（三档才需要）**：新开终端里先设一次短 TEMP，再跑 `npm run accept`：
+
+```powershell
+$env:TEMP='C:\Temp'; $env:TMP='C:\Temp'
+$env:UMI_ALLOW_PACKAGE_SKIP='1'   # 没有 electron-builder --dir 的打包产物时，smoke 显式跳过
+npm run accept
+```
+
+便携 Node 不必手动进 PATH：`npm run accept` 用当前 Node 启动，套件内部由 `_lib.resolveNodePath()` 负责找/复制（低完整性标签会自动复制到 TEMP）。
+
+### 10.1 交付前全量自检
+
 ```powershell
 # ① 三项类型检查 0 错（node / web / .vue）
 npm run typecheck:node; npm run typecheck:web
@@ -364,15 +392,15 @@ npm run accept
 npm run check:boundary
 # 当前基线：pluginHostBoundary=0、managerElectron=0（硬约束：任何新增越界直接红）；输出里的扫描目录数必须 >0（否则是假绿）
 
-# ⑤ 渲染端错误分支按 code（应为 0）
+# ④ 渲染端错误分支按 code（应为 0）
 (Select-String -Path src\**\*.vue,src\**\*.ts,plugins\**\*.vue,plugins\**\*.ts `
   -Pattern "message\.includes\(" -ErrorAction SilentlyContinue | Measure-Object).Count
 
-# ⑥ 无明文密钥（0 命中）
+# ⑤ 无明文密钥（0 命中）
 Select-String -Path electron\**\*.ts,src\**\*.ts,src\**\*.vue `
   -Pattern "sk-[A-Za-z0-9]{16,}|Bearer [A-Za-z0-9\._-]{20,}" -ErrorAction SilentlyContinue
 
-# ⑦ 无不可见字符（0 命中；含根目录 *.md 与 doc/）
+# ⑥ 无不可见字符（0 命中；含根目录 *.md 与 doc/）
 Get-ChildItem electron,src,plugins,doc -Recurse -Include *.ts,*.vue,*.mjs,*.md | ForEach-Object {
   if ((Get-Content $_.FullName -Raw -Encoding UTF8) -match "[\u200b\u200e\u200f\ufeff]") { $_.FullName }
 }
