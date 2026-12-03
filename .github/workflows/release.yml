@@ -102,7 +102,10 @@ jobs:
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: npx electron-builder --linux --publish=onTag
+        # 只出 AppImage：electron-builder 的 --linux 默认带 snap，runner 没装 snapcraft；
+        # --publish=onTag 在 tag 上会尝试传 Snap Store → 必失败（run #85 tag 实测；
+        # 分支 push 不 publish，旧配置下 ubuntu job 可过）。
+        run: npx electron-builder --linux AppImage --publish=onTag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

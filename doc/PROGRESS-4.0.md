@@ -5464,3 +5464,11 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 修复：`services/lab/lab_core.py` ① run_eval 子进程显式 `PYTHONIOENCODING=utf-8`/`PYTHONUTF8=1` 且 `encoding='utf-8'` 解码；② `selftest()` 的 JSON 改 `ensure_ascii=True`，避免含中文的 Python 路径（Windows 中文用户名）在 cp1252 下 print 崩溃（L2 只做 JSON.parse，不受影响）。
 - 验收：`PYTHONIOENCODING=cp1252` 下 `python -m unittest services.lab.test_lab_core` 12/12、`lab_core.py --selftest` exit 0；`node test/lab.accept.mjs` 5/5。修复前同环境可稳定复现 UnicodeEncodeError（run.py:845 print(markdown)）。
 - 审查：独立只读（见提交正文）；本条目随该修复提交。
+
+**84 补记 3 · CI verify 转绿与 Linux matrix 收敛（run #84/#85，2026-12-04）**
+- K5（时区）→ data/tmp（干净 checkout）→ lab cp1252 三次修复后，**run #84（分支 push）与 run #85（tag `v5.2.0`）的 `verify` 均 success**（GitHub windows-latest、Node 22、UTC、135 套全绿）；据 run #79–#85 记录，这是 Release workflow 首次 verify 绿（#79–#83 的 verify 均未绿）。
+- run #85 的 Windows / macOS build 均 success（run #84 的 macOS job 被取消，不计）；Ubuntu build 失败根因：electron-builder `--linux` 默认 target 含 `snap`，`--publish=onTag` 在 tag 上会尝试上传 Snap Store，runner 未装 snapcraft →
+  `⨯ snapcraft is not installed`；AppImage 本身已成功产出并上传到 release。
+- 修复：`Package (Linux)` 改为 `npx electron-builder --linux AppImage --publish=onTag`（只出 AppImage；tag 时仍会上传 GitHub release，分支 push 只打包不发布）。
+- `v5.2.0` tag 已推送（annotated，指向 `89c98a4`）。release 由 electron-builder 生成 draft（9 个资产：Windows Setup、macOS arm64 zip/dmg+blockmap、AppImage、`latest.yml`/`latest-mac.yml`；Linux job 在写 update info 前失败，无 `latest-linux.yml`）。
+- 发布操作：在 GitHub 公开发布时出现了重复 release（用户公开的 0 资产 + 机器人 draft 9 资产）；已删除空 release 并把有资产草稿发布，当前为单条 published（9 资产，`/releases/tag/v5.2.0`）。
