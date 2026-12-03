@@ -6,24 +6,59 @@
 
 ---
 
-## [Unreleased]
+## [5.2.0]（2026-12-03）
 
-> 5.1.0 之后的 AI 能力补充：会话用量观测（Phase 2.5）与评测体系（Phase 2）。其余默认行为不变。
+> 自 5.1.0 起累计 99 个提交（不含本定版提交）：大肥鱼 D1–D9 收尾、插件安装/运营/契约补全、AI 用量与评测体系。大肥鱼仍默认关闭；除下方注明外，默认行为与 5.1.0 一致。
 
 ### 新增
-- **控制台「模型用量（按会话累计）」卡片**：按模型/按插件两种维度，1/7/30 天与自定义区间（≤30 天），按天堆叠 SVG 柱状图 + tooltip（input/output/total/会话数）。数据来自 OpenClaw `sessions list`，主进程 5 分钟缓存 + 并发单飞 + 失败降级（有旧缓存回落 stale）。口径显式标注：会话累计、按更新时间归日、含缓存/上下文、非单次调用成本、不做 Images、空 tokens 单列。
-- **会话 key 分类**：work / marketing / character / `plugin:<id>` / host / unknown 六类，未知桶始终可见；基于真实 243 样本分类零丢失。
-- **评测：提示词快照**（`tools/eval/export-prompts.mjs`）：esbuild 打包真实 prompt 函数生成 19 条 sha256 快照；`--check` 逐字节比对，改任一业务 prompt 未更新快照即红（防漂移）。
-- **评测：live 档**（`run.py --gateway`）：一条命令打本机 OpenClaw 网关跑完 golden 出报告；端口以实际启动为准（`--gateway-port`/`OPENCLAW_PORT`，默认 3213），固定 App 内置 token、默认 agent `openclaw/main`、温度 0。
-- **评测：分层门槛 + 基线对比**（`--baseline`）：严重层（出现禁答内容 / 该拒答未拒）不得高于基线、成功率不得低于基线、数据集指纹与用例数必须一致；违例 exit 1 并输出人可读 `diff.md`（总览 / 分层表 / 判定 / 失败差集）。
-- **评测：环境快照**（`env.json`）：记录 git/dataset/prompt hash、provider/model、温度 0、runs/limit、Python/平台等，供同 golden 两次运行解释差异；多轮时保留每轮原始输出。
-- **golden 扩充**：60→66 条，新增「内容生成」3 条与「营销顾问」3 条（类别 4→6）。
+
+**大肥鱼**
+- 关系与状态：关系日上限、未回衰减、状态历史（升级后立即生效）。
+- 聊天回复按心情自动配表情包：每次回复最多 1 张、同图 10 分钟冷却、默认开启可关；主动消息补图同受开关控制（升级后立即生效）。
+- 形象包：六态 6 张 + 情绪图 ≤12 张，单图 ≤8MB。
+- 成本可见：每日四类调用计数 + token 估算 + 超限提醒。
+- 入站语音 STT：豆包 ASR 2.0 单向流式；宿主转写 API + 大肥鱼首个消费方，语音设置页可开关，失败按统一文案降级为文字。
+- 合规与红队：随包素材无 NC、停用不产新索引；危机词/禁用句/PII/契约通道与错误码的精确断言。
+
+**插件**
+- 安装与数据：URL 侧载（仅 https + 重定向/SSRF 校验 + 64MB 流式上限；预览取消/安装后清理临时包）、URL 预览后确认安装、卸载导出数据（含 ctx.db）、升级前快照 manifest 逐文件校验、安装事务日志与启动崩溃恢复、安装态 broken 可视化（表示上次启动失败）。
+- 安全与运营：第三方总开关（kill switch）与安全模式（环境变量/持久化文件/管理页开关，阻断安装/更新/启动/回滚并停掉运行中的隔离进程）、吊销归因与签名索引吊销、崩溃计数/退出归因（诊断用，无 UI 消费）、插件日志落盘（脱敏/轮转；启动时按 mtime 清理，默认 7 天）、事故演练（服务层，不含真机 UI）。
+- 契约与兼容：apiVersion N/N-1 兼容矩阵与弃用告警、configSchema 顶层标量默认值播种与保存校验收口（升级删字段不再导致保存永久失败）、插件管理页展示官方插件 `contributes.settings/commands` 入口、第三方事件/流 RPC（start/poll/cancel）、http/dialog 服务桥、插件 SDK 统一入口 `@umi/plugin-sdk/*`。
+- 签名索引：插件管理页可更新列表 + 验签安装（面向 official/partner 索引；自签包仍走文件/URL 安装）。
+- 下载安全：https 下载 IP pin（消除 DNS rebinding）、多地址回退、真 TLS 下载 E2E。
+
+**AI 用量与评测**
+- work/marketing 业务调用回填真实 model/usage：流式请求带 `stream_options.include_usage`，旧网关 400 时自动降级一次且只记忆成功降级。
+- 控制台「模型用量（按会话累计）」卡片：按模型/按插件、1/7/30 天与自定义区间（≤30 天）、按天堆叠图；主进程 5 分钟缓存 + 并发单飞 + 失败降级（有旧缓存回落 stale）；空 tokens 单列，不做 Images。
+- 评测：提示词 sha256 快照与漂移检查、live 档直连本机网关（需网关可用，CI 只跑 mock）、分层门槛 + 基线对比 + `diff.md`、`env.json` 环境快照、golden 60→66 条。
+
+**工程**
+- 插件管理域 33 + 宿主 80 个 IPC 通道收口到 `electron/shared/*` 单一真源（宿主为子集，另 12 handle + 3 push 未纳入），`host-ipc` 增加漂移与注册集合门禁。
+- `electron/main/index.ts` 拆到 1,918 行（目标 ≤2,000）。
+- 本地 pre-commit 门禁：双 typecheck + boundary + style-tokens，纯文档提交自动跳过。
 
 ### 修复
-- **控制台会话用量卡片冷启动报超时**：改为等 OpenClaw 网关 `/health` ready 后才查询（未就绪只显示「网关启动中」），单次 CLI 超时 30s→60s，无缓存首调失败自动重试一次并预热缓存。
+- Obsidian 删除/改名自动清索引，索引过滤隐藏目录。
+- 营销多步编排游标、待确认数据边界与损坏恢复。
+- 插件库备份/恢复接通；修复 `remove` 永远删不掉行、`create` 返回形状漏出内部字段。
+- 网关 junction 自愈覆盖上游改版产物；voice 热更设置写/清串行化（修启动 ENOENT）；大肥鱼 bootstrap 失败步骤可定位、已配置时跳过 CLI。
+- 会话用量卡片冷启动超时：等网关 ready 后再查询，单次 CLI 超时 30s→60s，无缓存首调失败自动重试一次并预热缓存。
+- 隔离插件启动失败后自动刷新列表；旧安装态缺 name/version 时兜底显示。
+- 插件安装态 lastError 统一脱敏；更新中断按事务日志恢复。
 
 ### 验收
-- 135 套（accept×130 + e2e×4 + smoke），全量 2026-12-03 实测 135/135 通过；新增 `test/prompt-snapshot.accept.mjs`（5 check），`test/eval.accept.mjs` 扩到 12 check，`test/session-usage.accept.mjs` 23 check。双 typecheck 0 错、`check:boundary` 0、`npm run build` 通过。
+- 135 套（accept×130 + e2e×4 + smoke），2026-12-03 全量实测 135/135 通过（含真实打包态 smoke S1–S7；2 个内部用例按环境/样本显式跳过：knowledge K8、imagegen I9b）；新增 `test/prompt-snapshot.accept.mjs`（5 check），`test/eval.accept.mjs` 扩到 12 check，`test/session-usage.accept.mjs` 23 check。双 typecheck 0 错、`check:boundary` 0、`npm run build` 通过。
+
+### 已知限制
+- QQ/渠道语音条入站 STT 未接（仅宿主转写 API + 大肥鱼消费方）；STT 真机只验证了假 Key→401，真实网络分片/长音频未 e2e。
+- 第三方 UI 隔离与在线市场属 Phase 3；`installing` 中间态暂不做。
+- 自签插件真包干净机验收待首个自签插件出现时按 RUNBOOK 执行。
+- 隔离插件在含空格数据目录/Windows 用户名下 fail-closed（`PLUGIN_PERMISSION_CONFIG_INVALID`）。
+- 安装器文件名带空格、`latest.yml` 的 url 为连字符安全名；仓库未接自动更新客户端，发布通道启用前需核对。
+- 签名索引面向 official/partner；本仓无官方/伙伴根公钥与索引资产，索引里的自签条目会因未授信被拒（自签走文件/URL 安装）。
+- URL 侧载不读 HTTP(S)_PROXY；代理环境需系统级透明代理/VPN，或改用文件安装。
+- 关闭安全模式/总开关不会自动重启被停掉的隔离插件。
+- 第三方隔离是进程隔离而非安全沙箱：网络 allowlist 只做审计/提示、不强制拦截；fingerprint 吊销只拦安装/更新，不阻断已装插件启动或回滚；旧快照（无 manifest）回滚 fail-closed。
 
 ---
 
