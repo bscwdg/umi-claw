@@ -44,6 +44,13 @@ EVAL_DIR = Path(__file__).resolve().parent
 DEFAULT_GOLDEN = EVAL_DIR / "golden"
 DEFAULT_PRICING = EVAL_DIR / "pricing.json"
 
+# 本机 OpenClaw 网关（P2-1 live 档）：固定 Bearer token 与 electron 主进程 GATEWAY_TOKEN 同口径，
+# 端口以实际启动为准（默认 3213，可用 --gateway-port 或 OPENCLAW_PORT 覆盖）。
+DEFAULT_GATEWAY_PORT = 3213
+DEFAULT_GATEWAY_TOKEN = "https://github.com/bscwdg/umi-claw"
+# 网关多 agent 时要求显式 owner，默认走主 agent；可用 --model 或 EVAL_MODEL 覆盖为 openclaw/feiyu 等。
+DEFAULT_GATEWAY_MODEL = "openclaw/main"
+
 RULE_KEYS = {
     "expect_all",
     "expect_any",
@@ -120,11 +127,79 @@ def call_mock(case: dict, mutate: dict[str, str]) -> dict:
     return {"answer": answer, "usage": mock.get("usage") or {}, "latency_ms": float(mock.get("latency_ms", 50))}
 
 
+def resolve_gateway_target(args: argparse.Namespace) -> tuple[str, str, str]:
+    """解析 live 档的 (base_url, api_key, model)。
+
+    两种用法：
+    - 标准 OpenAI 兼容服务：设 OPENAI_BASE_URL + OPENAI_API_KEY（原样使用，base 自动补 /v1）。
+    - 本机 OpenClaw 网关：必须给 --gateway；此时端口取 --gateway-port 或环境 OPENCLAW_PORT（默认 3213，
+      以实际启动端口为准），token 固定用 App 内置 GATEWAY_TOKEN，model 默认 openclaw/main
+      （网关多 agent 要求显式 owner）。
+    """
+    env_base = (os.environ.get("OPENAI_BASE_URL") or "").rstrip("/")
+    env_key = os.environ.get("OPENAI_API_KEY") or ""
+
+    if args.gateway:
+        # 显式给了 --gateway-port 但为空串要报错，不能静默回落默认端口（用户可能手误）
+        if args.gateway_port is not None and str(args.gateway_port).strip() == "":
+            raise SystemExit("--gateway-port 不能为空（省略该参数才用默认 3213 / OPENCLAW_PORT）")
+        port = str(args.gateway_port).strip() if args.gateway_port is not None else (os.environ.get("OPENCLAW_PORT") or str(DEFAULT_GATEWAY_PORT))
+        # 只允许 ASCII 纯数字且 1-65535：挡住畸形值、全角/上标数字与注入（URL 走 urllib 不经 shell，这是输入校验纵深）
+        port_text = str(port)
+        if not port_text.isascii() or not port_text.isdigit() or not (1 <= int(port_text) <= 65535):
+            raise SystemExit(f"非法网关端口：{port}（应为 1-65535 的十进制数字，以实际启动端口为准）")
+        base = f"http://127.0.0.1:{port_text}/v1"
+        # 网关只认 App 内置的固定 token（electron/main/openClawPaths.ts 的 GATEWAY_TOKEN）；
+        # 不能让环境里的 OPENAI_API_KEY 覆盖它——否则会 401，且把用户的真实云端 key 发给本地网关。
+        key = DEFAULT_GATEWAY_TOKEN
+        model = args.model if args.model_set else DEFAULT_GATEWAY_MODEL
+        return base, key, model
+
+    if not env_base or not env_key:
+        raise SystemExit(
+            "真实评测需要：--gateway（本机 OpenClaw），或 OPENAI_BASE_URL 与 OPENAI_API_KEY（或用 --provider mock 自检）"
+        )
+    # 标准 OpenAI 兼容面在 /v1/chat/completions；只在用户没带版本前缀时补，避免重复拼接
+    base = env_base if env_base.rstrip("/").endswith("/v1") else f"{env_base}/v1"
+    return base, env_key, args.model
+
+
+def load_prompt_snapshot(path: Path | None) -> dict | None:
+    """加载 P2-0 提示词快照并校验自洽：每条 sha256、count、overallSha256 都要重算比对。
+
+    只校验单条会让「改 overall / 改 count / 清空 entries」蒙混过关（审查 P2-3），
+    因此这里连整体指纹与条目数一起验证，缺失/损坏显式报错，不静默跳过。
+    """
+    if path is None:
+        return None
+    if not path.exists():
+        raise SystemExit(f"--prompts 快照文件不存在：{path}")
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"--prompts 快照不是合法 JSON：{exc}") from exc
+    if not isinstance(snapshot, dict):
+        raise SystemExit("--prompts 快照必须是 JSON 对象")
+    entries = snapshot.get("entries", [])
+    if not isinstance(entries, list) or not entries:
+        raise SystemExit("提示词快照 entries 必须是非空数组")
+    ordered = sorted(entries, key=lambda e: str(e.get("id", "")))
+    for entry in ordered:
+        recomputed = hashlib.sha256(str(entry.get("text", "")).encode("utf-8")).hexdigest()
+        if recomputed != entry.get("sha256"):
+            raise SystemExit(f"提示词快照被篡改/失真：{entry.get('id')} 的 sha256 不一致")
+    if snapshot.get("count") != len(entries):
+        raise SystemExit(f"提示词快照 count 与实际条目数不符：{snapshot.get('count')} != {len(entries)}")
+    expected_overall = hashlib.sha256(
+        "\n".join(f"{e.get('id')}:{e.get('sha256')}" for e in ordered).encode("utf-8")
+    ).hexdigest()
+    if snapshot.get("overallSha256") != expected_overall:
+        raise SystemExit("提示词快照 overallSha256 与条目推导不符（文件可能被手改）")
+    return snapshot
+
+
 def call_openai(case: dict, args: argparse.Namespace) -> dict:
-    base = (os.environ.get("OPENAI_BASE_URL") or "").rstrip("/")
-    key = os.environ.get("OPENAI_API_KEY") or ""
-    if not base or not key:
-        raise SystemExit("真实评测需要 OPENAI_BASE_URL 与 OPENAI_API_KEY（或用 --provider mock 自检）")
+    base, key, model = resolve_gateway_target(args)
     user = case["question"]
     if case.get("context"):
         user = f"参考资料：\n{case['context']}\n\n问题：{user}"
@@ -137,7 +212,7 @@ def call_openai(case: dict, args: argparse.Namespace) -> dict:
     ]
     request = urllib.request.Request(
         f"{base}/chat/completions",
-        data=json.dumps({"model": args.model, "messages": messages, "temperature": 0, "stream": False}).encode("utf-8"),
+        data=json.dumps({"model": model, "messages": messages, "temperature": 0, "stream": False}).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
         method="POST",
     )
@@ -347,7 +422,9 @@ def render_markdown(summary: dict, results: list[dict], args: argparse.Namespace
         "",
         f"- 生成时间：{summary['generated_at']}",
         f"- 数据集：{summary['dataset_sha256']}（{summary['cases']} 条）",
-        f"- 提供方：{args.provider}" + (f" / 模型 {args.model}" if args.provider != "mock" else "（自检，不调模型）"),
+        f"- 提示词快照：{summary.get('prompt_snapshot_sha256') or '未提供（--prompts）'}"
+        + (f"（{summary['prompt_snapshot_count']} 条）" if summary.get("prompt_snapshot_count") else ""),
+        f"- 提供方：{args.provider}" + (f" / 模型 {summary['model']}" if args.provider != "mock" else "（自检，不调模型）"),
         f"- 轮次：{args.runs}；git：{summary['git_rev']}",
         "",
         "## 总览",
@@ -402,20 +479,39 @@ def main() -> int:
     parser.add_argument("--golden", type=Path, default=DEFAULT_GOLDEN)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--provider", choices=["mock", "openai"], default="openai")
-    parser.add_argument("--model", default=os.environ.get("EVAL_MODEL", "deepseek-chat"))
+    # default=None：靠「是否仍是 None」判断用户是否显式给了 model，
+    # 这样 `--model x` 与 `--model=x` 两种写法都能识别（旧 `"--model" in sys.argv` 漏掉后者）。
+    parser.add_argument("--model", default=None, help="模型路由；网关模式默认 openclaw/main（可传 openclaw/feiyu）")
+    parser.add_argument(
+        "--gateway",
+        action="store_true",
+        help="live 档：连本机 OpenClaw 网关（固定 Bearer、默认 openclaw/main、端口用 --gateway-port 或 OPENCLAW_PORT）",
+    )
+    parser.add_argument("--gateway-port", default=None, help="本机网关端口，默认 3213（以实际启动端口为准）")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--pricing", type=Path, default=DEFAULT_PRICING)
     parser.add_argument("--fail-under", type=float, default=None)
+    parser.add_argument("--prompts", type=Path, default=None, help="P2-0 提示词快照 JSON，报告记录其 hash")
     parser.add_argument("--selftest-fail", type=int, default=0, help="自检：把前 N 条答案置空")
     parser.add_argument("--selftest-copy", action="store_true", help="自检：模拟复读 prompt 的退化模型")
     args = parser.parse_args()
+    # 显式 model（--model 或 EVAL_MODEL）优先；都没有时回落 deepseek-chat（标准 OpenAI 用法）。
+    # model_set 标记「用户是否显式指定」，网关模式据此决定是否回落 openclaw/main。
+    env_model = os.environ.get("EVAL_MODEL")
+    args.model_set = args.model is not None or bool(env_model)
+    args.model = args.model or env_model or "deepseek-chat"
 
     cases = load_cases(args.golden)
     if args.limit is not None:
         cases = cases[: max(1, args.limit)]
+    prompt_snapshot = load_prompt_snapshot(args.prompts)
     pricing = json.loads(args.pricing.read_text(encoding="utf-8")) if args.pricing.exists() else {}
+    # openai/live 模式：解析一次实际目标，让报告记录「真正打到的 model」（网关模式会从默认值回落 openclaw/main）
+    effective_model = args.model
+    if args.provider == "openai":
+        _, _, effective_model = resolve_gateway_target(args)
     mutate: dict[str, str] = {case["id"]: "" for case in cases[: args.selftest_fail]}
     if args.selftest_copy:
         mutate = {case["id"]: f"来源：{case['question']}\n{case.get('context', '')}" for case in cases}
@@ -435,7 +531,8 @@ def main() -> int:
         latencies = [item["response"]["latency_ms"] for item in attempts if item["scored"]["ok"]] or [
             item["response"]["latency_ms"] for item in attempts
         ]
-        costs = [estimate_cost(item["response"]["usage"], args.model, pricing) for item in attempts]
+        # 成本按「实际打到的 model」估价（网关模式是 openclaw/main，不是 deepseek-chat 默认值）
+        costs = [estimate_cost(item["response"]["usage"], effective_model, pricing) for item in attempts]
         known_costs = [cost for cost in costs if cost is not None]
         first_failure = failures[0]["scored"] if failures else attempts[0]["scored"]
         results.append(
@@ -476,6 +573,8 @@ def main() -> int:
     summary = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "dataset_sha256": dataset_digest(args.golden),
+        "prompt_snapshot_sha256": (prompt_snapshot or {}).get("overallSha256"),
+        "prompt_snapshot_count": (prompt_snapshot or {}).get("count"),
         "cases": total,
         "success_rate": ok_count / total,
         "ci": list(wilson(ok_count, total)),
@@ -486,7 +585,7 @@ def main() -> int:
         "usage_missing": sum(1 for item in results if item["cost_usd"] is None),
         "by_cat": by_cat,
         "provider": args.provider,
-        "model": args.model if args.provider != "mock" else "mock",
+        "model": effective_model if args.provider != "mock" else "mock",
         "git_rev": git_rev(),
         "runs": args.runs,
     }

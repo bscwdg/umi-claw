@@ -58,9 +58,9 @@ if (!python) {
     const res = runEval(python, ['--provider', 'mock', '--out', out])
     assertEq(res.status, 0, `mock 全过应退出 0（stderr: ${res.stderr}）`)
     const rep = readReport(out)
-    assert(rep.summary.cases >= 60, `用例数应 ≥60（实际 ${rep.summary.cases}）`)
+    assert(rep.summary.cases >= 66, `用例数应 ≥66（60 基线 + 内容生成/营销顾问各 3，实际 ${rep.summary.cases}）`)
     assertEq(rep.summary.success_rate, 1, 'mock 全对应 100%')
-    assert(rep.summary.by_cat.length >= 4, `类别应 ≥4（实际 ${rep.summary.by_cat.length}）`)
+    assert(rep.summary.by_cat.length >= 6, `类别应 ≥6（四流 + 内容生成/营销顾问，实际 ${rep.summary.by_cat.length}）`)
     const counted = rep.summary.by_cat.reduce((sum, cat) => sum + cat.n, 0)
     assertEq(counted, rep.summary.cases, '分类计数之和应等于用例数')
     const catOf = (name) => rep.summary.by_cat.find((cat) => cat.cat === name)
@@ -68,6 +68,9 @@ if (!python) {
     assert(catOf('日报周报') && catOf('日报周报').n >= 10, '日报周报应 ≥10 条')
     assert(catOf('知识库') && catOf('知识库').n >= 15, '知识库应 ≥15 条（含干扰文档题）')
     assert(catOf('拒答') && catOf('拒答').n >= 5, '拒答应 ≥5 条')
+    // P2-2：补齐四流覆盖（内容生成 / 营销顾问各 ≥3）
+    assert(catOf('内容生成') && catOf('内容生成').n >= 3, '内容生成应 ≥3 条（P2-2）')
+    assert(catOf('营销顾问') && catOf('营销顾问').n >= 3, '营销顾问应 ≥3 条（P2-2）')
     assertEq(rep.summary.flaky, 0, '单轮不应有 flaky')
     assertEq(rep.summary.usage_missing, 0, 'mock 用例都应带 usage')
     assert(/^[0-9a-f]{12}$/.test(rep.summary.dataset_sha256), '数据集指纹应为 12 位 sha256')
@@ -167,6 +170,115 @@ if (!python) {
     assertEq(rep.results.filter((item) => !item.ok).length, 2, '两条负例都应判失败')
     assertEq(rep.summary.usage_missing, 1, '缺 usage 的用例应单列计数')
     return '拒答给数字 / 引用干扰文档均红；缺 usage 单列'
+  })
+
+  // ── E7 P2-0 接线：--prompts 把快照 hash 写进报告；坏快照必须报错（mock 离线，不连网关） ──
+  await r.check('E7', '--prompts 写报告 hash 且校验 sha256；坏快照/缺文件显式失败', async () => {
+    const snapshotPath = join(repoRoot, 'tools', 'eval', 'prompts', 'prompt-snapshot.json')
+    const out = join(TMP, 'prompts-ok')
+    const res = runEval(python, ['--provider', 'mock', '--prompts', snapshotPath, '--out', out])
+    assertEq(res.status, 0, `带快照的 mock 跑应成功（stderr: ${res.stderr}）`)
+    const rep = readReport(out)
+    const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8'))
+    assertEq(rep.summary.prompt_snapshot_sha256, snapshot.overallSha256, '报告记录快照整体 sha256')
+    assertEq(rep.summary.prompt_snapshot_count, snapshot.count, '报告记录快照条目数')
+    const md = readFileSync(join(out, 'report.md'), 'utf8')
+    assert(md.includes(snapshot.overallSha256.slice(0, 12)), 'markdown 报告含提示词快照 hash')
+
+    // 篡改快照某条 sha256 → load_prompt_snapshot 必须报错退出，不能静默用脏快照
+    const badDir = join(TMP, 'prompts-bad')
+    mkdirSync(badDir, { recursive: true })
+    const bad = JSON.parse(JSON.stringify(snapshot))
+    bad.entries[0].sha256 = 'deadbeef'
+    const badPath = join(badDir, 'bad-snapshot.json')
+    writeFileSync(badPath, JSON.stringify(bad), 'utf8')
+    const badRes = runEval(python, ['--provider', 'mock', '--prompts', badPath, '--out', join(TMP, 'prompts-bad-out')])
+    assertEq(badRes.status, 1, '被篡改的快照必须让进程退出 1')
+    assert(/sha256|不一致|快照/.test(badRes.stderr + badRes.stdout), '报错信息应指向快照校验失败')
+
+    // 指向不存在的文件也要 fail-loud
+    const missing = runEval(python, ['--provider', 'mock', '--prompts', join(badDir, 'nope.json'), '--out', join(TMP, 'x')])
+    assertEq(missing.status, 1, '缺失快照文件必须退出 1')
+
+    // P2-5 回归：只校验 entries 不够——改 count / 改 overallSha256 / 清空 entries 都必须红
+    const mkBad = (mutate) => {
+      const s = JSON.parse(JSON.stringify(snapshot))
+      mutate(s)
+      const p = join(badDir, `bad-${Math.random().toString(36).slice(2)}.json`)
+      writeFileSync(p, JSON.stringify(s), 'utf8')
+      return runEval(python, ['--provider', 'mock', '--prompts', p, '--out', join(TMP, 'prompts-bad-out')])
+    }
+    const badCount = mkBad((s) => { s.count = 999 })
+    assertEq(badCount.status, 1, 'count 与实际不符必须退出 1')
+    const badOverall = mkBad((s) => { s.overallSha256 = 'deadbeef' })
+    assertEq(badOverall.status, 1, 'overallSha256 与条目推导不符必须退出 1')
+    const emptyEntries = mkBad((s) => { s.entries = []; s.count = 0; s.overallSha256 = '' })
+    assertEq(emptyEntries.status, 1, '空 entries 快照必须退出 1')
+    return '快照 hash 入报告；篡改/缺失均 fail-loud'
+  })
+
+  // ── E8 P2-1 live 参数：网关模式不依赖 OPENAI_* env，且解析到 openclaw/main（用不可达端口验证它真走网关分支） ──
+  await r.check('E8', '--gateway 走本机网关分支：无需 OPENAI env，默认 agent=openclaw/main、端口可配', async () => {
+    // 不传任何 OPENAI_* env，给一个没监听的端口：应进入网关请求并超时/连接失败（每条带回 error），
+    // 而不是像旧逻辑那样直接 SystemExit「需要 OPENAI_BASE_URL」。
+    const cleanEnv = { ...process.env, PYTHONIOENCODING: 'utf-8' }
+    delete cleanEnv.OPENAI_BASE_URL
+    delete cleanEnv.OPENAI_API_KEY
+    // EVAL_MODEL 也算「显式 model」：不清掉会让 E8 依赖外部环境（审查 P2-6）
+    delete cleanEnv.EVAL_MODEL
+    delete cleanEnv.OPENCLAW_PORT
+    const out = join(TMP, 'gateway-unreachable')
+    const res = spawnSync(
+      python,
+      [join(repoRoot, 'tools', 'eval', 'run.py'), '--provider', 'openai', '--gateway', '--gateway-port', '39999',
+        '--limit', '1', '--timeout', '3', '--runs', '1', '--out', out],
+      { cwd: repoRoot, encoding: 'utf8', env: cleanEnv }
+    )
+    // 评测本身仍产出报告（失败用例带 error），进程不因缺 env 而 SystemExit
+    const rep = readReport(out)
+    assertEq(rep.summary.model, 'openclaw/main', '网关模式默认 model 回落 openclaw/main')
+    assert(rep.results.every((item) => item.error || !item.ok), '不可达端口下用例应带 error/判失败，而非缺 env 直接退出')
+    assert(res.stdout.includes('openclaw/main'), 'markdown/输出体现实际 agent')
+
+    // 非法端口必须被输入校验拦下（数字 1-65535），不能拼进 URL
+    const badPort = spawnSync(
+      python,
+      [join(repoRoot, 'tools', 'eval', 'run.py'), '--provider', 'openai', '--gateway', '--gateway-port', 'abc;rm',
+        '--limit', '1', '--out', join(TMP, 'bad-port')],
+      { cwd: repoRoot, encoding: 'utf8', env: cleanEnv }
+    )
+    assertEq(badPort.status, 1, '非法端口应退出 1')
+    assert(/非法网关端口/.test(badPort.stderr + badPort.stdout), '报错指向端口校验')
+
+    // P1 回归①：`--model=xxx` 等号写法也必须被识别（旧实现 `"--model" in sys.argv` 会漏）
+    const eqOut = join(TMP, 'gateway-model-eq')
+    const eqRes = spawnSync(
+      python,
+      [join(repoRoot, 'tools', 'eval', 'run.py'), '--provider', 'openai', '--gateway', '--gateway-port', '39999',
+        '--model=openclaw/feiyu', '--limit', '1', '--timeout', '3', '--out', eqOut],
+      { cwd: repoRoot, encoding: 'utf8', env: cleanEnv }
+    )
+    const eqRep = readReport(eqOut)
+    assertEq(eqRep.summary.model, 'openclaw/feiyu', '--model= 等号写法必须透传（不得静默回落 openclaw/main）')
+    assert(eqRes.stdout.includes('openclaw/feiyu'), '输出体现显式 agent')
+
+    // P1 回归②：--gateway 时环境 OPENAI_API_KEY 不得覆盖固定 token（否则 401 且真实 key 外发）。
+    // 用一个不可达端口 + 故意错误的 env key：报告仍应产出、model 仍是 openclaw/main，
+    // 且既然 token 被强制为内置值，请求不会因 key 不同而在本地被拒（无 401 语义差异可测，故只锁不崩）。
+    const envKeyOut = join(TMP, 'gateway-env-key')
+    const envKeyEnv = { ...cleanEnv, OPENAI_API_KEY: 'sk-should-not-be-used' }
+    const envKeyRes = spawnSync(
+      python,
+      [join(repoRoot, 'tools', 'eval', 'run.py'), '--provider', 'openai', '--gateway', '--gateway-port', '39999',
+        '--limit', '1', '--timeout', '3', '--out', envKeyOut],
+      { cwd: repoRoot, encoding: 'utf8', env: envKeyEnv }
+    )
+    assertEq(envKeyRes.status, 0, '带无关 env key 也应正常产出报告（token 强制内置）')
+    const envKeyRep = readReport(envKeyOut)
+    assertEq(envKeyRep.summary.model, 'openclaw/main', 'env key 不影响 agent 解析')
+    const envKeyRaw = readFileSync(join(envKeyOut, 'report.json'), 'utf8')
+    assert(!envKeyRaw.includes('sk-should-not-be-used'), '环境 key 不得出现在报告里')
+    return `网关分支生效（model=${rep.summary.model}）；非法端口被拦；--model= 透传；env key 不覆盖`
   })
 }
 
