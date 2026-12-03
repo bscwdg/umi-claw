@@ -5391,8 +5391,10 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **P2-4 环境快照**：每次评测写 `env.json`（git/dataset/prompt hash/provider/model/temperature=0/stream/runs/limit/python/platform/gateway 等，**不含任何密钥/token/base_url**，env_model_override 只记布尔）；`report.md` 加环境行；`report.json` 多轮时保留每轮原始输出 `attempts[]`。
 
 **验收（便携 Node + 短 TEMP）**
-- 全量 `node scripts/run-all-accept.mjs`：**135/135 通过（accept×130 + e2e×4 + smoke）**，日志 `data/tmp/accept-p2.log`；其中 eval 12/12、prompt-snapshot 5/5。
+- 全量 `node scripts/run-all-accept.mjs`：**135/135 通过（accept×130 + e2e×4 + smoke），0 失败**，日志 `data/tmp/accept-p2c.log`；其中 eval 12/12、prompt-snapshot 5/5、lab 5/5、startup-app-protocol 5/5。
+- 期间修复 P2-2 引入的既有断言回归：`test/lab.accept.mjs` L2 与 `services/lab/test_lab_core.py` 原写死「恰好 60 条 golden」，扩到 66 后变红 → 改为「≥60 且当前 66」/「≥60」，后续扩充不再误伤（提交 `295bd1e`）。
 - typecheck node/web 0 错；vue 49<52；check:boundary 0/0/0/0；style-tokens src 全 0；`npm run build` 通过。
+- 计数同步：新增 prompt-snapshot 套件后 134→135、ACCEPT 129→130、accept 文件 130→131，AGENTS/README/3 个 startup 断言同步（提交 `83abde4`）。
 - eval 套件 6→12 check（E7 --prompts 接线/坏快照、E8 网关分支/--model=/env key/端口、E9 分层+基线+数据集拒比、E10 退化门槛、E11 严重层隔离、E12 env.json）。
 
 **审查（每个工作包独立只读，均含变异/实跑）**
