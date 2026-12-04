@@ -22,7 +22,14 @@ export interface PluginUiProtocolDeps {
 
 const PLUGIN_ID = /^[a-z][a-z0-9-]{0,63}$/
 
-export function parsePluginUiUrl(rawUrl: string): { pluginId: string; relPath: string } | null {
+export interface ParsedPluginUiUrl {
+  pluginId: string
+  relPath: string
+  /** 可选版本前缀：/v/<version>/ui/...，用于让相对 import 也换 URL（module map 不会复用旧子模块） */
+  version?: string
+}
+
+export function parsePluginUiUrl(rawUrl: string): ParsedPluginUiUrl | null {
   let url: URL
   try {
     url = new URL(rawUrl)
@@ -32,14 +39,25 @@ export function parsePluginUiUrl(rawUrl: string): { pluginId: string; relPath: s
   if (url.protocol !== 'umi-plugin:') return null
   const pluginId = url.hostname.toLowerCase()
   if (!PLUGIN_ID.test(pluginId)) return null
-  let relPath = ''
+  let segments: string[]
   try {
-    relPath = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+    segments = url.pathname
+      .replace(/^\/+/, '')
+      .split('/')
+      .filter(Boolean)
+      .map((part) => decodeURIComponent(part))
   } catch {
     return null
   }
+  let version: string | undefined
+  if (segments[0] === 'v') {
+    version = segments[1]
+    segments = segments.slice(2)
+    if (!version || !/^[A-Za-z0-9._-]{1,64}$/.test(version)) return null
+  }
+  const relPath = segments.join('/')
   if (!relPath || !relPath.startsWith('ui/') || relPath.includes('\\') || relPath.includes('..')) return null
-  return { pluginId, relPath }
+  return version ? { pluginId, relPath, version } : { pluginId, relPath }
 }
 
 export function registerPluginUiProtocol(deps: PluginUiProtocolDeps): void {

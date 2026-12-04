@@ -1265,6 +1265,10 @@ onMounted(async () => {
     try {
       plugins.value = normalizeListPayload(next)
       void loadContributions()
+      // 安全模式/总开关/吊销会改 uiTrust，但不会改 builtin status；必须刷新安装态，
+      // 让 PluginDetailDialog 的插件页面因 uiTrust !== allowed 被卸载。
+      void loadInstalled()
+      if (detailVisible.value) void refreshDetail()
     } catch {
       // 推送不合法就保持现状，等用户手动刷新
     }

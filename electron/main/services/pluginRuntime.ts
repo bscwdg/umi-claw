@@ -294,7 +294,9 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
   }
 
   function keepRunLockUntilStopped(id: string): void {
-    if (runLocks.has(id)) return
+    // 超时进入时 map 里已有 `id -> null`（在途标记），不能因 has() 为真直接 return，
+    // 否则 watcher 永远不会安装、锁永远不释放。
+    if (runLocks.get(id)) return
     const watcher = setInterval(() => {
       const status = isolationManager?.statuses().find((item) => item.pluginId === id)
       // 进程退出/崩溃/被停用，或 supervisor 已不在：此时才允许下一次 run
@@ -454,9 +456,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     const targetWasRunning = targetStatus?.state === 'running'
     const targetHadSupervisor = Boolean(targetStatus)
     const targetRecordBefore = readInstallState(dataDir).plugins[targetId]
-    // 无条件关宿主侧 ctx.db：插件可能已经被 kill switch/safe mode/撤销权限停成 stopped，
-    // 但 DB worker 仍在，缓存旧 schema；更新后 002 之类新 migration 就不会执行。
-    await dbService?.disposeFor(targetId)
+    // 先 stop 再 dispose：反序会让子进程在两步之间重新 forPlugin 打开 DB，
+    // stop 之后那个新连接就漏掉了。dispose 无条件执行，覆盖已被策略停成 stopped 的插件。
     if (targetHadSupervisor) {
       try {
         await isolationManager?.stop(targetId)
@@ -464,6 +465,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
         pluginLogger(`[plugin:${targetId}] 安装前停止失败（继续安装）：${(e as Error)?.message ?? e}`)
       }
     }
+    await dbService?.disposeFor(targetId)
     let result: ReturnType<typeof installPluginPackage>
     try {
       result = installPluginPackage({
@@ -668,6 +670,13 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       if (!id || !method || /[\s:]/.test(method)) {
         return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'id/method 非法' } }
       }
+      const installed = readInstallState(deps.dataDir()).plugins[id]
+      if (installed) {
+        const blocked = isPluginBlockedByPolicy(deps.dataDir(), installed)
+        if (blocked) {
+          return { ok: false, error: { code: blocked, message: '插件已被策略阻止，拒绝调用' } }
+        }
+      }
       if (method === 'run' && runLocks.has(id)) {
         return {
           ok: false,
@@ -824,8 +833,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       try {
         // 先关宿主侧 ctx.db：Windows 上 worker 持有 WAL 会让回滚 rm/copy 失败；
         // 下一次 forPlugin 会按恢复后的 packageDir 重建并执行新 migrations。
-        await dbService?.disposeFor(rollbackId)
         await isolationManager?.stop(rollbackId)
+        await dbService?.disposeFor(rollbackId)
         stopped = true
         const result = rollbackInstalledPlugin(deps.dataDir(), rollbackId)
         if (!result.ok) {
@@ -871,8 +880,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     deps.ipc.handle(PLUGIN_IPC.uninstall, async (_e, payload: { id?: string; keepData?: boolean; exportPath?: string }) => {
       const pluginId = String(payload?.id ?? '')
       try {
-        await dbService?.disposeFor(pluginId)
         await isolationManager?.stop(pluginId)
+        await dbService?.disposeFor(pluginId)
       } catch (e) {
         pluginLogger(`[plugin:${pluginId}] 卸载前停止失败（继续尝试卸载）：${(e as Error)?.message ?? e}`)
       }
@@ -1036,7 +1045,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
     deps.ipc.handle(PLUGIN_IPC.diagnostics, () => ({ ok: true, data: collectPluginDiagnostics(deps.dataDir()) }))
 
     deps.ipc.removeHandler(PLUGIN_IPC.index)
-    deps.ipc.handle(PLUGIN_IPC.index, () => {
+    deps.ipc.handle(PLUGIN_IPC.index, async () => {
       const envelope = readPluginIndex(join(deps.dataDir(), 'plugin-index.json'))
       if (!envelope) return { ok: true, data: [] }
       const result = verifyPluginIndex(envelope, loadInstallKeyring(deps.dataDir()))
@@ -1054,10 +1063,17 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
           })
           // 只收回命中该 key 的插件；历史吊销/其他 key 不能把全部 UI 信任清空。
           blockPluginUiTrustByKey(deps.dataDir(), revocation.id)
+          // 已运行的进程/已打开的页面也必须停：仅改安装态挡不住正在执行的代码。
+          for (const [id, record] of Object.entries(readInstallState(deps.dataDir()).plugins)) {
+            if (record.keyId !== revocation.id && record.fingerprint !== revocation.id) continue
+            await isolationManager?.stop(id)
+            await dbService?.disposeFor(id)
+          }
         } catch {
           /* 坏条目由 verify 校验；这里只防御写盘失败 */
         }
       }
+      broadcastStatus()
       return { ok: true, data: result.index.entries }
     })
 
@@ -1224,8 +1240,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       permissionStore!.revoke(id)
       // 撤销授权后运行中进程仍持有旧 NODE_OPTIONS；C2 语义要求停/重启，
       // P2 先把隔离进程停掉，避免撤销后继续用旧 allowlist。
-      await dbService?.disposeFor(id)
       await isolationManager?.stop(id)
+      await dbService?.disposeFor(id)
       // 撤销授权必须同步收回同页全信任 UI：页面在 renderer 里仍可调 window.api，
       // 仅停子进程不足以阻止它继续访问宿主。
       try {
@@ -1585,6 +1601,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
     },
 
     async disposeHost() {
+      for (const id of [...runLocks.keys()]) clearRunLock(id)
       await isolationManager?.stopAll()
       await host?.disposeAll()
     },
@@ -1628,7 +1645,6 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
       const targetWasRunning =
         Boolean(isolationManager?.statuses().find((status) => status.pluginId === targetId))
       const targetRecordBefore = readInstallState(dataDir).plugins[targetId]
-      await dbService?.disposeFor(targetId)
       if (targetWasRunning) {
         try {
           await isolationManager?.stop(targetId)
@@ -1636,6 +1652,7 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
           pluginLogger(`[plugin:${targetId}] 安装前停止失败（继续安装）：${(e as Error)?.message ?? e}`)
         }
       }
+      await dbService?.disposeFor(targetId)
       const result = installPluginPackage({
         dataDir,
         packageFile: input.packageFile,
@@ -1668,8 +1685,8 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
       if (!preview.ok) return { ok: false, code: preview.code, message: preview.message }
       let stopped = false
       try {
-        await dbService?.disposeFor(pluginId)
         await isolationManager?.stop(pluginId)
+        await dbService?.disposeFor(pluginId)
         stopped = true
         const result = rollbackInstalledPlugin(deps.dataDir(), pluginId)
         if (!result.ok) {
@@ -1701,8 +1718,8 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
     },
 
     async uninstallInstalled(pluginId, keepData = true) {
-      await dbService?.disposeFor(pluginId)
       await isolationManager?.stop(pluginId)
+      await dbService?.disposeFor(pluginId)
       const result = uninstallInstalledPlugin(deps.dataDir(), pluginId, keepData)
       if (result.ok) permissionStore?.revoke(pluginId)
       return result.ok ? { ok: true } : { ok: false, code: result.code, message: result.message }

@@ -1754,26 +1754,11 @@ export function previewRollback(
   return { ok: true, record: current }
 }
 
-/** 用 staging 目录原子替换目标目录；失败时恢复旧目录，避免半恢复。 */
-function replaceDirFromStaging(staging: string, dest: string): void {
-  const old = `${dest}.rollback-old-${process.pid}-${Date.now()}`
-  const hasOld = existsSync(dest)
-  if (hasOld) renameSync(dest, old)
-  try {
-    renameSync(staging, dest)
-  } catch (error) {
-    if (hasOld) {
-      try {
-        renameSync(old, dest)
-      } catch {
-        /* 保留 old 供人工恢复；错误继续上抛 */
-      }
-    }
-    throw error
-  }
-  if (hasOld) rmSync(old, { recursive: true, force: true })
-}
-
+/**
+ * 回滚恢复必须“数据目录 + DB 目录”一起成功或一起回退；分两次替换会出现
+ * plugin-data 已旧、DB 仍新的错位状态。先把两份快照都 stage 好，再同时换名；
+ * 任一步失败就恢复旧目录。
+ */
 function restoreSnapshotAtomically(
   dataDir: string,
   pluginId: string,
@@ -1781,29 +1766,70 @@ function restoreSnapshotAtomically(
   pluginDataDir: string
 ): void {
   const suffix = `${process.pid}-${Date.now()}`
-  const staging = `${pluginDataDir}.restore-${suffix}`
-  rmSync(staging, { recursive: true, force: true })
-  mkdirSync(staging, { recursive: true })
-  try {
-    copyDir(snapshotRoot, staging)
-    // __ctx_db 只是快照内部载体，不能留在 plugin-data
-    rmSync(join(staging, SNAPSHOT_CTX_DB_DIR), { recursive: true, force: true })
-    replaceDirFromStaging(staging, pluginDataDir)
+  const dataStaging = `${pluginDataDir}.restore-${suffix}`
+  const dataOld = `${pluginDataDir}.rollback-old-${suffix}`
+  const dbDir = join(dataDir, 'plugins', pluginId)
+  const dbSnapshot = join(snapshotRoot, SNAPSHOT_CTX_DB_DIR)
+  const dbStaging = `${dbDir}.restore-${suffix}`
+  const dbOld = `${dbDir}.rollback-old-${suffix}`
+  const cleanups = [dataStaging, dbStaging, dataOld, dbOld]
+  for (const target of cleanups) rmSync(target, { recursive: true, force: true })
 
-    const dbSnapshot = join(snapshotRoot, SNAPSHOT_CTX_DB_DIR)
-    const dbDir = join(dataDir, 'plugins', pluginId)
+  let dataSwapped = false
+  let dbSwapped = false
+  let dataOldMoved = false
+  let dbOldMoved = false
+  try {
+    mkdirSync(dataStaging, { recursive: true })
+    copyDir(snapshotRoot, dataStaging)
+    rmSync(join(dataStaging, SNAPSHOT_CTX_DB_DIR), { recursive: true, force: true })
     if (existsSync(dbSnapshot)) {
-      const dbStaging = `${dbDir}.restore-${suffix}`
-      rmSync(dbStaging, { recursive: true, force: true })
+      mkdirSync(dbStaging, { recursive: true })
       copyDir(dbSnapshot, dbStaging)
-      replaceDirFromStaging(dbStaging, dbDir)
-    } else {
-      // 旧版本没有 ctx.db：不能把新版本 DB 留给旧代码
-      rmSync(dbDir, { recursive: true, force: true })
     }
+
+    // 两份 staging 都准备好后才换名；旧目录先保留，失败可恢复。
+    if (existsSync(pluginDataDir)) {
+      renameSync(pluginDataDir, dataOld)
+      dataOldMoved = true
+    }
+    if (existsSync(dbDir)) {
+      renameSync(dbDir, dbOld)
+      dbOldMoved = true
+    }
+    renameSync(dataStaging, pluginDataDir)
+    dataSwapped = true
+    if (existsSync(dbSnapshot)) {
+      renameSync(dbStaging, dbDir)
+      dbSwapped = true
+    }
+    // 旧版本没有 ctx.db：DB 目录保持不存在（旧目录在 dbOld，最后删）
+
+    if (dataOldMoved) rmSync(dataOld, { recursive: true, force: true })
+    if (dbOldMoved) rmSync(dbOld, { recursive: true, force: true })
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true })
+    // 先把新目录撤掉，再把旧目录换回来；恢复失败保留 .rollback-old 供人工处理。
+    if (dataSwapped) rmSync(pluginDataDir, { recursive: true, force: true })
+    if (dbSwapped) rmSync(dbDir, { recursive: true, force: true })
+    if (dataOldMoved) {
+      try {
+        if (existsSync(pluginDataDir)) rmSync(pluginDataDir, { recursive: true, force: true })
+        renameSync(dataOld, pluginDataDir)
+      } catch {
+        /* 保留 old 供人工恢复 */
+      }
+    }
+    if (dbOldMoved) {
+      try {
+        if (existsSync(dbDir)) rmSync(dbDir, { recursive: true, force: true })
+        renameSync(dbOld, dbDir)
+      } catch {
+        /* 保留 old 供人工恢复 */
+      }
+    }
     throw error
+  } finally {
+    for (const target of cleanups) rmSync(target, { recursive: true, force: true })
   }
 }
 

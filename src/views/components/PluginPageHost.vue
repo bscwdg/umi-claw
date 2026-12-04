@@ -54,9 +54,9 @@ function showError(message: string): void {
   loading.value = false
 }
 
-function cacheBust(): string {
+function versionPath(): string {
   const version = String(props.version ?? '').trim()
-  return version ? `?v=${encodeURIComponent(version)}` : ''
+  return version ? `v/${encodeURIComponent(version)}/` : ''
 }
 
 onMounted(async () => {
@@ -67,15 +67,16 @@ onMounted(async () => {
       return
     }
     // 协议处理器会再校验 uiTrust + SIGNATURE + sha256；这里只负责 import。
-    // 带 ?v= 版本参数：更新/回滚后重新允许时不能复用旧 ESM module map。
-    const suffix = cacheBust()
-    const moduleUrl = `umi-plugin://${props.pluginId}/${props.entry}${suffix}`
+    // 版本放路径前缀（不是 ?v=）：相对 import './sub.js' 也会解析到同一版本目录，
+    // 否则浏览器 module map 会复用旧版本子模块。
+    const base = `umi-plugin://${props.pluginId}/${versionPath()}`
+    const moduleUrl = `${base}${props.entry}`
     const shadow = mountEl.value.attachShadow({ mode: 'open' })
     if (Array.isArray(props.styles)) {
       for (const style of props.styles) {
         const link = document.createElement('link')
         link.rel = 'stylesheet'
-        link.href = `umi-plugin://${props.pluginId}/${style}${suffix}`
+        link.href = `${base}${style}`
         shadow.appendChild(link)
       }
     }

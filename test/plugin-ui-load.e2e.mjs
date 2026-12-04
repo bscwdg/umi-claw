@@ -33,9 +33,10 @@ await r.check('UIL1', 'umi-plugin:// 协议 + CSP + 动态 import + Shadow DOM m
       'utf8'
     )
     writeFileSync(join(src, 'main.js'), 'module.exports={activate(){}}', 'utf8')
+    writeFileSync(join(src, 'ui', 'sub.js'), "export const label = 'ui-load-ok'\n", 'utf8')
     writeFileSync(
       join(src, 'ui', 'index.js'),
-      "export function mount(container){ container.textContent='ui-load-ok'; return ()=>{ window.__uiCleaned=true } }",
+      "import { label } from './sub.js'\nexport function mount(container){ container.textContent=label; return ()=>{ window.__uiCleaned=true } }\n",
       'utf8'
     )
     const keyFile = join(root, 'key.json')
@@ -90,8 +91,9 @@ await r.check('UIL1', 'umi-plugin:// 协议 + CSP + 动态 import + Shadow DOM m
     }
     const probe = JSON.parse(readFileSync(marker, 'utf8'))
     assertEq(probe.ok, true, `探针失败：${probe.error ?? ''}；stderr=${stderr.slice(-2000)}`)
-    assertEq(probe.text, 'ui-load-ok', 'Shadow DOM 内 mount 文本')
+    assertEq(probe.text, 'ui-load-ok', 'Shadow DOM 内 mount 文本（含相对 import）')
     assertEq(probe.hasCleanup, true, 'mount 返回 cleanup')
+    assertEq(probe.cleaned, true, 'cleanup 实际执行')
     return '真实 Electron 协议/CSP/import/Shadow DOM ✓'
   } finally {
     rmSync(root, { recursive: true, force: true })

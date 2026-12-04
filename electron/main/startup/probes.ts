@@ -322,12 +322,14 @@ export async function runStartupProbes(deps: StartupProbeDeps): Promise<boolean>
       })
       const html =
         '<!doctype html><meta charset="utf-8">' +
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' umi-plugin:; style-src \'unsafe-inline\' umi-plugin:">' +
+        // 与生产 index.html 同口径：不放 unsafe-inline，只放自定义 scheme；executeJavaScript
+        // 由 Electron 直接执行，不依赖页面内联脚本。
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\' umi-plugin:; style-src \'self\' umi-plugin:">' +
         '<body></body>'
       await win.loadURL(`data:text/html,${encodeURIComponent(html)}`)
       const entry = installed.record.ui?.entry ?? 'ui/index.js'
       const script = `(async () => {
-        const mod = await import('umi-plugin://${installed.record.id}/${entry}?v=probe');
+        const mod = await import('umi-plugin://${installed.record.id}/v/probe/${entry}');
         const host = document.createElement('div');
         document.body.appendChild(host);
         const shadow = host.attachShadow({ mode: 'open' });
@@ -335,15 +337,22 @@ export async function runStartupProbes(deps: StartupProbeDeps): Promise<boolean>
         const text = shadow.textContent || '';
         const hasCleanup = typeof cleanup === 'function';
         if (hasCleanup) cleanup();
-        return { ok: true, text, hasCleanup };
+        return { ok: true, text, hasCleanup, cleaned: window.__uiCleaned === true };
       })()`
       const result = (await win.webContents.executeJavaScript(script, true)) as {
         ok?: boolean
         text?: string
         hasCleanup?: boolean
+        cleaned?: boolean
       }
       win.destroy()
-      write({ ok: result?.ok === true, text: result?.text ?? '', hasCleanup: result?.hasCleanup === true, at: Date.now() })
+      write({
+        ok: result?.ok === true,
+        text: result?.text ?? '',
+        hasCleanup: result?.hasCleanup === true,
+        cleaned: result?.cleaned === true,
+        at: Date.now()
+      })
     } catch (e) {
       write({ ok: false, error: (e as Error)?.message ?? String(e), at: Date.now() })
     } finally {
