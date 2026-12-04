@@ -14,7 +14,7 @@ cd D:\work2026\files\claw-desktop
 npm run dev            # 生成插件入口表 + 启动
 npm run typecheck:node; npm run typecheck:web    # 双 typecheck，必须 0 错
 npm run typecheck:vue                            # .vue 类型门禁（vue-tsc + ratchet 基线）
-npm run accept         # 135 套验收（ACCEPT 130 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-03 release/5.0 实测：ACCEPT 130 + e2e×4（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
+npm run accept         # 136 套验收（ACCEPT 131 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-03 release/5.0 实测：ACCEPT 131 + e2e×5（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
 npm run build          # 构建（含 plugin:gen）
 ```
 
@@ -51,7 +51,7 @@ electron/main/
 ├── marketing/       # 已删除：marketing 域代码在 plugins/marketing/domain/
 ├── claw/            # clawManager 拆出的纯模块（reclaim/doctor/migrations/gatewayRuntime/skills/probe/status/…；J2（clawManager 2543→1484）拆分产物，详见 doc/archive/PLAN-4.2.md §四 #7）
 ├── clawManager.ts / configManager.ts / downloadManager.ts / channelManager.ts ...
-└── index.ts         # 只做组装；目标 ≤ 2,000 行（2026-12-02 拆分后 1,918 行，已达标）
+└── index.ts         # 只做组装；目标 ≤ 2,000 行（2026-12-02 拆分后 1,943 行，已达标）
 
 plugins/             # 官方内置插件（同仓源码，参与宿主构建）
 ├── work/  main.ts + renderer.ts + ui/
@@ -115,7 +115,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 **规则**：`plugins/<id>/domain/**/*Manager.ts` 与 `contextEngine.ts` **禁止** `import ... from 'electron'`（WP3 起域代码住在 `plugins/<id>/domain/`；宿主 `electron/main/{work,marketing}` 已删除）。
 
-**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 135 套验收能在纯 Node 里跑真源码的前提。
+**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 136 套验收能在纯 Node 里跑真源码的前提。
 
 **写法**：工厂函数 + 显式 options，不 `new`、不单例、不从全局推。
 
@@ -206,7 +206,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 
 - `plugin.json` 的 `id` **必须等于目录名**（`scripts/gen-plugin-entries.mjs` 强制校验）
 - 入口表由脚本生成，**禁止手改** `kernel/plugins.main.generated.ts` 与 `src/renderer/plugins.renderer.generated.ts`
-- 禁止运行时从磁盘/网络加载可执行模块（`PLAN-4.0 §十七第3条`）。**例外**：§5.4 的随包 OpenClaw 原生插件由网关 `plugins.load.paths` 加载，不属于 Umi 插件入口表；路径固定随包、4.x 不提供第三方安装。5.0 受控第三方方向见 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)（**4.x 仍禁止**）。
+- 禁止运行时从磁盘/网络加载可执行模块（`PLAN-4.0 §十七第3条`）。**例外**：§5.4 的随包 OpenClaw 原生插件由网关 `plugins.load.paths` 加载，不属于 Umi 插件入口表；路径固定随包、4.x 不提供第三方安装。5.0 受控第三方方向见 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)（**4.x 仍禁止**）。**A 例外（2026-12-04 ADR）**：`uiTrust=allowed` 的自签插件可通过 `umi-plugin://` 加载 `ui/`，仅限插件管理详情内挂载；不可信第三方仍禁止。
 - 注册物一律返回 disposer，停用由宿主 LIFO 清理；不要在 `deactivate` 里才擦屁股
 
 **现状证据**：`lifecycle.ts` 已实现 LIFO + 激活超时 + 迟到注册拒绝 + 失败隔离；`plugin.accept` **75 项**（P58 锁「ctx.services 使用 ⊆ inject」）。
@@ -263,7 +263,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 验收脚本**零 npm 依赖**，只用 `node:` 内置 + `test/_lib.mjs`
 - 断言打**真源码**：`bundleEntry(workSrc('todoManager.ts'), 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
 
-**现状证据**：131 个 `.accept.mjs`、run-all `ACCEPT` 130 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-03 release/5.0 实测：ACCEPT 130 + e2e×4（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
+**现状证据**：132 个 `.accept.mjs`、run-all `ACCEPT` 131 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-03 release/5.0 实测：ACCEPT 131 + e2e×5（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
 
 ### 7.2 `_lib.mjs` 提供的工具
 
@@ -340,7 +340,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 1. 手改 `*.generated.ts`（插件入口表由 `npm run plugin:gen` 生成）
 2. 插件 import `electron/main` 下除 `kernel` / `services` 以外的模块
 3. 插件直接写 `openclaw.json`，或在 Manager 里 spawn 网关
-4. 渲染端 `/plugins` 之外出现运行时动态加载插件代码
+4. 渲染端 `/plugins` 之外出现运行时动态加载插件代码。**例外（2026-12-04 ADR）**：A 方案只允许 `uiTrust=allowed` 的自签插件通过 `umi-plugin://` 加载 `ui/`，且必须在插件管理详情内挂载；不可信第三方仍禁止。
 5. `window.confirm` / `window.alert`（用 `ConfirmDialog`）
 6. `error.message.includes()` 判断错误（用 `code`）
 7. 为「架构完整」新增状态表 / 新增第三方插件安装入口（**5.0 起按 [doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md) 的签名/权限/隔离约束受控开放；4.x 仍禁止**）
@@ -358,7 +358,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 | --- | --- | --- | --- |
 | **一档·日常** | 改了某处代码，想快速确认没写坏 | **只跑改到模块的 accept 套件** + 对应侧 typecheck（改主进程跑 `typecheck:node`，改渲染端跑 `typecheck:web`） | 秒级 |
 | **二档·提交前** | 每次 `git commit` 前（§12.1 硬要求） | 已由 **pre-commit 钩子自动执行**：`typecheck:node` + `typecheck:web` + `check:boundary` + `check:style-tokens`；另需人工补跑「相关 accept 套件 + `npm run build`」 | 钩子约 20–35s |
-| **三档·批次收口 / 发版前** | 一批功能做完、要合并或发版 | 下面 10.1 的 ①–⑥ 全量（含 **全量 135 套 accept**） | 40–50 分钟 |
+| **三档·批次收口 / 发版前** | 一批功能做完、要合并或发版 | 下面 10.1 的 ①–⑥ 全量（含 **全量 136 套 accept**） | 40–50 分钟 |
 | **按需** | 评估模型/提示词效果时 | `tools/eval` live 档（真实网关、花钱）、基线对比；**不是每次提交都要跑** | 视用例数 |
 
 **pre-commit 钩子（已内置）**：
@@ -385,7 +385,7 @@ npm run accept
 npm run typecheck:node; npm run typecheck:web
 npm run typecheck:vue
 
-# ② 全量验收 135 套（ACCEPT 130 + e2e×4 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
+# ② 全量验收 136 套（ACCEPT 131 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
 npm run accept
 
 # ③ 插件边界门禁（ratchet：只准降不准升；权威定义与基线见 scripts/check-boundaries.mjs 与 scripts/boundary-baseline.json）

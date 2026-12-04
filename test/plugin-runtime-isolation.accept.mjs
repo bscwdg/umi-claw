@@ -309,6 +309,11 @@ await r.check('R5', '产品 IPC：plugin:install → grant → isolated:invoke �
     assertEq((await invoking).data, 'pong', 'invoke IPC')
     const rolled = call('plugin:rollback', { id: 'ipc-p' })
     assertEq((await rolled).error?.code, 'PLUGIN_NO_PREVIOUS', 'rollback 无上一版本时拒绝')
+    assertEq(
+      runtime.isolatedStatuses().find((item) => item.pluginId === 'ipc-p')?.state,
+      'running',
+      '回滚预检失败不能把插件留在 stopped'
+    )
     assertEq(call('plugin:installed').data.plugins['ipc-p'].version, '1.0.0', 'installed IPC')
   } finally {
     process.env.UMI_PLUGIN_ISOLATION = '0'
@@ -1065,6 +1070,47 @@ await r.check('R26', 'plugin:index 验签后落 source:index 吊销（C4/C8 生�
     assertEq(bad.ok, false, '坏签名被拒绝')
     assert(!existsSync(join(fx.dir, 'plugin-revocations.json')), '坏签名不落盘吊销')
     return '索引→吊销 + 坏签名不落盘 ✓'
+  } finally {
+    process.env.UMI_PLUGIN_ISOLATION = '0'
+    await runtime.disposeHost()
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+await r.check('R29', 'run 并发锁：同插件第二次 run 返回 run-in-flight；结束/失败后释放', async () => {
+  const fx = createInstalledFixture()
+  const children = []
+  process.env.UMI_PLUGIN_ISOLATION = '1'
+  const deps = createDeps(fx.dir, fx.resources, () => {
+    const child = new ShutdownAwareChild()
+    children.push(child)
+    return child
+  })
+  const runtime = runtimeMod.createPluginRuntime(deps)
+  const call = (channel, payload) => deps.__handlers.get(channel)(null, payload)
+  try {
+    const init = runtime.init()
+    await waitFor(() => children[0], { timeout: 2000 })
+    await driveReady(children[0])
+    await init
+
+    const first = call('plugin:isolated:invoke', { id: 'cfg', method: 'run' })
+    const req = await waitFor(() => children[0].sent.find((m) => m.type === 'invoke'), { timeout: 1000 })
+    const second = await call('plugin:isolated:invoke', { id: 'cfg', method: 'run' })
+    assertEq(second.ok, false, '第二次 run 拒绝')
+    assertEq(second.error?.details?.reason, 'run-in-flight', '忙碌原因')
+    children[0].emit('message', { type: 'result', id: req.id, ok: true, data: { date: '2026-12-05' } })
+    assertEq((await first).ok, true, '第一次成功')
+
+    const third = call('plugin:isolated:invoke', { id: 'cfg', method: 'run' })
+    const req3 = await waitFor(
+      () => children[0].sent.filter((m) => m.type === 'invoke').at(-1),
+      { timeout: 1000 }
+    )
+    assert(req3.id !== req.id, '结束后可再次 run')
+    children[0].emit('message', { type: 'result', id: req3.id, ok: true, data: { date: '2026-12-05' } })
+    assertEq((await third).ok, true, '第二次成功')
+    return 'run 锁 ✓'
   } finally {
     process.env.UMI_PLUGIN_ISOLATION = '0'
     await runtime.disposeHost()

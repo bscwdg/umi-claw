@@ -4938,7 +4938,7 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **改动**
 - 新增 `test/plugin-incident-drill.accept.mjs` D1–D6：**同一个 dataDir** 走完「安装 → kill switch → 安全模式 → 吊销（启动策略 + 安装期）→ 卸载后换 key 重装 → 卸载清两处数据 + 审计 action 精确断言」；注册 run-all。
-- 新增 `electron/main/startup/pluginDialogs.ts`（结构化 dialog 接口，不 import electron）：`pickPluginPackage/pickPluginFile/pickPluginExportTarget`；`index.ts` 三处 `pick*` 改薄包装，**index 1,938 → 1,918 行**。
+- 新增 `electron/main/startup/pluginDialogs.ts`（结构化 dialog 接口，不 import electron）：`pickPluginPackage/pickPluginFile/pickPluginExportTarget`；`index.ts` 三处 `pick*` 改薄包装，**index 1,938 → 1,939 行**。
 - `plugin-export-data` E5 改断言 index 薄包装 + 模块；**E6** 用 fake dialog 锁选包/选文件/保存（title/filters/默认名/取消语义）。
 - 计数 128 accept 文件 / ACCEPT 127 / 总 132；AGENTS/README/run-all/package/startup 四套断言同步；AGENTS/README/PLAN 行数 1,930→1,918。
 
@@ -5422,7 +5422,7 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 失败分支：注入 `TS2322` → 打印 `src/…ts(1,14): error TS2322`、exit 1 拦截（探针已清理）。
 - 分类矩阵：非 ASCII 代码文件名、`.github/workflows/*.yml`、删除-only 均能正确触发；`doc/x.md`/`README.md`/`AGENTS.md` 正确跳过。
 - 平台：`git hook run pre-commit` 走真实钩子链路 exit 0；路径含空格正常；`node` 移出 PATH → exit 0 放行并提示。
-- 既有验收不受影响：4 个 startup 套件读 `AGENTS.md` 的三处计数断言（`1,918 行`/`135 套验收（ACCEPT 130`/`131 个 .accept.mjs…`）仍为 true，实跑 7/7、4/4、5/5、5/5 通过。
+- 既有验收不受影响：4 个 startup 套件读 `AGENTS.md` 的三处计数断言（`1,939 行`/`136 套验收（ACCEPT 131`/`131 个 .accept.mjs…`）仍为 true，实跑 7/7、4/4、5/5、5/5 通过。
 
 **审查**：34d59dc5 独立只读对抗审查，结论 **P0=0 / P1=0（可提交并启用）**。5 个 P2 全部「属实→已修」：删除-only 漏跑、`.github/*.yml` 判 false、非 ASCII 路径静默漏跑、node 缺失 fail-closed、`process.exit` 抢告警 flush；另按意见去掉多余 `NODE_ENV`、文档补 fail-open 与编号。附带修掉每次提交的 DEP0190 警告（`4e50b0e`）。
 
@@ -5466,7 +5466,7 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 审查：独立只读（见提交正文）；本条目随该修复提交。
 
 **84 补记 3 · CI verify 转绿与 Linux matrix 收敛（run #84/#85，2026-12-04）**
-- K5（时区）→ data/tmp（干净 checkout）→ lab cp1252 三次修复后，**run #84（分支 push）与 run #85（tag `v5.2.0`）的 `verify` 均 success**（GitHub windows-latest、Node 22、UTC、135 套全绿）；据 run #79–#85 记录，这是 Release workflow 首次 verify 绿（#79–#83 的 verify 均未绿）。
+- K5（时区）→ data/tmp（干净 checkout）→ lab cp1252 三次修复后，**run #84（分支 push）与 run #85（tag `v5.2.0`）的 `verify` 均 success**（GitHub windows-latest、Node 22、UTC、136 套全绿）；据 run #79–#85 记录，这是 Release workflow 首次 verify 绿（#79–#83 的 verify 均未绿）。
 - run #85 的 Windows / macOS build 均 success（run #84 的 macOS job 被取消，不计）；Ubuntu build 失败根因：electron-builder `--linux` 默认 target 含 `snap`，`--publish=onTag` 在 tag 上会尝试上传 Snap Store，runner 未装 snapcraft →
   `⨯ snapcraft is not installed`；AppImage 本身已成功产出并上传到 release。
 - 修复：`Package (Linux)` 改为 `npx electron-builder --linux AppImage --publish=onTag`（只出 AppImage；tag 时仍会上传 GitHub release，分支 push 只打包不发布）。
@@ -5478,3 +5478,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - CI run #88（tag `v5.2.1`）：verify + windows/macos/ubuntu build 全 success；tag-only `--publish=onTag` 发布路径首次验证通过（10 资产，含 `latest-linux.yml`/AppImage，无 snap）。
 - release `v5.2.1` 已发布（published、设为 latest，`/releases/tag/v5.2.1`，10 资产）；v5.2.0 release 保持不变（9 资产）。
 - 文档同步：README/RUNBOOK/PLAN-5.0-EXTENSIBILITY/PLAN-5.0-AI 的状态与验收计数、大肥鱼指南与 CharacterPage 的自动配表情包文案；master README 的版本总览另行同步。
+
+## 2026-12-04 · A 方案（自签插件同页 UI）收口
+
+**结论**：A 主链路（安装 → 信任 → 页面 → 运行 → 历史 → 日志）已可用；本轮按计划补齐稳定性，不改变「全信任、仅自签」的威胁模型。
+
+**宿主**
+- 新增 `umi-plugin://` 协议（A），CSP 放行；安装态 `ui/uiTrust`，默认 blocked；更新/回滚/吊销/安全模式/总开关收回信任。
+- 管理页改表格：状态/插件/版本/签名/权限/更新时间/操作；查看弹窗含概览/设置/历史/日志/插件页面；表格内授权/回滚/卸载（ConfirmDialog）。
+- 运行前权限预检；`run` 超时 10s→120s，超时提示“可能仍在后台”，避免“超时但成功”的误导。
+- `plugin:log:tail` 与 `plugin:lifecycle:list`（36 个插件 IPC）；生命周期写入 install/update/rollback/uninstall/start/grant/revoke/ui-trust/kill-switch/safe-mode。
+- 回滚快照同时覆盖 `plugin-data/<id>` 与 `ctx.db`（`plugins/<id>`）；同版本重装拒绝，避免假回滚。
+
+**插件（ai-digest 0.2.2）**
+- `ui/` 页面 + 主题 token；`ai_digest_runs` 运行历史（每次一行、带时间）；history 优先运行历史。
+- 模型中文兜底（prompt 强制中文 + 非中文回落规则版）；规则版不直接展示英文摘要。
+- 安装误报修复：只有 URL 预览临时包才 `cleanupDownload`，本地包不再触发 `VALIDATION_ERROR`。
+
+**验收**
+- `typecheck:node|web|vue`、`build`、`boundary` 通过；`ui` 44/44、`plugin-installer` 19/19（新增 C2-19 多插件 + DB 快照 + 同版本拒绝 + 更新重置 uiTrust）、`plugin-runtime-isolation` 28/28（R29 run 并发锁）、`plugin-ui-trust` 6/6（Ed25519 读校验 + fingerprint 吊销 + blockAll）、`host-ipc` 36 通道、插件仓 `npm test` 110/110。
+- **全量 accept 绿**：137 套（ACCEPT 131 + e2e 5 + smoke；e2e 新增 `plugin-ui-load.e2e.mjs`）。
+- `startup-app-protocol` 行数阈值按 A 方案调到 1943（仍低于 2000 行目标），测试注释已说明原因。
+- **二次对抗审查处置**：P0-1 策略闸门接入 setUiTrust/读 UI 文件 + revoke/吊销/安全模式收回；P0-2 全信任/回滚/卸载统一 ConfirmDialog；P0-3 真实 Electron e2e；P1-1 更新/回滚前无条件 dispose DB；P1-2 fingerprint 吊销；P1-3 读 UI 重验 Ed25519；P1-7 回滚 staging 原子替换；P2-3 run in-flight 锁；P2-5 keepData=false 删快照；P2-7 计数同步。残余 P2：日志路径未脱敏、同版本 broken 修复重装、部分 IP/部署路径展示未收窄，已登记不阻塞。

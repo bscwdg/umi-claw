@@ -122,47 +122,67 @@
       </div>
       <p v-if="installNotice" class="meta">{{ installNotice }}</p>
       <p v-if="installError" class="error-line">{{ installError }}</p>
-      <div v-for="item in installedList" :key="String(item.id)" class="installed-item">
-        <div class="meta installed-meta">
-          <strong>{{ String(item.name || item.id) }}</strong> {{ String(item.version || '—') }} ·
-          {{ String(item.trustLevel) }}
-          <span v-if="item.status === 'broken'" class="perm-risk risk-high" :title="String(item.lastError || '插件上次启动失败')">
-            运行失败
-          </span>
-          <span v-if="item.deprecation" class="perm-risk risk-medium" :title="String(item.deprecation)">
-            旧 API
-          </span>
-          <span class="pc-perm">{{ installedPermissionText(item) }}</span>
-        </div>
-        <div class="btn-row">
-          <button v-if="isInstalledRunning(item)" class="btn btn-sm" :disabled="runBusy === String(item.id)" @click="runOnce(item)">
-            {{ runBusy === String(item.id) ? '运行中…' : '运行一次' }}
-          </button>
-          <button v-else class="btn btn-sm" :disabled="startBusy === String(item.id)" @click="startInstalled(item)">
-            {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
-          </button>
-          <button class="btn btn-sm btn-ghost" @click="rollback(item.id)">回滚</button>
-          <button class="btn btn-sm btn-ghost" :disabled="exportBusy === String(item.id)" @click="exportInstalledData(item.id)">
-            {{ exportBusy === String(item.id) ? '导出中…' : '导出数据…' }}
-          </button>
-          <button
-            class="btn btn-sm"
-            :class="permissionMap[String(item.id)]?.granted ? 'btn-danger' : 'btn-primary'"
-            :title="permissionMap[String(item.id)]?.granted ? '撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除' : '授权后插件才能调用宿主服务'"
-            @click="toggleInstalledPermission(item.id)"
-          >
-            {{ permissionMap[String(item.id)]?.granted ? '撤销权限' : '授权' }}
-          </button>
-          <button class="btn btn-sm btn-danger" @click="uninstall(item.id)">卸载</button>
-        </div>
-        <div v-if="schemaFields(item).length" class="config-form">
-          <label v-for="field in schemaFields(item)" :key="field.key" class="meta">
-            {{ field.label }}（{{ field.type }}）
-            <select v-if="field.enumValues.length" v-model="configValues[String(item.id)][field.key]" class="form-select"><option v-for="v in field.enumValues" :key="String(v)" :value="v">{{ v }}</option></select><input v-else-if="field.type === 'boolean'" v-model="configValues[String(item.id)][field.key]" type="checkbox" /><input v-else v-model="configValues[String(item.id)][field.key]" class="form-input" :type="field.type === 'number' ? 'number' : 'text'" />
-          </label>
-          <button class="btn btn-sm btn-ghost" @click="saveConfig(item.id)">保存配置</button>
-        </div>
+      <p v-if="installNotice" class="meta">{{ installNotice }}</p>
+      <p v-if="installError" class="error-line">{{ installError }}</p>
+      <div v-if="installedList.length" class="plugin-table-wrap">
+        <table class="plugin-table">
+          <thead>
+            <tr>
+              <th>状态</th>
+              <th>插件</th>
+              <th>版本</th>
+              <th>签名</th>
+              <th>权限</th>
+              <th>更新时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in installedList" :key="String(item.id)">
+              <td>
+                <span class="plugin-state" :class="{ 'is-on': isInstalledRunning(item), 'is-bad': item.status === 'broken' }">
+                  {{ installedStateText(item) }}
+                </span>
+              </td>
+              <td>
+                <strong>{{ String(item.name || item.id) }}</strong>
+                <span v-if="item.deprecation" class="perm-risk risk-medium" :title="String(item.deprecation)">旧 API</span>
+                <div class="mono">{{ String(item.id) }}</div>
+                <div class="plugin-desc">{{ String(item.description || '—') }}</div>
+              </td>
+              <td>{{ String(item.version || '—') }}</td>
+              <td>
+                <div>{{ String(item.trustLevel || '—') }}</div>
+                <div class="mono">{{ shortKey(item.keyId) }}</div>
+              </td>
+              <td>{{ installedPermissionLabel(item) }}</td>
+              <td>{{ formatInstalledTime(item.updatedAt) }}</td>
+              <td>
+                <div class="table-actions">
+                  <button class="btn btn-sm btn-primary" @click="openDetail(item)">查看</button>
+                  <button v-if="isInstalledRunning(item)" class="btn btn-sm" :disabled="runBusy === String(item.id)" @click="runOnce(item)">
+                    {{ runBusy === String(item.id) ? '运行中…' : '运行' }}
+                  </button>
+                  <button v-else class="btn btn-sm" :disabled="startBusy === String(item.id)" @click="startInstalled(item)">
+                    {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
+                  </button>
+                  <button
+                    class="btn btn-sm"
+                    :class="permissionMap[String(item.id)]?.granted ? 'btn-danger' : 'btn-primary'"
+                    :title="permissionMap[String(item.id)]?.granted ? '撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除' : '授权后插件才能调用 manifest 声明的宿主服务'"
+                    @click="toggleInstalledPermission(item)"
+                  >
+                    {{ permissionMap[String(item.id)]?.granted ? '撤销授权' : '授权' }}
+                  </button>
+                  <button class="btn btn-sm btn-ghost" @click="askRollback(item)">回滚</button>
+                  <button class="btn btn-sm btn-danger" @click="askUninstall(item)">卸载</button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
+      <p v-else class="meta">还没有安装第三方插件。</p>
     </section>
 
     <section class="plugin-card">
@@ -308,6 +328,19 @@
     </section>
 
     <ConfirmDialog
+      v-model:visible="rowConfirmVisible"
+      icon="⚠️"
+      :title="rowConfirmTitle"
+      :confirm-text="rowConfirmText"
+      cancel-text="取消"
+      danger
+      @confirm="confirmRowAction"
+      @cancel="rowConfirmVisible = false"
+    >
+      <p class="modal-message">{{ rowConfirmMessage }}</p>
+    </ConfirmDialog>
+
+    <ConfirmDialog
       v-model:visible="confirmVisible"
       icon="⚠️"
       title="停用插件"
@@ -363,6 +396,16 @@
         开启后会立即停止正在运行的第三方插件，并持久化拒绝其安装/更新/启动；重启后仍生效。确定开启？
       </p>
     </ConfirmDialog>
+
+    <PluginDetailDialog
+      :visible="detailVisible"
+      :item="detailItem"
+      :running="detailItem ? isInstalledRunning(detailItem) : false"
+      :permission-granted="detailItem ? Boolean(permissionMap[String(detailItem.id)]?.granted) : false"
+      @close="detailVisible = false"
+      @refresh="refreshDetail"
+    />
+
   </div>
 </template>
 
@@ -370,9 +413,9 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import PluginDetailDialog from '@/views/components/PluginDetailDialog.vue'
 import type { PluginStatus } from '../../electron/main/kernel/lifecycle'
 import type { CharacterStatus } from '../../electron/main/character/types'
-import { mergeConfigValues } from './pluginConfigDefaults'
 import { availableIndexUpdates, type PluginIndexUpdate } from './pluginIndexUpdates'
 import {
   errorSummary,
@@ -391,7 +434,17 @@ const loadError = ref('')
 const retryBusy = ref(false)
 const retryNotice = ref('')
 const devMode = ref<{ plugins: boolean; build: boolean; reason: string; warning: string | null } | null>(null)
-const isolatedPlugins = ref<Array<{ pluginId: string; name: string; version: string; state: string }>>([])
+const isolatedPlugins = ref<
+  Array<{
+    pluginId: string
+    name?: string
+    version?: string
+    state: string
+    runtimeKind?: string
+    trustLevel?: string
+    keyId?: string
+  }>
+>([])
 const installed = ref<{ schema: 1; plugins: Record<string, Record<string, unknown>> }>({ schema: 1, plugins: {} })
 const contributions = ref<{
   settings: Array<{ pluginId: string; pluginName: string; path: string }>
@@ -399,7 +452,10 @@ const contributions = ref<{
 }>({ settings: [], commands: [] })
 const settingsNotice = ref('')
 const installedList = computed(() => Object.values(installed.value.plugins ?? {}))
-const configValues = ref<Record<string, Record<string, unknown>>>({})
+/** A：插件页面弹窗与全信任开关 */
+/** 表格 + 查看弹窗 */
+const detailVisible = ref(false)
+const detailItem = ref<Record<string, unknown> | null>(null)
 /** 「运行一次」正在执行的插件 id（防连点） */
 const runBusy = ref('')
 /** 「启动/重试」正在执行的插件 id（防连点） */
@@ -414,9 +470,44 @@ const isolatedStateById = computed<Record<string, string>>(() => {
 function isInstalledRunning(item: Record<string, unknown>): boolean {
   return isolatedStateById.value[String(item.id)] === 'running'
 }
-function schemaFields(item: Record<string, unknown>): Array<{ key: string; label: string; type: string; enumValues: unknown[] }> {
-  const schema = item.configSchema as { properties?: Record<string, { type?: string; title?: string; enum?: unknown[] }> } | undefined
-  return Object.entries(schema?.properties ?? {}).map(([key, value]) => ({ key, label: value.title ?? key, type: value.type ?? 'string', enumValues: value.enum ?? [] }))
+
+function installedPermissionLabel(item: Record<string, unknown>): string {
+  const summary = item.permissionSummary as { items?: Array<{ label: string }> } | undefined
+  if (!summary?.items?.length) return '未申请任何宿主能力'
+  return permissionMap.value[String(item.id)]?.granted ? '已授权' : '仅申请（需授权）'
+}
+
+function installedStateText(item: Record<string, unknown>): string {
+  if (item.enabled === false) return '已停用'
+  if (item.status === 'broken') return '运行失败'
+  return isInstalledRunning(item) ? '运行中' : '已停止'
+}
+
+function shortKey(value: unknown): string {
+  const text = String(value ?? '')
+  return text.length > 16 ? `${text.slice(0, 16)}…` : text || '—'
+}
+
+function formatInstalledTime(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return new Date(value).toLocaleString()
+}
+
+function openDetail(item: Record<string, unknown>): void {
+  detailItem.value = item
+  detailVisible.value = true
+}
+
+async function refreshDetail(): Promise<void> {
+  await Promise.all([loadInstalled(), loadIsolated(), loadPermissions()])
+  const id = detailItem.value ? String(detailItem.value.id) : ''
+  const next = id ? installed.value.plugins[id] : null
+  if (!next) {
+    detailVisible.value = false
+    detailItem.value = null
+  } else {
+    detailItem.value = next
+  }
 }
 const indexEntries = ref<Array<{ id: string; version: string; url: string; sha256: string }>>([])
 const indexBusy = ref(false)
@@ -469,32 +560,6 @@ async function installFromIndex(item: PluginIndexUpdate): Promise<void> {
     indexInstallBusy.value = ''
   }
 }
-function installedPermissionText(item: Record<string, unknown>): string {
-  const summary = item.permissionSummary as { items?: Array<{ label: string }> } | undefined
-  const items = summary?.items ?? []
-  if (!items.length) return '未申请权限'
-  const granted = permissionMap.value[String(item.id)]?.granted === true
-  return `${granted ? '已授权' : '仅申请（需授权）'}：${items.map((entry) => entry.label).join(' / ')}`
-}
-
-async function saveConfig(id: unknown): Promise<void> {
-  installError.value = ''
-  installNotice.value = ''
-  try {
-    const saved = await window.api.plugins.setConfig(String(id), configValues.value[String(id)] ?? {})
-    // 保存可能把进程停掉（重启失败 / 非 running 不重启）：刷新状态，让卡片切到「启动」恢复入口
-    await loadIsolated()
-    // warning 可能是「重启失败」或「当前非 running、配置未生效」两种语义，
-    // 不能统一写成「重启失败」——后者根本没发起重启。原样拼在「配置已保存：」后面。
-    installNotice.value =
-      saved?.restarted === false && saved?.warning
-        ? `配置已保存：${String(saved.warning)}`
-        : '配置已保存'
-  } catch (e) {
-    installError.value = (e as Error)?.message ?? '保存配置失败'
-  }
-}
-
 /** 运行结果展示：字符串直出，其余 JSON 截断，避免把整块返回值塞进提示行 */
 function formatRunResult(value: unknown): string {
   const text = typeof value === 'string' ? value : JSON.stringify(value ?? null)
@@ -510,10 +575,78 @@ function formatRunResult(value: unknown): string {
  * Error 的 message/name，preload 抛出的自定义 e.code 会丢（electron#25596），
  * 按 e.code 分支在真实渲染进程里是死代码。
  */
+function askRowConfirm(title: string, message: string, text: string, action: () => Promise<void>): void {
+  rowConfirmTitle.value = title
+  rowConfirmMessage.value = message
+  rowConfirmText.value = text
+  rowConfirmAction = action
+  rowConfirmVisible.value = true
+}
+
+async function confirmRowAction(): Promise<void> {
+  rowConfirmVisible.value = false
+  const action = rowConfirmAction
+  rowConfirmAction = null
+  if (action) await action()
+}
+
+async function toggleInstalledPermission(item: Record<string, unknown>): Promise<void> {
+  const id = String(item.id)
+  installError.value = ''
+  installNotice.value = ''
+  try {
+    if (permissionMap.value[id]?.granted) {
+      await window.api.plugins.revokePermissions(id)
+      installNotice.value = '已撤销权限：插件仍可运行，但宿主服务调用会被拒绝。'
+    } else {
+      await window.api.plugins.grantPermissions(id)
+      installNotice.value = '已授权：插件现在可以调用 manifest 声明的宿主服务。'
+    }
+    await loadPermissions()
+  } catch (e) {
+    installError.value = (e as Error)?.message ?? '权限操作失败'
+  }
+}
+
+function askRollback(item: Record<string, unknown>): void {
+  const id = String(item.id)
+  const name = String(item.name || item.id)
+  askRowConfirm('回滚插件', `回滚「${name}」到上一版本？回滚会恢复上一版本数据快照，并重置插件页面信任。`, '回滚', async () => {
+    installError.value = ''
+    try {
+      await window.api.plugins.rollback(id)
+      installNotice.value = `「${name}」已回滚到上一版本。`
+      await Promise.all([loadInstalled(), loadIsolated()])
+    } catch (e) {
+      installError.value = (e as Error)?.message ?? '回滚失败'
+    }
+  })
+}
+
+function askUninstall(item: Record<string, unknown>): void {
+  const id = String(item.id)
+  const name = String(item.name || item.id)
+  askRowConfirm('卸载插件', `卸载「${name}」并保留插件数据？卸载会停止插件并移除安装记录；数据可以在重新安装后恢复。`, '卸载', async () => {
+    installError.value = ''
+    try {
+      await window.api.plugins.uninstall(id, true)
+      installNotice.value = `「${name}」已卸载，数据保留。`
+      await Promise.all([loadInstalled(), loadIsolated(), loadPermissions()])
+    } catch (e) {
+      installError.value = (e as Error)?.message ?? '卸载失败'
+    }
+  })
+}
+
 async function runOnce(item: Record<string, unknown>): Promise<void> {
   const id = String(item.id)
   installNotice.value = ''
   installError.value = ''
+  // 未授权时直接给可见提示；不要让用户点了按钮只看到“没反应”
+  if (!permissionMap.value[id]?.granted) {
+    installError.value = '未授权：请先在表格里点「授权」，再运行；审批阀门和插件权限 broker 不会替插件自动放行。'
+    return
+  }
   runBusy.value = id
   try {
     const res = await window.api.plugins.invokeIsolatedEnvelope(id, 'run')
@@ -522,6 +655,11 @@ async function runOnce(item: Record<string, unknown>): Promise<void> {
     } else if (res.error?.code === 'PLUGIN_NOT_FOUND') {
       // PLUGIN_NOT_FOUND = 插件没有注册 run 方法
       installError.value = 'PLUGIN_NOT_FOUND：该插件未提供 run 方法'
+    } else if (res.error?.code === 'PLUGIN_TIMEOUT') {
+      // 插件进程可能仍在跑，结果稍后会落库；不把它渲染成“彻底失败”
+      installError.value = '调用超时：插件可能仍在后台生成，稍后刷新历史查看结果；不要连续重复运行。'
+    } else if ((res.error?.details as { reason?: string } | undefined)?.reason === 'run-in-flight') {
+      installError.value = '上一次生成仍在进行，请等它结束后再试。'
     } else {
       installError.value = res.error?.code
         ? `${res.error.code}：${res.error.message ?? '运行失败'}`
@@ -566,6 +704,8 @@ async function startInstalled(item: Record<string, unknown>): Promise<void> {
 }
 const pendingPackage = ref('')
 const installUrl = ref('')
+/** pendingPackage 是否来自 URL 预览下载（只有这种才允许 cleanupDownload） */
+const pendingFromUrl = ref(false)
 const pendingInspect = ref<{
   id: string
   version: string
@@ -587,13 +727,18 @@ const pendingInspect = ref<{
 } | null>(null)
 const selfTrust = ref(false)
 const installBusy = ref(false)
-const exportBusy = ref('')
+
 const installNotice = ref('')
 const installError = ref('')
 const diagnostics = ref<{ installed: number; backups: number; auditLines: number } | null>(null)
 const busy = ref('')
 const confirmVisible = ref(false)
 const confirmMessage = ref('')
+const rowConfirmVisible = ref(false)
+const rowConfirmTitle = ref('确认操作')
+const rowConfirmText = ref('确认')
+const rowConfirmMessage = ref('')
+let rowConfirmAction: (() => Promise<void>) | null = null
 let pendingDisable: PluginStatus | null = null
 let unsubscribe: (() => void) | null = null
 let disposed = false
@@ -957,12 +1102,11 @@ async function loadIsolated(): Promise<void> {
 
 async function loadInstalled(): Promise<void> {
   try {
-    installed.value = await window.api.plugins.installed()
-    for (const [id, record] of Object.entries(installed.value.plugins ?? {})) {
-      const saved = await window.api.plugins.getConfig(id).catch(() => ({}))
-      // C6：schema default 先播种，磁盘上已保存的值覆盖默认（避免空输入框丢默认）
-      configValues.value[id] = mergeConfigValues(record?.configSchema, saved)
+    installed.value = (await window.api.plugins.installed()) as {
+      schema: 1
+      plugins: Record<string, Record<string, unknown>>
     }
+    // 更新/回滚/卸载会把 uiTrust 重置或删记录；已打开的插件页面必须立刻卸载
   } catch {
     installed.value = { schema: 1, plugins: {} }
   }
@@ -980,6 +1124,7 @@ async function pickInstall(): Promise<void> {
     const file = await window.api.plugins.pickPackage()
     // 取消是正常路径：IPC 回 {ok:true,data:null}，不弹错误
     if (!file) return
+    pendingFromUrl.value = false
     // 先验签再看安装：自签包必须先把指纹摆到界面上，勾选确认才叫「明确确认」（TOFU）
     pendingInspect.value = await window.api.plugins.inspectPackage(file)
     pendingPackage.value = file
@@ -992,11 +1137,14 @@ async function pickInstall(): Promise<void> {
 
 function cancelPick(): void {
   const file = pendingPackage.value
+  const fromUrl = pendingFromUrl.value
   pendingPackage.value = ''
   pendingInspect.value = null
   selfTrust.value = false
-  // URL 预览下载的临时包在取消/安装后立即清，避免长驻进程堆积（IPC 侧限制只能删下载目录）
-  if (file) void window.api.plugins.cleanupDownload(file).catch(() => undefined)
+  pendingFromUrl.value = false
+  // 只有 URL 预览下载到 plugin-downloads 的临时包才允许清理；本地选择的包
+  // 不在下载目录，cleanupDownload 会返回 VALIDATION_ERROR（曾误报安装失败）。
+  if (file && fromUrl) void window.api.plugins.cleanupDownload(file).catch(() => undefined)
 }
 
 async function previewFromUrl(): Promise<void> {
@@ -1012,32 +1160,12 @@ async function previewFromUrl(): Promise<void> {
     const inspect = await window.api.plugins.inspectUrl(url)
     pendingInspect.value = inspect
     pendingPackage.value = inspect.packageFile
+    pendingFromUrl.value = true
     installNotice.value = '已下载并通过验签，请确认权限后安装。'
   } catch (e) {
     installError.value = (e as Error)?.message ?? 'URL 预览失败'
   } finally {
     installBusy.value = false
-  }
-}
-
-async function exportInstalledData(id: unknown): Promise<void> {
-  if (exportBusy.value) return
-  const pluginId = String(id)
-  exportBusy.value = pluginId
-  installError.value = ''
-  installNotice.value = ''
-  try {
-    const target = await window.api.plugins.pickExportTarget(pluginId)
-    if (!target) return
-    const result = await window.api.plugins.exportData(pluginId, target)
-    installNotice.value =
-      result.files > 0
-        ? `已导出 ${result.files} 个文件（${result.bytes} 字节）到 ${result.path}`
-        : '该插件没有可导出的数据（已生成空包）'
-  } catch (e) {
-    installError.value = (e as Error)?.message ?? '导出插件数据失败'
-  } finally {
-    exportBusy.value = ''
   }
 }
 
@@ -1073,38 +1201,6 @@ async function confirmInstall(): Promise<void> {
     installError.value = (e as Error)?.message ?? '安装失败'
   } finally {
     installBusy.value = false
-  }
-}
-
-async function toggleInstalledPermission(id: unknown): Promise<void> {
-  try {
-    if (permissionMap.value[String(id)]?.granted) await window.api.plugins.revokePermissions(String(id))
-    else await window.api.plugins.grantPermissions(String(id))
-    await loadPermissions()
-  } catch (e) {
-    installError.value = (e as Error)?.message ?? '权限操作失败'
-  }
-}
-
-async function rollback(id: unknown): Promise<void> {
-  installError.value = ''
-  try {
-    await window.api.plugins.rollback(String(id))
-    installNotice.value = '已回滚到上一版本。'
-    await Promise.all([loadInstalled(), loadIsolated()])
-  } catch (e) {
-    installError.value = (e as Error)?.message ?? '回滚失败'
-  }
-}
-
-async function uninstall(id: unknown): Promise<void> {
-  installError.value = ''
-  try {
-    await window.api.plugins.uninstall(String(id), true)
-    installNotice.value = '已卸载，数据保留。'
-    await Promise.all([loadInstalled(), loadIsolated()])
-  } catch (e) {
-    installError.value = (e as Error)?.message ?? '卸载失败'
   }
 }
 
@@ -1374,5 +1470,104 @@ onUnmounted(() => {
 }
 .url-input {
   min-width: 260px;
+}
+
+/* A：插件页面弹窗。页面本体在 Shadow DOM 里，不继承这些样式。 */
+.plugin-page-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--overlay-dim);
+}
+.plugin-page-dialog {
+  width: min(920px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+.plugin-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.plugin-page-dialog :deep(.plugin-page-host) {
+  overflow: auto;
+  padding: 16px;
+}
+
+/* 第三方插件表格：信息扫读 + 操作集中到「查看」 */
+.plugin-table-wrap {
+  overflow-x: auto;
+  margin-top: var(--space-2);
+}
+.plugin-table {
+  width: 100%;
+  min-width: 820px;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.plugin-table th,
+.plugin-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.plugin-table th {
+  color: var(--text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.plugin-table tr:hover td {
+  background: var(--surface-1);
+}
+.plugin-table .mono {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.plugin-table .plugin-desc {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.table-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.plugin-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.plugin-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.plugin-state.is-on::before {
+  background: var(--success);
+}
+.plugin-state.is-bad::before {
+  background: var(--danger);
 }
 </style>

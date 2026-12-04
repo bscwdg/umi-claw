@@ -17,6 +17,7 @@ import {
   Recorder,
   __dirname,
   assert,
+  assertDeepEq,
   assertEq,
   bundleCjs,
   printResult,
@@ -231,7 +232,9 @@ await r.check('I5', 'supervisor：5min 内连续崩溃达到上限 → disabled�
       pluginId: 'fixture',
       mainPath: fixture,
       dataDir: childData,
-      hostVersion: '4.3.0'
+      hostVersion: '4.3.0',
+      // ctx.config 是宿主注入的只读快照，不要求 permissions.services 含 config
+      config: { interval: 5000 }
     })
     await waitMessage('ready')
     child.send({ type: 'activate' })
@@ -242,6 +245,7 @@ await r.check('I5', 'supervisor：5min 内连续崩溃达到上限 → disabled�
     assertEq(result.data.echo, 'hello', 'payload 透传')
     assertEq(result.data.host.version, '4.3.0', 'ctx.host.version')
     assertEq(result.data.pluginId, 'fixture', 'ctx.pluginId')
+    assertDeepEq(result.data.config, { interval: 5000 }, 'ctx.config 无条件注入')
     child.send({ type: 'shutdown' })
     const code = await new Promise((resolve) => child.once('exit', resolve))
     assertEq(code, 0, 'shutdown 后 exit 0')

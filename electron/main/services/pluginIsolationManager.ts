@@ -59,7 +59,7 @@ export interface PluginIsolationManager {
   start(spec: IsolatedPluginSpec): Promise<void>
   stop(pluginId: string): Promise<void>
   stopAll(): Promise<void>
-  invoke(pluginId: string, method: string, payload?: unknown): Promise<unknown>
+  invoke(pluginId: string, method: string, payload?: unknown, timeoutMs?: number): Promise<unknown>
   statuses(): IsolatedPluginStatus[]
 }
 
@@ -145,8 +145,8 @@ export function createPluginIsolationManager(
       }
     },
 
-    invoke(pluginId, method, payload) {
-      return get(pluginId).invoke(method, payload)
+    invoke(pluginId, method, payload, timeoutMs) {
+      return get(pluginId).invoke(method, payload, timeoutMs)
     },
 
     statuses() {

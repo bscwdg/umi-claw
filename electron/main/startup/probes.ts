@@ -7,7 +7,13 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { installPlugin as installPluginPackage, rollbackPlugin as rollbackInstalledPlugin } from '../services/pluginInstaller'
+import {
+  installPlugin as installPluginPackage,
+  rollbackPlugin as rollbackInstalledPlugin,
+  readInstalledUiFile,
+  setPluginUiTrust
+} from '../services/pluginInstaller'
+import { registerPluginUiProtocol } from './pluginUiProtocol'
 import { createPluginIsolationManager } from '../services/pluginIsolationManager'
 import { createUtilityProcessFork, type UtilityProcessForkApi } from '../kernel'
 import { buildPluginPermissionEnv } from '../services/pluginPermissions'
@@ -24,6 +30,15 @@ export interface StartupProbeApp {
   quit(): void
 }
 
+export interface ProbeWindowLike {
+  loadURL(url: string): Promise<void>
+  webContents: {
+    executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>
+    once(event: string, listener: (...args: unknown[]) => void): void
+  }
+  destroy(): void
+}
+
 export interface StartupProbeDeps {
   app: StartupProbeApp
   env: Record<string, string | undefined>
@@ -32,6 +47,9 @@ export interface StartupProbeDeps {
   resourcesPath: string
   dirname: string
   cwd: string
+  /** A UI 加载探针用；正常启动不调用 */
+  createWindow?: (options: { show: boolean; webPreferences: Record<string, unknown> }) => ProbeWindowLike
+  protocolHandle?: (scheme: string, handler: (request: { url: string }) => Promise<Response>) => void
 }
 
 /**
@@ -265,5 +283,74 @@ export async function runStartupProbes(deps: StartupProbeDeps): Promise<boolean>
     }
     return true
   }
+  // A：真实 Electron 加载探针。只测协议/CSP/动态 import/Shadow DOM，不启动完整 renderer。
+  if (!app.isPackaged && env.UMI_UI_LOAD_PROBE === '1') {
+    const probeDir = env.UMI_UI_LOAD_PROBE_DIR || env.CLAW_DATA_DIR || app.getPath('userData')
+    mkdirSync(probeDir, { recursive: true })
+    const marker = join(probeDir, 'ui-load-probe.json')
+    const write = (value: unknown): void => {
+      writeFileSync(marker, JSON.stringify(value, null, 2), 'utf8')
+    }
+    try {
+      const packageFile = env.UMI_UI_LOAD_PACKAGE
+      if (!packageFile) throw new Error('缺少 UMI_UI_LOAD_PACKAGE')
+      if (!deps.createWindow || !deps.protocolHandle) throw new Error('UI 探针缺少 createWindow/protocolHandle')
+      const installed = installPluginPackage({
+        dataDir: probeDir,
+        packageFile,
+        allowSelfSigned: true,
+        stagingChildSource: join(deps.dirname, 'pluginProcessChild.js'),
+        hostChildEntry: join(deps.dirname, 'pluginProcessChild.js'),
+        hostVersion: app.getVersion()
+      })
+      if (!installed.ok) throw new Error(`${installed.code}: ${installed.message}`)
+      const trusted = setPluginUiTrust(probeDir, installed.record.id, true)
+      if (!trusted.ok) throw new Error(`${trusted.code}: ${trusted.message}`)
+      registerPluginUiProtocol({
+        dataDir: () => probeDir,
+        register: deps.protocolHandle,
+        readFile: readInstalledUiFile,
+        logger: (line) => console.error('[ui-load-probe]', line)
+      })
+      const win = deps.createWindow({
+        show: false,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      })
+      const html =
+        '<!doctype html><meta charset="utf-8">' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' umi-plugin:; style-src \'unsafe-inline\' umi-plugin:">' +
+        '<body></body>'
+      await win.loadURL(`data:text/html,${encodeURIComponent(html)}`)
+      const entry = installed.record.ui?.entry ?? 'ui/index.js'
+      const script = `(async () => {
+        const mod = await import('umi-plugin://${installed.record.id}/${entry}?v=probe');
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const shadow = host.attachShadow({ mode: 'open' });
+        const cleanup = mod.mount(shadow, { pluginId: ${JSON.stringify(installed.record.id)} });
+        const text = shadow.textContent || '';
+        const hasCleanup = typeof cleanup === 'function';
+        if (hasCleanup) cleanup();
+        return { ok: true, text, hasCleanup };
+      })()`
+      const result = (await win.webContents.executeJavaScript(script, true)) as {
+        ok?: boolean
+        text?: string
+        hasCleanup?: boolean
+      }
+      win.destroy()
+      write({ ok: result?.ok === true, text: result?.text ?? '', hasCleanup: result?.hasCleanup === true, at: Date.now() })
+    } catch (e) {
+      write({ ok: false, error: (e as Error)?.message ?? String(e), at: Date.now() })
+    } finally {
+      app.quit()
+    }
+    return true
+  }
+
   return false
 }

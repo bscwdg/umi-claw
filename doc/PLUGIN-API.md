@@ -93,7 +93,7 @@ export interface PluginModule {
   - `fs` 只允许插件目录/数据目录内的相对路径，禁绝对路径、`..`、盘符、空白/控制字符；未知键 fail-closed。
   - `network` 为域名 allowlist；`*.` 只匹配子域，不匹配裸域。
   - `http` 为 `ctx.services.http.fetch` 的域名 allowlist（同样支持 `*.` 子域）；**只认显式 http，不回退 network**。
-  - `services` 只允许公开服务清单（`db/openclaw/notifications/kv/secrets/voice/http/dialog`）；`config` 不对第三方开放——第三方 `ctx.config` 是启动快照，保存走宿主 `plugin:config:set`。
+  - `services` 只允许公开服务清单（`db/openclaw/notifications/kv/secrets/voice/http/dialog`）；`config` 不对第三方开放，也不能写进 `permissions.services`——第三方 `ctx.config` 是宿主**无条件注入**的启动快照，保存走宿主 `plugin:config:set`，不需要也不应该申请 config 服务。
   - 未知键/未知服务 **fail-closed**，不做静默忽略。
 - `configSchema` 仅 JSON Schema 子集（见 §七）；超限拒绝。
 - `capabilities` 与 `inject` 必须一致（A3a 合并校验）：
@@ -259,7 +259,7 @@ interface PluginDbApiV1 {
 - JSON Schema 子集：`type`（object/string/number/integer/boolean/array）、`properties`、`required`、`default`、`enum`、`minimum/maximum`、`minLength/maxLength`、`items`、`additionalProperties`（仅 `false` 生效）。`default` 由设置页播种为初值：仅顶层 string/number/boolean、且通过 enum/minimum/maximum/minLength/maxLength 子集校验时才播种；宿主不自动填充。设置页保存会把当前草稿落盘，默认值会随首次保存冻结（之后插件改默认，老用户不跟随）。
 - 限制：总大小 ≤ 64KB、深度 ≤ 8、字段/元素总数 ≤ 200、单个字符串 ≤ 8KB；不支持 `pattern`/`$ref`/`oneOf`（出现即忽略）。超限/类型不符拒绝（`VALIDATION_ERROR`），拒绝时不落盘。
 - 设置页只渲染 schema，不执行任意 HTML/JS；label/description 经过转义。
-- 第三方 `ctx.config` 是启动快照（只读）；没有 async `get/set/all/onChange`。保存一律走宿主 `plugin:config:set`：先按 `configSchema` 校验（旧字段可裁剪），落盘后 stop→start 重建隔离进程让新快照生效；失败不落盘。
+- 第三方 `ctx.config` 是启动快照（只读），**无条件注入**，不受 `permissions.services` 门控（config 不是公开服务，写进 services 会在安装期被拒绝）；没有 async `get/set/all/onChange`。保存一律走宿主 `plugin:config:set`：先按 `configSchema` 校验（旧字段可裁剪），落盘后 stop→start 重建隔离进程让新快照生效；失败不落盘。
 - 设置页保存（宿主 `plugin:config:set`）后，正在运行的隔离子进程会被 stop→start 重建，让新的 `ctx.config` 快照立即生效；未运行时不自动拉起。重启失败只记日志并回 `warning`，配置本身仍已落盘。
 - 非 running（crashed/starting/stopped）保存只写盘并回 `restarted:false` + `warning`；crashed/starting 的 supervisor 自动重拉仍用旧 spec，但可用管理页「启动」（`plugin:isolated:start`）按盘上新配置恢复（disabled 熔断同样先 stop 再重建；未启动/重启失败直接点「启动」即可）。
 
@@ -268,8 +268,9 @@ interface PluginDbApiV1 {
 ## 八、UI 贡献
 
 - 官方插件：`renderer.ts` 的 routes/nav/slot/setup 保持现状（构建期装配）。
-- 第三方 v1：**只 headless**；无 routes/nav/slot/任意 Vue；设置页由 §七自动生成。
-- 第三方 UI 到 Phase 3：sandboxed iframe + postMessage 能力桥；不得同页访问宿主 store/`window.api`。
+- 第三方 v1：**默认 headless**；无 routes/nav/slot/任意 Vue；设置页由 §七自动生成。
+- **A 例外（2026-12-04）**：自签插件可在 `plugin.json` 声明 `ui`，经管理页 `uiTrust=allowed` 后由 `umi-plugin://` 在详情弹窗内加载。它与宿主同页运行，**可访问 `window.api`/DOM，不是权限 broker 下的受限 UI**；更新/回滚/换 key/吊销会重置信任。见 `doc/ADR-插件同页UI全信任.md`。
+- 不可信第三方 UI 到 Phase 3：sandboxed iframe + postMessage 能力桥；不得同页访问宿主 store/`window.api`。
 
 ---
 

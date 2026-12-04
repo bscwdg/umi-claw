@@ -6,7 +6,7 @@
 // H3 isolated child：ctx.host 字面量只有 version/platform；init 载荷不含 dataDir。
 // H4 官方运行时：host 含 dataDir/paths；onResume 可订阅/取消。
 // H5 第三方 child 运行时：ctx.host keys 精确 ['platform','version']；ctx.id/version 有值；
-//    未授权 config 时 ctx.config 为 undefined。
+//    ctx.config 无条件注入（config 不是第三方可申请服务，不能再用 services 门控）。
 // H6 服务错误不漏宿主绝对路径（db.migrate 无 migrations）。
 // H7 文档：第三方 ctx.host 不含 dataDir/paths；cwd 前缀泄露登记为已知边界。
 //
@@ -165,7 +165,7 @@ await r.check('H4', '官方运行时：host 含 dataDir/paths；onResume 可订�
   return '官方运行时 host ✓'
 })
 
-await r.check('H5', '第三方 child 运行时：ctx.host 精确两字段、ctx.id/version 有值、未授权 config 为 undefined', async () => {
+await r.check('H5', '第三方 child 运行时：ctx.host 精确两字段、ctx.id/version 有值、ctx.config 无条件注入', async () => {
   const childBundle = bundleCjs('electron/main/kernel/pluginProcessChild.ts', 'a3a-host-child.cjs')
   const dir = mkdtempSync(join(tmpdir(), 'umi-host-child-'))
   const wrapper = join(dir, 'wrapper.cjs')
@@ -204,7 +204,7 @@ await r.check('H5', '第三方 child 运行时：ctx.host 精确两字段、ctx.
     assertEq(seen.id, 'evil', 'ctx.id 有值')
     assertEq(seen.version, '2.3.4', 'ctx.version 有值')
     assertEq(seen.pluginId, 'evil', 'ctx.pluginId 兼容')
-    assertEq(seen.config, null, '未授权 config 时 ctx.config undefined')
+    assertDeepEq(seen.config, { secretPreference: 'leak' }, 'ctx.config 无条件注入（不再按 services 门控）')
     return '第三方 child 运行时 ✓'
   } finally {
     child.send({ type: 'shutdown' })
@@ -213,7 +213,7 @@ await r.check('H5', '第三方 child 运行时：ctx.host 精确两字段、ctx.
   }
 })
 
-await r.check('H8', '第三方授权 config：ctx.config 是启动快照（普通对象，无 get/set）', async () => {
+await r.check('H8', '第三方 config：ctx.config 是启动快照（普通对象，无 get/set，不要求 services 含 config）', async () => {
   const childBundle = bundleCjs('electron/main/kernel/pluginProcessChild.ts', 'a3a-host-child-cfg.cjs')
   const dir = mkdtempSync(join(tmpdir(), 'umi-host-cfg-'))
   const wrapper = join(dir, 'wrapper.cjs')
@@ -239,7 +239,7 @@ await r.check('H8', '第三方授权 config：ctx.config 是启动快照（普�
       pluginVersion: '1.0.0',
       mainPath: fixture,
       hostVersion: '5.0.0',
-      services: ['config'],
+      services: [],
       config: { interval: 1000, mode: 'safe' }
     })
     await waitMessage('ready')

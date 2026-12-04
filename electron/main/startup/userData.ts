@@ -49,7 +49,12 @@ export function configureUserDataPaths(deps: UserDataPathDeps): UserDataPathDeci
   }
 
   const env = deps.env
-  if (env.UMI_STARTUP_PROBE === '1' || env.UMI_ISOLATION_PROBE === '1' || env.UMI_INSTALL_PROBE === '1') {
+  if (
+    env.UMI_STARTUP_PROBE === '1' ||
+    env.UMI_ISOLATION_PROBE === '1' ||
+    env.UMI_INSTALL_PROBE === '1' ||
+    env.UMI_UI_LOAD_PROBE === '1'
+  ) {
     const probeRoot = env.CLAW_DATA_DIR || join(deps.dirname, '..', '..', '.probe-user-data')
     const probeUserData = join(probeRoot, 'user-data')
     deps.setPath('userData', probeUserData)

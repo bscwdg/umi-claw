@@ -88,7 +88,7 @@
 | --- | --- | --- |
 | D1 | **双轨执行模型** | 官方插件可继续 in-process；第三方进 `utilityProcess`；两者同一套 API，API 从第一天按 RPC 设计 |
 | D2 | **插件 API 全 async** | 仅约束**第三方可见面**；官方 internal 可保留同步。事件/流式必须有 RPC 契约，不依赖 Electron `event.sender` |
-| D3 | **第三方 UI v1 不做** | 只做无界面 + `configSchema` 自动设置页；任意 UI 到 Phase 3 iframe |
+| D3 | **第三方 UI v1 不做** | 只做无界面 + `configSchema` 自动设置页；任意 UI 到 Phase 3 iframe。**2026-12-04 增补**：自签插件可选 A（全信任同页 UI），只对 `uiTrust=allowed` 开放，见 `doc/ADR-插件同页UI全信任.md` |
 | D4 | **权限默认拒绝** | 第三方可见面改 **allowlist**，不是 denylist；`consent`/`abort`/`hostOps`/`legacyDb` 不对第三方开放 |
 | D5 | **包格式与信任** | 签名信封含 `keyId`/`alg`；宿主维护 keyring 与吊销列表（**不放包内**）；v1 支持「官方签名 + 伙伴白名单 + 自签 TOFU（首次确认指纹、变更告警）」；包带 `apiVersion`/`engines.host`/`permissions`/hash；宿主自身代码签名进发布清单 |
 | D6 | **v1 只侧载** | 文件/目录/URL + 官方静态索引；不做公开市场 |
@@ -420,13 +420,15 @@ Phase 0 的目标是「官方插件吃狗粮 + 契约/兼容/契约测试」；�
 ## 六、Phase 3：UI 隔离与市场（后置）
 
 - D1：第三方 UI 走 sandboxed iframe + postMessage 能力桥；主题/路由/插槽/性能单独评估。
+  **A 例外（2026-12-04）**：自签插件可走 `uiTrust=allowed` 的全信任同页 UI（`umi-plugin://`），不是 iframe；不可信第三方仍走本项。
 - D2：公共市场、发布者身份、审核、下架、安全公告。
 - D3：`umi plugin dev` CLI、dev-only HMR。
 - D4：OS 级隔离研究（网络/文件），不进入 5.0 承诺。
 
 ### C7 spike 结论（2026-12-02）
 
-**结论：Phase 3 UI 继续但缩小范围**——第三方 UI 只允许 **sandboxed iframe + postMessage 能力桥**，不进入宿主 Vue 树、不共享路由/主题对象/宿主 API。方向成立，但当前只是原型级结论，不是生产安全证明。
+**结论：Phase 3 UI 继续但缩小范围**——不可信第三方 UI 只允许 **sandboxed iframe + postMessage 能力桥**，不进入宿主 Vue 树、不共享路由/主题对象/宿主 API。方向成立，但当前只是原型级结论，不是生产安全证明。
+**A 例外（2026-12-04）**：自签插件可选全信任同页 UI（`uiTrust=allowed` + `umi-plugin://`），仅限作者自用；威胁模型与实现顺序见 `doc/ADR-插件同页UI全信任.md`。不可信第三方不适用。
 
 **已验证（spike 原型 + 单测/Electron 探针）**：
 - sandbox 仅 `allow-scripts`（无 `allow-same-origin`）：iframe origin 为 opaque `null`；`parent.document`/`top.location` 抛 `SecurityError`；`window.open` 为 null；文档内 `fetch/XHR`、`<img src=http>`、嵌套 iframe 分别被 CSP `connect-src/img-src/frame-src` 阻断。

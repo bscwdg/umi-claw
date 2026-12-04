@@ -9,8 +9,11 @@
       会让 CSP 拒绝 blob:，浏览器报 “Failed to load because no supported source
       was found”（实为策略拦截，不是音频损坏）。
       img-src 同理：待办自动朗读与日志导出也走 blob:。
+      script-src/style-src 放行 umi-plugin: 是 A（全信任同页插件 UI）的加载通道：
+      宿主注册的 umi-plugin:// 只从安装目录读取并校验 SIGNATURE/sha256；它只对
+      uiTrust=allowed 的自签插件返回内容。script-src 仍不放行 blob:。
     -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; img-src 'self' blob: data:" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' umi-plugin:; style-src 'self' 'unsafe-inline' umi-plugin:; media-src 'self' blob:; img-src 'self' blob: data:" />
     <title>Umi Claw</title>
   </head>
   <body>

@@ -2437,8 +2437,8 @@ await r.check('U30', '插件管理页「运行一次/启动」：隔离子进程
   // 按钮必须挂在「已安装插件」卡片里（内置插件没有 run 约定，不给入口）
   const installedStart = src.indexOf('v-for="item in installedList"')
   assert(installedStart >= 0, '已安装插件卡片存在')
-  const installedSlice = src.slice(installedStart, installedStart + 1600)
-  assert(/运行一次/.test(installedSlice), '已安装插件卡片应有「运行一次」按钮')
+  const installedSlice = src.slice(installedStart, installedStart + 2600)
+  assert(/\{\{ runBusy/.test(installedSlice), '已安装插件表格应有运行按钮（忙碌态文案）')
   assert(/@click="runOnce\(item\)"/.test(installedSlice), '按钮必须接 runOnce(item)')
   assert(/class="btn btn-sm"/.test(installedSlice), '复用现有 btn btn-sm 样式')
   assert(/runBusy === String\(item\.id\)/.test(installedSlice), '运行中按插件 id 禁用（防连点）')
@@ -2471,13 +2471,13 @@ await r.check('U30', '插件管理页「运行一次/启动」：隔离子进程
   assert(!/\(e as \{ code/.test(runSlice), '不得从异常对象里读 code')
   assert(!/message\.includes\(/.test(runSlice), '错误分支不得读 message（AGENTS §4.2）')
 
-  // 配置保存要回显 warning（重启失败 / 当前非 running 未生效两种语义都不能写成「重启失败」）
-  const saveStart = src.indexOf('async function saveConfig')
-  assert(saveStart >= 0, 'saveConfig 存在')
-  const saveSlice = src.slice(saveStart, saveStart + 800)
+  // 配置保存已搬到查看弹窗；仍要回显 restarted/warning，不能写成「重启失败」
+  const detailSrc = readFileSync(join(repoRoot, 'src', 'views', 'components', 'PluginDetailDialog.vue'), 'utf-8')
+  const saveStart = detailSrc.indexOf('function saveConfig')
+  assert(saveStart >= 0, '详情弹窗 saveConfig 存在')
+  const saveSlice = detailSrc.slice(saveStart, saveStart + 800)
   assert(/restarted === false/.test(saveSlice) && /warning/.test(saveSlice), '保存配置要读 restarted/warning')
-  assert(/await loadIsolated\(\)/.test(saveSlice), '保存后刷新隔离子进程状态（失败时切「启动」入口）')
-  assert(/配置已保存：\$\{String\(saved\.warning\)\}/.test(saveSlice), 'warning 原样拼在「配置已保存：」后')
+  assert(/void action\(/.test(saveSlice), '保存走统一 action → refresh')
   assert(!/插件重启失败/.test(saveSlice), '未发起重启时不能写「重启失败」')
 
   // 「启动」实现：调 preload startInstalled + 刷新 isolated 状态

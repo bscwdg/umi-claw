@@ -21,7 +21,8 @@
 ├── plugin.json          # 清单（官方内置：id 必须等于目录名；自签建议一致）
 ├── main.js              # 构建产物（pack 要求存在）
 ├── main.ts              # 源码入口
-├── renderer.ts          # 可选：无第三方 UI（v1 不做）
+├── renderer.ts          # 官方内置插件专用（构建期装配，第三方不用）
+├── ui/index.js          # 可选：A 方案同页插件 UI（mount(container, ctx)），仅自签 + uiTrust=allowed
 ├── migrations/*.sql     # 可选：仅 CREATE TABLE/INDEX、ALTER TABLE ADD COLUMN
 └── README.md
 ```
@@ -73,11 +74,32 @@ export default definePlugin({
 | `ctx.kv` | 宿主统一偏好存储（`plugin:<id>:` 前缀） |
 | `ctx.secrets` | `safeStorage`，按 `plugin:<id>:<key>` 命名空间；永不写日志/导出 |
 | `ctx.jobs` | 定时任务，返回 disposer |
-| `ctx.config` | 启动快照，只读；保存走宿主设置页 |
+| `ctx.config` | 启动快照，只读，无条件注入；保存走宿主设置页（config 不是可申请服务） |
 | `ctx.services` | 按 manifest `inject` 注入；第三方走 JSON RPC（http/dialog/openclaw 等） |
 | `ctx.logger` | 落 `<dataDir>/logs/plugins/<id>.log`，自动脱敏/轮转 |
 
 第三方 `openclaw` 流式：用 `startStream/pollStream/cancelStream`，不要直接 `stream`（会被拒）。
+
+## 5.1 可选：同页插件 UI（A，自签）
+
+仅自签插件、且宿主 `uiTrust=allowed` 后加载；它是**全信任**代码，与宿主主窗口同权，可调用 `window.api`，不是权限 broker。
+
+```json
+{ "ui": { "apiVersion": 1, "entry": "ui/index.js", "styles": ["ui/style.css"] } }
+```
+
+```js
+// ui/index.js —— ESM；宿主用 Shadow DOM 挂载
+export function mount(container, ctx) {
+  container.textContent = `插件 ${ctx.pluginId}`
+  // ctx.invoke(method, payload) → 原始信封 { ok, data } / { ok:false, error }
+  return () => { /* 可选清理 */ }
+}
+```
+
+- 入口/样式必须在包内 `ui/` 下，且进 `SIGNATURE` 文件集；更新/回滚/安全模式/总开关/吊销会重置或阻止信任；
+- 宿主通过 `umi-plugin://<id>/ui/...` 加载，CSP 显式放行；不要访问网络/外链资源；
+- 开启前宿主必须弹全信任确认；插件开发文档不要把它描述成沙箱 UI。
 
 ## 6. 权限与安全
 

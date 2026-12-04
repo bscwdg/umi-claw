@@ -13,14 +13,22 @@ const pkg = await import(
   pathToFileURL(bundleEntry('electron/main/services/pluginPackage.ts', 'installer-pkg.mjs', { externals: ['adm-zip'] })).href
 )
 
-function makeSource(dir, version = '1.0.0', main = 'module.exports={activate(){}}', apiVersion = undefined) {
+function makeSource(dir, version = '1.0.0', main = 'module.exports={activate(){}}', apiVersion = undefined, id = 'demo') {
   mkdirSync(dir, { recursive: true })
   writeFileSync(
     join(dir, 'plugin.json'),
-    JSON.stringify({ id: 'demo', version, name: 'Demo', ...(apiVersion === undefined ? {} : { apiVersion }) }),
+    JSON.stringify({ id, version, name: `Demo ${id}`, ...(apiVersion === undefined ? {} : { apiVersion }) }),
     'utf8'
   )
   writeFileSync(join(dir, 'main.js'), main, 'utf8')
+}
+
+function addUi(dir) {
+  mkdirSync(join(dir, 'ui'), { recursive: true })
+  writeFileSync(join(dir, 'ui', 'index.js'), 'export function mount(){}', 'utf8')
+  const manifest = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8'))
+  manifest.ui = { apiVersion: 1, entry: 'ui/index.js' }
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest), 'utf8')
 }
 
 async function pack(dir, source, version, reuseKey = null) {
@@ -71,6 +79,10 @@ await r.check('C2-2', '更新：旧版本进 previous、数据先快照；回滚
     makeSource(src1, '1.0.0')
     const p1 = await pack(root, src1, '1.0.0')
     assertEq(mod.installPlugin({ dataDir, packageFile: p1.out, allowSelfSigned: true, now: 1000 }).ok, true)
+    // 用户停用后更新：enabled 必须保留 false，不能又被安装器写回 true
+    const state = mod.readInstallState(dataDir)
+    state.plugins.demo.enabled = false
+    writeFileSync(join(dataDir, 'plugin-install-state.json'), JSON.stringify(state, null, 2), 'utf8')
     writeFileSync(join(dataDir, 'plugin-data', 'demo', 'keep.txt'), 'v1-data', 'utf8')
 
     const src2 = join(root, 'src2')
@@ -79,6 +91,7 @@ await r.check('C2-2', '更新：旧版本进 previous、数据先快照；回滚
     const upd = mod.installPlugin({ dataDir, packageFile: p2.out, allowSelfSigned: true, now: 2000 })
     assertEq(upd.ok, true, JSON.stringify(upd))
     assertEq(upd.record.version, '1.1.0')
+    assertEq(upd.record.enabled, false, '更新保留用户停用状态')
     assertEq(upd.record.previous.version, '1.0.0')
     assert(existsSync(upd.record.previous.backupDir), '数据快照')
     assertEq(readFileSync(join(dataDir, 'plugin-data', 'demo', 'keep.txt'), 'utf8'), 'v1-data', '更新不改数据')
@@ -417,7 +430,9 @@ await r.check('C2-14', '安装态：installed → broken 落盘；更新恢复 i
       assert(!/secret|srv|share|alice|Program Files/i.test(value), `不泄漏 ${raw} → ${value}`)
     }
 
-    const second = await pack(root, src, '2.0.0', first.kp)
+    const src2 = join(root, 'src2')
+    makeSource(src2, '2.0.0', 'module.exports={activate(){return "v2"}}')
+    const second = await pack(root, src2, '2.0.0', first.kp)
     const updated = mod.installPlugin({
       dataDir,
       packageFile: second.out,
@@ -681,6 +696,56 @@ await r.check('C2-18', '安装恢复边界：已完成事务/更新孤儿/stagin
     const ok = await installFromFixture(root, '3.0.0', dataDir2)
     assertEq(ok.ok, true, 'journal 写失败仍安装成功')
     return '恢复边界 ✓'
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await r.check('C2-19', '多插件：更新/回滚 alpha 不碰 beta，且回滚恢复 alpha 的 ctx.db', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'umi-inst-multi-'))
+  try {
+    const srcA = join(root, 'src-alpha')
+    const srcB = join(root, 'src-beta')
+    makeSource(srcA, '1.0.0', 'module.exports={activate(){}}', undefined, 'alpha')
+    addUi(srcA)
+    makeSource(srcB, '1.0.0', 'module.exports={activate(){}}', undefined, 'beta')
+    const pkgARoot = join(root, 'pkg-a')
+    const pkgBRoot = join(root, 'pkg-b')
+    mkdirSync(pkgARoot)
+    mkdirSync(pkgBRoot)
+    const a1 = await pack(pkgARoot, srcA, '1.0.0')
+    const b1 = await pack(pkgBRoot, srcB, '1.0.0')
+    const dataDir = join(root, 'data')
+    const install = (packageFile, allowSelfSigned = true) =>
+      mod.installPlugin({ dataDir, packageFile, allowSelfSigned, hostVersion: '5.0.0' })
+
+    assertEq((await install(a1.out)).ok, true, '安装 alpha')
+    assertEq((await install(b1.out)).ok, true, '安装 beta')
+    assertEq(mod.readInstallState(dataDir).plugins.alpha.version, '1.0.0')
+    assertEq(mod.readInstallState(dataDir).plugins.beta.version, '1.0.0')
+
+    const dbDir = join(dataDir, 'plugins', 'alpha')
+    mkdirSync(dbDir, { recursive: true })
+    writeFileSync(join(dbDir, 'data.db'), 'alpha-old-db', 'utf8')
+    assertEq(mod.setPluginUiTrust(dataDir, 'alpha', true).ok, true, '允许 alpha UI')
+    const same = await install(a1.out)
+    assertEq(same.ok, false, '同版本重装拒绝')
+    assert(same.message.includes('同版本重装'), '同版本错误可读')
+
+    const srcA2 = join(root, 'src-alpha-2')
+    makeSource(srcA2, '2.0.0', 'module.exports={activate(){return "a2"}}', undefined, 'alpha')
+    addUi(srcA2)
+    const a2 = await pack(pkgARoot, srcA2, '2.0.0', a1.kp)
+    assertEq((await install(a2.out)).ok, true, '更新 alpha')
+    assertEq(mod.readInstallState(dataDir).plugins.alpha.version, '2.0.0')
+    assertEq(mod.readInstallState(dataDir).plugins.alpha.uiTrust, 'blocked', '更新重置 UI 信任')
+    assertEq(mod.readInstallState(dataDir).plugins.beta.version, '1.0.0', 'alpha 更新不影响 beta')
+
+    assertEq(mod.rollbackPlugin(dataDir, 'alpha').ok, true, '回滚 alpha')
+    assertEq(mod.readInstallState(dataDir).plugins.alpha.version, '1.0.0')
+    assertEq(mod.readInstallState(dataDir).plugins.beta.version, '1.0.0', 'alpha 回滚不影响 beta')
+    assertEq(readFileSync(join(dbDir, 'data.db'), 'utf8'), 'alpha-old-db', '回滚恢复 alpha 的 ctx.db')
+    return '多插件隔离 + DB 快照 ✓'
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

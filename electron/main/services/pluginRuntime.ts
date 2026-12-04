@@ -80,9 +80,13 @@ import {
   recordPluginRevocation,
   markPluginRuntimeStatus,
   recoverInterruptedInstalls,
+  previewRollback,
   rollbackPlugin as rollbackInstalledPlugin,
   uninstallPlugin as uninstallInstalledPlugin,
   exportPluginDataForRecord,
+  setPluginUiTrust,
+  blockAllPluginUiTrust,
+  blockPluginUiTrustByKey,
   type InstallRecord,
   type InstallState
 } from './pluginInstaller'
@@ -280,6 +284,24 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
   let registry: PluginRegistry | null = null
   let configStore: ReturnType<typeof createPluginConfigStore> | null = null
   let dbService: PluginDbService | null = null
+  /** `run` 的 per-plugin 在途锁：超时后子进程可能仍在跑，不能立刻放行第二次。 */
+  const runLocks = new Map<string, ReturnType<typeof setInterval> | null>()
+
+  function clearRunLock(id: string): void {
+    const watcher = runLocks.get(id)
+    if (watcher) clearInterval(watcher)
+    runLocks.delete(id)
+  }
+
+  function keepRunLockUntilStopped(id: string): void {
+    if (runLocks.has(id)) return
+    const watcher = setInterval(() => {
+      const status = isolationManager?.statuses().find((item) => item.pluginId === id)
+      // 进程退出/崩溃/被停用，或 supervisor 已不在：此时才允许下一次 run
+      if (!status || status.state !== 'running') clearRunLock(id)
+    }, 1000)
+    runLocks.set(id, watcher)
+  }
   let permissionStore: PluginPermissionStore | null = null
   let permissionBroker: ReturnType<typeof createPermissionBroker> | null = null
   let serviceBridge: PluginServiceBridge | null = null
@@ -418,8 +440,33 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
   }): Promise<{ ok: boolean; code?: string; message?: string; record?: InstallRecord; updated?: boolean; started?: boolean; warning?: string }> => {
     const dataDir = deps.dataDir()
     const keyring = loadInstallKeyring(dataDir)
-    await isolationManager?.stopAll()
-    const result = installPluginPackage({
+    // 只停目标插件，不 stopAll：旧实现安装失败/成功都会让其它运行中的第三方插件
+    // 停在 stopped（安装一个插件不应打断其它插件）。先 inspect 拿 id，再精确停。
+    const inspected = inspectPluginPackage({
+      packageFile: input.packageFile,
+      keyring,
+      allowSelfSigned: input.allowSelfSigned,
+      dataDir
+    })
+    if (!inspected.ok) return { ok: false, code: inspected.code, message: inspected.message }
+    const targetId = inspected.id
+    const targetStatus = isolationManager?.statuses().find((status) => status.pluginId === targetId)
+    const targetWasRunning = targetStatus?.state === 'running'
+    const targetHadSupervisor = Boolean(targetStatus)
+    const targetRecordBefore = readInstallState(dataDir).plugins[targetId]
+    // 无条件关宿主侧 ctx.db：插件可能已经被 kill switch/safe mode/撤销权限停成 stopped，
+    // 但 DB worker 仍在，缓存旧 schema；更新后 002 之类新 migration 就不会执行。
+    await dbService?.disposeFor(targetId)
+    if (targetHadSupervisor) {
+      try {
+        await isolationManager?.stop(targetId)
+      } catch (e) {
+        pluginLogger(`[plugin:${targetId}] 安装前停止失败（继续安装）：${(e as Error)?.message ?? e}`)
+      }
+    }
+    let result: ReturnType<typeof installPluginPackage>
+    try {
+      result = installPluginPackage({
       dataDir,
       packageFile: input.packageFile,
       keyring,
@@ -429,13 +476,45 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       stagingChildSource: deps.pluginChildEntry?.(),
       hostChildEntry: deps.pluginChildEntry?.(),
       hostVersion: deps.appInfo().version
-    })
-    if (!result.ok) return { ok: false, code: result.code, message: result.message }
+      })
+    } catch (e) {
+      // 安装器抛异常（备份/rename/写状态）时也要恢复被停掉的目标插件，并写失败审计。
+      if (targetWasRunning && targetRecordBefore) {
+        await startInstalledRecord(targetRecordBefore).catch((restartError) => {
+          pluginLogger(`[plugin:${targetId}] 安装异常后恢复启动失败：${(restartError as Error)?.message ?? restartError}`)
+        })
+      }
+      appendPluginAudit(dataDir, {
+        action: 'install',
+        id: targetId,
+        ok: false,
+        code: errorCodeOf(e) ?? ERROR_CODES.PLUGIN_OPERATION_FAILED
+      })
+      return {
+        ok: false,
+        code: errorCodeOf(e) ?? ERROR_CODES.PLUGIN_OPERATION_FAILED,
+        message: (e as Error)?.message ?? '安装失败'
+      }
+    }
+    if (!result.ok) {
+      // 安装失败时把刚才停掉的目标插件恢复，避免“装失败还把原插件停了”
+      if (targetWasRunning && targetRecordBefore) {
+        await startInstalledRecord(targetRecordBefore).catch((e) => {
+          pluginLogger(`[plugin:${targetId}] 安装失败后恢复启动失败：${(e as Error)?.message ?? e}`)
+        })
+      }
+      return { ok: false, code: result.code, message: result.message }
+    }
     let started = false
     let warning: string | undefined
     try {
-      await startInstalledRecord(result.record)
-      started = true
+      // 停用插件更新后 startInstalledRecord 会直接 return；不能对 UI 谎报“已启动”。
+      if (result.record.enabled !== false) {
+        await startInstalledRecord(result.record)
+        started = true
+      } else {
+        warning = '插件当前处于停用状态，更新后未启动'
+      }
     } catch (e) {
       warning = (e as Error)?.message ?? String(e)
       pluginLogger(`[plugin:${result.record.id}] 安装后启动失败：${warning}`)
@@ -496,8 +575,14 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
             ok: true,
             version: enabled ? 'enabled' : 'disabled'
           })
-          // 开启时立即停掉已在运行的第三方进程（只靠启动闸门挡不住已经在跑的）
-          if (enabled) await isolationManager?.stopAll()
+          // 开启时立即停掉已在运行的第三方进程（只靠启动闸门挡不住已经在跑的），
+          // 并收回所有同页 UI 信任：全信任页面不能跨过总开关继续挂在宿主里。
+          if (enabled) {
+            const revoked = blockAllPluginUiTrust(deps.dataDir())
+            if (revoked) pluginLogger(`[plugin:host] 总开关开启，已收回 ${revoked} 个插件的 UI 信任`)
+            await isolationManager?.stopAll()
+            await dbService?.disposeAll()
+          }
           broadcastStatus()
           return { ok: true, data: { state, isolated: isolationManager?.statuses() ?? [] } }
         } catch (e) {
@@ -526,8 +611,14 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
             ok: true,
             version: enabled ? 'enabled' : 'disabled'
           })
-          // 开启时立即停掉已运行的第三方进程（文件闸门只能挡后续启动）
-          if (enabled) await isolationManager?.stopAll()
+          // 开启时立即停掉已运行的第三方进程（文件闸门只能挡后续启动），
+          // 同页 UI 是全信任的，不能只停子进程而把页面留在宿主里。
+          if (enabled) {
+            const revoked = blockAllPluginUiTrust(deps.dataDir())
+            if (revoked) pluginLogger(`[plugin:host] 安全模式开启，已收回 ${revoked} 个插件的 UI 信任`)
+            await isolationManager?.stopAll()
+            await dbService?.disposeAll()
+          }
           broadcastStatus()
           return {
             ok: true,
@@ -577,9 +668,30 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       if (!id || !method || /[\s:]/.test(method)) {
         return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'id/method 非法' } }
       }
+      if (method === 'run' && runLocks.has(id)) {
+        return {
+          ok: false,
+          error: {
+            code: 'PLUGIN_OPERATION_FAILED',
+            message: '上一次生成仍在进行，请等它结束后再试',
+            details: { reason: 'run-in-flight' }
+          }
+        }
+      }
+      if (method === 'run') runLocks.set(id, null)
       try {
-        return { ok: true, data: await isolationManager!.invoke(id, method, payload?.payload) }
+        // run 会抓取数据源并调用模型，10s 默认超时会在“插件仍在跑、结果稍后落库”时误报；
+        // 只对 run 放宽到 120s，其它方法保持 10s，避免把真正卡死拖长。
+        const timeoutMs = method === 'run' ? 120_000 : 10_000
+        const data = await isolationManager!.invoke(id, method, payload?.payload, timeoutMs)
+        if (method === 'run') clearRunLock(id)
+        return { ok: true, data }
       } catch (e) {
+        if (method === 'run') {
+          // 超时不代表子进程停了：锁保留到 supervisor 真正退出/崩溃，避免重复抓取写库。
+          if (errorCodeOf(e) === ERROR_CODES.PLUGIN_TIMEOUT) keepRunLockUntilStopped(id)
+          else clearRunLock(id)
+        }
         // 子进程错误码是插件契约的一部分（如 PLUGIN_NOT_FOUND = 没注册该方法），一律包成
         // PLUGIN_OPERATION_FAILED 会让渲染端无法按 code 分支（管理页「运行一次」的友好提示
         // 就走不到）。只透传 ERROR_CODES 里登记的码（errorCodeOf 用 hasOwnProperty 判定，
@@ -693,15 +805,73 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
           }
         }
       }
-      const result = await (async () => { await isolationManager?.stop(rollbackId); const r = rollbackInstalledPlugin(deps.dataDir(), rollbackId); if (r.ok) { try { await startInstalledRecord(r.record) } catch (e) { pluginLogger(`[plugin:${rollbackId}] 回滚后启动失败：${(e as Error)?.message ?? e}`) } } return r })()
-      return result.ok
-        ? { ok: true, data: result }
-        : { ok: false, error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '回滚失败' } }
+      // 先做无副作用预检：单版本/快照损坏时不能先把插件停掉。旧实现的顺序
+      // 是 stop 后 rollback，失败后插件留在 stopped（2026-12-04 首个插件事故）。
+      const preview = previewRollback(deps.dataDir(), rollbackId)
+      if (!preview.ok) {
+        appendPluginAudit(deps.dataDir(), {
+          action: 'rollback',
+          id: rollbackId,
+          ok: false,
+          code: preview.code
+        })
+        return {
+          ok: false,
+          error: { code: preview.code ?? 'PLUGIN_OPERATION_FAILED', message: preview.message ?? '回滚失败' }
+        }
+      }
+      let stopped = false
+      try {
+        // 先关宿主侧 ctx.db：Windows 上 worker 持有 WAL 会让回滚 rm/copy 失败；
+        // 下一次 forPlugin 会按恢复后的 packageDir 重建并执行新 migrations。
+        await dbService?.disposeFor(rollbackId)
+        await isolationManager?.stop(rollbackId)
+        stopped = true
+        const result = rollbackInstalledPlugin(deps.dataDir(), rollbackId)
+        if (!result.ok) {
+          // rollbackPlugin 内部已写失败审计；这里只负责把预检过的当前版本拉回来
+          if (stopped) {
+            await startInstalledRecord(preview.record).catch((e) => {
+              pluginLogger(`[plugin:${rollbackId}] 回滚失败后恢复启动失败：${(e as Error)?.message ?? e}`)
+            })
+          }
+          return {
+            ok: false,
+            error: { code: result.code ?? 'PLUGIN_OPERATION_FAILED', message: result.message ?? '回滚失败' }
+          }
+        }
+        try {
+          await startInstalledRecord(result.record)
+        } catch (e) {
+          pluginLogger(`[plugin:${rollbackId}] 回滚后启动失败：${(e as Error)?.message ?? e}`)
+        }
+        return { ok: true, data: result }
+      } catch (e) {
+        if (stopped) {
+          await startInstalledRecord(preview.record).catch((restartError) => {
+            pluginLogger(`[plugin:${rollbackId}] 回滚异常后恢复启动失败：${(restartError as Error)?.message ?? restartError}`)
+          })
+        }
+        appendPluginAudit(deps.dataDir(), {
+          action: 'rollback',
+          id: rollbackId,
+          ok: false,
+          code: errorCodeOf(e) ?? 'PLUGIN_OPERATION_FAILED'
+        })
+        return {
+          ok: false,
+          error: {
+            code: errorCodeOf(e) ?? 'PLUGIN_OPERATION_FAILED',
+            message: (e as Error)?.message ?? '回滚失败'
+          }
+        }
+      }
     })
     deps.ipc.removeHandler(PLUGIN_IPC.uninstall)
     deps.ipc.handle(PLUGIN_IPC.uninstall, async (_e, payload: { id?: string; keepData?: boolean; exportPath?: string }) => {
       const pluginId = String(payload?.id ?? '')
       try {
+        await dbService?.disposeFor(pluginId)
         await isolationManager?.stop(pluginId)
       } catch (e) {
         pluginLogger(`[plugin:${pluginId}] 卸载前停止失败（继续尝试卸载）：${(e as Error)?.message ?? e}`)
@@ -778,6 +948,78 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       return { ok: true, data: { ...state, plugins } }
     })
 
+    // 详情弹窗：日志尾部。日志写入时已脱敏，这里只做行数限制，不返回整份文件。
+    deps.ipc.removeHandler(PLUGIN_IPC.logTail)
+    deps.ipc.handle(PLUGIN_IPC.logTail, (_e, payload: { id?: string; limit?: unknown }) => {
+      const id = String(payload?.id ?? '')
+      const limit = Math.max(1, Math.min(500, Number(payload?.limit) || 200))
+      if (!id) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少插件 id' } }
+      try {
+        const lines = pluginLogSink
+          .read(id)
+          .split(/\r?\n/)
+          .filter((line) => line.trim())
+          .slice(-limit)
+        return { ok: true, data: { lines } }
+      } catch (e) {
+        return { ok: false, error: { code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? '读取日志失败' } }
+      }
+    })
+
+    // 详情弹窗：生命周期事件。读 plugin-audit.log 并按插件过滤；service/http 噪声不返回。
+    deps.ipc.removeHandler(PLUGIN_IPC.lifecycleList)
+    deps.ipc.handle(PLUGIN_IPC.lifecycleList, (_e, payload: { id?: string; limit?: unknown }) => {
+      const id = String(payload?.id ?? '')
+      const limit = Math.max(1, Math.min(200, Number(payload?.limit) || 50))
+      if (!id) return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少插件 id' } }
+      try {
+        const file = join(deps.dataDir(), 'plugin-audit.log')
+        if (!existsSync(file)) return { ok: true, data: { events: [] } }
+        const events = readFileSync(file, 'utf8')
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => {
+            try {
+              return JSON.parse(line) as Record<string, unknown>
+            } catch {
+              return null
+            }
+          })
+          .filter((event): event is Record<string, unknown> => Boolean(event))
+          .filter((event) => event.id === id || event.id === '*')
+          .filter((event) => !['service', 'http'].includes(String(event.action)))
+          .slice(-limit)
+        return { ok: true, data: { events } }
+      } catch (e) {
+        return { ok: false, error: { code: 'PLUGIN_OPERATION_FAILED', message: (e as Error)?.message ?? '读取生命周期失败' } }
+      }
+    })
+
+    // A：同页插件 UI 信任开关。只有声明了 ui 的自签插件可开启；更新/回滚会重置。
+    deps.ipc.removeHandler(PLUGIN_IPC.uiTrustSet)
+    deps.ipc.handle(PLUGIN_IPC.uiTrustSet, (_e, payload: { id?: string; allowed?: unknown }) => {
+      const id = String(payload?.id ?? '')
+      // allowed 做宽松布尔归一：渲染端跨桥/热更新时出现过非布尔值，不应该只报一句
+      // VALIDATION_ERROR 而不给用户可操作信息；id 仍然严格校验。
+      if (!id) {
+        return { ok: false, error: { code: 'VALIDATION_ERROR', message: '缺少插件 id' } }
+      }
+      const result = setPluginUiTrust(deps.dataDir(), id, payload?.allowed === true)
+      if (result.ok) {
+        appendPluginAudit(deps.dataDir(), {
+          action: 'ui-trust',
+          id,
+          ok: true,
+          version: result.record.uiTrust === 'allowed' ? 'allowed' : 'blocked'
+        })
+      }
+      return result.ok
+        ? { ok: true, data: result.record }
+        : { ok: false, error: { code: result.code === 'PLUGIN_PERMISSION_DENIED' ? 'PLUGIN_PERMISSION_DENIED' : 'PLUGIN_OPERATION_FAILED', message: result.message } }
+    })
+
+
+
     deps.ipc.removeHandler(PLUGIN_IPC.pickPackage)
     // 必须回信封：preload 的 call() 按 {ok,data} 解包，直接返回 null/路径会让
     // 「取消选择」变成 `IPC plugin:pick-package 失败`（取消是正常路径，不是错误）。
@@ -810,6 +1052,8 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
             source: 'index',
             at: Number.isFinite(at) ? at : Date.now()
           })
+          // 只收回命中该 key 的插件；历史吊销/其他 key 不能把全部 UI 信任清空。
+          blockPluginUiTrustByKey(deps.dataDir(), revocation.id)
         } catch {
           /* 坏条目由 verify 校验；这里只防御写盘失败 */
         }
@@ -970,6 +1214,7 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       // 只允许授予 manifest 里申请过的权限，UI 不能凭空扩权
       const requested = builtinRecord?.manifest.permissions ?? installedRecord?.permissions ?? {}
       const grant = permissionStore!.grant(id, requested)
+      appendPluginAudit(deps.dataDir(), { action: 'grant', id, ok: true })
       return { ok: true, data: { id, grantedAt: grant.grantedAt, permissions: grant.permissions } }
     })
 
@@ -979,7 +1224,16 @@ export function createPluginRuntime(rawDeps: PluginRuntimeDeps): PluginRuntime {
       permissionStore!.revoke(id)
       // 撤销授权后运行中进程仍持有旧 NODE_OPTIONS；C2 语义要求停/重启，
       // P2 先把隔离进程停掉，避免撤销后继续用旧 allowlist。
+      await dbService?.disposeFor(id)
       await isolationManager?.stop(id)
+      // 撤销授权必须同步收回同页全信任 UI：页面在 renderer 里仍可调 window.api，
+      // 仅停子进程不足以阻止它继续访问宿主。
+      try {
+        setPluginUiTrust(deps.dataDir(), id, false)
+      } catch {
+        /* 记录不存在等边界不阻断撤销 */
+      }
+      appendPluginAudit(deps.dataDir(), { action: 'revoke', id, ok: true })
       return { ok: true, data: permissionGrants() }
     })
 
@@ -1080,7 +1334,15 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
           pluginLogger(`[plugin:${record.id}] 清除 broken 失败：${(markError as Error)?.message ?? markError}`)
         }
       }
+      appendPluginAudit(deps.dataDir(), { action: 'start', id: record.id, version: record.version, ok: true })
     } catch (e) {
+      appendPluginAudit(deps.dataDir(), {
+        action: 'start',
+        id: record.id,
+        version: record.version,
+        ok: false,
+        code: errorCodeOf(e) ?? 'PLUGIN_OPERATION_FAILED'
+      })
       // 运行期启动失败落盘 broken：刷新/重试/运维诊断能对上号，不用只看日志
       try {
         markPluginRuntimeStatus(
@@ -1355,7 +1617,25 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
     async installFromPackage(input) {
       const dataDir = deps.dataDir()
       const keyring = loadInstallKeyring(dataDir)
-      await isolationManager?.stopAll()
+      const inspected = inspectPluginPackage({
+        packageFile: input.packageFile,
+        keyring,
+        allowSelfSigned: input.allowSelfSigned,
+        dataDir
+      })
+      if (!inspected.ok) return { ok: false, code: inspected.code, message: inspected.message }
+      const targetId = inspected.id
+      const targetWasRunning =
+        Boolean(isolationManager?.statuses().find((status) => status.pluginId === targetId))
+      const targetRecordBefore = readInstallState(dataDir).plugins[targetId]
+      await dbService?.disposeFor(targetId)
+      if (targetWasRunning) {
+        try {
+          await isolationManager?.stop(targetId)
+        } catch (e) {
+          pluginLogger(`[plugin:${targetId}] 安装前停止失败（继续安装）：${(e as Error)?.message ?? e}`)
+        }
+      }
       const result = installPluginPackage({
         dataDir,
         packageFile: input.packageFile,
@@ -1364,10 +1644,17 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
         tofuFingerprint: input.tofuFingerprint,
         expectedSha256: input.expectedSha256,
         stagingChildSource: deps.pluginChildEntry?.(),
-      hostChildEntry: deps.pluginChildEntry?.(),
+        hostChildEntry: deps.pluginChildEntry?.(),
         hostVersion: deps.appInfo().version
       })
-      if (!result.ok) return { ok: false, code: result.code, message: result.message }
+      if (!result.ok) {
+        if (targetWasRunning && targetRecordBefore) {
+          await startInstalledRecord(targetRecordBefore).catch((e) => {
+            pluginLogger(`[plugin:${targetId}] 安装失败后恢复启动失败：${(e as Error)?.message ?? e}`)
+          })
+        }
+        return { ok: false, code: result.code, message: result.message }
+      }
       try {
         await startInstalledRecord(result.record)
       } catch (e) {
@@ -1377,18 +1664,44 @@ function readInstalledConfig(record: { dataDir?: string; config?: unknown }, dat
     },
 
     async rollbackInstalled(pluginId) {
-      await isolationManager?.stop(pluginId)
-      const result = rollbackInstalledPlugin(deps.dataDir(), pluginId)
-      if (!result.ok) return { ok: false, code: result.code, message: result.message }
+      const preview = previewRollback(deps.dataDir(), pluginId)
+      if (!preview.ok) return { ok: false, code: preview.code, message: preview.message }
+      let stopped = false
       try {
-        await startInstalledRecord(result.record)
+        await dbService?.disposeFor(pluginId)
+        await isolationManager?.stop(pluginId)
+        stopped = true
+        const result = rollbackInstalledPlugin(deps.dataDir(), pluginId)
+        if (!result.ok) {
+          if (stopped) {
+            await startInstalledRecord(preview.record).catch((e) => {
+              pluginLogger(`[plugin:${pluginId}] 回滚失败后恢复启动失败：${(e as Error)?.message ?? e}`)
+            })
+          }
+          return { ok: false, code: result.code, message: result.message }
+        }
+        try {
+          await startInstalledRecord(result.record)
+        } catch (e) {
+          pluginLogger(`[plugin:${pluginId}] 回滚后启动失败：${(e as Error)?.message ?? e}`)
+        }
+        return { ok: true }
       } catch (e) {
-        pluginLogger(`[plugin:${pluginId}] 回滚后启动失败：${(e as Error)?.message ?? e}`)
+        if (stopped) {
+          await startInstalledRecord(preview.record).catch((restartError) => {
+            pluginLogger(`[plugin:${pluginId}] 回滚异常后恢复启动失败：${(restartError as Error)?.message ?? restartError}`)
+          })
+        }
+        return {
+          ok: false,
+          code: errorCodeOf(e) ?? 'PLUGIN_OPERATION_FAILED',
+          message: (e as Error)?.message ?? '回滚失败'
+        }
       }
-      return { ok: true }
     },
 
     async uninstallInstalled(pluginId, keepData = true) {
+      await dbService?.disposeFor(pluginId)
       await isolationManager?.stop(pluginId)
       const result = uninstallInstalledPlugin(deps.dataDir(), pluginId, keepData)
       if (result.ok) permissionStore?.revoke(pluginId)

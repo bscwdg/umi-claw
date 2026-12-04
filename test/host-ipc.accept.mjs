@@ -1570,7 +1570,7 @@ await r.check('E11', '插件 IPC 通道单一真源：main/preload 不再写裸 
   }))
   const keys = entries.map((e) => e.key)
   const channels = entries.map((e) => e.channel)
-  assertEq(keys.length, 33, `插件契约必须恰好 33 通道（实际 ${keys.length}）`)
+  assertEq(keys.length, 36, `插件契约必须恰好 36 通道（实际 ${keys.length}）`)
   assertEq(new Set(keys).size, keys.length, '插件契约 key 不重复')
   assertEq(new Set(channels).size, channels.length, '插件契约通道名不重复')
   for (const channel of channels) assert(/^plugin:[a-zA-Z0-9:_-]+$/.test(channel), `通道形状不合法：${channel}`)

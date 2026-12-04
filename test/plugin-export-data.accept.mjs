@@ -277,9 +277,10 @@ await r.check('E5', '导出 UI/IPC 接线：pick-export-target → export-data �
     'preload 保存位置'
   )
   assert(/exportData: \(id: string, targetFile: string\)/.test(preload), 'preload 导出')
-  const ui = read('src/views/PluginManager.vue')
-  assert(/exportInstalledData/.test(ui) && /pickExportTarget\(pluginId\)/.test(ui), 'UI 导出入口')
-  assert(/exportData\(pluginId, target\)/.test(ui), 'UI 调导出 IPC')
+  // 导出入口从插件管理列表搬到「查看」详情弹窗（表格化后操作集中）
+  const ui = read('src/views/components/PluginDetailDialog.vue')
+  assert(/pickExportTarget\(id\)/.test(ui), '详情弹窗导出入口')
+  assert(/exportData\(id, target\)/.test(ui), 'UI 调导出 IPC')
   const idx = read('electron/main/index.ts')
   assert(/pickPluginExportTarget\(dialog, suggestedName\)/.test(idx), 'index 注入保存对话框薄包装')
   assert(/from '\.\/startup\/pluginDialogs'/.test(idx), 'index 引入 pluginDialogs')

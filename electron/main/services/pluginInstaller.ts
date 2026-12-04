@@ -5,7 +5,7 @@
 
 import AdmZip from 'adm-zip'
 import { isSafeRevocationId } from './revocationId'
-import { createHash } from 'node:crypto'
+import { createHash, createPublicKey, verify as verifyEd25519 } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -13,7 +13,9 @@ import { Readable } from 'node:stream'
 import { appendFileSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { verifyPluginPackage, type PluginKeyring } from './pluginPackage'
-import type { PluginPermissions } from '../kernel/manifest'
+import { canonicalSignaturePayload, fingerprintFromPublicKey, validateSignatureShape } from './pluginPackageFormat'
+import type { PluginPermissions, PluginUiDeclaration } from '../kernel/manifest'
+import { parseUiDeclaration } from '../kernel/manifest'
 import { describePermissions, diffPermissions, normalizePermissionList } from './pluginPermissionText'
 import { HOST_API_VERSION, apiVersionSupport, parsePluginPermissions, satisfiesHostRange } from '../kernel/manifest'
 import { validateCapabilityConsistency } from '../kernel/capabilityConsistency'
@@ -56,10 +58,14 @@ export interface InstallRecord {
   id: string
   version: string
   name: string
+  /** manifest description；列表/详情展示用，缺省为空 */
+  description?: string
   packageDir: string
   dataDir: string
   trustLevel: 'official' | 'partner' | 'self'
   keyId: string
+  /** 安装时验签得到的 Ed25519 公钥指纹；读 UI 时用它对签名公钥再核对 */
+  fingerprint?: string
   enabled: boolean
   /** C2 安装态：正常运行 installed；启动失败/异常 broken（UI 可提示） */
   status?: 'installed' | 'broken'
@@ -72,15 +78,26 @@ export interface InstallRecord {
   entry: string
   permissions?: PluginPermissions
   configSchema?: Record<string, unknown>
+  /** A：同页插件页面声明（仅可信自签插件可开启 uiTrust） */
+  ui?: PluginUiDeclaration
+  /** uiTrust 默认 blocked；更新/回滚/换 key/吊销均重置 */
+  uiTrust?: 'blocked' | 'allowed'
+  uiTrustedAt?: number
   previous?: {
     apiVersion?: number
     version: string
+    name?: string
+    description?: string
+    keyId?: string
+    fingerprint?: string
+    trustLevel?: 'official' | 'partner' | 'self'
     packageDir: string
     dataDir: string
     backupDir: string | null
     installedAt: number
     permissions?: PluginPermissions
     configSchema?: Record<string, unknown>
+    ui?: PluginUiDeclaration
   }
 }
 
@@ -631,12 +648,22 @@ const RESERVED_PLUGIN_IDS = new Set(['work', 'marketing', 'hello', 'host', 'plug
 function parseManifest(
   dir: string,
   hostVersion: string
-): { id: string; version: string; name: string; apiVersion: number; permissions?: PluginPermissions; configSchema?: Record<string, unknown> } | { code: string } | null {
+): {
+  id: string
+  version: string
+  name: string
+  description?: string
+  apiVersion: number
+  permissions?: PluginPermissions
+  configSchema?: Record<string, unknown>
+  ui?: PluginUiDeclaration
+} | { code: string } | null {
   try {
     const raw = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')) as {
       id?: string
       version?: string
       name?: string
+      description?: string
       apiVersion?: number
       engines?: { host?: string }
       activation?: unknown
@@ -644,6 +671,7 @@ function parseManifest(
       inject?: unknown
       permissions?: PluginPermissions
       configSchema?: Record<string, unknown>
+      ui?: unknown
     }
     if (!raw.id || !/^[a-z][a-z0-9-]*$/.test(raw.id)) return null
     if (RESERVED_PLUGIN_IDS.has(raw.id)) return { code: 'PLUGIN_ID_RESERVED' }
@@ -675,13 +703,23 @@ function parseManifest(
     }
     const capabilityError = checkThirdPartyCapabilityConsistency(raw, parsedPermissions?.services ?? [])
     if (capabilityError) return { code: capabilityError }
+    const parsedUi = parseUiDeclaration(raw.ui, raw.id)
+    if (parsedUi) {
+      // 声明了 UI 就必须随包提供入口/样式；签名文件集仍由 pack/verify 保证完整
+      if (!existsSync(join(dir, parsedUi.entry))) return { code: 'PACKAGE_MANIFEST_INVALID' }
+      for (const style of parsedUi.styles ?? []) {
+        if (!existsSync(join(dir, style))) return { code: 'PACKAGE_MANIFEST_INVALID' }
+      }
+    }
     return {
       id: raw.id,
       version: raw.version,
       name: raw.name ?? raw.id,
+      description: typeof raw.description === 'string' ? raw.description.slice(0, 500) : undefined,
       apiVersion,
       permissions: parsedPermissions,
-      configSchema: raw.configSchema
+      configSchema: raw.configSchema,
+      ui: parsedUi
     }
   } catch {
     return null
@@ -703,6 +741,8 @@ function copyDir(source: string, target: string): void {
 }
 
 const SNAPSHOT_MANIFEST_SUFFIX = '.manifest.json'
+/** 快照目录里区分「插件数据库」与「plugin-data」两个源；回滚时分别还原 */
+const SNAPSHOT_CTX_DB_DIR = '__ctx_db'
 const toPosix = (p: string): string => p.split(sep).join('/')
 export interface SnapshotManifest {
   schema: 1
@@ -792,13 +832,20 @@ export function verifyBackupSnapshot(
   return { ok: true }
 }
 
+/**
+ * 调用方必须先 disposeFor(pluginId) 再进入安装器：这里复制的是已关闭的库目录。
+ * 若未来有其它入口绕过 runtime，应把“DB 已关闭”作为显式前置条件，不要猜。
+ */
 function backupData(dataDir: string, pluginId: string, now: number, maxBackups: number): string | null {
   const source = join(dataDir, 'plugin-data', pluginId)
-  if (!existsSync(source)) return null
+  // ctx.db 不在 plugin-data 下；不一起快照的话回滚只回滚配置，数据库仍停在新版本 schema。
+  const dbSource = join(dataDir, 'plugins', pluginId)
+  if (!existsSync(source) && !existsSync(dbSource)) return null
   const root = join(dataDir, 'plugin-backups', pluginId)
   mkdirSync(root, { recursive: true })
   const target = join(root, timestamp(now))
-  copyDir(source, target)
+  if (existsSync(source)) copyDir(source, target)
+  if (existsSync(dbSource)) copyDir(dbSource, join(target, SNAPSHOT_CTX_DB_DIR))
   writeBackupSnapshotManifest(target, pluginId, now)
   const all = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -827,7 +874,18 @@ function stageChild(options: InstallOptions): string {
 export function appendPluginAudit(
   dataDir: string,
   event: {
-    action: 'install' | 'update' | 'rollback' | 'uninstall' | 'kill-switch' | 'safe-mode'
+    action:
+      | 'install'
+      | 'update'
+      | 'rollback'
+      | 'uninstall'
+      | 'kill-switch'
+      | 'safe-mode'
+      | 'start'
+      | 'stop'
+      | 'grant'
+      | 'revoke'
+      | 'ui-trust'
     id: string
     version?: string
     ok: boolean
@@ -1075,17 +1133,17 @@ export function isPluginSafeModeEnabled(env: NodeJS.ProcessEnv = process.env): b
 
 export function isPluginBlockedByPolicy(
   dataDir: string,
-  record: Pick<InstallRecord, 'keyId'>,
+  record: Pick<InstallRecord, 'keyId' | 'fingerprint'>,
   env: NodeJS.ProcessEnv = process.env
 ): string | null {
   if (isPluginSafeModeEnabledFor(dataDir, env)) return 'PLUGIN_SAFE_MODE'
   if (isPluginKillSwitchEnabled(dataDir)) return 'PLUGIN_KILL_SWITCH'
-  if (record.keyId) {
-    try {
-      if (readPluginRevocations(dataDir).keys[record.keyId]) return 'PLUGIN_REVOKED'
-    } catch {
-      // 无吊销文件
-    }
+  try {
+    const revoked = readPluginRevocations(dataDir)
+    if (record.keyId && revoked.keys[record.keyId]) return 'PLUGIN_REVOKED'
+    if (record.fingerprint && revoked.fingerprints[record.fingerprint]) return 'PLUGIN_REVOKED'
+  } catch {
+    // 无吊销文件
   }
   return null
 }
@@ -1566,6 +1624,17 @@ function installPluginImpl(options: InstallOptions): InstallResult {
     rmSync(stagingDir, { recursive: true, force: true })
     return { ok: false, code: 'PACKAGE_MANIFEST_INVALID', message: 'id 与包名不一致' }
   }
+  // 同版本更新会覆盖 plugin-packages/<id>/<version>，而 previous.packageDir 指向同一目录，
+  // 回滚会变成“版本号旧、代码新”的假回滚。要求作者 bump 版本或先卸载。
+  if (existing && existing.version === manifest.version) {
+    rmSync(stagingDir, { recursive: true, force: true })
+    return {
+      ok: false,
+      // 复用已登记 code（ERROR_CODES 单一真源）；具体原因放 message，UI 直接展示。
+      code: 'PLUGIN_OPERATION_FAILED',
+      message: `已安装 ${manifest.version}；同版本重装会覆盖回滚快照，请提升版本号或先卸载`
+    }
+  }
   const finalDir = join(options.dataDir, 'plugin-packages', id, manifest.version)
   if (existsSync(finalDir) && !isUpdate) {
     // 同版本重装：覆盖前先移除旧目录
@@ -1586,29 +1655,41 @@ function installPluginImpl(options: InstallOptions): InstallResult {
     id,
     version: manifest.version,
     name: manifest.name,
+    description: manifest.description,
     packageDir: finalDir,
     dataDir,
     trustLevel: verified.trust,
     status: 'installed',
     apiVersion: manifest.apiVersion,
     keyId: verified.signature.keyId,
-    enabled: true,
+    fingerprint: verified.fingerprint,
+    // 更新保留用户停用状态；只有首次安装才默认启用。旧实现每次更新都写 true，
+    // 会把用户明确停用的插件重新拉起来。
+    enabled: existing?.enabled ?? true,
     installedAt: existing?.installedAt ?? now,
     updatedAt: now,
     entry,
     permissions: manifest.permissions,
     configSchema: manifest.configSchema,
+    // UI 信任不在更新时继承：UI 代码变了就必须重新开启
+    ...(manifest.ui ? { ui: manifest.ui, uiTrust: 'blocked' as const } : {}),
     ...(isUpdate
       ? {
           previous: {
             version: existing.version,
+            name: existing.name,
+            description: existing.description,
+            keyId: existing.keyId,
+            fingerprint: existing.fingerprint,
+            trustLevel: existing.trustLevel,
             packageDir: existing.packageDir,
             dataDir: existing.dataDir,
             backupDir,
             apiVersion: existing.apiVersion,
             installedAt: existing.installedAt,
             permissions: existing.permissions,
-            configSchema: existing.configSchema
+            configSchema: existing.configSchema,
+            ui: existing.ui
           }
         }
       : {})
@@ -1643,7 +1724,16 @@ export type RollbackResult =
   | { ok: true; record: InstallRecord }
   | { ok: false; code: string; message: string }
 
-export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResult {
+/**
+ * 回滚预检：只做无副作用的校验（previous 存在、旧包目录存在、备份快照完整）。
+ *
+ * 运行时必须先预检、后 stop：单版本插件点回滚时，旧实现会先停进程再发现
+ * PLUGIN_NO_PREVIOUS，结果“回滚失败”却把插件留在 stopped。
+ */
+export function previewRollback(
+  dataDir: string,
+  pluginId: string
+): { ok: true; record: InstallRecord } | { ok: false; code: string; message: string } {
   const state = readInstallState(dataDir)
   const current = state.plugins[pluginId]
   if (!current) return { ok: false, code: 'PLUGIN_NOT_INSTALLED', message: pluginId }
@@ -1651,17 +1741,103 @@ export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResul
   if (!existsSync(current.previous.packageDir)) {
     return { ok: false, code: 'PLUGIN_PREVIOUS_MISSING', message: current.previous.packageDir }
   }
-  if (current.previous.backupDir && existsSync(current.previous.backupDir)) {
+  if (current.previous.backupDir) {
+    // 已登记快照但目录被 prune/手工删除：不能“版本变旧但数据仍是新版本”地假回滚。
+    if (!existsSync(current.previous.backupDir)) {
+      return { ok: false, code: 'PLUGIN_PREVIOUS_MISSING', message: `备份快照缺失：${current.previous.backupDir}` }
+    }
     const verified = verifyBackupSnapshot(current.previous.backupDir, pluginId)
     if (!verified.ok) {
       return { ok: false, code: 'PLUGIN_OPERATION_FAILED', message: `备份快照校验失败：${verified.reason}` }
     }
-    rmSync(current.dataDir, { recursive: true, force: true })
-    copyDir(current.previous.backupDir, current.dataDir)
+  }
+  return { ok: true, record: current }
+}
+
+/** 用 staging 目录原子替换目标目录；失败时恢复旧目录，避免半恢复。 */
+function replaceDirFromStaging(staging: string, dest: string): void {
+  const old = `${dest}.rollback-old-${process.pid}-${Date.now()}`
+  const hasOld = existsSync(dest)
+  if (hasOld) renameSync(dest, old)
+  try {
+    renameSync(staging, dest)
+  } catch (error) {
+    if (hasOld) {
+      try {
+        renameSync(old, dest)
+      } catch {
+        /* 保留 old 供人工恢复；错误继续上抛 */
+      }
+    }
+    throw error
+  }
+  if (hasOld) rmSync(old, { recursive: true, force: true })
+}
+
+function restoreSnapshotAtomically(
+  dataDir: string,
+  pluginId: string,
+  snapshotRoot: string,
+  pluginDataDir: string
+): void {
+  const suffix = `${process.pid}-${Date.now()}`
+  const staging = `${pluginDataDir}.restore-${suffix}`
+  rmSync(staging, { recursive: true, force: true })
+  mkdirSync(staging, { recursive: true })
+  try {
+    copyDir(snapshotRoot, staging)
+    // __ctx_db 只是快照内部载体，不能留在 plugin-data
+    rmSync(join(staging, SNAPSHOT_CTX_DB_DIR), { recursive: true, force: true })
+    replaceDirFromStaging(staging, pluginDataDir)
+
+    const dbSnapshot = join(snapshotRoot, SNAPSHOT_CTX_DB_DIR)
+    const dbDir = join(dataDir, 'plugins', pluginId)
+    if (existsSync(dbSnapshot)) {
+      const dbStaging = `${dbDir}.restore-${suffix}`
+      rmSync(dbStaging, { recursive: true, force: true })
+      copyDir(dbSnapshot, dbStaging)
+      replaceDirFromStaging(dbStaging, dbDir)
+    } else {
+      // 旧版本没有 ctx.db：不能把新版本 DB 留给旧代码
+      rmSync(dbDir, { recursive: true, force: true })
+    }
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+}
+
+export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResult {
+  const preview = previewRollback(dataDir, pluginId)
+  if (!preview.ok) {
+    appendPluginAudit(dataDir, { action: 'rollback', id: pluginId, ok: false, code: preview.code })
+    return preview
+  }
+  const state = readInstallState(dataDir)
+  const current = state.plugins[pluginId]
+  if (!current || !current.previous) {
+    return { ok: false, code: 'PLUGIN_NO_PREVIOUS', message: pluginId }
+  }
+  if (current.previous.backupDir && existsSync(current.previous.backupDir)) {
+    try {
+      restoreSnapshotAtomically(dataDir, pluginId, current.previous.backupDir, current.dataDir)
+    } catch (error) {
+      appendPluginAudit(dataDir, { action: 'rollback', id: pluginId, ok: false, code: 'PLUGIN_OPERATION_FAILED' })
+      return {
+        ok: false,
+        code: 'PLUGIN_OPERATION_FAILED',
+        message: `回滚恢复失败（已保留旧数据目录）：${(error as Error)?.message ?? error}`
+      }
+    }
   }
   const record: InstallRecord = {
     ...current,
     version: current.previous.version,
+    name: current.previous.name ?? current.name,
+    description: current.previous.description,
+    keyId: current.previous.keyId ?? current.keyId,
+    fingerprint: current.previous.fingerprint ?? current.fingerprint,
+    trustLevel: current.previous.trustLevel ?? current.trustLevel,
     packageDir: current.previous.packageDir,
     dataDir: current.previous.dataDir,
     apiVersion: current.previous.apiVersion ?? current.apiVersion,
@@ -1671,11 +1847,215 @@ export function rollbackPlugin(dataDir: string, pluginId: string): RollbackResul
     lastError: undefined,
     permissions: current.previous.permissions ?? current.permissions,
     configSchema: current.previous.configSchema ?? current.configSchema,
+    // 旧版本没有 ui 时必须回到“未声明”，不能把新版 ui 指到旧 packageDir 上
+    ui: current.previous.ui,
+    // 回滚换版本，UI 代码可能变化，信任必须重新确认
+    uiTrust: 'blocked',
+    uiTrustedAt: undefined,
     previous: undefined
   }
   writeInstallState(dataDir, { schema: 1, plugins: { ...state.plugins, [pluginId]: record } })
   appendPluginAudit(dataDir, { action: 'rollback', id: pluginId, version: record.version, ok: true })
   return { ok: true, record }
+}
+
+/**
+ * 安全模式/总开关/强制撤销时把所有插件的 UI 信任收回。
+ * 只改安装态，不碰代码；返回被收回的插件数供审计。
+ */
+export function blockAllPluginUiTrust(dataDir: string): number {
+  const state = readInstallState(dataDir)
+  let changed = 0
+  const plugins: Record<string, InstallRecord> = {}
+  for (const [id, record] of Object.entries(state.plugins)) {
+    if (record.uiTrust === 'allowed') {
+      changed++
+      plugins[id] = { ...record, uiTrust: 'blocked', uiTrustedAt: undefined }
+    } else {
+      plugins[id] = record
+    }
+  }
+  if (changed > 0) writeInstallState(dataDir, { schema: 1, plugins })
+  return changed
+}
+
+/** 按 keyId 只收回命中吊销的插件，避免“索引里任何历史吊销都清空全部 UI 信任”。 */
+export function blockPluginUiTrustByKey(dataDir: string, keyId: string): number {
+  const state = readInstallState(dataDir)
+  let changed = 0
+  const plugins: Record<string, InstallRecord> = {}
+  for (const [id, record] of Object.entries(state.plugins)) {
+    if ((record.keyId === keyId || record.fingerprint === keyId) && record.uiTrust === 'allowed') {
+      changed++
+      plugins[id] = { ...record, uiTrust: 'blocked', uiTrustedAt: undefined }
+    } else {
+      plugins[id] = record
+    }
+  }
+  if (changed > 0) writeInstallState(dataDir, { schema: 1, plugins })
+  return changed
+}
+
+/** A：只有自签插件允许开启同页 UI；更新/回滚已在 record 构造时重置为 blocked */
+export function setPluginUiTrust(
+  dataDir: string,
+  pluginId: string,
+  allowed: boolean
+): { ok: true; record: InstallRecord } | { ok: false; code: string; message: string } {
+  const state = readInstallState(dataDir)
+  const current = state.plugins[pluginId]
+  if (!current) return { ok: false, code: 'PLUGIN_NOT_INSTALLED', message: pluginId }
+  if (!current.ui) return { ok: false, code: 'PLUGIN_UI_NOT_DECLARED', message: pluginId }
+  // 全信任页面不能绕过安全模式/总开关/吊销：读取路径也会再查一次。
+  if (allowed) {
+    const blocked = isPluginBlockedByPolicy(dataDir, current)
+    if (blocked) return { ok: false, code: blocked, message: '当前策略禁止开启插件页面' }
+  }
+  if (allowed && current.trustLevel !== 'self') {
+    return { ok: false, code: 'PLUGIN_UI_TRUST_DENIED', message: '同页 UI 只允许自签插件开启' }
+  }
+  const record: InstallRecord = {
+    ...current,
+    uiTrust: allowed ? 'allowed' : 'blocked',
+    uiTrustedAt: allowed ? Date.now() : undefined
+  }
+  writeInstallState(dataDir, { schema: 1, plugins: { ...state.plugins, [pluginId]: record } })
+  return { ok: true, record }
+}
+
+/**
+ * A：读取并校验已安装插件的 UI 文件。
+ *
+ * 只在 uiTrust=allowed 时返回；SHA-256 对照安装时冻结的 SIGNATURE 文件集，
+ * 防止安装后被替换。这里不重复验 Ed25519（安装期已验），但文件内容必须与
+ * 签名清单一致。
+ */
+export function readInstalledUiBundle(
+  dataDir: string,
+  pluginId: string
+): { ok: true; data: { entry: string; code: string; styles: string[]; hash: string } } | { ok: false; code: string; message: string } {
+  const state = readInstallState(dataDir)
+  const record = state.plugins[pluginId]
+  if (!record) return { ok: false, code: 'PLUGIN_NOT_INSTALLED', message: pluginId }
+  if (!record.ui) return { ok: false, code: 'PLUGIN_UI_NOT_DECLARED', message: pluginId }
+  if (record.uiTrust !== 'allowed') return { ok: false, code: 'PLUGIN_UI_NOT_TRUSTED', message: '插件页面未获信任' }
+  const blocked = isPluginBlockedByPolicy(dataDir, record)
+  if (blocked) return { ok: false, code: blocked, message: '当前策略禁止加载插件页面' }
+  let signature: { files?: Array<{ path?: string; sha256?: string }> }
+  try {
+    signature = JSON.parse(readFileSync(join(record.packageDir, 'SIGNATURE'), 'utf8'))
+  } catch {
+    return { ok: false, code: 'PACKAGE_SIGNATURE_INVALID', message: 'SIGNATURE 读取失败' }
+  }
+  const files = Array.isArray(signature.files) ? signature.files : []
+  const readVerified = (rel: string, maxBytes: number): { ok: true; text: string } | { ok: false; code: string; message: string } => {
+    const entry = files.find((file) => file.path === rel)
+    if (!entry || typeof entry.sha256 !== 'string') {
+      return { ok: false, code: 'PACKAGE_FILESET_MISMATCH', message: `UI 文件未签名：${rel}` }
+    }
+    try {
+      const buf = readFileSync(join(record.packageDir, rel))
+      if (buf.byteLength > maxBytes) {
+        return { ok: false, code: 'PLUGIN_UI_BUNDLE_TOO_LARGE', message: rel }
+      }
+      const actual = createHash('sha256').update(buf).digest('hex')
+      if (actual !== entry.sha256) {
+        return { ok: false, code: 'PACKAGE_HASH_MISMATCH', message: rel }
+      }
+      return { ok: true, text: buf.toString('utf8') }
+    } catch {
+      return { ok: false, code: 'PLUGIN_UI_BUNDLE_MISSING', message: rel }
+    }
+  }
+  const entry = readVerified(record.ui.entry, 2 * 1024 * 1024)
+  if (!entry.ok) return entry
+  const styles: string[] = []
+  for (const style of record.ui.styles ?? []) {
+    const read = readVerified(style, 512 * 1024)
+    if (!read.ok) return read
+    styles.push(read.text)
+  }
+  const hash = createHash('sha256')
+    .update(entry.text)
+    .update(styles.join('\n'))
+    .digest('hex')
+  return { ok: true, data: { entry: record.ui.entry, code: entry.text, styles, hash } }
+}
+
+/**
+ * A：读取单个已安装 UI 文件（供 umi-plugin:// 协议使用）。
+ *
+ * 与 readInstalledUiBundle 的差别：不把代码塞进 IPC，而是按请求逐文件返回；
+ * 静态 import/相对 import 都由协议处理器走同一套校验。
+ */
+export function readInstalledUiFile(
+  dataDir: string,
+  pluginId: string,
+  relPath: string,
+  keyring?: PluginKeyring
+): { ok: true; data: Buffer; contentType: string } | { ok: false; code: string; message: string } {
+  const state = readInstallState(dataDir)
+  const record = state.plugins[pluginId]
+  if (!record) return { ok: false, code: 'PLUGIN_NOT_INSTALLED', message: pluginId }
+  if (!record.ui) return { ok: false, code: 'PLUGIN_UI_NOT_DECLARED', message: pluginId }
+  if (record.uiTrust !== 'allowed') return { ok: false, code: 'PLUGIN_UI_NOT_TRUSTED', message: '插件页面未获信任' }
+  const blocked = isPluginBlockedByPolicy(dataDir, record)
+  if (blocked) return { ok: false, code: blocked, message: '当前策略禁止加载插件页面' }
+  // 只允许 UI 目录下的相对路径；签名文件集再做一次精确匹配
+  if (!relPath.startsWith('ui/') || relPath.includes('\\') || relPath.includes('..') || /^[A-Za-z]:/.test(relPath)) {
+    return { ok: false, code: 'PLUGIN_UI_PATH_INVALID', message: relPath }
+  }
+  let signature: { files?: Array<{ path?: string; sha256?: string }> }
+  let parsedSignature: unknown
+  try {
+    parsedSignature = JSON.parse(readFileSync(join(record.packageDir, 'SIGNATURE'), 'utf8'))
+    signature = parsedSignature as { files?: Array<{ path?: string; sha256?: string }> }
+  } catch {
+    return { ok: false, code: 'PACKAGE_SIGNATURE_INVALID', message: 'SIGNATURE 读取失败' }
+  }
+  // 不能只信 packageDir 内的 SHA256 清单（清单和文件都可写）：重验 Ed25519 + 安装指纹。
+  const shape = validateSignatureShape(parsedSignature)
+  if (!shape.ok) return { ok: false, code: 'PACKAGE_SIGNATURE_INVALID', message: shape.errors.join('; ') }
+  const sig = shape.signature
+  const publicKeyBase64 = keyring?.keys[sig.keyId]?.publicKey ?? sig.publicKey
+  if (!publicKeyBase64) return { ok: false, code: 'PACKAGE_KEY_UNKNOWN', message: sig.keyId }
+  let spki: Buffer
+  try {
+    const key = createPublicKey({ key: Buffer.from(publicKeyBase64, 'base64'), format: 'der', type: 'spki' })
+    const signed = verifyEd25519(
+      null,
+      Buffer.from(canonicalSignaturePayload(sig), 'utf8'),
+      key,
+      Buffer.from(sig.signature, 'base64')
+    )
+    if (!signed) return { ok: false, code: 'PACKAGE_SIGNATURE_MISMATCH', message: 'UI 签名不匹配' }
+    spki = key.export({ type: 'spki', format: 'der' }) as Buffer
+  } catch (e) {
+    return { ok: false, code: 'PACKAGE_SIGNATURE_INVALID', message: (e as Error)?.message ?? '签名公钥非法' }
+  }
+  if (record.fingerprint && fingerprintFromPublicKey(spki) !== record.fingerprint) {
+    return { ok: false, code: 'PACKAGE_KEY_FINGERPRINT_MISMATCH', message: sig.keyId }
+  }
+  const files = Array.isArray(signature.files) ? signature.files : []
+  const expected = files.find((file) => file.path === relPath)
+  if (!expected || typeof expected.sha256 !== 'string') {
+    return { ok: false, code: 'PACKAGE_FILESET_MISMATCH', message: `UI 文件未签名：${relPath}` }
+  }
+  try {
+    const buf = readFileSync(join(record.packageDir, relPath))
+    if (buf.byteLength > 4 * 1024 * 1024) {
+      return { ok: false, code: 'PLUGIN_UI_BUNDLE_TOO_LARGE', message: relPath }
+    }
+    const actual = createHash('sha256').update(buf).digest('hex')
+    if (actual !== expected.sha256) {
+      return { ok: false, code: 'PACKAGE_HASH_MISMATCH', message: relPath }
+    }
+    const ext = relPath.slice(relPath.lastIndexOf('.')).toLowerCase()
+    const contentType = ext === '.css' ? 'text/css' : ext === '.mjs' || ext === '.js' ? 'text/javascript' : 'application/octet-stream'
+    return { ok: true, data: buf, contentType }
+  } catch {
+    return { ok: false, code: 'PLUGIN_UI_BUNDLE_MISSING', message: relPath }
+  }
 }
 
 export type ExportDataResult =
@@ -1900,6 +2280,8 @@ export function uninstallPlugin(
       })
       // ctx.db 落在 <dataDir>/plugins/<id>（与配置目录不同），必须一起删，否则 keepData=false 仍残留数据库
       rmSync(join(dataDir, 'plugins', pluginId), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      // 快照里的 __ctx_db 也含数据库；keepData=false 必须连快照一起删
+      rmSync(join(dataDir, 'plugin-backups', pluginId), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     } catch {
       // 数据目录删失败不影响卸载完成（下次可手动清理）
     }

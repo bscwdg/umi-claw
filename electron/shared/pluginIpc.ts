@@ -37,6 +37,12 @@ export const PLUGIN_IPC = {
   safeModeSet: 'plugin:safe-mode:set',
   setEnabled: 'plugin:setEnabled',
   uninstall: 'plugin:uninstall',
-  update: 'plugin:update'
+  update: 'plugin:update',
+  /** A：同页插件 UI 信任开关（仅自签插件） */
+  uiTrustSet: 'plugin:ui-trust:set',
+  /** 详情弹窗：读取插件日志尾部（已脱敏，只读） */
+  logTail: 'plugin:log:tail',
+  /** 详情弹窗：生命周期事件（安装/更新/回滚/启停/授权/UI 信任） */
+  lifecycleList: 'plugin:lifecycle:list'
 } as const
 

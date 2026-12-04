@@ -53,8 +53,8 @@ await r.check('U2', '打包安装：无 data/ → <appData>/UmiClaw', () => {
   return '安装 ✓'
 })
 
-await r.check('U3', '开发探针：三种 PROBE env 独立 userData；CLAW_DATA_DIR 优先', () => {
-  for (const key of ['UMI_STARTUP_PROBE', 'UMI_ISOLATION_PROBE', 'UMI_INSTALL_PROBE']) {
+await r.check('U3', '开发探针：四种 PROBE env 独立 userData；CLAW_DATA_DIR 优先', () => {
+  for (const key of ['UMI_STARTUP_PROBE', 'UMI_ISOLATION_PROBE', 'UMI_INSTALL_PROBE', 'UMI_UI_LOAD_PROBE']) {
     const env = { [key]: '1' }
     const { result, calls } = run({ env })
     assertEq(result.probe, true, `${key} 命中探针`)

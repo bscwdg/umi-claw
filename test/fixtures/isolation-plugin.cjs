@@ -7,7 +7,8 @@ module.exports = {
       pong: true,
       echo: payload ?? null,
       host: ctx.host,
-      pluginId: ctx.pluginId
+      pluginId: ctx.pluginId,
+      config: ctx.config
     }))
     ctx.jobs.every(60_000, () => {
       ticks += 1

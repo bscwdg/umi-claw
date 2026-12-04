@@ -25,6 +25,13 @@ export interface PluginContributes {
   commands?: string[]
 }
 
+/** Umi 插件页面声明（全信任同页 UI，A 方案） */
+export interface PluginUiDeclaration {
+  apiVersion: 1
+  entry: string
+  styles?: string[]
+}
+
 export interface PluginPermissions {
   fs?: { read?: string[]; write?: string[] }
   network?: string[]
@@ -59,6 +66,8 @@ export interface PluginManifest {
    */
   channels: string[]
   contributes?: PluginContributes
+  /** 可选的同页插件页面（第三方 v1 默认不启用；仅 uiTrust=allowed 时加载） */
+  ui?: PluginUiDeclaration
   /** 首次安装是否默认启用 */
   defaultEnabled: boolean
   /** 原始清单（保留未知字段，向前兼容） */
@@ -216,6 +225,43 @@ export function satisfiesHostRange(hostVersion: string, range: string): boolean 
 
 function fail(message: string, field: string, pluginId?: string): never {
   throw new PluginManifestError('MANIFEST_INVALID', message, { field, pluginId })
+}
+
+/** ui entry/styles 只允许包内 ui/ 下的相对路径；禁 ..、绝对路径、反斜杠、URL */
+function isSafeUiPath(path: string, extension: '.js' | '.mjs' | '.css'): boolean {
+  if (!path.startsWith('ui/')) return false
+  if (path.includes('\\') || path.includes('..') || /^[A-Za-z]:/.test(path)) return false
+  if (!path.endsWith(extension)) return false
+  return /^ui\/[A-Za-z0-9._/-]+$/.test(path)
+}
+
+export function parseUiDeclaration(raw: unknown, pluginId: string): PluginUiDeclaration | undefined {
+  if (raw === undefined) return undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    fail('ui 必须是对象', 'ui', pluginId)
+  }
+  const obj = raw as Record<string, unknown>
+  const allowed = new Set(['apiVersion', 'entry', 'styles'])
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) fail(`ui 未知键：${key}`, `ui.${key}`, pluginId)
+  }
+  if (obj.apiVersion !== 1) fail('ui.apiVersion 只支持 1', 'ui.apiVersion', pluginId)
+  if (typeof obj.entry !== 'string' || !isSafeUiPath(obj.entry, '.js') && !isSafeUiPath(obj.entry, '.mjs')) {
+    fail('ui.entry 必须是 ui/ 下的 .js/.mjs 相对路径', 'ui.entry', pluginId)
+  }
+  let styles: string[] | undefined
+  if (obj.styles !== undefined) {
+    if (!Array.isArray(obj.styles) || obj.styles.length > 8) {
+      fail('ui.styles 必须是最多 8 项的数组', 'ui.styles', pluginId)
+    }
+    styles = obj.styles.map((style) => {
+      if (typeof style !== 'string' || !isSafeUiPath(style, '.css')) {
+        fail('ui.styles 只允许 ui/ 下的 .css 相对路径', 'ui.styles', pluginId)
+      }
+      return style
+    })
+  }
+  return { apiVersion: 1, entry: obj.entry, ...(styles ? { styles } : {}) }
 }
 
 function asStringArray(value: unknown, field: string, pluginId?: string): string[] {
@@ -457,6 +503,7 @@ export function parseManifest(raw: unknown, source = '<inline>'): PluginManifest
   }
 
   const permissions = parsePermissions(obj.permissions, id)
+  const ui = parseUiDeclaration(obj.ui, id)
 
   return {
     id,
@@ -471,6 +518,7 @@ export function parseManifest(raw: unknown, source = '<inline>'): PluginManifest
     activation,
     migrations,
     contributes,
+    ui,
     defaultEnabled,
     raw: obj
   }

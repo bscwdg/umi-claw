@@ -250,8 +250,11 @@ export function createChildRuntime(options: ChildRuntimeOptions): ChildRuntime {
     ctx.pluginId = message.pluginId
     ctx.id = message.pluginId
     ctx.version = message.pluginVersion ?? '0.0.0'
-    // 第三方 ctx.config 只在 permissions.services 含 config 时存在（与文档一致，不能靠 init 载荷绕过）
-    ctx.config = (message.services ?? []).includes('config') ? message.config : undefined
+    // ctx.config 是宿主注入的只读启动快照，不是可申请服务：config 不在第三方公开
+    // service allowlist 里（serviceAllowlist.ts），用 services 门控会让所有第三方插件
+    // 永远拿不到设置页保存的值。这里无条件接收；权限边界由“宿主只传本插件自己的
+    // config.json”保证，不额外暴露其它插件/宿主配置。
+    ctx.config = message.config
     ctx.host.version = message.hostVersion
     ctx.services = Object.fromEntries((message.services ?? []).map((name) => [name, serviceProxy(name)]))
     if (typeof message.serviceTimeoutMs === 'number' && message.serviceTimeoutMs > 0) {

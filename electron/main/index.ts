@@ -64,6 +64,8 @@ import { configureUserDataPaths } from './startup/userData'
 import { readActualGatewayPort } from './startup/gatewayPort'
 import { runStartupProbes } from './startup/probes'
 import { registerAppProtocol } from './startup/appProtocol'
+import { registerPluginUiProtocol } from './startup/pluginUiProtocol'
+import { readInstalledUiFile } from './services/pluginInstaller'
 import { registerSessionUsage } from './startup/sessionUsage'
 import { createAppTray } from './startup/tray'
 import {
@@ -1376,6 +1378,17 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
       corsEnabled: true
     }
+  },
+  {
+    // A：插件页面资源。必须 standard/secure，才能被 renderer 当 ESM 加载；
+    // 不设 bypassCSP，CSP 里显式放行 umi-plugin:。
+    scheme: 'umi-plugin',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true
+    }
   }
 ])
 configureUserDataPaths({
@@ -1423,7 +1436,11 @@ app.whenReady().then(async () => {
       utilityProcess,
       resourcesPath: process.resourcesPath,
       dirname: __dirname,
-      cwd: process.cwd()
+      cwd: process.cwd(),
+      createWindow: (options) => new BrowserWindow(options as Electron.BrowserWindowConstructorOptions),
+      protocolHandle: (scheme, handler) => {
+        protocol.handle(scheme, handler)
+      }
     })
   ) {
     return
@@ -1442,6 +1459,14 @@ app.whenReady().then(async () => {
   configManager = new ConfigManager()
   skillSyncService = new SkillSyncService(configManager)
   clawManager = new ClawManager(configManager, resourcesRoot())
+
+  // A：插件页面只从安装目录读取，按 uiTrust/SIGNATURE/sha256 校验；不经过 app://
+  registerPluginUiProtocol({
+    dataDir: () => configManager.getDataDir(),
+    register: (scheme, handler) => protocol.handle(scheme, handler),
+    readFile: readInstalledUiFile,
+    logger: (message) => console.error(message)
+  })
 
   // 5.x P1：本地埋点（首启/会话 → 北极星）。只写 <dataDir>/telemetry/*.jsonl，
   // 不上报、不含会话内容/路径，用户可在「运行指标」页关闭；失败不影响启动。

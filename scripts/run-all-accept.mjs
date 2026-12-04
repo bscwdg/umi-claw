@@ -121,6 +121,8 @@ const ACCEPT = [
   ['character.redteam', 'test/character.redteam.accept.mjs'],
   // C7：第三方 UI iframe/sandbox spike（Phase 3 收缩结论）
   ['plugin-ui-sandbox', 'test/plugin-ui-sandbox.accept.mjs'],
+  // A：同页插件 UI 的安装态/信任/哈希/协议 URL 校验
+  ['plugin-ui-trust', 'test/plugin-ui-trust.accept.mjs'],
   // B3：http/dialog 服务桥（域名 allowlist / 体积超时 / pickFile）
   ['plugin-http-dialog', 'test/plugin-http-dialog.accept.mjs'],
   // A2：SDK 统一入口 alias/打包/ratchet
@@ -238,7 +240,8 @@ const E2E = [
   ['one-day e2e', 'test/one-day.e2e.mjs'],
   ['startup e2e', 'test/startup.e2e.mjs'],
   ['isolation e2e', 'test/plugin-isolation.e2e.mjs'],
-  ['install e2e', 'test/plugin-install.e2e.mjs']
+  ['install e2e', 'test/plugin-install.e2e.mjs'],
+  ['ui-load e2e', 'test/plugin-ui-load.e2e.mjs']
 ]
 const SMOKE = ['packaged smoke', 'test/packaged.smoke.mjs']
 

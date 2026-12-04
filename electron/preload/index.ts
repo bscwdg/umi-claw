@@ -752,6 +752,13 @@ const api = {
     exportData: (id: string, targetFile: string) =>
       call<{ path: string; files: number; bytes: number }>(PLUGIN_IPC.exportData, { id, targetFile }),
     installed: () => call<{ schema: 1; plugins: Record<string, unknown> }>(PLUGIN_IPC.installed),
+    // A：同页插件 UI。信任开关只对自签插件开放；bundle 由主进程校验 SIGNATURE 后返回。
+    setUiTrust: (id: string, allowed: boolean) =>
+      call<Record<string, unknown>>(PLUGIN_IPC.uiTrustSet, { id, allowed }),
+    getLogTail: (id: string, limit = 200) =>
+      call<{ lines: string[] }>(PLUGIN_IPC.logTail, { id, limit }),
+    getLifecycle: (id: string, limit = 50) =>
+      call<{ events: Array<Record<string, unknown>> }>(PLUGIN_IPC.lifecycleList, { id, limit }),
     revocations: () =>
       call<{ schema: 1; keys: Record<string, unknown>; fingerprints: Record<string, unknown> }>(
         PLUGIN_IPC.revocationsGet

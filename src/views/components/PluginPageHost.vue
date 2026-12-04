@@ -1,0 +1,131 @@
+<template>
+  <div class="plugin-page-host">
+    <p v-if="loading" class="meta">正在加载插件页面…</p>
+    <p v-else-if="error" class="error-line">{{ error }}</p>
+    <p v-if="toastMessage" class="plugin-toast">{{ toastMessage }}</p>
+    <div ref="mountEl" class="plugin-page-mount" :class="{ hidden: loading || Boolean(error) }"></div>
+  </div>
+</template>
+
+<script setup lang="ts">
+// src/views/components/PluginPageHost.vue —— A：全信任同页插件 UI 挂载点
+//
+// 安全边界写在 ADR 里：插件 UI 与宿主同页运行，能访问 window.api/DOM，不是沙箱。
+// 宿主只负责：
+//   1. 通过 umi-plugin:// 协议从安装目录加载已校验的 ui/index.js；
+//   2. 在 Shadow DOM 里挂载，避免插件 CSS 污染宿主；
+//   3. 关闭页签时调用插件清理函数。
+// 它不假装能限制插件权限；uiTrust 只是“是否允许加载”的开关。
+
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+
+const props = defineProps<{ pluginId: string; entry: string; styles?: string[]; version?: string }>()
+const mountEl = ref<HTMLElement | null>(null)
+const loading = ref(true)
+const error = ref('')
+const toastMessage = ref('')
+let cleanup: (() => void) | null = null
+let disposed = false
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+
+function showToast(message: string): void {
+  toastMessage.value = message
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toastMessage.value = ''
+    toastTimer = null
+  }, 3000)
+}
+
+function buildCtx() {
+  const id = props.pluginId
+  return {
+    pluginId: id,
+    // 原始信封：插件自己按 {ok,data}/{ok,error} 分支，不依赖跨桥自定义错误属性
+    invoke: (method: string, payload?: unknown) => window.api.plugins.invokeIsolatedEnvelope(id, method, payload),
+    getConfig: () => window.api.plugins.getConfig(id),
+    saveConfig: (config: Record<string, unknown>) => window.api.plugins.setConfig(id, config),
+    toast: (message: string) => showToast(String(message ?? ''))
+  }
+}
+
+function showError(message: string): void {
+  error.value = message
+  loading.value = false
+}
+
+function cacheBust(): string {
+  const version = String(props.version ?? '').trim()
+  return version ? `?v=${encodeURIComponent(version)}` : ''
+}
+
+onMounted(async () => {
+  if (!mountEl.value) return
+  try {
+    if (!props.entry) {
+      showError('插件没有声明 ui.entry')
+      return
+    }
+    // 协议处理器会再校验 uiTrust + SIGNATURE + sha256；这里只负责 import。
+    // 带 ?v= 版本参数：更新/回滚后重新允许时不能复用旧 ESM module map。
+    const suffix = cacheBust()
+    const moduleUrl = `umi-plugin://${props.pluginId}/${props.entry}${suffix}`
+    const shadow = mountEl.value.attachShadow({ mode: 'open' })
+    if (Array.isArray(props.styles)) {
+      for (const style of props.styles) {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = `umi-plugin://${props.pluginId}/${style}${suffix}`
+        shadow.appendChild(link)
+      }
+    }
+    const root = document.createElement('div')
+    root.className = 'plugin-page-root'
+    shadow.appendChild(root)
+
+    const mod = await import(/* @vite-ignore */ moduleUrl)
+    if (disposed) return
+    const mount = mod?.mount ?? mod?.default?.mount
+    if (typeof mount !== 'function') {
+      showError('插件页面缺少 mount(container, ctx) 导出')
+      return
+    }
+    const returned = mount(root, buildCtx())
+    cleanup = typeof returned === 'function' ? returned : null
+    loading.value = false
+  } catch (e) {
+    if (!disposed) showError((e as Error)?.message ?? '插件页面加载失败')
+  }
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  if (toastTimer) clearTimeout(toastTimer)
+  try {
+    cleanup?.()
+  } catch {
+    /* 插件清理失败不能阻断宿主关闭弹窗 */
+  }
+  cleanup = null
+})
+</script>
+
+<style scoped>
+.plugin-page-host {
+  min-height: 160px;
+}
+.plugin-page-mount {
+  min-height: 160px;
+}
+.plugin-page-mount.hidden {
+  display: none;
+}
+.plugin-toast {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+</style>

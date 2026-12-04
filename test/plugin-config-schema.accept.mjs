@@ -280,8 +280,8 @@ await r.check('C6-D', '设置页默认值播种：仅合法标量、已保存值
   assertEq(merged.flag, true, '已保存 false/布尔覆盖默认')
   assertEq(merged.mode, 'a', '缺失字段用默认')
 
-  const ui = readFileSync(join(repoRoot, 'src', 'views', 'PluginManager.vue'), 'utf8')
-  assert(/mergeConfigValues\(record\?\.configSchema, saved\)/.test(ui), '设置页加载时用 mergeConfigValues')
+  const ui = readFileSync(join(repoRoot, 'src', 'views', 'components', 'PluginDetailDialog.vue'), 'utf8')
+  assert(/mergeConfigValues\(props\.item\.configSchema, saved/.test(ui), '详情设置页加载时用 mergeConfigValues')
   return '默认值播种 ✓'
 })
 

@@ -58,6 +58,7 @@ await r.check('D4', '接线：plugin:dev-mode IPC 带 {ok,data} 信封 + preload
   const runtime = readFileSync(join(repoRoot, 'electron', 'main', 'services', 'pluginRuntime.ts'), 'utf8')
   const preload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
   const page = readFileSync(join(repoRoot, 'src', 'views', 'PluginManager.vue'), 'utf8')
+  const detail = readFileSync(join(repoRoot, 'src', 'views', 'components', 'PluginDetailDialog.vue'), 'utf8')
   assert(runtime.includes('PLUGIN_IPC.devMode'), 'IPC 通道')
   assert(
     /handle\(PLUGIN_IPC\.devMode,\s*\(\)\s*=>\s*\(\{\s*ok:\s*true,\s*data:\s*resolveDevMode/.test(runtime),
@@ -71,7 +72,7 @@ await r.check('D4', '接线：plugin:dev-mode IPC 带 {ok,data} 信封 + preload
   assert(page.includes('第三方插件（.umi-plugin）'), '管理页安装入口')
   assert(page.includes('pickPackage'), '安装包选择接线')
   assert(preload.includes('pickPackage'), 'pickPackage 已暴露')
-  assert(page.includes('schemaFields'), 'C6 configSchema 渲染')
+  assert(detail.includes('configSchema') && detail.includes('fields'), 'C6 configSchema 渲染（详情弹窗）')
   assert(preload.includes('getConfig') && preload.includes('setConfig'), 'C6 配置 IPC')
   assert(!/dev-plugins/.test(runtime), '本批不扫描 dev-plugins（不引入入口）')
   return 'dev-mode 连接线（含信封） ✓'
