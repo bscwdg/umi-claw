@@ -144,8 +144,8 @@ npm run build               # 生成 + 构建（含插件代码）
 npm run typecheck:node      # 主进程
 npm run typecheck:web       # 渲染端 .ts（.vue 由 typecheck:vue 检查）
 npm run typecheck:vue       # .vue 类型门禁（vue-tsc + ratchet 基线，只准降不准升）
-node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（74 项）
-npm run accept               # 全量验收（2026-12-01 release/5.0 实测：97 套 = ACCEPT 92 + e2e×4 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
+node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（75 项）
+npm run accept               # 全量验收（2026-12-04 release/5.0 实测：135 套 = ACCEPT 130 + e2e×4 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
 node test/packaged.smoke.mjs# 打包态静态冒烟
 node test/one-day.e2e.mjs   # 「一天」端到端
 ```
@@ -179,8 +179,10 @@ node test/one-day.e2e.mjs   # 「一天」端到端
 ```powershell
 $env:TEMP='C:\Windows\Temp'; $env:TMP='C:\Windows\Temp'; $env:UMI_ALLOW_PACKAGE_SKIP='1'
 Remove-Item Env:UMI_ACCEPT_NODE -ErrorAction SilentlyContinue
-npm run accept   # ✅ 全部 97 套验收通过
+npm run accept   # ✅ 全部 135 套验收通过
 ```
+
+> 注：`TEMP` 需为短路径（Windows 长 TEMP 会让 `claw-maintenance` 的 junction 用例失败）；CI 已固定 `runner.temp`。
 
 ## 9. QQ 语音条发送（QQBot）
 

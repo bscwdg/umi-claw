@@ -5472,3 +5472,9 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 修复：`Package (Linux)` 改为 `npx electron-builder --linux AppImage --publish=onTag`（只出 AppImage；tag 时仍会上传 GitHub release，分支 push 只打包不发布）。
 - `v5.2.0` tag 已推送（annotated，指向 `89c98a4`）。release 由 electron-builder 生成 draft（9 个资产：Windows Setup、macOS arm64 zip/dmg+blockmap、AppImage、`latest.yml`/`latest-mac.yml`；Linux job 在写 update info 前失败，无 `latest-linux.yml`）。
 - 发布操作：在 GitHub 公开发布时出现了重复 release（用户公开的 0 资产 + 机器人 draft 9 资产）；已删除空 release 并把有资产草稿发布，当前为单条 published（9 资产，`/releases/tag/v5.2.0`）。
+
+**84 补记 4 · 5.2.1 发布（2026-12-04）**
+- 5.2.0 后仅 `d8a26ab`（CI Linux 只出 AppImage）；`755d7b8` 版本推进 5.2.0→5.2.1，tag `v5.2.1`（annotated，指向 `755d7b8`）已推送。
+- CI run #88（tag `v5.2.1`）：verify + windows/macos/ubuntu build 全 success；tag-only `--publish=onTag` 发布路径首次验证通过（10 资产，含 `latest-linux.yml`/AppImage，无 snap）。
+- release `v5.2.1` 已发布（published、设为 latest，`/releases/tag/v5.2.1`，10 资产）；v5.2.0 release 保持不变（9 资产）。
+- 文档同步：README/RUNBOOK/PLAN-5.0-EXTENSIBILITY/PLAN-5.0-AI 的状态与验收计数、大肥鱼指南与 CharacterPage 的自动配表情包文案；master README 的版本总览另行同步。
