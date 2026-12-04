@@ -6,6 +6,19 @@
 
 ---
 
+## [5.2.1]（2026-12-04）
+
+> 仅 CI 发布配置修正；应用代码与 5.2.0 相同。
+
+### 工程
+- **CI 的 Linux 打包改为只出 AppImage**：electron-builder 的 `--linux` 默认 target 含 snap，tag 上 `--publish=onTag` 会尝试上传 Snap Store（runner 无 snapcraft）导致 ubuntu matrix job 必失败；改为 `--linux AppImage --publish=onTag` 后 run #86 的 ubuntu build 转绿。deb/rpm 默认本来就不产出，无用户可见损失。
+- 版本号 5.2.0 → 5.2.1；tag `v5.2.1` 的 Linux 构建只出 AppImage，Windows/macOS 产物与 5.2.0 相同（仅版本号）。
+
+### 验收
+- run #86（`d8a26ab`）：verify success + windows/macos/ubuntu build 全 success；135 套（accept×130 + e2e×4 + smoke）通过。CI 无打包产物，packaged smoke 的 S6/S7 按 `UMI_ALLOW_PACKAGE_SKIP=1` 显式跳过（S1–S5 通过）；tag 上的 `--publish=onTag` 发布路径待 `v5.2.1` 首跑验证。
+
+---
+
 ## [5.2.0]（2026-12-03）
 
 > 自 5.1.0 起累计 99 个提交（不含本定版提交）：大肥鱼 D1–D9 收尾、插件安装/运营/契约补全、AI 用量与评测体系。大肥鱼仍默认关闭；除下方注明外，默认行为与 5.1.0 一致。
