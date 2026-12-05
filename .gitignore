@@ -30,3 +30,7 @@ electron.vite.config.*.mjs
 CLAUDE.md
 .claude/
 
+# OpenClaw 运行时在本机产生的目录（不入库）
+/.openclaw/
+/memory/
+
