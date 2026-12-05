@@ -1,7 +1,7 @@
 # doc/archive —— 历史归档
 
-> 只读目录：存放已被取代、但仍有决策参考价值的文档。**不要在新代码/新文档里把这里的路径当现行契约。**
-> 现行规范/架构：`AGENTS.md`、`PLAN-3.0.md`（硬规则）、`PLAN-4.0.md`、`doc/PLAN-5.0-EXTENSIBILITY.md`、`doc/RUNBOOK-4.0.md`。
+> 只读目录：存放已冻结、停止维护的文档。**不要在新代码/新文档里把这里的路径当“可修改的现行文档”**；`PLAN-3.0.md` / `PLAN-4.0.md` 的硬规则与架构边界仍被现行文档引用，但本身不再修改。
+> 现行规范/架构：`AGENTS.md`、`doc/archive/PLAN-3.0.md`（§十三硬规则仍沿用）、`doc/archive/PLAN-4.0.md`（5.x 架构边界）、`doc/PLAN-5.0-EXTENSIBILITY.md`、`doc/RUNBOOK-4.0.md`。
 > 说明：归档文档正文里的相互引用与历史路径**保持原文**（它们记录的是当时的仓库状态），因此归档目录内的相对链接**不保证可点**；现行文档（AGENTS / README / PLAN-* / PROGRESS / RUNBOOK / 使用指南 / doc 下仍在原位的文档）中的引用已同步为 `doc/archive/...`。
 
 ## 已移入本目录
@@ -9,6 +9,8 @@
 | 文件 | 原位置 | 归档原因 |
 |---|---|---|
 | `PLAN-FISH.md` | 根目录 | 大肥鱼早期规划，已被 `PLAN-FISH-CHARACTER.md` 取代 |
+| `PLAN-3.0.md` | 根目录 | 3.0 已于 2026-11-14 冻结；§十三硬规则仍被 4.x / 5.x 引用，只读 |
+| `PLAN-4.0.md` | 根目录 | 4.0 已于 2026-12-05 冻结；5.x 仍以本文架构边界为准，只读 |
 | `MERGE-LOG.md` | `doc/` | 2.0→3.0 合并的当次操作日志，合并完成 |
 | `PLAN-2.0.md` | 根目录 | 2.0 规划；已被 3.0/4.0/5.0 取代 |
 | `PLAN-VOICE.md` | 根目录 | 语音早期草案；现行见 `doc/voice/OPENCLAW-VOICE-GUIDE.md` |
@@ -23,8 +25,6 @@
 ## 不归档（仍是现行，主要索引）
 
 - `AGENTS.md`：代码/协作/审查规范
-- `PLAN-3.0.md`：产品骨架与硬规则（含硬规则 22、§十三 4.0 继续沿用）
-- `PLAN-4.0.md`：宿主/插件架构契约
 - `PLAN-FISH-CHARACTER.md`：大肥鱼现行计划（M1 主体已交付，桌宠窗口暂下线；M2/M3 后置）
 - `doc/PLAN-5.0-EXTENSIBILITY.md`：5.0 受控第三方插件
 - `doc/PROGRESS-4.0.md`：施工日志（含 5.x）

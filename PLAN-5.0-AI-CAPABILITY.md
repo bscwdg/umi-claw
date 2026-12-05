@@ -1,7 +1,7 @@
 # Umi Claw 5.x AI 能力计划（PLAN-5.0-AI-CAPABILITY v1.3）
 
 > 状态：决策文档 v1.3（2026-12-03）｜实现状态：**Phase 1 已收口**（PROGRESS 增量 79）、**Phase 2.5 会话用量观测已收口**（增量 81）、**Phase 2 可验证评测已收口**（Phase 2 P2-0～P2-4，增量 82），均已随 `v5.2.0` 发布（2026-12-03）；Phase 3 仍按需、不承诺版本｜定位：5.x AI 能力「可替换、可验证、可维护」的路线图与工作包拆解
-> 关系：`PLAN-5.0-EXTENSIBILITY.md` 管第三方插件方向；本文件管 AI 调用、用量观测与评测。架构边界仍以 `PLAN-4.0.md` 为准。
+> 关系：`PLAN-5.0-EXTENSIBILITY.md` 管第三方插件方向；本文件管 AI 调用、用量观测与评测。架构边界仍以 `doc/archive/PLAN-4.0.md` 为准。
 > 决策输入：2026-12-03 真实网关运行时探针（OpenClaw 2026.11.13，端口 3213）+ 全仓静态审计（基线 `3e153b0`，`release/5.0`）+ 独立评审（建议通过、修改后冻结）。
 > v1.1 修订（2026-12-03）：目标口径收窄到 work/marketing；重试只允许 400 且未出 token；新增 Usage 流转表与内部 `AiUsage`；Phase 2 明确 Smoke/Regression 与分层门槛；Phase 3 删除 20% 阈值；探针脚本可复跑。
 > v1.2 修订（2026-12-03）：新增 **Phase 2.5 会话用量观测（2.5a/2.5b，见 §3.4）**——把原属 Phase 3 的「会话对账」前置为只读观测卡片，不做阈值告警；基于 2026-12-03 真实 `sessions list --json --all-agents --limit all` 样本（243 个会话、冷查询 13.89s、12 条 tokens 为 null）固化统计口径与 key 分类判据。

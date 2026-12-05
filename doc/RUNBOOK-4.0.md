@@ -1,7 +1,7 @@
 # 运维手册（4.0 / 5.x：升级 / 回滚 / 卸载 / 故障处置）
 
 > 适用版本：Umi Claw 4.0 / 5.x（5.0 GA + 5.x 增补）。读者是「要帮用户处置现场问题」的维护者。
-> 相关背景见 `PLAN-4.0.md`（架构）与 `doc/PROGRESS-4.0.md`（施工记录）。
+> 相关背景见 `doc/archive/PLAN-4.0.md`（架构）与 `doc/PROGRESS-4.0.md`（施工记录）。
 
 ---
 
@@ -145,7 +145,7 @@ npm run typecheck:node      # 主进程
 npm run typecheck:web       # 渲染端 .ts（.vue 由 typecheck:vue 检查）
 npm run typecheck:vue       # .vue 类型门禁（vue-tsc + ratchet 基线，只准降不准升）
 node test/plugin.accept.mjs # 插件内核 + 两个域装箱 + 加固（75 项）
-npm run accept               # 全量验收（2026-12-04 release/5.0 实测：135 套 = ACCEPT 130 + e2e×4 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
+npm run accept               # 全量验收（2026-12-05 release/5.0 实测：138 套 = ACCEPT 132 + e2e×5 + smoke，全绿；Recorder 项数见 test/accept-result-*.json；config-writer node:test 21 条另计）
 node test/packaged.smoke.mjs# 打包态静态冒烟
 node test/one-day.e2e.mjs   # 「一天」端到端
 ```
@@ -179,7 +179,7 @@ node test/one-day.e2e.mjs   # 「一天」端到端
 ```powershell
 $env:TEMP='C:\Windows\Temp'; $env:TMP='C:\Windows\Temp'; $env:UMI_ALLOW_PACKAGE_SKIP='1'
 Remove-Item Env:UMI_ACCEPT_NODE -ErrorAction SilentlyContinue
-npm run accept   # ✅ 全部 135 套验收通过
+npm run accept   # ✅ 全部 138 套验收通过
 ```
 
 > 注：`TEMP` 需为短路径（Windows 长 TEMP 会让 `claw-maintenance` 的 junction 用例失败）；CI 已固定 `runner.temp`。

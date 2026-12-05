@@ -2,7 +2,7 @@
 
 > 版本：v1（2026-11-02）｜适用分支：`release/4.0` 及后续
 > 性质：**本仓库唯一的 AI/人类协作规范**。`PLAN-*.md` 是架构契约，本文件是**怎么写代码**的契约。
-> 冲突优先级：`PLAN-4.0.md`（架构边界） > 本文件（写法） > 各 `PLAN-*.md` 的历史细节。
+> 冲突优先级：`doc/archive/PLAN-4.0.md`（架构边界） > 本文件（写法） > 各 `PLAN-*.md` 的历史细节。
 > 每一条都标注了「现状证据」与「校验方法」。**没有校验方法的条款不要写进来。**
 
 ---
@@ -14,11 +14,11 @@ cd D:\work2026\files\claw-desktop
 npm run dev            # 生成插件入口表 + 启动
 npm run typecheck:node; npm run typecheck:web    # 双 typecheck，必须 0 错
 npm run typecheck:vue                            # .vue 类型门禁（vue-tsc + ratchet 基线）
-npm run accept         # 136 套验收（ACCEPT 131 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-03 release/5.0 实测：ACCEPT 131 + e2e×5（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
+npm run accept         # 138 套验收（ACCEPT 132 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-05 release/5.0 实测：ACCEPT 132 + e2e×5（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）
 npm run build          # 构建（含 plugin:gen）
 ```
 
-**开工前必读**：本文件 → `PLAN-4.0.md §〇`（已拍板结论）→ `doc/PROGRESS-4.0.md` 末尾（5.x 施工）→ `doc/archive/PLAN-4.2.md`（4.2 历史，只读）。
+**开工前必读**：本文件 → `doc/archive/PLAN-4.0.md §〇`（已拍板结论）→ `doc/PROGRESS-4.0.md` 末尾（5.x 施工）→ `doc/archive/PLAN-4.2.md`（4.2 历史，只读）。
 
 ---
 
@@ -115,7 +115,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 **规则**：`plugins/<id>/domain/**/*Manager.ts` 与 `contextEngine.ts` **禁止** `import ... from 'electron'`（WP3 起域代码住在 `plugins/<id>/domain/`；宿主 `electron/main/{work,marketing}` 已删除）。
 
-**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 136 套验收能在纯 Node 里跑真源码的前提。
+**现状证据**：0 / 48 个域文件命中（`plugins/*/domain`，其中 21 个 `*Manager.ts`）。这是 138 套验收能在纯 Node 里跑真源码的前提。
 
 **写法**：工厂函数 + 显式 options，不 `new`、不单例、不从全局推。
 
@@ -240,7 +240,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 | 宿主数据 | `<dataDir>/work.db` | 只承载 voice / wizard 的 `app_meta`（character 已迁 `<dataDir>/character/kv.json`，见 C4.2） |
 | 知识库原件 | work：`<dataDir>/plugins/work/knowledge/<id>/`；marketing：`<dataDir>/projects/<id>/`；character：**既有 Obsidian vault 的 `大肥鱼/<类别>/`**（世界书/角色卡/关系/约定，不新增 KB） | `source_path` 存相对 dataDir 的路径（可随 data 目录搬移）；work 旧全局 `<dataDir>/knowledge` 仅历史数据（4.0.2 起新导入不再写） |
 | 应用配置 | `<dataDir>/config/.openclaw/openclaw.json` | **单写入口**：`configManager` + `openClawConfigWriter.runSerializedOpenClawConfigWrite` |
-| 密钥 | `safeStorage` | 按 `plugin:<id>:<key>` 命名空间；永不写日志/配置/导出包 |
+| 密钥 | 模型 API Key 在 `openclaw.json` 的 `models.providers[].apiKey`；插件密钥 `safeStorage`（`plugin:<id>:<key>`）；语音密钥 `safeStorage` → `<dataDir>/voice/key.bin` | 永不写日志/导出包；模型 Key 随 `openclaw.json`，不要分享该文件 |
 | 群聊策略状态 | `<dataDir>/character/group-guard-state.json` | `feiyu-guard` 按群按天语音计数（原子写）；只由插件读写；读失败按空状态、写失败保留进程内计数（语音上限仍生效），不阻断私聊/宿主；「删除全部数据」时清理 |
 | 审批审计 | `<dataDir>/approval-audit.jsonl` | 由 `umi-approval` 插件写（>1MB 轮转 `.1`）；「删除全部数据」时清主文件与轮转文件；values/memory 轻量删除、卸载但保留数据时保留（安全记录）；路径单一真源 `services/approvalAudit.ts` |
 | 迁移 | `migrations/*.sql` | 幂等、可重入、失败可回滚；迁移前必须 `backup()` |
@@ -263,7 +263,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 验收脚本**零 npm 依赖**，只用 `node:` 内置 + `test/_lib.mjs`
 - 断言打**真源码**：`bundleEntry(workSrc('todoManager.ts'), 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
 
-**现状证据**：132 个 `.accept.mjs`、run-all `ACCEPT` 131 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-03 release/5.0 实测：ACCEPT 131 + e2e×5（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
+**现状证据**：133 个 `.accept.mjs`、run-all `ACCEPT` 132 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-05 release/5.0 实测：ACCEPT 132 + e2e×5（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）。
 
 ### 7.2 `_lib.mjs` 提供的工具
 
@@ -358,7 +358,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 | --- | --- | --- | --- |
 | **一档·日常** | 改了某处代码，想快速确认没写坏 | **只跑改到模块的 accept 套件** + 对应侧 typecheck（改主进程跑 `typecheck:node`，改渲染端跑 `typecheck:web`） | 秒级 |
 | **二档·提交前** | 每次 `git commit` 前（§12.1 硬要求） | 已由 **pre-commit 钩子自动执行**：`typecheck:node` + `typecheck:web` + `check:boundary` + `check:style-tokens`；另需人工补跑「相关 accept 套件 + `npm run build`」 | 钩子约 20–35s |
-| **三档·批次收口 / 发版前** | 一批功能做完、要合并或发版 | 下面 10.1 的 ①–⑥ 全量（含 **全量 136 套 accept**） | 40–50 分钟 |
+| **三档·批次收口 / 发版前** | 一批功能做完、要合并或发版 | 下面 10.1 的 ①–⑥ 全量（含 **全量 138 套 accept**） | 40–50 分钟 |
 | **按需** | 评估模型/提示词效果时 | `tools/eval` live 档（真实网关、花钱）、基线对比；**不是每次提交都要跑** | 视用例数 |
 
 **pre-commit 钩子（已内置）**：
@@ -385,7 +385,7 @@ npm run accept
 npm run typecheck:node; npm run typecheck:web
 npm run typecheck:vue
 
-# ② 全量验收 136 套（ACCEPT 131 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
+# ② 全量验收 138 套（ACCEPT 132 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
 npm run accept
 
 # ③ 插件边界门禁（ratchet：只准降不准升；权威定义与基线见 scripts/check-boundaries.mjs 与 scripts/boundary-baseline.json）
@@ -515,7 +515,7 @@ Select-String doc\PROGRESS-4.0.md -Pattern '事实核对|对抗复核'
 ## 13. 相关文档
 
 
-- 架构契约：[PLAN-4.0.md](PLAN-4.0.md)
+- 架构契约：[PLAN-4.0.md](doc/archive/PLAN-4.0.md)
 - 扩展性/第三方路线：[doc/PLAN-5.0-EXTENSIBILITY.md](doc/PLAN-5.0-EXTENSIBILITY.md)
 - 4.2 收尾（历史，只读）：[doc/archive/PLAN-4.2.md](doc/archive/PLAN-4.2.md)
 - 欠账历史（只读）：[doc/archive/PLAN-4.1-DEBT.md](doc/archive/PLAN-4.1-DEBT.md)
@@ -523,5 +523,5 @@ Select-String doc\PROGRESS-4.0.md -Pattern '事实核对|对抗复核'
 - 运维手册：[doc/RUNBOOK-4.0.md](doc/RUNBOOK-4.0.md)
 - 合并仲裁（历史快照）：[doc/archive/MERGE-INVENTORY.md](doc/archive/MERGE-INVENTORY.md)
 - 历史归档索引：[doc/archive/README.md](doc/archive/README.md)
-- 3.0 硬规则：[PLAN-3.0.md](PLAN-3.0.md)（§十三，4.0 继续沿用）
+- 3.0 硬规则：[PLAN-3.0.md](doc/archive/PLAN-3.0.md)（§十三，4.0 继续沿用）
 - 角色计划：[PLAN-FISH-CHARACTER.md](PLAN-FISH-CHARACTER.md)

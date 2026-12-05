@@ -6,7 +6,7 @@
 > 目标分支：**4.0 主线（当前仓库 claw-desktop），随宿主版本发布，不单独发版**；1.0 不在本计划内（见 D1）
 > 上游依据：`doc/archive/FEASIBILITY-FISH.md`（v2 虚拟角色版）+ 本轮代码/OpenClaw 审计
 > 外部参考：`doc/research/README.md`、`doc/research/DAFEIYU-ECOSYSTEM.md`、`doc/research/KNOWLEDGE-AND-MEMORY-PATTERNS.md`、`doc/research/LIVE-STAGE-SPEC.md`、**`doc/research/upstream/README.md`（4 个上游仓库的原样知识库备份 + 许可矩阵）**
-> 关联：`PLAN-4.0.md`（宿主/插件边界，边界冲突以 PLAN-4.0 为准）、`doc/archive/PLAN-VOICE.md`（语音早期草案；现行见 `doc/voice/OPENCLAW-VOICE-GUIDE.md`）
+> 关联：`doc/archive/PLAN-4.0.md`（宿主/插件边界，边界冲突以 PLAN-4.0 为准）、`doc/archive/PLAN-VOICE.md`（语音早期草案；现行见 `doc/voice/OPENCLAW-VOICE-GUIDE.md`）
 
 ---
 
@@ -642,4 +642,4 @@ source: openclaw-memory/2026-11-01
   `memory-archive/<ts>/memory/`；「删除日记与关系」不再硬删本机唯一副本；归档失败保留原目录。
 - 测试：C90（批量归档）、C91（绑定解析/差集/CLI/回读/清理）；全量 33 套 / 630 断言。
 
-*契约冻结后只增不改；范围变更走新版本号追加，不就地改冻结契约。实现时若与 `PLAN-4.0.md` 的宿主边界冲突，以 PLAN-4.0 为准并回写本文件。*
+*契约冻结后只增不改；范围变更走新版本号追加，不就地改冻结契约。实现时若与 `doc/archive/PLAN-4.0.md` 的宿主边界冲突，以 PLAN-4.0 为准并回写本文件。*
