@@ -42,3 +42,7 @@ CLAUDE.md
 .probe-user-data/
 
 __pycache__/
+
+# OpenClaw 运行时在本机产生的目录（不入库）
+/.openclaw/
+/memory/
