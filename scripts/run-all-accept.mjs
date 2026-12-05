@@ -28,6 +28,8 @@ const ACCEPT = [
   ['plugin-api', 'test/plugin-api.accept.mjs'],
   // 样式 token 门禁紧随其后：同为零依赖秒级，卡住硬编码色/rem/错误变量名回退
   ['style-tokens', 'test/style-tokens.accept.mjs'],
+  // 主题可读性：7 预设 + 自定义底色的文字/实底前景对比度（零依赖、秒级）
+  ['theme-contrast', 'test/theme-contrast.accept.mjs'],
   ['db-worker', 'test/db-worker.accept.mjs'],
   ['gateway', 'test/gateway.accept.mjs'],
   ['ai-usage', 'test/ai-usage.accept.mjs'],

@@ -2970,7 +2970,11 @@ await r.check('U41', '按钮行间距：.btn-row 统一 gap、按钮行与正文
   assert(/\.empty-card\s*\{[^}]*gap:\s*var\(--space-3\)/s.test(css), '全局 .empty-card 的 gap 必须是 --space-3（按钮与正文 ≥12px）')
 
   const guide = readFileSync(join(repoRoot, 'docs', 'ui-style-guide.md'), 'utf-8')
-  for (const phrase of ['尺寸档唯一口径', '同行控件同高', '危险动作语义', '按钮行与间距', '已登记的按钮级例外']) {
+  for (const phrase of [
+    '尺寸档唯一口径', '同行控件同高', '危险动作语义', '按钮行与间距', '已登记的按钮级例外',
+    // 2026-12 可读性/组件收口批次：规范必须先写清楚，代码才有判定依据
+    '文字三级色', 'page-container', 'Toast 是全局单例', '数据表格', '浮层菜单', '空态 `', '主题可读性门禁'
+  ]) {
     assert(guide.includes(phrase), `UI 规范必须写明「${phrase}」`)
   }
 
@@ -3144,6 +3148,126 @@ await r.check('U45', '会话用量卡片挂载：调 usage:sessions:summary，�
   assert(fail.html.includes('OPENCLAW_NOT_READY'), '失败态展示 code（渲染端按 code 分支）')
   return '挂载 + ready 门禁 + 通道 + 三态 ✓'
 })
+
+// ── U46~U48 组件使用门禁（2026-12 样式规范收口）────────────────────────────
+// 为什么要有：规范写了组件类，但「该用组件的地方」靠人肉记不住；历史上出现过
+// 49 次 showToast 无渲染节点、插件页各造 toast/弹窗、select 误用 form-input 等。
+// 这里只做静态扫描，锁住三类最容易回归的结构：
+//   U46 Toast 单例 + 全局 ToastHost（页面不得再自建 toast 容器）
+//   U47 页面骨架统一 .page-container/.page-head（禁止本地 page-header；Terminal 为文档化例外）
+//   U48 弹窗/表单控件必须走全局类（禁本地 modal-mask；select/textarea 不得用 form-input）
+function allVueFiles() {
+  return [...walkVueDirs(join(repoRoot, 'src')), ...walkVueDirs(join(repoRoot, 'plugins'))]
+}
+function relPath(abs) {
+  return abs.slice(repoRoot.length + 1).replace(/\\/g, '/')
+}
+function scopedStyleText(src) {
+  return [...src.matchAll(/<style([^>]*)>([\s\S]*?)<\/style>/g)]
+    .filter((m) => /\bscoped\b/.test(m[1]))
+    .map((m) => m[2].replace(/\/\*[\s\S]*?\*\//g, ''))
+    .join('\n')
+}
+
+await r.check('U46', 'Toast 统一：useToast 模块级单例 + App 挂载全局 ToastHost，页面不再自建容器', async () => {
+  const useToastSrc = readFileSync(join(repoRoot, 'src', 'composables', 'useToast.ts'), 'utf8')
+  assert(/^const toast = ref<ToastState \| null>\(null\)$/m.test(useToastSrc), 'useToast 的 toast 必须是模块级单例（页面共享同一份状态）')
+  assert(/export function showToast\(/.test(useToastSrc), '必须导出独立 showToast（页面可只调函数、不拿状态）')
+  assert(!/export function useToast[\s\S]{0,400}const toast = ref/.test(useToastSrc), '不得在 useToast 内重新 new ref（会造成提示静默）')
+
+  const app = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf8')
+  assert(/import ToastHost from '@\/views\/components\/ToastHost\.vue'/.test(app), 'App.vue 必须 import ToastHost')
+  assert(/<ToastHost\s*\/>/.test(app), 'App.vue 必须挂载 <ToastHost />')
+  const host = readFileSync(join(repoRoot, 'src', 'views', 'components', 'ToastHost.vue'), 'utf8')
+  assert(host.includes('class="toast-container"'), 'ToastHost 渲染 .toast-container')
+  assert(host.includes('role="status"') && host.includes('aria-live="polite"'), 'ToastHost 必须有 role=status + aria-live')
+  // 插件经 SDK re-export 宿主 useToast：必须指向同一文件，否则插件提示会落到另一份 ref（静默）
+  const sdk = readFileSync(join(repoRoot, 'plugin-sdk', 'src', 'client-official.ts'), 'utf8')
+  assert(sdk.includes("export { useToast } from '../../src/composables/useToast'"), 'plugin-sdk 必须 re-export 宿主同一 useToast 模块')
+
+  const offenders = []
+  for (const file of allVueFiles()) {
+    const rel = relPath(file)
+    if (rel === 'src/views/components/ToastHost.vue') continue
+    const src = readFileSync(file, 'utf8')
+    // 按 class token 精确匹配：`plugin-toast` 不算；`class="toast success"` / 单引号也算
+    const staticClasses = [...src.matchAll(/class\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => m[1] ?? m[2] ?? '')
+    const staticToast = staticClasses.some((v) => v.split(/\s+/).some((t) => t === 'toast' || t === 'toast-container'))
+    // 动态 class 只有真的渲染「toast 节点」才算违规（:class="{'toast-ok':x}" 不算）
+    const boundClasses = [...src.matchAll(/:class\s*=\s*"([^"]*)"/g)].map((m) => m[1])
+    const boundToast = boundClasses.some((v) => /['"]toast(?:-container)?['"]|\btoast\.(?:type|msg)\b/.test(v))
+    if (staticToast || boundToast) offenders.push(rel)
+  }
+  assertEq(offenders.length, 0, '页面不得再自建 toast 容器/裸 toast（统一由 ToastHost 渲染）：' + offenders.join('; '))
+  return 'Toast 状态单例 + 全局 ToastHost + 页面零自建 ✓'
+})
+
+await r.check('U47', '页面骨架统一：页面根节点 .page-container、页头 .page-head，禁止本地 page-header', async () => {
+  const pageFiles = [
+    ...readdirSync(join(repoRoot, 'src', 'views'))
+      .filter((n) => n.endsWith('.vue') && n !== 'TerminalPage.vue')
+      .map((n) => join(repoRoot, 'src', 'views', n)),
+    join(repoRoot, 'src', 'views', 'voice', 'VoicePage.vue'),
+    join(repoRoot, 'src', 'character', 'CharacterPage.vue'),
+    ...reAddDir(join(repoRoot, 'plugins', 'work', 'ui', 'pages')),
+    ...reAddDir(join(repoRoot, 'plugins', 'marketing', 'ui', 'pages'))
+  ]
+  const missingContainer = []
+  const missingHead = []
+  for (const file of pageFiles) {
+    const rel = relPath(file)
+    const src = readFileSync(file, 'utf8')
+    const head = src.slice(0, 2500)
+    const localName = rel.split('/').pop()
+    // 根节点必须挂 page-container（Terminal 已在文档里登记为全幅例外，已从列表剔除）
+    if (!/<div class="[^"]*\bpage-container\b/.test(head)) missingContainer.push(localName)
+    if (!/<(?:header|div) class="[^"]*\bpage-head\b/.test(head)) missingHead.push(localName)
+  }
+  assertEq(missingContainer.length, 0, '页面根节点未挂 .page-container：' + missingContainer.join('; '))
+  assertEq(missingHead.length, 0, '页面未使用全局 .page-head 页头：' + missingHead.join('; '))
+
+  const offenders = []
+  for (const file of allVueFiles()) {
+    const src = readFileSync(file, 'utf8')
+    if (/class="page-header"/.test(src)) offenders.push(relPath(file))
+  }
+  assertEq(offenders.length, 0, '仍有页面使用本地 .page-header：' + offenders.join('; '))
+
+  // scoped 里不得再定义「裸的」.page-head/.page-sub（允许 `.voice-page .page-head` 这类本地修饰；
+  // 选择器列表/嵌套写法 `.page-head, .x {`、`.page-head h1 {` 也算裸定义）
+  const redefiners = []
+  for (const file of allVueFiles()) {
+    const css = scopedStyleText(readFileSync(file, 'utf8'))
+    if (/(?:^|\n)\s*\.page-(?:head|sub)\b[^{}]*\{/.test(css)) redefiners.push(relPath(file))
+  }
+  assertEq(redefiners.length, 0, 'scoped 重定义了全局 .page-head/.page-sub（应改为本地修饰选择器）：' + redefiners.join('; '))
+  return `页面骨架统一（${pageFiles.length} 个页面）：page-container/page-head 全挂载、无 page-header ✓`
+})
+
+await r.check('U48', '组件化：弹窗用全局 modal-*、select/textarea 用 form-select/form-textarea', async () => {
+  const modalOffenders = []
+  const formOffenders = []
+  for (const file of allVueFiles()) {
+    const rel = relPath(file)
+    const src = readFileSync(file, 'utf8')
+    if (/class="[^"]*\bmodal-mask\b/.test(src) || /class="[^"]*plugin-detail-overlay\b/.test(src)) modalOffenders.push(rel)
+    if (/<select[^>]*class="[^"]*\bform-input\b/.test(src) || /<textarea[^>]*class="[^"]*\bform-input\b/.test(src)) formOffenders.push(rel)
+  }
+  assertEq(modalOffenders.length, 0, '仍有自建 modal-mask/plugin-detail-overlay（应用 .modal-overlay/.modal-card）：' + modalOffenders.join('; '))
+  assertEq(formOffenders.length, 0, 'select/textarea 误用 .form-input（应用 .form-select/.form-textarea）：' + formOffenders.join('; '))
+
+  // 表格/弹出菜单/加载圈是全局类，锁住样式入口存在且带 token
+  const css = readFileSync(join(repoRoot, 'src', 'assets', 'style.css'), 'utf8')
+  assert(/\.table\s*\{/.test(css) && /\.table-wrap\s*\{/.test(css), '全局 .table/.table-wrap 必须存在')
+  assert(/\.popover\s*\{/.test(css) && /\.menu-item\s*\{/.test(css), '全局 .popover/.menu-item 必须存在')
+  assert(/\.spinner\s*\{/.test(css), '全局 .spinner 必须存在')
+  return '弹窗/表单/表格/菜单/加载圈组件入口与使用口径 ✓'
+})
+
+function reAddDir(dir) {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir).filter((n) => n.endsWith('.vue')).map((n) => join(dir, n))
+}
 
 const result = r.toJSON({})
 

@@ -1,8 +1,10 @@
 <template>
-  <div class="tools-page">
-    <header class="tools-header">
-      <h1>🧰 AI 工具箱</h1>
-      <span class="text-muted text-sm">只处理你已有的文本；加工型不落记录，产出型进候选</span>
+  <div class="page-container tools-page">
+    <header class="page-head">
+      <div>
+        <h1>🧰 AI 工具箱</h1>
+        <p class="page-sub">只处理你已有的文本；加工型不落记录，产出型进候选</p>
+      </div>
     </header>
 
     <div class="tools-layout">
@@ -12,7 +14,7 @@
           <li
             v-for="t in tools"
             :key="t.id"
-            class="tool-row"
+            class="card card-compact tool-row"
             :class="{ active: selectedId === t.id }"
             @click="selectTool(t.id)"
           >
@@ -52,16 +54,16 @@
         <!-- 结果（加工型直接展示） -->
         <div v-if="resultText && !stream.running.value && current?.kind === 'processing'" class="result-block">
           <label class="form-label">结果（可复制）</label>
-          <div class="result-text">{{ resultText }}</div>
+          <div class="card card-compact result-text">{{ resultText }}</div>
         </div>
 
         <!-- 产出型提示 -->
-        <div v-if="productiveDone" class="info-box">
+        <div v-if="productiveDone" class="alert alert-success">
           ✅ 结果已作为候选记录进入「待确认」，可在今日页确认；若提取出待办也会一并进入队列。
         </div>
 
         <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts） -->
-        <div v-if="failure" class="error-box failure-box">
+        <div v-if="failure" class="alert alert-danger failure-box">
           <span>
             {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
           </span>
@@ -69,20 +71,16 @@
         </div>
 
         <!-- 操作 -->
-        <div class="actions">
+        <div class="btn-row">
           <template v-if="stream.running.value">
             <button class="btn btn-danger" @click="abort">停止</button>
           </template>
           <template v-else>
             <button class="btn btn-primary" :disabled="!canRun" @click="run">运行</button>
-            <button v-if="resultText" class="btn" @click="copy">复制结果</button>
+            <button v-if="resultText" class="btn btn-ghost" @click="copy">复制结果</button>
           </template>
         </div>
       </section>
-    </div>
-
-    <div v-if="toast" class="toast" :class="toast.type">
-      {{ toast.msg }}
     </div>
   </div>
 </template>
@@ -104,7 +102,7 @@ interface ToolInfo {
 }
 
 const route = useRoute()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 const stream = useWorkStream()
 
 const tools = ref<ToolInfo[]>([])
@@ -214,54 +212,36 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.tools-page { display: flex; flex-direction: column; gap: 16px; height: 100%; }
-.tools-header { display: flex; flex-direction: column; gap: 4px; }
+/* 页面骨架吃全局 .page-container/.page-head；本地只留布局修饰 */
+.tools-page { height: 100%; }
 
-.tools-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; flex: 1; min-height: 0; }
+.tools-layout { display: grid; grid-template-columns: minmax(240px, 280px) minmax(0, 1fr); gap: var(--space-4); flex: 1; min-height: 0; }
 
 .tool-col { overflow-y: auto; }
-.tool-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.tool-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
 .tool-row {
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 12px; background: var(--bg-base); border: 1px solid var(--border-muted);
-  border-radius: var(--radius-sm); cursor: pointer;
+  display: flex; flex-direction: column; gap: var(--space-2); cursor: pointer;
 }
-.tool-row.active { border-color: var(--accent); background: var(--accent-muted); }
-.tool-main { display: flex; align-items: center; justify-content: space-between; }
-.tool-label { font-size: 13px; font-weight: 500; }
-.tool-desc { font-size: 12px; color: var(--text-muted); }
+.tool-row.active { border-color: var(--accent-text); background: var(--accent-muted); }
+.tool-main { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.tool-label { font-size: var(--text-sm); font-weight: 500; }
+.tool-desc { font-size: var(--text-xs); color: var(--text-muted); }
 
-.work-col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-.work-head { display: flex; flex-direction: column; gap: 4px; }
+.work-col { display: flex; flex-direction: column; gap: var(--space-4); min-height: 0; }
+.work-head { display: flex; flex-direction: column; gap: var(--space-1); }
 
-.source-block { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 120px; }
-.source-area { flex: 1; resize: none; line-height: 1.7; min-height: 200px; }
+.source-block { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-height: 120px; }
+.source-area { flex: 1; resize: none; line-height: var(--leading-relaxed); min-height: 200px; }
 
 .stream-block { flex: 1; overflow-y: auto; }
-.stream-text { font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
-.caret { color: var(--accent); animation: blink 1s step-end infinite; }
+.stream-text { font-size: var(--text-sm); line-height: var(--leading-relaxed); white-space: pre-wrap; }
+.caret { color: var(--accent-text); animation: blink 1s step-end infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 
-.result-block { display: flex; flex-direction: column; gap: 8px; }
+.result-block { display: flex; flex-direction: column; gap: var(--space-2); }
 .result-text {
-  background: var(--bg-base); border: 1px solid var(--border-muted); border-radius: var(--radius-sm);
-  padding: 12px; font-size: 13px; line-height: 1.7; white-space: pre-wrap; max-height: 240px; overflow-y: auto;
+  font-size: var(--text-sm); line-height: var(--leading-relaxed);
+  white-space: pre-wrap; max-height: 240px; overflow-y: auto;
 }
-.info-box {
-  font-size: 13px; color: var(--blue); background: rgba(88,166,250,0.08);
-  border: 1px solid rgba(88,166,250,0.3); border-radius: var(--radius-sm); padding: 10px 12px;
-}
-.error-box { color: var(--red); font-size: 13px; padding: 8px; border: 1px solid var(--red); border-radius: var(--radius-sm); }
-.failure-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-
-.actions { display: flex; gap: 8px; }
-
-.toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  padding: 10px 20px; border-radius: var(--radius-sm); font-size: 13px;
-  background: var(--bg-elevated); border: 1px solid var(--border); z-index: 100;
-}
-.toast.success { border-color: var(--green); color: var(--green); }
-.toast.error { border-color: var(--red); color: var(--red); }
-.toast.warning { border-color: var(--yellow); color: var(--yellow); }
+.failure-box { justify-content: space-between; }
 </style>

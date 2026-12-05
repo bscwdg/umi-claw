@@ -1,7 +1,7 @@
 <template>
-  <div class="today-page">
+  <div class="page-container today-page">
     <!-- 头部问候 + 日期 -->
-    <header class="today-header">
+    <header class="page-head">
       <div>
         <h1>{{ view.greeting }}<span class="date-text"> · {{ view.date }} · {{ weekdayName }}</span></h1>
         <!-- 完整度弱存在感引导（§八 Day1 第2条）：不弹窗、不阻断，点一下去补 -->
@@ -24,7 +24,7 @@
     </header>
 
     <!-- 待办速记：只专注记待办，回车/记下永不跳页；问答走独立按钮 -->
-    <div class="card quick-input">
+    <div class="card card-compact quick-input">
       <div class="qi-row">
         <input
           v-model="quickText"
@@ -67,17 +67,19 @@
       </div>
     </div>
 
-    <div class="today-grid">
+    <div class="grid-2">
       <!-- 左列：待办 -->
       <section class="card col">
-        <div class="col-head">
+        <div class="card-head">
           <h2>📌 待办</h2>
           <span class="badge badge-blue">{{ view.todos.length }}</span>
         </div>
 
-        <div v-if="!view.todos.length" class="empty">暂无待办</div>
+        <div v-if="!view.todos.length" class="empty-card">
+          <p class="empty-desc">暂无待办</p>
+        </div>
         <ul class="item-list">
-          <li v-for="t in view.todos" :key="t.id" class="item">
+          <li v-for="t in view.todos" :key="t.id" class="card card-compact item">
             <label class="check">
               <input type="checkbox" @change="onComplete(t.id)" />
               <span class="item-title">{{ t.title }}</span>
@@ -95,15 +97,15 @@
 
         <!-- AI 提取待办 -->
         <div v-if="view.candidateTodos.length" class="candidate-block">
-          <div class="col-head">
+          <div class="card-head">
             <h3>🤖 AI 提取待办</h3>
             <div class="batch-btns">
               <button class="btn btn-sm btn-success" @click="confirmTodos">全部记入</button>
-              <button class="btn btn-sm" @click="ignoreTodos">忽略</button>
+              <button class="btn btn-sm btn-ghost" @click="ignoreTodos">忽略</button>
             </div>
           </div>
           <ul class="item-list">
-            <li v-for="t in view.candidateTodos" :key="t.id" class="item candidate">
+            <li v-for="t in view.candidateTodos" :key="t.id" class="card card-compact item candidate">
               <span class="item-title">{{ t.title }}</span>
               <span v-if="t.dueDate" class="badge badge-yellow">{{ t.dueDate }}</span>
             </li>
@@ -113,7 +115,7 @@
 
       <!-- 右列：今日记录 -->
       <section class="card col">
-        <div class="col-head">
+        <div class="card-head">
           <h2>📝 今日记录</h2>
           <div class="head-actions">
             <span class="badge badge-blue">{{ view.records.length }}</span>
@@ -128,9 +130,11 @@
           正在问 OpenClaw…它要检索自己的会话记录，通常 1–3 分钟，可以先做别的
         </div>
         <div v-else-if="summaryHint" class="text-sm text-muted summary-hint">{{ summaryHint }}</div>
-        <div v-if="!view.records.length" class="empty">今天还没记录，记一件吧</div>
+        <div v-if="!view.records.length" class="empty-card">
+          <p class="empty-desc">今天还没记录，记一件吧</p>
+        </div>
         <ul class="item-list">
-          <li v-for="r in view.records" :key="r.id" class="item record">
+          <li v-for="r in view.records" :key="r.id" class="card card-compact item record">
             <span class="record-time">{{ r.occurredTime ?? '时间未记' }}</span>
             <span class="item-title">{{ r.content }}</span>
           </li>
@@ -138,25 +142,20 @@
 
         <!-- AI 候选记录 -->
         <div v-if="view.candidateRecords.length" class="candidate-block">
-          <div class="col-head">
+          <div class="card-head">
             <h3>🔍 待确认记录</h3>
             <div class="batch-btns">
               <button class="btn btn-sm btn-success" @click="confirmRecords">记入</button>
-              <button class="btn btn-sm" @click="ignoreRecords">忽略</button>
+              <button class="btn btn-sm btn-ghost" @click="ignoreRecords">忽略</button>
             </div>
           </div>
           <ul class="item-list">
-            <li v-for="r in view.candidateRecords" :key="r.id" class="item candidate">
+            <li v-for="r in view.candidateRecords" :key="r.id" class="card card-compact item candidate">
               <span class="item-title">{{ r.content }}</span>
             </li>
           </ul>
         </div>
       </section>
-    </div>
-
-    <!-- toast -->
-    <div v-if="toast" class="toast" :class="toast.type">
-      {{ toast.msg }}
     </div>
   </div>
 </template>
@@ -173,7 +172,7 @@ import type { SummaryStatus } from '../../domain/openclawSummaryManager'
 import { useToast } from '@umi/plugin-sdk/client-official'
 
 const router = useRouter()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 const view = ref<TodayView>({
   date: '',
@@ -522,66 +521,52 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.today-page { display: flex; flex-direction: column; gap: 16px; }
-.today-header { display: flex; align-items: center; justify-content: space-between; }
-.date-text { font-size: 13px; color: var(--text-secondary); font-weight: 400; }
+/* 页面骨架吃全局 .page-container/.page-head；本地只留布局修饰 */
+.date-text { font-size: var(--text-sm); color: var(--text-secondary); font-weight: 400; }
 
 /* 完整度弱存在感引导：低调不打扰，点一下去补 */
 .completeness-nudge {
-  margin-top: 6px; padding: 0;
+  margin-top: var(--space-2); padding: 0;
   background: none; border: none; cursor: pointer;
-  font-size: 12px; color: var(--text-muted);
+  font-size: var(--text-xs); color: var(--text-muted);
   text-decoration: underline dotted;
   text-underline-offset: 3px;
-  transition: color 0.15s;
+  transition: color var(--duration-fast);
 }
-.completeness-nudge:hover { color: var(--accent); }
+.completeness-nudge:hover { color: var(--accent-text); }
 
-.quick-input { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
-.qi-row { display: flex; gap: 10px; align-items: center; }
+.quick-input { display: flex; flex-direction: column; gap: var(--space-2); }
+.qi-row { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
 /* 外发选项行：弱样式，不抢待办输入的视觉焦点 */
-.qi-options { display: flex; gap: 10px; align-items: center; }
-.qi-due { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); }
-.qi-check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); cursor: pointer; user-select: none; }
+.qi-options { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.qi-due { display: flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-secondary); }
+.qi-check { display: flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-secondary); cursor: pointer; user-select: none; }
 .qi-check input { cursor: pointer; }
-.qi-time { width: 210px; padding: 5px 10px; font-size: 13px; }
-.qi-warn { font-size: 12px; color: var(--yellow); }
+.qi-time { width: 210px; }
+.qi-warn { font-size: var(--text-xs); color: var(--warning); }
 
-.today-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.col { display: flex; flex-direction: column; gap: 12px; }
-.col-head { display: flex; align-items: center; justify-content: space-between; }
-.head-actions { display: flex; align-items: center; gap: 8px; }
-.summary-hint { margin: 4px 0; }
+.col { display: flex; flex-direction: column; gap: var(--space-3); }
+.head-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.summary-hint { margin: var(--space-1) 0; }
 .batch-btns { display: flex; gap: var(--space-2); }
 
-.item-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.item-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
 .item {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 8px 10px; background: var(--bg-base);
-  border: 1px solid var(--border-muted); border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
 }
-.check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.check { display: flex; align-items: center; gap: var(--space-3); cursor: pointer; }
 .check input { cursor: pointer; }
-.item-title { font-size: 13px; }
-.item-meta { display: flex; gap: 6px; }
+.item-title { font-size: var(--text-sm); }
+.item-meta { display: flex; gap: var(--space-2); }
 .item.candidate { border-style: dashed; }
-.record { gap: 12px; }
+.record { gap: var(--space-3); }
 .record-time {
-  font-family: var(--font-mono); font-size: 12px; color: var(--accent);
+  font-family: var(--font-mono); font-size: var(--text-xs); color: var(--accent-text);
   flex-shrink: 0; min-width: 64px;
 }
-.empty { color: var(--text-muted); font-size: 13px; padding: 8px 0; }
 .candidate-block {
-  margin-top: 8px; padding-top: 12px;
-  border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 10px;
+  margin-top: var(--space-2); padding-top: var(--space-3);
+  border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: var(--space-2);
 }
-
-.toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  padding: 10px 20px; border-radius: var(--radius-sm); font-size: 13px;
-  background: var(--bg-elevated); border: 1px solid var(--border); z-index: 100;
-}
-.toast.success { border-color: var(--green); color: var(--green); }
-.toast.error { border-color: var(--red); color: var(--red); }
-.toast.warning { border-color: var(--yellow); color: var(--yellow); }
 </style>

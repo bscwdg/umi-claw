@@ -1,9 +1,9 @@
 <template>
-  <div class="bb">
-    <div class="page-header">
+  <div class="bb page-container">
+    <div class="page-head">
       <div>
         <h1>商家大脑</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           {{
             marketing.currentProject
               ? `${marketing.currentProject.name} · 商家基本盘`
@@ -23,8 +23,8 @@
     <!-- 空态 -->
     <div v-if="!marketing.currentProjectId" class="card empty-card">
       <div style="font-size: 32px">🏪</div>
-      <h3>还没有选择商家</h3>
-      <p class="text-muted text-sm" style="max-width: 460px; line-height: 1.7">
+      <h3 class="empty-title">还没有选择商家</h3>
+      <p class="empty-desc" style="max-width: 460px; line-height: 1.7">
         每个商家 = 一个独立工作空间。新建一个（或切换一个）之后，这里会记录它的定位、客群与语气 ——
         这些是 AI 写内容、做问答时最先用到的上下文。
       </p>
@@ -52,7 +52,7 @@
           <span v-if="comp.missing.length" class="comp-missing text-sm">
             还缺：{{ comp.missing.map(labelOfField).join('、') }}
           </span>
-          <span v-else class="text-sm" style="color: var(--green)">已填齐 ✅</span>
+          <span v-else class="text-sm text-success">已填齐 ✅</span>
         </div>
       </div>
 
@@ -64,7 +64,7 @@
         </div>
 
         <div class="form-grid">
-          <div v-for="f in FIELDS" :key="f.key" class="form-group" :class="{ wide: f.multiline }">
+          <div v-for="f in FIELDS" :key="f.key" class="form-group" :class="{ 'span-2': f.multiline }">
             <label class="form-label">
               {{ f.label }}
               <span v-if="f.hint" class="text-muted">· {{ f.hint }}</span>
@@ -98,7 +98,7 @@
           </div>
         </div>
 
-        <div v-if="formError" class="err">{{ formError }}</div>
+        <div v-if="formError" class="alert alert-danger err">{{ formError }}</div>
         <div v-if="marketing.businessLoading" class="text-sm text-muted" style="margin-top: 10px">
           正在读取商家资料…
         </div>
@@ -142,7 +142,7 @@
           </button>
         </div>
 
-        <div v-if="atLimit" class="hint-warn">
+        <div v-if="atLimit" class="alert alert-warning hint-warn">
           已达上限 {{ WATCHLIST_MAX }} 个词，先删掉不用的再加。
         </div>
 
@@ -183,10 +183,6 @@
         </div>
       </div>
     </template>
-
-    <transition name="slide">
-      <div v-if="toast" class="toast" :class="toast.type">{{ toast.msg }}</div>
-    </transition>
   </div>
 </template>
 
@@ -204,7 +200,7 @@ import { resolveIndustryPresets } from '../industryPresets'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 // 预设词跟着「当前商家行业」走：摄影店看到摄影词，AI 工作室看到 AI 词，行业留空/不认识用通用词。
 // 之前这里直接用宿主摄影预设，AI 工作室会看到婚纱/写真/证件照（用户实测反馈）。
@@ -409,57 +405,39 @@ watch(
 </script>
 
 <style scoped>
-.bb {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  width: 100%;
-}
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
-.empty-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 48px 24px;
-  text-align: center;
-}
+/* 页面根容器吃全局 .page-container（纵向 gap/宽度已由全局类提供），
+   本地 .bb 只作为页面身份修饰保留（无额外规则时不再重复骨架）。 */
 
 /* 完整度 */
 .comp-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .comp-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .comp-title {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
-  margin-bottom: 4px;
+  margin-bottom: var(--space-1);
 }
 .comp-score {
-  font-size: 26px;
+  font-size: var(--text-hero);
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
   line-height: 1;
 }
 .comp-score span {
-  font-size: 13px;
+  font-size: var(--text-sm);
   margin-left: 2px;
 }
 .comp-bar {
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-base);
   border: 1px solid var(--border-muted);
   overflow: hidden;
@@ -479,15 +457,7 @@ watch(
   color: var(--yellow);
 }
 
-/* 表单 */
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-.form-group.wide {
-  grid-column: 1 / -1;
-}
+/* 表单：布局吃全局 .form-grid/.span-2 */
 .chip-row {
   display: flex;
   flex-wrap: wrap;
@@ -496,8 +466,8 @@ watch(
 }
 .chip {
   padding: 3px 9px;
-  font-size: 12px;
-  border-radius: 999px;
+  font-size: var(--text-xs);
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-muted);
   background: var(--bg-base);
   color: var(--text-secondary);
@@ -505,13 +475,13 @@ watch(
   transition: all 0.12s;
 }
 .chip:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
 }
 .chip.on {
   background: var(--accent-muted);
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
 }
 .chip:disabled {
   opacity: 0.4;
@@ -522,19 +492,18 @@ watch(
 .wl-add {
   display: grid;
   grid-template-columns: 1fr 130px auto;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .hint-warn {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--yellow);
+  /* 提示条外观吃全局 .alert.alert-warning，本地只留间距 */
+  margin-top: var(--space-2);
 }
 .wl-presets {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 12px 0;
+  margin: var(--space-3) 0;
   padding: 10px;
   border-radius: var(--radius-sm);
   background: var(--bg-base);
@@ -543,7 +512,7 @@ watch(
 .wl-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .wl-item {
   display: flex;
@@ -562,32 +531,11 @@ watch(
 }
 .wl-word {
   flex: 1;
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
 }
 .err {
-  margin-top: 10px;
-  font-size: 13px;
-  color: var(--red);
-}
-
-/* Toast（与工作台一致） */
-.toast {
-  position: fixed;
-  bottom: 24px;
-  right: 24px;
-  padding: 10px 18px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-weight: 500;
-  z-index: 999;
-}
-.toast.success {
-  background: rgba(63, 185, 80, 0.9);
-  color: #fff;
-}
-.toast.error {
-  background: rgba(248, 81, 73, 0.9);
-  color: #fff;
+  /* 提示条外观吃全局 .alert.alert-danger，本地只留间距 */
+  margin-top: var(--space-2);
 }
 </style>

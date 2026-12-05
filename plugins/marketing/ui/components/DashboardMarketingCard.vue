@@ -1,6 +1,6 @@
 <template>
   <!-- 营销摘要卡：从宿主 Dashboard 搬进插件（D4 / Phase 4），停用营销后整块消失 -->
-  <div class="marketing-grid">
+  <div class="grid-2">
     <div class="card marketing-card">
       <div class="marketing-head">
         <span class="marketing-icon">🏪</span>
@@ -89,45 +89,40 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.marketing-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-}
 .marketing-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: 18px;
+  padding: var(--space-4);
 }
 .marketing-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .marketing-icon {
-  font-size: 22px;
+  font-size: var(--text-title);
 }
 .marketing-title {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 .marketing-body {
-  line-height: 1.6;
+  line-height: var(--leading-relaxed);
   flex: 1;
 }
 .biz-name {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 15px;
+  gap: var(--space-2);
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--text-primary);
-  margin-bottom: 6px;
+  margin-bottom: var(--space-1);
 }
 .marketing-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 </style>

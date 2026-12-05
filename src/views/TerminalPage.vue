@@ -1,6 +1,6 @@
 <template>
   <div class="terminal-container-page">
-    <div class="page-header">
+    <div class="page-head">
       <h2>OpenClaw 控制台终端</h2>
       <p class="page-sub">
         原生的系统黑屏调试环境，可在这里完成微信扫码、系统体检和高级管理
@@ -373,20 +373,6 @@ onUnmounted(() => {
   box-sizing: border-box;
   background: var(--bg-base);
 }
-.page-header {
-  margin-bottom: var(--space-4);
-}
-.page-header h2 {
-  font-size: var(--text-title);
-  margin: 0 0 var(--space-1);
-  color: var(--text-primary);
-}
-.page-sub {
-  font-size: var(--text-sm);
-  margin: 0;
-  color: var(--text-secondary);
-}
-
 .quick-bar {
   display: flex;
   flex-wrap: wrap;
@@ -436,4 +422,7 @@ onUnmounted(() => {
 .input-line input:disabled {
   opacity: 0.5;
 }
+
+/* 全局 .page-head 接管的页头：本页只补此前由本地 .page-header 承担的间距/收缩 */
+.terminal-container-page .page-head { margin-bottom: var(--space-4); }
 </style>

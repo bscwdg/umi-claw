@@ -1,9 +1,9 @@
 <template>
-  <div class="knowledge-page">
-    <header class="k-header">
+  <div class="page-container knowledge-page">
+    <header class="page-head">
       <div>
         <h1>📚 工作资料库</h1>
-        <p class="text-sm text-muted mt-1">
+        <p class="page-sub">
           本地工作资料（制度 / 项目资料 / FAQ 等，供日报 / 周报 / 工作问答引用）
         </p>
       </div>
@@ -15,7 +15,7 @@
     </header>
 
     <!-- 检索 -->
-    <div class="card search-bar">
+    <div class="card card-compact search-bar">
       <input v-model="query" class="form-input" placeholder="检索工作资料库（标题/正文）…" @keydown.enter="onSearch" />
       <button class="btn" @click="onSearch">检索</button>
       <button v-if="searching" class="btn" @click="clearSearch">清除</button>
@@ -23,38 +23,38 @@
 
     <!-- 列表 -->
     <section class="card list-col">
-      <div class="list-head">
+      <div class="card-head">
         <h2>{{ searching ? '检索结果' : '全部资料' }}</h2>
         <span class="badge badge-blue">{{ rows.length }}</span>
       </div>
 
       <ul class="k-list">
-        <li v-for="r in displayRows" :key="r.id" class="k-row">
+        <li v-for="r in displayRows" :key="r.id" class="card card-compact k-row">
           <div class="row-top">
-            <span class="type-badge" :class="`t-${r.type}`">{{ typeName(r.type) }}</span>
+            <span class="badge badge-neutral">{{ typeName(r.type) }}</span>
             <span class="k-title">{{ r.title }}</span>
           </div>
           <div class="row-preview">{{ preview(r.content) }}</div>
           <div class="row-actions">
-            <button class="btn btn-sm" @click="view(r.id)">查看</button>
+            <button class="btn btn-sm btn-outline" @click="view(r.id)">查看</button>
             <button class="btn btn-sm btn-danger" @click="askRemove(r)">删除</button>
           </div>
         </li>
       </ul>
-      <div v-if="!rows.length" class="empty">
-        {{ searching ? '没有匹配资料' : '工作资料库还是空的，导入或新建一条吧' }}
+      <div v-if="!rows.length" class="empty-card">
+        <p class="empty-desc">{{ searching ? '没有匹配资料' : '工作资料库还是空的，导入或新建一条吧' }}</p>
       </div>
     </section>
 
     <!-- 详情/编辑弹层 -->
-    <div v-if="editing" class="modal-mask" @click.self="closeEditor">
-      <div class="card modal">
-        <div class="modal-head">
-          <h2>{{ editorTitle }}</h2>
+    <div v-if="editing" class="modal-overlay" @click.self="closeEditor">
+      <div class="modal-card modal-lg" role="dialog" aria-modal="true" aria-labelledby="knowledge-editor-title">
+        <div class="modal-header">
+          <h4 id="knowledge-editor-title" class="modal-title">{{ editorTitle }}</h4>
           <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" @click="closeEditor">✕</button>
         </div>
 
-        <div class="modal-body">
+        <div class="modal-body knowledge-modal-body">
           <div class="form-group">
             <label class="form-label">标题</label>
             <input v-model="editTitle" class="form-input" placeholder="标题" />
@@ -91,7 +91,7 @@
           </div>
         </div>
 
-        <div class="modal-foot">
+        <div class="modal-footer">
           <button class="btn" @click="closeEditor">取消</button>
           <button class="btn btn-primary" @click="saveEditor">保存</button>
         </div>
@@ -107,10 +107,6 @@
       danger
       @confirm="doRemove"
     />
-
-    <div v-if="toast" class="toast" :class="toast.type">
-      {{ toast.msg }}
-    </div>
   </div>
 </template>
 
@@ -129,7 +125,7 @@ interface KRow {
   source_name: string | null
 }
 
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 const rows = ref<KRow[]>([])
 const query = ref('')
@@ -305,55 +301,32 @@ onMounted(load)
 </script>
 
 <style scoped>
-.knowledge-page { display: flex; flex-direction: column; gap: 16px; }
-.k-header { display: flex; align-items: center; justify-content: space-between; }
-.header-actions { display: flex; gap: 8px; }
+/* 页面骨架吃全局 .page-container/.page-head；本地只留布局修饰 */
+.header-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 
-.search-bar { display: flex; gap: 10px; padding: 12px 16px; align-items: center; }
+.search-bar { display: flex; gap: var(--space-2); align-items: center; }
 
-.list-col { display: flex; flex-direction: column; gap: 12px; }
-.list-head { display: flex; align-items: center; justify-content: space-between; }
+.list-col { display: flex; flex-direction: column; gap: var(--space-3); }
 
-.k-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
-.k-row {
-  padding: 12px 14px; background: var(--bg-base);
-  border: 1px solid var(--border-muted); border-radius: var(--radius-sm);
-  display: flex; flex-direction: column; gap: 6px;
-}
-.row-top { display: flex; align-items: center; gap: 10px; }
-.type-badge {
-  font-size: 11px; padding: 2px 8px; border-radius: 20px;
-  background: var(--bg-overlay); color: var(--text-secondary);
-}
-.k-title { font-size: 13px; font-weight: 500; }
-.row-preview { font-size: 12px; color: var(--text-muted); }
+.k-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
+.k-row { display: flex; flex-direction: column; gap: var(--space-2); }
+.row-top { display: flex; align-items: center; gap: var(--space-2); }
+/* 类型徽标是中性语义：全局 .badge 只给骨架，本地中性色修饰 */
+.badge-neutral { background: var(--bg-overlay); color: var(--text-secondary); }
+.k-title { font-size: var(--text-sm); font-weight: 500; }
+.row-preview { font-size: var(--text-xs); color: var(--text-muted); }
 .row-actions { display: flex; gap: var(--space-2); }
-.empty { color: var(--text-muted); font-size: 13px; padding: 12px 0; text-align: center; }
 
-.modal-mask {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.6);
-  display: flex; align-items: center; justify-content: center; z-index: 200;
-}
-.modal { width: 620px; max-height: 86vh; display: flex; flex-direction: column; gap: 14px; }
-.modal-head, .modal-foot { display: flex; align-items: center; justify-content: space-between; }
-.modal-body { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
-.k-editor { min-height: 220px; resize: vertical; line-height: 1.7; }
+.modal-title { flex: 1; }
+.knowledge-modal-body { display: flex; flex-direction: column; gap: var(--space-3); }
+.k-editor { min-height: 220px; resize: vertical; line-height: var(--leading-relaxed); }
 
-.seg { display: flex; gap: 4px; }
+.seg { display: flex; gap: var(--space-1); }
 .seg-btn {
-  flex: 1; padding: 6px; font-size: 12px; border: 1px solid var(--border);
+  flex: 1; padding: 6px; font-size: var(--text-xs); border: 1px solid var(--border);
   background: var(--bg-base); color: var(--text-secondary); border-radius: var(--radius-sm); cursor: pointer;
 }
-.seg-btn.active { background: var(--accent-muted); color: var(--accent); border-color: var(--accent); }
-.file-pick { display: flex; align-items: center; gap: 10px; }
-.picked { font-size: 12px; color: var(--text-muted); }
-
-.toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  padding: 10px 20px; border-radius: var(--radius-sm); font-size: 13px;
-  background: var(--bg-elevated); border: 1px solid var(--border); z-index: 300;
-}
-.toast.success { border-color: var(--green); color: var(--green); }
-.toast.error { border-color: var(--red); color: var(--red); }
-.toast.warning { border-color: var(--yellow); color: var(--yellow); }
+.seg-btn.active { background: var(--accent-muted); color: var(--accent-text); border-color: var(--accent-text); }
+.file-pick { display: flex; align-items: center; gap: var(--space-2); }
+.picked { font-size: var(--text-xs); color: var(--text-muted); }
 </style>

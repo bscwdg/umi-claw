@@ -10,7 +10,7 @@
       <button class="btn" :disabled="loading" @click="load">刷新</button>
     </header>
 
-    <p v-if="error" class="error-banner">{{ error }}</p>
+    <p v-if="error" class="alert alert-danger metrics-error">{{ error }}</p>
 
     <section class="card toggle-card">
       <label class="toggle-row">
@@ -98,7 +98,9 @@
       </div>
     </section>
 
-    <p v-else-if="!loading" class="text-muted">暂无数据（或埋点已关闭）。</p>
+    <div v-else-if="!loading" class="card empty-card metrics-empty">
+      <p class="empty-desc">暂无数据（或埋点已关闭）。</p>
+    </div>
   </div>
 </template>
 
@@ -205,8 +207,10 @@ onMounted(load)
   font-size: var(--text-xs);
   margin-top: var(--space-1);
 }
-.error-banner {
-  color: var(--danger);
-  margin-bottom: var(--space-2);
+.metrics-error {
+  margin: 0;
+}
+.metrics-empty {
+  padding: var(--space-5);
 }
 </style>

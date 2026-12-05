@@ -1,17 +1,17 @@
 <template>
-  <div class="placeholder">
-    <div class="page-header">
+  <div class="placeholder page-container">
+    <div class="page-head">
       <div>
         <h1>{{ title }}</h1>
-        <p class="text-muted text-sm" style="margin-top:4px">{{ desc }}</p>
+        <p class="page-sub">{{ desc }}</p>
       </div>
-      <span class="badge">占位 · 待接入</span>
+      <span class="badge badge-warning">占位 · 待接入</span>
     </div>
 
     <div class="card empty-card">
       <div class="empty-icon">{{ icon }}</div>
-      <h3>{{ title }}</h3>
-      <p class="text-muted text-sm">
+      <h3 class="empty-title">{{ title }}</h3>
+      <p class="empty-desc">
         该模块的页面骨架已就位，功能将在对应的 2.0 版本提交中替换本占位页。
       </p>
       <div class="empty-meta text-sm text-muted">
@@ -34,37 +34,13 @@ const commit = computed(() => (route.meta.commit as string) || '')
 </script>
 
 <style scoped>
-.placeholder { display: flex; flex-direction: column; gap: 20px; width: 100%; }
-
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+.empty-icon {
+  font-size: calc(var(--text-hero) + var(--space-3));
 }
-
-.badge {
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--text-muted);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-muted);
-  white-space: nowrap;
-}
-
-.empty-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 48px 24px;
-  text-align: center;
-}
-.empty-icon { font-size: 40px; }
 .empty-meta {
   display: flex;
-  gap: 20px;
-  margin-top: 8px;
+  gap: var(--space-5);
+  margin-top: var(--space-2);
   flex-wrap: wrap;
   justify-content: center;
 }

@@ -1,9 +1,9 @@
 <template>
-  <div class="pc">
-    <div class="page-header">
+  <div class="pc page-container">
+    <div class="page-head">
       <div>
         <h1>🛡️ 提示词管理</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           管理 AI 顾问、内容护栏、写作角度与平台规则。改动只影响本机，并保留全部历史版本可随时回滚。
         </p>
       </div>
@@ -32,10 +32,10 @@
         <div class="pc-row-main">
           <div class="pc-row-title">
             {{ spec.title }}
-            <span v-if="spec.edit === 'none'" class="pc-tag pc-tag-locked">已锁定</span>
-            <span v-else-if="spec.edit === 'append'" class="pc-tag">仅可追加</span>
-            <span v-else class="pc-tag">可改写</span>
-            <span v-if="overrides[spec.id]" class="pc-tag pc-tag-custom">已自定义 v{{ overrides[spec.id].active }}</span>
+            <span v-if="spec.edit === 'none'" class="badge pc-tag pc-tag-locked">已锁定</span>
+            <span v-else-if="spec.edit === 'append'" class="badge pc-tag">仅可追加</span>
+            <span v-else class="badge pc-tag">可改写</span>
+            <span v-if="overrides[spec.id]" class="badge pc-tag pc-tag-custom">已自定义 v{{ overrides[spec.id].active }}</span>
           </div>
           <div class="text-muted text-sm">{{ spec.description }}</div>
         </div>
@@ -47,7 +47,7 @@
 
     <!-- 详情 / 编辑抽屉 -->
     <div v-if="detail.spec" class="modal-overlay" @click.self="closeDetail()">
-      <div class="modal-card modal-lg pc-detail">
+      <div class="modal-card modal-lg pc-detail" role="dialog" aria-modal="true" :aria-label="detail.spec.title">
         <div class="modal-header">
           <span class="modal-icon">📝</span>
           <h4>{{ detail.spec.title }}</h4>
@@ -66,7 +66,7 @@
             <!-- 编辑锁 PIN 入口（仅上锁且要写时出现） -->
             <div v-if="lock.locked" class="pc-pin-row">
               <label class="text-sm">编辑锁 PIN（查看不需要，仅保存/回滚时校验）</label>
-              <input v-model="detail.pin" type="password" class="pc-input" placeholder="6-12 位字母或数字" autocomplete="off" />
+              <input v-model="detail.pin" type="password" class="form-input" placeholder="6-12 位字母或数字" autocomplete="off" />
             </div>
 
             <div class="pc-editor-grid">
@@ -102,7 +102,7 @@
                 </div>
                 <textarea
                   v-model="detail.draft"
-                  class="pc-textarea"
+                  class="form-textarea"
                   rows="14"
                   :placeholder="isAppend ? '在内置默认段之后追加你的补充要求；默认段不可在此修改' : ''"
                   @input="draftIsAi = false"
@@ -224,13 +224,13 @@
           PIN 经系统安全存储加密保存，不明文落盘，也不进日志。开启前请记牢：忘记 PIN 没有自助找回入口。
         </p>
         <label v-if="lock.locked" class="text-sm">当前 PIN</label>
-        <input v-if="lock.locked" v-model="lockDialog.currentPin" type="password" class="pc-input" placeholder="输入当前 PIN" autocomplete="off" />
+        <input v-if="lock.locked" v-model="lockDialog.currentPin" type="password" class="form-input" placeholder="输入当前 PIN" autocomplete="off" />
         <label class="text-sm">{{ lock.locked ? '新 PIN（留空则仅解除）' : '设置 PIN' }}</label>
-        <input v-model="lockDialog.newPin" type="password" class="pc-input" placeholder="6-12 位字母或数字" autocomplete="off" />
+        <input v-model="lockDialog.newPin" type="password" class="form-input" placeholder="6-12 位字母或数字" autocomplete="off" />
         <!-- 二次确认只在「真的要设置新 PIN」时出现：首次开启必填；已锁时填了新 PIN 才出现，留空解除不打扰 -->
         <template v-if="showPinConfirm">
           <label class="text-sm">确认 PIN</label>
-          <input v-model="lockDialog.confirmPin" type="password" class="pc-input" placeholder="再输入一次，两次必须一致" autocomplete="off" />
+          <input v-model="lockDialog.confirmPin" type="password" class="form-input" placeholder="再输入一次，两次必须一致" autocomplete="off" />
         </template>
       </div>
       <div class="pc-dialog-actions">
@@ -674,11 +674,7 @@ onMounted(loadAll)
 </script>
 
 <style scoped>
-.pc {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
+/* 页面骨架（根容器/页头）吃全局 .page-container/.page-head/.page-sub */
 .pc-group {
   padding: var(--space-3);
   display: flex;
@@ -697,7 +693,7 @@ onMounted(loadAll)
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-2) 0;
-  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.18));
+  border-top: 1px solid var(--border);
 }
 .pc-row-title {
   font-weight: 600;
@@ -706,20 +702,17 @@ onMounted(loadAll)
   gap: var(--space-1);
   flex-wrap: wrap;
 }
+/* 徽标基类吃全局 .badge，本地只做语义修饰（不重定义 .badge） */
 .pc-tag {
-  font-size: 12px;
   font-weight: 400;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: rgba(128, 128, 128, 0.14);
 }
 .pc-tag-locked {
-  background: rgba(220, 80, 80, 0.16);
-  color: var(--red);
+  background: var(--danger-muted);
+  color: var(--danger);
 }
 .pc-tag-custom {
-  background: rgba(64, 150, 255, 0.16);
-  color: var(--primary, #4096ff);
+  background: var(--info-muted);
+  color: var(--info);
 }
 .pc-detail {
   width: min(960px, 94vw);
@@ -735,34 +728,27 @@ onMounted(loadAll)
 }
 .pc-locked-note {
   padding: var(--space-2);
-  border-radius: 8px;
-  background: rgba(220, 80, 80, 0.1);
-  color: var(--red);
+  border-radius: var(--radius-sm);
+  background: var(--danger-muted);
+  color: var(--danger);
 }
 .pc-risk {
   padding: var(--space-2);
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
 }
 .pc-risk-high {
-  background: rgba(220, 80, 80, 0.1);
-  border: 1px solid rgba(220, 80, 80, 0.35);
+  background: var(--danger-muted);
+  border: 1px solid var(--danger-border);
 }
 .pc-risk-medium {
-  background: rgba(220, 160, 60, 0.1);
-  border: 1px solid rgba(220, 160, 60, 0.35);
+  background: var(--warning-muted);
+  border: 1px solid var(--warning-border);
 }
 .pc-pin-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-.pc-input {
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
-  background: transparent;
-  color: inherit;
+  gap: var(--space-1);
 }
 .pc-editor-grid {
   display: grid;
@@ -775,7 +761,7 @@ onMounted(loadAll)
   }
 }
 .pc-col-head {
-  margin-bottom: 4px;
+  margin-bottom: var(--space-1);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -783,26 +769,14 @@ onMounted(loadAll)
 .pc-pre {
   margin: 0;
   padding: var(--space-2);
-  border-radius: 8px;
-  background: rgba(128, 128, 128, 0.08);
-  font-size: 12px;
-  line-height: 1.6;
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 280px;
   overflow: auto;
-}
-.pc-textarea {
-  width: 100%;
-  padding: var(--space-2);
-  border-radius: 8px;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.6;
-  resize: vertical;
 }
 .pc-char {
   font-variant-numeric: tabular-nums;
@@ -832,14 +806,14 @@ onMounted(loadAll)
   font-weight: 600;
 }
 .pc-fragments ul {
-  margin: 4px 0 0;
+  margin: var(--space-1) 0 0;
   padding-left: var(--space-3);
 }
 .pc-frag-ok {
-  color: var(--green, #2ea043);
+  color: var(--success);
 }
 .pc-frag-miss {
-  color: var(--red);
+  color: var(--danger);
   font-weight: 600;
 }
 .pc-errors {
@@ -852,10 +826,10 @@ onMounted(loadAll)
   max-height: 220px;
 }
 .pc-diff-same {
-  color: var(--text-muted, #888);
+  color: var(--text-muted);
 }
 .pc-diff-add {
-  color: var(--green, #2ea043);
+  color: var(--success);
 }
 .pc-diff-del {
   color: var(--red);
@@ -870,19 +844,19 @@ onMounted(loadAll)
   align-items: center;
   gap: var(--space-2);
   padding: 6px 0;
-  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.14));
+  border-top: 1px solid var(--border-muted);
 }
 .pc-version-v {
   font-weight: 600;
   min-width: 36px;
 }
 .pc-version-active {
-  color: var(--primary, #4096ff);
+  color: var(--info);
 }
 .pc-version-meta {
   flex: 1;
-  font-size: 12px;
-  color: var(--text-muted, #888);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
 }
 .pc-lock-form {
   display: flex;

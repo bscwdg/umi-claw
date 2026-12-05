@@ -1,9 +1,9 @@
 <template>
   <div class="page-container skills-page">
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <h1>技能管理</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           管理 OpenClaw 便携式本地技能包 (基于子目录自动扫描)
         </p>
       </div>
@@ -36,7 +36,7 @@
     </div>
 
     <!-- 云端可更新技能勾选面板：拉取同步后若有更新则出现 -->
-    <div v-if="pendingUpdates.length" class="card update-panel">
+    <div v-if="pendingUpdates.length" class="card card-compact update-panel">
       <div class="skill-header">
         <div class="skill-name">🔄 云端有 {{ pendingUpdates.length }} 个技能可更新</div>
         <label class="flex gap-2 text-sm" style="align-items: center; cursor: pointer">
@@ -77,7 +77,7 @@
     </div>
 
     <div class="skills-grid">
-      <div v-for="skill in skills" :key="skill.id" class="skill-card card">
+      <div v-for="skill in skills" :key="skill.id" class="skill-card card card-compact">
         <div class="skill-header">
           <div class="skill-name">{{ skill.name }}</div>
           <span class="text-muted text-xs">ID: {{ skill.id }}</span>
@@ -129,10 +129,9 @@
 
     <div
       v-if="skills.length === 0"
-      class="text-muted text-center"
-      style="padding: 40px 0"
+      class="card empty-card skills-empty"
     >
-      📂 暂未在 data/config/.openclaw/skills/ 目录下检测到子技能。
+      <p class="empty-desc">📂 暂未在 data/config/.openclaw/skills/ 目录下检测到子技能。</p>
     </div>
 
     <!-- 移除技能确认 -->
@@ -154,7 +153,7 @@
         @click.self="cancelInstall"
       >
         <div class="modal-card modal-md">
-          <div class="modal-header">
+          <div class="modal-header skills-modal-head">
             <span class="modal-icon">☁️</span>
             <h4>选择要导入的云端技能</h4>
             <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" @click="cancelInstall">✕</button>
@@ -224,11 +223,6 @@
       </div>
     </transition>
 
-    <transition name="slide">
-      <div v-if="toast" class="toast-container">
-        <div class="toast" :class="toast.type">{{ toast.msg }}</div>
-      </div>
-    </transition>
   </div>
 </template>
 
@@ -247,7 +241,7 @@ interface SkillInfo {
 const skills = ref<SkillInfo[]>([]);
 const loadingMap = ref<Record<string, boolean>>({});
 const actionLoading = ref(false);
-const { toast, showToast } = useToast();
+const { showToast } = useToast();
 
 // ── 云端技能更新面板状态 ──
 interface UpdateCandidate {
@@ -616,12 +610,6 @@ onMounted(async () => {
   gap: var(--space-5);
   width: 100%;
 }
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
 .skills-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -631,11 +619,10 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-4);
   transition: all var(--duration-fast);
 }
 .skill-card:hover {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 .skill-header {
   display: flex;
@@ -658,9 +645,6 @@ onMounted(async () => {
 }
 
 /* 云端可更新技能勾选面板 */
-.update-panel {
-  padding: var(--space-4);
-}
 .update-list {
   margin-top: var(--space-3);
   display: flex;
@@ -684,18 +668,18 @@ onMounted(async () => {
   gap: var(--space-2);
   margin-top: var(--space-3);
 }
-/* 弹窗头右侧 ✕ 对齐（全局 .modal-header 只做左对齐骨架） */
-.modal-header {
+/* 弹窗头右侧 ✕ 对齐：本地修饰类（不重定义全局 .modal-header） */
+.skills-modal-head {
   justify-content: space-between;
 }
-.modal-header h4 {
+.skills-modal-head h4 {
   flex: 1;
 }
 
 /* 用途「?」按钮收编全局 .btn-icon，仅补展开态的 accent 描边 */
 .btn-icon.open {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
 }
 
 /* 点 ? 后展开的用途说明块 */
@@ -703,10 +687,10 @@ onMounted(async () => {
   margin: 2px 0 var(--space-2) var(--space-6);
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-xs);
-  line-height: 1.55;
-  color: var(--text-muted);
+  line-height: var(--leading-normal);
+  color: var(--text-secondary);
   background: var(--accent-muted);
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--accent-text);
   border-radius: var(--radius-sm);
 }
 

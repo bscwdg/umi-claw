@@ -14,6 +14,7 @@ import {
   STYLE_WHITELIST,
   collectAll,
   compareBaseline,
+  countInlineStyles,
   extractStyleBlocks,
   scanFile,
   stripComments
@@ -54,49 +55,60 @@ await r.check('T2', '注释剥离：注释里的 hex/rgb/rem 不计数', async (
   return '块注释整体剥离，真实声明不受影响'
 })
 
-await r.check('T3', '六类检查正则命中与语义（含修饰符负样本）', async () => {
+await r.check('T3', '八类检查正则命中与语义（含修饰符负样本与绕过写法）', async () => {
   const scoped = [
     '.btn { color: #fff; border-radius: 8px; font-size: 13px; }',
     '.btn-primary { background: var(--accent); }',
     '.card h3 { color: rgb(10, 20, 30); }',
     '.bad { color: var(--bg-primary, #000); width: 1.2rem; }',
-    '.ok { border-radius: var(--radius-sm); font-size: var(--text-sm); }'
+    '.ok { border-radius: var(--radius-sm); font-size: var(--text-sm); }',
+    '.u { color: var(--muted); }',
+    // 绕过写法回归：命名色 / hsl() / calc 裸 px / 分方向 radius
+    '.n { color: black; }',
+    '.h { color: hsl(0 0% 50%); }',
+    '.c { border-radius: calc(4px + 2px); font-size: calc(12px + 2px); }',
+    '.d { border-top-left-radius: 4px; }'
   ].join('\n')
   const vue = `<style scoped>\n${scoped}\n</style>`
   const blocks = extractStyleBlocks(vue, 'probe.vue')
   // 复用 scanFile 的内部口径：直接对块内容跑同源正则（通过临时断言 scanFile 行为旁证）
   const content = stripComments(blocks[0].content)
   const hex = content.match(/#[0-9a-fA-F]{3,8}\b/g) || []
-  const rgb = content.match(/rgba?\([^)]*\)/g) || []
+  const rgb = content.match(/(?:rgba?|hsla?|hwb|color)\([^)]*\)/g) || []
+  const named = content.match(/(?:^|[;{\s])(?:color|background(?:-color)?|border(?:-[a-z-]+)?-color)\s*:\s*(?:black|white|red|blue|green|gray|grey|orange|purple|yellow)\b/gi) || []
   const rem = content.match(/[0-9.]+rem\b/gi) || []
   const badVar = content.match(/--(?:bg-primary|bg-secondary|border-color|text-color)\b/g) || []
-  const bareRadius = content.match(/border-radius:\s*([0-9]+)px/gi) || []
-  const bareFont = content.match(/font-size:\s*([0-9]+)px/gi) || []
+  const bareRadius = content.match(/(?:border-radius|border-(?:top-left|top-right|bottom-left|bottom-right)-radius)\s*:\s*(?:calc\([^;}]*[0-9]+(?:\.[0-9]+)?px[^;}]*\)|[0-9]+(?:\.[0-9]+)?px)/gi) || []
+  const bareFont = content.match(/font-size\s*:\s*(?:calc\([^;}]*[0-9]+(?:\.[0-9]+)?px[^;}]*\)|[0-9]+(?:\.[0-9]+)?px)/gi) || []
+  const undefinedVar = content.match(/var\(--(?:muted|warn|text-strong|primary|radius)(?![\w-])/g) || []
   assertEq(hex.length, 2, '只命中 #fff / #000 两个真实 hex')
-  assertEq(rgb.length, 1, '只命中 1 个真实 rgb')
+  assertEq(rgb.length, 2, '命中 rgb() 与 hsl() 两个颜色函数')
+  assertEq(named.length, 1, '命名色 black 命中')
   assertEq(rem.length, 1, '只命中 1 个 rem')
   assertEq(badVar.length, 1, '错误变量名命中')
-  assertEq(bareRadius.length, 1, '裸圆角只命中 8px 那处（var() 不算）')
-  assertEq(bareFont.length, 1, '裸字号只命中 13px 那处（var() 不算）')
-  return '六类正则各归各位，var() token 引用不误伤'
+  assertEq(bareRadius.length, 3, '裸圆角命中 8px / calc / border-top-left-radius 三处')
+  assertEq(bareFont.length, 2, '裸字号命中 13px / calc 两处（var() 不算）')
+  assertEq(undefinedVar.length, 1, '未定义变量只命中 var(--muted) 那处')
+  return '八类正则各归各位，var() token 引用不误伤，命名色/hsl/calc/分方向 radius 不再漏'
 })
 
-await r.check('T4', 'globalOverride：scoped 重定义全局类命中，修饰符与非 scoped 不误报', async () => {
+await r.check('T4', 'globalOverride：scoped 重定义全局类命中（含选择器列表），修饰符与非 scoped 不误报', async () => {
   const GLOBAL_CLASSES = ['btn', 'card', 'badge', 'form-input', 'form-select', 'form-textarea',
     'toggle', 'modal-overlay', 'modal-card', 'alert', 'toast']
   const overrideRe = new RegExp(
-    `(?:^|\\})\\s*\\.(${GLOBAL_CLASSES.join('|')})(?![\\w-])[^{]*\\{`,
+    `(?:^|[},])\\s*\\.(${GLOBAL_CLASSES.join('|')})(?![\\w-])[^{]*\\{`,
     'gm'
   )
   const scopedSrc = [
     '.btn { padding: 0; }',
     '.btn.primary { color: #fff; }',
     '.card h3 { margin: 0; }',
+    '.foo, .card { padding: 0; }',
     '.btn-primary { background: #fff; }',
     '.badge-green { color: #fff; }'
   ].join('\n')
   const hits = scopedSrc.match(overrideRe) || []
-  assertEq(hits.length, 3, `.btn/.btn.primary/.card h3 命中，修饰符 .btn-primary/.badge-green 放行（实际 ${hits.length}）`)
+  assertEq(hits.length, 4, `.btn/.btn.primary/.card h3/选择器列表 .card 命中，修饰符 .btn-primary/.badge-green 放行（实际 ${hits.length}）`)
 
   const nonScoped = extractStyleBlocks(`<style>\n.btn { color: #fff; }\n</style>`, 'x.vue')
   assertEq(nonScoped[0].scoped, false, '非 scoped 块不参与重定义检查')
@@ -115,7 +127,7 @@ await r.check('T5', '真实文件扫描：已迁移的重灾区页面保持全�
   expectClean('CharacterPage', character)
   const channels = scanFile(join(repoRoot, 'src/views/ChannelsPage.vue'))
   expectClean('ChannelsPage', channels)
-  return 'CharacterPage / ChannelsPage 六项检查全部为零，正则命中能力已由 T3/T4 合成探针覆盖'
+  return 'CharacterPage / ChannelsPage 八项检查全部为零（inlineStyle 也 0），正则命中能力已由 T3/T4 合成探针覆盖'
 })
 
 await r.check('T6', '白名单生效：插画/桌宠/token 定义文件不进汇总', async () => {
@@ -128,7 +140,7 @@ await r.check('T6', '白名单生效：插画/桌宠/token 定义文件不进汇
   return `白名单 ${STYLE_WHITELIST.length} 项全部生效（其中 themes.ts 因 walk 只收 .vue/.css 未被扫描）`
 })
 
-await r.check('T7', '基线棘轮：组级超标报违例、持平放行、六键两组齐全；逐文件老冻结/新零容忍', async () => {
+await r.check('T7', '基线棘轮：组级超标报违例、持平放行、八键两组齐全；逐文件老冻结/新零容忍', async () => {
   const baseline = JSON.parse(readFileSync(join(repoRoot, 'scripts', 'style-tokens-baseline.json'), 'utf8'))
   for (const group of ['src', 'plugins']) {
     for (const key of CHECK_KEYS) {
@@ -174,14 +186,16 @@ await r.check('T7', '基线棘轮：组级超标报违例、持平放行、六�
 })
 
 await r.check('T8', 'live 扫描不高于基线（组级 + 逐文件防回退硬约束）', async () => {
-  const { groups, byFile } = collectAll()
-  // 防假绿：扫描根失效（目录不存在/改名）会让 byFile 为空、所有计数为 0，门禁会「通过」却什么都没查
-  assert(Object.keys(byFile).length > 0, 'live 扫描必须真的扫到有命中的文件（byFile 非空）')
-  assert(groups.plugins.hardColor + groups.plugins.bareFontSize > 0, 'plugins 组应有既有命中（扫描未失效）')
+  const { groups, byFile, fileCount, fileCountByGroup } = collectAll()
+  // 防假绿：扫描根失效（目录不存在/改名）会让文件数/计数为 0，门禁会「通过」却什么都没查。
+  // 注意 byFile 只记录「有命中」的文件：存量债务全部清零后 byFile 合法为空，所以用 fileCount 判扫描有效性。
+  assert(fileCount > 0, `live 扫描必须真的扫到文件（实际 ${fileCount} 个）——目录改名/遍历失效会让门禁假绿`)
+  assert(fileCountByGroup.src > 0, `src 组扫描数为 0（异常）：${JSON.stringify(fileCountByGroup)}`)
+  assert(fileCountByGroup.plugins > 0, `plugins 组扫描数为 0（异常）：${JSON.stringify(fileCountByGroup)}`)
   const baseline = JSON.parse(readFileSync(join(repoRoot, 'scripts', 'style-tokens-baseline.json'), 'utf8'))
   const violations = compareBaseline(groups, byFile, baseline)
   assertEq(violations.length, 0, violations.join('；'))
-  return `实测 ${JSON.stringify(groups)} 全部 ≤ 基线；live 文件 ${Object.keys(byFile).length} 个、基线登记 ${Object.keys(baseline.files || {}).length} 个`
+  return `实测 ${JSON.stringify(groups)} 全部 ≤ 基线；扫描文件 ${fileCount} 个、有命中文件 ${Object.keys(byFile).length} 个、基线登记 ${Object.keys(baseline.files || {}).length} 个`
 })
 
 /** 取精确选择器对应的单条规则体，避免 [\s\S]* 跨过无关规则造成假绿 */
@@ -219,6 +233,20 @@ await r.check('T10', '大肥鱼页面卡片垂直节奏：标题/说明/操作�
   assert(/margin-top:\s*0/.test(ruleBody(settings, '.settings .group > h4 + .check-row')), '设置组标题后首个勾选行不得重复加距')
   assert(/margin-top:\s*0/.test(ruleBody(settings, '.settings .group > h4 + .row')), '设置组标题后首个控件行不得重复加距')
   return '卡片标题、说明与操作栏垂直节奏已锁定'
+})
+
+await r.check('T11', 'inlineStyle：只抓模板静态 style="..."，:style / v-bind:style 动态绑定放行', async () => {
+  const template = [
+    '<div style="margin-top:4px">a</div>',
+    '<div :style="{ color: \'red\' }">b</div>',
+    '<span v-bind:style="x">c</span>',
+    '<p style="width:10px">d</p>'
+  ].join('\n')
+  assertEq(countInlineStyles(template), 2, '只命中两处静态 style，动态绑定不计')
+  // 扫描真实文件：inlineStyle 分支必须能扫到模板段（存量棘轮 > 0 证明扫描未失效）
+  const { groups } = collectAll()
+  assert(groups.src.inlineStyle + groups.plugins.inlineStyle > 0, '存量 inlineStyle 应 > 0（扫描分支未失效）')
+  return `静态 inline style 存量 ${groups.src.inlineStyle + groups.plugins.inlineStyle} 处进入逐文件棘轮`
 })
 
 const result = r.toJSON()

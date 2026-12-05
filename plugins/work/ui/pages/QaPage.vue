@@ -1,14 +1,16 @@
 <template>
-  <div class="qa-page">
-    <header class="qa-header">
-      <h1>💬 工作问答</h1>
-      <span class="text-muted text-sm">基于你的工作记忆，没有依据会明说，不编造</span>
+  <div class="page-container qa-page">
+    <header class="page-head">
+      <div>
+        <h1>💬 工作问答</h1>
+        <p class="page-sub">基于你的工作记忆，没有依据会明说，不编造</p>
+      </div>
     </header>
 
     <!-- 对话区 -->
     <div ref="listRef" class="card conversation">
-      <div v-if="!messages.length" class="empty">
-        <p>问我关于你工作的事，比如「我今天推进了什么？」</p>
+      <div v-if="!messages.length" class="empty-card">
+        <p class="empty-desc">问我关于你工作的事，比如「我今天推进了什么？」</p>
       </div>
 
       <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
@@ -19,7 +21,7 @@
       </div>
 
       <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts） -->
-      <div v-if="failure" class="error-box failure-box">
+      <div v-if="failure" class="alert alert-danger failure-box">
         <span>
           {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
         </span>
@@ -28,7 +30,7 @@
     </div>
 
     <!-- 输入区 -->
-    <div class="card qa-input">
+    <div class="card card-compact qa-input">
       <input
         v-model="question"
         class="form-input"
@@ -159,27 +161,24 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.qa-page { display: flex; flex-direction: column; gap: 16px; height: 100%; }
-.qa-header { display: flex; flex-direction: column; gap: 4px; }
+.qa-page { height: 100%; }
 
 .conversation {
-  flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+  flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3);
   min-height: 240px;
 }
-.empty { color: var(--text-muted); font-size: 13px; text-align: center; padding: 40px 0; }
 
 .msg.user { display: flex; justify-content: flex-end; }
 .msg.assistant { display: flex; justify-content: flex-start; }
 .bubble {
-  display: inline-flex; gap: 8px; align-items: flex-start;
+  display: inline-flex; gap: var(--space-2); align-items: flex-start;
   max-width: 78%; padding: 10px 14px; border-radius: var(--radius-md);
-  font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  font-size: var(--text-sm); line-height: var(--leading-normal); white-space: pre-wrap; word-break: break-word;
 }
 .msg.user .bubble { background: var(--accent-muted); color: var(--text-primary); }
 .msg.assistant .bubble { background: var(--bg-base); border: 1px solid var(--border-muted); }
 .msg-text { flex: 1; }
-.error-box { color: var(--red); font-size: 13px; padding: 8px; border: 1px solid var(--red); border-radius: var(--radius-sm); }
-.failure-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.failure-box { justify-content: space-between; }
 
-.qa-input { display: flex; gap: 10px; padding: 12px 16px; align-items: center; }
+.qa-input { display: flex; gap: var(--space-2); align-items: center; }
 </style>

@@ -1,9 +1,9 @@
 <template>
   <div class="page-container obsidian-page">
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <h1>知识库</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           把 Obsidian 笔记变成 AI 的长期知识：相关时先查你的笔记，命中片段带路径可回到原文核对；本地向量索引，可选离线本地模型（仅 Windows x64）。
         </p>
       </div>
@@ -16,7 +16,7 @@
     <div class="card section">
       <div class="row">
         <div style="flex: 1">
-          <div class="label">启用 Obsidian 集成</div>
+          <div class="label section-title">启用 Obsidian 集成</div>
           <div class="text-muted text-sm">
             启用后写入 openclaw.json 的 mcp.servers.obsidian，需重启 OpenClaw 生效
           </div>
@@ -42,7 +42,7 @@
       <!-- 主动检索开关 -->
       <div class="row" style="margin-top: 8px">
         <div style="flex: 1">
-          <div class="label">主动检索</div>
+          <div class="label section-title">主动检索</div>
           <div class="text-muted text-sm">
             开启后模型无需点名，问题可能涉及笔记内容时自动调用 search_notes 先检索再回答；
             关闭后仅在明确要求查知识库时才检索。改动保存并重启 OpenClaw 后生效。
@@ -89,7 +89,7 @@
         <div v-if="embeddingTestResult" class="text-sm" :style="{ color: embeddingTestResult.success ? 'var(--success)' : 'var(--danger)' }">
           {{ embeddingTestResult.success ? `✓ 连通，维度 ${embeddingTestResult.dim}` : `✗ ${embeddingTestResult.error}` }}
         </div>
-        <div v-if="unavailableProviders.length" class="text-muted text-sm unavailable-tip">
+        <div v-if="unavailableProviders.length" class="alert alert-warning unavailable-tip">
           以下服务商不提供 embedding 接口：{{ unavailableProviders.join('、') }}
         </div>
         <span class="text-muted text-sm">
@@ -130,7 +130,7 @@
           当前平台暂不支持本地模型（仅 Windows x64）。
         </div>
         <template v-else>
-          <div class="local-model-card">
+          <div class="card card-compact local-model-card">
             <div style="flex: 1">
               <div style="font-weight: 600; margin-bottom: 4px">
                 {{ localStatus?.available?.name || 'bge-small-zh-v1.5（中文，512 维）' }}
@@ -201,7 +201,7 @@
     <!-- 索引状态 -->
     <div class="card section">
       <div class="flex justify-between items-center" style="margin-bottom: 14px">
-        <span class="label">索引状态</span>
+        <span class="label section-title">索引状态</span>
         <div class="flex gap-2">
           <button v-if="status.indexing" class="btn btn-danger" @click="cancel">
             ⏹ 停止
@@ -212,19 +212,19 @@
         </div>
       </div>
       <div class="grid-4">
-        <div class="stat">
+        <div class="card card-compact stat">
           <div class="stat-num">{{ status.noteCount }}</div>
           <div class="stat-label">笔记</div>
         </div>
-        <div class="stat">
+        <div class="card card-compact stat">
           <div class="stat-num">{{ status.chunkCount }}</div>
           <div class="stat-label">文本块</div>
         </div>
-        <div class="stat">
+        <div class="card card-compact stat">
           <div class="stat-num">{{ status.embeddingDim || '-' }}</div>
           <div class="stat-label">向量维度</div>
         </div>
-        <div class="stat">
+        <div class="card card-compact stat">
           <div class="stat-num">{{ formatSize(status.dbSizeBytes) }}</div>
           <div class="stat-label">库大小</div>
         </div>
@@ -236,7 +236,7 @@
       <div v-if="status.lastError" class="text-sm" style="color: var(--danger); margin-top: 6px">
         ⚠ {{ status.lastError }}
       </div>
-      <div v-if="truncatedFiles.length" class="truncated-tip">
+      <div v-if="truncatedFiles.length" class="alert alert-warning truncated-tip">
         <div class="text-sm" style="color: var(--warning); margin-bottom: 4px">
           ⚠ {{ truncatedFiles.length }} 篇笔记超出切块上限被截断（仅索引前 {{ cfg.maxChunksPerNote || 50 }} 块）
         </div>
@@ -244,7 +244,7 @@
           {{ truncatedFiles.join('、') }}
         </div>
       </div>
-      <div v-if="embedErrorFiles.length" class="truncated-tip">
+      <div v-if="embedErrorFiles.length" class="alert alert-danger truncated-tip">
         <div class="text-sm" style="color: var(--danger); margin-bottom: 4px">
           ⚠ {{ embedErrorFiles.length }} 篇笔记 embedding 失败（这些笔记只有文本索引，语义检索搜不到）
         </div>
@@ -268,7 +268,7 @@
     <div class="card section">
       <div class="flex justify-between items-center" style="margin-bottom: 10px">
         <div>
-          <span class="label">检索测试</span>
+          <span class="label section-title">检索测试</span>
           <div class="text-muted text-sm">
             与 OpenClaw 调用 <span class="mono">mcp__obsidian__search_notes</span> 同一条链路，输入问题直接看命中效果
           </div>
@@ -315,7 +315,7 @@
 
     <!-- 使用说明 -->
     <div class="card section">
-      <div class="label" style="margin-bottom: 8px">使用步骤</div>
+      <div class="label section-title" style="margin-bottom: 8px">使用步骤</div>
       <ol class="text-sm steps">
         <li>选择 embedding 来源：云端（在「模型配置」填好 API Key）或「本地模型（需下载）」（无需注册，首次使用下载约 54MB）</li>
         <li>选择 Vault 路径（你的 Obsidian 笔记库目录）</li>
@@ -326,11 +326,6 @@
       </ol>
     </div>
 
-    <transition name="slide">
-      <div v-if="toast" class="toast-container">
-        <div class="toast" :class="toast.type">{{ toast.msg }}</div>
-      </div>
-    </transition>
 
     <ConfirmDialog
       v-model:visible="removeConfirmVisible"
@@ -349,7 +344,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useToast } from '@/composables/useToast'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 interface CustomEmbedding {
   baseUrl: string
@@ -965,11 +960,6 @@ onUnmounted(() => {
   gap: var(--space-4);
   width: 100%;
 }
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
 .section {
   display: flex;
   flex-direction: column;
@@ -988,24 +978,18 @@ onUnmounted(() => {
 .offline-install-row {
   margin-top: var(--space-3);
 }
+/* 区块标题吃全局 .section-title；本地类只补与下方内容的间距 */
 .label {
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--text-primary);
   margin-bottom: var(--space-1);
 }
-/* .grid-4 吃全局网格（含 1100/720px 断点降级），.stat 只保留卡片外观 */
+/* .grid-4 吃全局网格（含 1100/720px 断点降级）；.stat 卡片骨架吃全局 .card.card-compact */
 .stat {
-  background: var(--bg-base);
-  border: 1px solid var(--border-muted);
-  border-radius: var(--radius-sm);
-  padding: var(--space-4);
   text-align: center;
 }
 .stat-num {
   font-size: var(--text-title);
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .stat-label {
   font-size: var(--text-xs);
@@ -1065,19 +1049,15 @@ onUnmounted(() => {
   color: var(--text-primary);
 }
 /* 两列表单网格吃全局 .grid-2（含断点降级） */
+/* 提示条吃全局 .alert.*；本地类只补间距与「整块纵排」 */
 .unavailable-tip {
-  padding: var(--space-2) var(--space-3);
-  background: var(--warning-muted);
-  border: 1px solid var(--warning-border);
-  border-radius: var(--radius-sm);
-  color: var(--warning) !important;
+  color: var(--warning);
 }
 .truncated-tip {
   margin-top: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  background: var(--warning-muted);
-  border: 1px solid var(--warning-border);
-  border-radius: var(--radius-sm);
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
 }
 .truncated-list {
   max-height: 60px;
@@ -1117,7 +1097,7 @@ onUnmounted(() => {
 .hit-score {
   font-size: var(--text-xs);
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-muted);
   padding: 1px var(--space-2);
   border-radius: var(--radius-xs);
@@ -1155,14 +1135,11 @@ onUnmounted(() => {
   max-height: 160px;
   overflow-y: auto;
 }
-/* ── 本地模型卡片 ── */
+/* ── 本地模型卡片：卡片骨架吃全局 .card.card-compact，本页只补横向排布 ── */
 .local-model-card {
   display: flex;
   gap: var(--space-4);
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border-muted);
-  border-radius: var(--radius-sm);
-  background: var(--bg-overlay);
   align-items: flex-start;
 }
 </style>

@@ -1,9 +1,9 @@
 <template>
-  <div class="adv">
-    <div class="page-header">
+  <div class="adv page-container">
+    <div class="page-head">
       <div>
         <h1>AI 顾问（AI Advisor）</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           {{
             marketing.currentProject
               ? `${marketing.currentProject.name} · 只依据这个商家的资料回答（资料里没有的，AI 会明说）`
@@ -23,8 +23,8 @@
     <!-- 空态：没有当前商家 -->
     <div v-if="!marketing.currentProjectId" class="card empty-card">
       <div style="font-size: 32px">💬</div>
-      <h3>还没有选择商家</h3>
-      <p class="text-muted text-sm" style="max-width: 460px; line-height: 1.7">
+      <h3 class="empty-title">还没有选择商家</h3>
+      <p class="empty-desc" style="max-width: 460px; line-height: 1.7">
         AI 顾问会先把「这个商家是谁、手里有什么资料」组装成上下文，再回答问题。
       </p>
       <button class="btn btn-primary" @click="switcher.show()">打开商家切换器</button>
@@ -430,21 +430,8 @@ async function onAddSelected(): Promise<void> {
 </script>
 
 <style scoped>
-/* 页面根容器：纵向节奏与 `.page-container` 同口径（gap --space-5），卡片之间不再贴边 */
-.adv {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  width: 100%;
-}
-/* 页头间距交给根容器的 gap，这里不再额外加 margin（避免叠加成双倍间距） */
-.adv :deep(.page-header),
-.adv .page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
+/* 页面骨架（根容器/页头）吃全局 .page-container/.page-head/.page-sub，本地不再重写 */
+
 /* 平台下拉按内容收窄；按钮行与输入区隔 12px（§3.1 按钮行与间距） */
 .advisor-platform {
   width: auto;
@@ -457,7 +444,7 @@ async function onAddSelected(): Promise<void> {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .chat {
   max-height: 52vh;
@@ -509,7 +496,7 @@ async function onAddSelected(): Promise<void> {
   gap: var(--space-2);
 }
 .round-live {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .round-arrow {
   font-size: var(--text-xs);
@@ -521,15 +508,15 @@ async function onAddSelected(): Promise<void> {
   display: flex;
   gap: 10px;
   padding: 10px 0;
-  border-bottom: 1px dashed var(--border, rgba(127, 127, 127, 0.2));
+  border-bottom: 1px dashed var(--border);
 }
 .msg:last-child {
   border-bottom: none;
 }
 .msg-role {
   flex: 0 0 32px;
-  font-size: 12px;
-  color: var(--muted, #888);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
   padding-top: 2px;
 }
 .msg-body {
@@ -544,7 +531,7 @@ async function onAddSelected(): Promise<void> {
   line-height: 1.75;
 }
 .msg.assistant .msg-text {
-  color: var(--text-strong, inherit);
+  color: var(--text-primary);
 }
 .cursor {
   animation: adv-blink 1s step-end infinite;
@@ -582,11 +569,11 @@ async function onAddSelected(): Promise<void> {
   align-items: center;
   gap: 10px;
   margin-top: 6px;
-  color: var(--warn, #d97706);
-  font-size: 13px;
+  color: var(--warning);
+  font-size: var(--text-sm);
 }
 .text-warn {
-  color: var(--warn, #d97706);
+  color: var(--warning);
 }
 .cand-list {
   display: flex;

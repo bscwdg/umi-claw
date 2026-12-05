@@ -1,8 +1,15 @@
 <template>
   <div class="page-container about-page">
+    <header class="page-head">
+      <div>
+        <h1>关于</h1>
+        <p class="page-sub">版本、技术栈、开源许可与用户协议</p>
+      </div>
+    </header>
+
     <div class="hero card">
       <div class="hero-icon">🦞</div>
-      <h1>Umi Claw</h1>
+      <div class="hero-title">Umi Claw</div>
       <p class="text-muted">OpenClaw 便携管理工具 · 基于 Electron + Vue3 + Vite</p>
       <div class="version-badges">
         <span class="badge badge-blue">v{{ version }}</span>
@@ -13,7 +20,7 @@
 
     <div class="grid-2">
       <div class="card info-card">
-        <h3>🚀 核心特性</h3>
+        <h3 class="section-title">🚀 核心特性</h3>
         <ul class="feature-list">
           <li>零配置启动，开箱即用</li>
           <li>图形化 OpenClaw 进程管理</li>
@@ -26,7 +33,7 @@
       </div>
 
       <div class="card info-card">
-        <h3>🛠 技术栈</h3>
+        <h3 class="section-title">🛠 技术栈</h3>
         <div class="tech-list">
           <div v-for="t in techStack" :key="t.name" class="tech-row">
             <span class="tech-name">{{ t.name }}</span>
@@ -37,7 +44,7 @@
     </div>
 
     <div class="card links-card">
-      <h3 style="margin-bottom:14px">🔗 相关链接</h3>
+      <h3 class="section-title">🔗 相关链接</h3>
       <div class="grid-3">
         <button class="btn" @click="open('https://github.com/openclaw/openclaw')">
           <span>📦</span> OpenClaw 项目
@@ -61,7 +68,7 @@
     </div>
 
     <div class="card consent-card">
-      <h3 style="margin-bottom:14px">📜 用户协议</h3>
+      <h3 class="section-title">📜 用户协议</h3>
       <p class="consent-status">
         <template v-if="consentGranted">
           ✅ 你已于 {{ consentAtLabel }} 同意用户协议
@@ -94,7 +101,7 @@
       />
     </div>
 
-    <div class="card" style="text-align:center; padding:var(--space-5); color:var(--text-muted); font-size:var(--text-sm)">
+    <div class="card about-footer">
       MIT License · 基于 OpenClaw 开源项目重构 · Made with 🦞
     </div>
   </div>
@@ -166,19 +173,21 @@ function open(url: string) {
 </script>
 
 <style scoped>
-.about-page { display: flex; flex-direction: column; gap: var(--space-5); width: 100%; }
+.about-page { display: flex; flex-direction: column; gap: var(--space-5); width: 100%; max-width: 1000px; }
 
 .hero {
   display: flex; flex-direction: column; align-items: center;
   gap: var(--space-3); text-align: center; padding: var(--space-10);
 }
 .hero-icon { font-size: var(--text-hero); }
+.hero-title { font-size: var(--text-title); font-weight: 600; color: var(--text-primary); }
 .version-badges { display: flex; gap: var(--space-2); margin-top: var(--space-1); }
 /* 紫色为品牌点缀色（静态 token --purple），muted 底用 color-mix 派生以随浅深主题适配 */
 .badge-purple { background: color-mix(in srgb, var(--purple) 15%, transparent); color: var(--purple); }
 
-/* 两列网格吃全局 .grid-2（含 1100/720px 断点降级），.info-card 只补标题间距 */
-.info-card h3 { margin-bottom: var(--space-4); }
+/* 卡片标题统一吃全局 .section-title，本页只补标题下间距 */
+.about-page .section-title { margin-bottom: var(--space-4); }
+.about-footer { text-align: center; color: var(--text-secondary); font-size: var(--text-sm); }
 
 .feature-list {
   list-style: none;
@@ -190,7 +199,7 @@ function open(url: string) {
 }
 .feature-list li::before {
   content: '›'; position: absolute; left: 0;
-  color: var(--accent); font-weight: 700;
+  color: var(--accent-text); font-weight: 700;
 }
 
 .tech-list { display: flex; flex-direction: column; gap: var(--space-3); }

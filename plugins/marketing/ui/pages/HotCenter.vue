@@ -1,9 +1,9 @@
 <template>
-  <div class="hc">
-    <div class="page-header">
+  <div class="hc page-container">
+    <div class="page-head">
       <div>
         <h1>🔥 热点雷达</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           {{
             marketing.currentProject
               ? marketing.currentProject.name + ' · 近 24 小时全网在榜热点 + 节点日历'
@@ -29,15 +29,15 @@
       </div>
     </div>
 
-    <div v-if="loadError" class="card text-sm" style="color: var(--red); border-color: var(--red)">
+    <div v-if="loadError" class="alert alert-danger">
       ⚠️ 商家列表加载失败：{{ loadError }}。热点数据仍可尝试加载，请检查本地数据库后重试。
     </div>
 
     <!-- 未选商家 -->
     <div v-if="!marketing.currentProjectId" class="card empty-card">
       <div style="font-size: 32px">🔥</div>
-      <h3>还没有选择商家</h3>
-      <p class="text-muted text-sm" style="max-width: 460px; line-height: 1.7">
+      <h3 class="empty-title">还没有选择商家</h3>
+      <p class="empty-desc" style="max-width: 460px; line-height: 1.7">
         热点榜单本身全商家共享，但「带去内容中心」要知道写给谁、发到哪个平台。
       </p>
       <button class="btn btn-primary" @click="switcher.show()">打开商家切换器</button>
@@ -84,7 +84,7 @@
       <!-- 今日建议（v1.12：1 条主推 + 理由 + 时机；评分失败只显黄条，不挡榜单） -->
       <div v-if="marketing.hotSuggestion" class="card suggest-card">
         <div class="suggest-head">
-          <span class="suggest-badge">💡 今日建议</span>
+          <span class="badge badge-warning">💡 今日建议</span>
           <a
             v-if="marketing.hotSuggestion.url"
             class="title-link suggest-title"
@@ -105,8 +105,7 @@
       </div>
       <div
         v-else-if="marketing.hotScoreError"
-        class="card text-sm"
-        style="color: var(--yellow); border-color: var(--yellow)"
+        class="alert alert-warning"
       >
         ⚠️ {{ marketing.hotScoreError }}
       </div>
@@ -183,10 +182,10 @@
           </span>
         </div>
         <div v-if="marketing.hotLoading && !radar" class="loading-hint text-sm text-muted">采集与加载中…</div>
-        <div v-else-if="!filteredBoard.length" class="empty-inline">
+        <div v-else-if="!filteredBoard.length" class="empty-card">
           <div style="font-size: 28px">🫙</div>
-          <p>今天没有值得跟的。</p>
-          <p class="text-muted text-sm" v-if="radar?.calendar.length">往下看节点日历，节点前备稿正当时。</p>
+          <p class="empty-title">今天没有值得跟的。</p>
+          <p class="empty-desc" v-if="radar?.calendar.length">往下看节点日历，节点前备稿正当时。</p>
         </div>
         <template v-else>
           <div v-for="g in groups" :key="g.key" class="tier-group" v-show="g.items.length">
@@ -703,18 +702,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.hc {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  width: 100%;
-}
+/* 页面骨架（根容器/页头）吃全局 .page-container/.page-head/.page-sub，本地不再重写 */
 
 .status-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
 }
 .status-line {
   display: flex;
@@ -728,18 +722,18 @@ onBeforeUnmount(() => {
 }
 .src-chip {
   padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
   border: 1px solid var(--border-muted);
   background: var(--bg-elevated);
 }
 .src-chip.ok {
   color: var(--green);
-  border-color: rgba(63, 185, 80, 0.4);
+  border-color: var(--success-border);
 }
 .src-chip.fail {
   color: var(--red);
-  border-color: rgba(248, 81, 73, 0.4);
+  border-color: var(--danger-border);
 }
 .src-chip.skip {
   color: var(--text-muted);
@@ -758,7 +752,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .filter-label {
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   min-width: 56px;
 }
@@ -767,8 +761,7 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
 }
 
-.loading-hint,
-.empty-inline {
+.loading-hint {
   padding: 28px 12px;
   text-align: center;
   display: flex;
@@ -790,7 +783,7 @@ onBeforeUnmount(() => {
 .rank {
   width: 28px;
   text-align: center;
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--text-muted);
   font-family: var(--font-mono);
@@ -798,7 +791,7 @@ onBeforeUnmount(() => {
 }
 .rank-top {
   color: var(--red);
-  font-size: 17px;
+  font-size: var(--text-xl);
 }
 .rank-hot {
   color: var(--yellow);
@@ -811,8 +804,8 @@ onBeforeUnmount(() => {
   gap: 5px;
 }
 .topic-title {
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
   word-break: break-all;
 }
 .topic-source-list {
@@ -825,7 +818,7 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
 }
 .title-link:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .topic-meta {
   display: flex;
@@ -876,8 +869,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: 14px 16px;
-  border-color: rgba(63, 185, 80, 0.45);
+  padding: var(--space-3) var(--space-4);
+  border-color: var(--success-border);
 }
 .suggest-head {
   display: flex;
@@ -885,13 +878,8 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex-wrap: wrap;
 }
-.suggest-badge {
-  font-weight: 600;
-  color: var(--green);
-  flex: none;
-}
 .suggest-title {
-  font-size: 15px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 .suggest-body {
@@ -925,7 +913,7 @@ onBeforeUnmount(() => {
 }
 .tier-name {
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--text-base);
 }
 .topic-reason {
   line-height: 1.6;
@@ -944,11 +932,11 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--border-muted);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
 }
 .cal-title {
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
 }
 </style>

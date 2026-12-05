@@ -1,9 +1,9 @@
 <template>
-  <div class="cc">
-    <div class="page-header">
+  <div class="cc page-container">
+    <div class="page-head">
       <div>
         <h1>内容中心（Content Center）</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           {{
             marketing.currentProject
               ? `${marketing.currentProject.name} · AI 生成 → 编辑 → 版本 → 人工审核发布`
@@ -21,8 +21,8 @@
     <!-- 空态 -->
     <div v-if="!marketing.currentProjectId" class="card empty-card">
       <div style="font-size: 32px">✍️</div>
-      <h3>还没有选择商家</h3>
-      <p class="text-muted text-sm" style="max-width: 460px; line-height: 1.7">
+      <h3 class="empty-title">还没有选择商家</h3>
+      <p class="empty-desc" style="max-width: 460px; line-height: 1.7">
         内容与商家资料绑定：AI 只会用这位老板「商家资料库」里的价格与卖点写稿，资料里没有的不编。
       </p>
       <button class="btn btn-primary" @click="switcher.show()">打开商家切换器</button>
@@ -106,7 +106,7 @@
               {{ marketing.contentGenStreaming ? '生成中…' : contentType === 'post' ? '生成 3 个版本' : '生成分镜脚本' }}
             </button>
             <button v-if="marketing.contentGenStreaming" class="btn" @click="marketing.stopGenerate()">停止生成</button>
-            <span v-if="genError" class="err" style="margin-top: 0">{{ genError }}</span>
+            <span v-if="genError" class="alert alert-danger err" style="margin-top: 0">{{ genError }}</span>
           </div>
         </div>
 
@@ -413,7 +413,7 @@
           </template>
         </div>
 
-        <div v-if="imageError" class="err">{{ imageError }}</div>
+        <div v-if="imageError" class="alert alert-danger err">{{ imageError }}</div>
         <div v-if="imageResult" class="text-sm" style="margin-top: 8px">
           <template v-if="imageResult.level === 'L3'">
             <span class="text-muted">未生成图片（{{ imageReasonText }}）。下面是配图提示词，可复制到任意生图工具：</span>
@@ -436,7 +436,7 @@
             <div v-if="img.localPath" class="text-sm" style="word-break: break-all">
               {{ img.localPath }}
             </div>
-            <div v-if="imageReadError" class="err">{{ imageReadError }}</div>
+            <div v-if="imageReadError" class="alert alert-danger err">{{ imageReadError }}</div>
             <div v-if="!img.downloadOk && img.url" class="text-sm">{{ img.url }}</div>
           </div>
         </div>
@@ -509,7 +509,7 @@
             </div>
           </div>
           <textarea class="form-textarea" rows="12" placeholder="正文…" v-model="editor.content"></textarea>
-          <div v-if="editorPriceWarn" class="price-warn">
+          <div v-if="editorPriceWarn" class="alert alert-warning price-warn">
             ⚠️ 正文疑似包含价格：发布前请人工核对数字（资料与成稿都要对得上）。
           </div>
         </div>
@@ -559,7 +559,7 @@
             @change="saveEffectNote()"
           />
         </div>
-        <div v-if="editError" class="err" style="margin-top: 8px">{{ editError }}</div>
+        <div v-if="editError" class="alert alert-danger err">{{ editError }}</div>
 
         <!-- 版本历史 -->
         <div class="versions">
@@ -570,7 +570,7 @@
           <div v-if="!versions.length" class="text-sm text-muted">暂无版本（AI 采纳/手动改稿后会有）</div>
           <div v-for="v in versions" :key="v.id" class="ver">
             <div class="ver-head">
-              <span class="badge" :class="v.source === 'ai' ? 'badge-ai' : 'badge-user'">v{{ v.version }} · {{ v.source === 'ai' ? 'AI' : '手改' }}</span>
+              <span class="badge" :class="v.source === 'ai' ? 'badge-ai' : 'badge-success'">v{{ v.version }} · {{ v.source === 'ai' ? 'AI' : '手改' }}</span>
               <span class="text-sm text-muted">{{ formatTime(v.created_at) }}</span>
               <span style="flex: 1"></span>
               <button class="btn btn-sm" @click="useVersion(v)">用这版</button>
@@ -614,11 +614,19 @@
     </ModalShell>
 
     <!-- 通用二次确认（插件内联实现：不 import 宿主组件，避免 pluginUiHostImport ratchet +1） -->
-    <div v-if="confirmDialog.open" class="modal-mask" @click.self="cancelConfirm()">
-      <div class="modal" style="max-width: 440px">
-        <h3>{{ confirmDialog.title }}</h3>
-        <p class="text-sm text-muted" style="margin: 8px 0 16px; line-height: 1.7">{{ confirmDialog.message }}</p>
-        <div class="edit-actions">
+    <div
+      v-if="confirmDialog.open"
+      class="modal-overlay"
+      @click.self="cancelConfirm()"
+    >
+      <div class="modal-card modal-sm" role="dialog" aria-modal="true" :aria-label="confirmDialog.title">
+        <div class="modal-header">
+          <h4>{{ confirmDialog.title }}</h4>
+        </div>
+        <div class="modal-body">
+          <p class="modal-message text-sm text-muted">{{ confirmDialog.message }}</p>
+        </div>
+        <div class="modal-footer">
           <button class="btn" @click="cancelConfirm()">取消</button>
           <button
             class="btn"
@@ -630,10 +638,6 @@
         </div>
       </div>
     </div>
-
-    <transition name="slide">
-      <div v-if="toast" class="toast" :class="toast.type">{{ toast.msg }}</div>
-    </transition>
   </div>
 </template>
 
@@ -673,7 +677,7 @@ import { consumeContentPrefill, type HotTopicPayload } from '@umi/plugin-sdk/cli
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 const CONTENT_PLATFORM_OPTIONS = [
   { key: 'xiaohongshu', label: '小红书' },
@@ -1895,19 +1899,20 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.copy-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: var(--space-3) 0 var(--space-4); }
-.prompt-box { padding: 8px 10px; border-top: 1px dashed var(--border-muted); color: var(--text-muted); }
+/* 页面骨架（根容器/页头/空态）吃全局 .page-container/.page-head/.empty-card */
+.copy-row { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; margin: var(--space-3) 0 var(--space-4); }
+.prompt-box { padding: var(--space-2) 10px; border-top: 1px dashed var(--border-muted); color: var(--text-muted); }
 /* 放在 .ver-body 之后不够：同特异性后者赢，这里用两段选择器提高特异性 */
 .prompt-section .prompt-text { margin: 0 0 6px; }
-.prompt-head { display: flex; align-items: center; gap: 8px; margin-bottom: var(--space-3); }
+.prompt-head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
 .prompt-section { border-top: 1px solid var(--border-muted); }
 .prompt-sec-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
   width: 100%; padding: 6px 0; cursor: pointer;
   background: transparent; border: 0; color: var(--text-primary);
   font-family: inherit; font-size: var(--text-sm); text-align: left;
 }
-.step-bar { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+.step-bar { display: flex; gap: var(--space-2); flex-wrap: wrap; margin: 10px 0 var(--space-1); }
 .step {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 10px; border-radius: var(--radius-sm);
@@ -1922,60 +1927,53 @@ onBeforeUnmount(() => {
 .step-detail { color: var(--text-muted); font-size: var(--text-xs); }
 .step-done { border-color: var(--green); }
 .step-done .step-index { background: var(--green); color: var(--bg-base); }
-.step-active { border-color: var(--accent); }
+.step-active { border-color: var(--accent-text); }
 .step-active .step-index { background: var(--accent); color: var(--bg-base); }
 .step-failed { border-color: var(--red); }
 .step-failed .step-index { background: var(--red); color: var(--bg-base); }
 .next-step-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin: var(--space-3) 0 var(--space-3); padding: 10px 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  margin: var(--space-3) 0; padding: 10px 12px;
   border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent-muted);
 }
-.workflow-bar { display: flex; align-items: center; gap: 6px; margin: var(--space-3) 0 var(--space-3); flex-wrap: wrap; }
+.workflow-bar { display: flex; align-items: center; gap: 6px; margin: var(--space-3) 0; flex-wrap: wrap; }
 .wf-stage {
   padding: 3px 10px; border-radius: var(--radius-pill); font-size: var(--text-xs);
   border: 1px solid var(--border); color: var(--text-muted);
 }
 .wf-stage.done { border-color: var(--green); color: var(--green); }
-.wf-stage.current { border-color: var(--accent); color: var(--accent); background: var(--accent-muted); }
+.wf-stage.current { border-color: var(--accent-text); color: var(--accent-text); background: var(--accent-muted); }
 .diff-body { padding: 0; overflow: auto; max-height: 320px; }
-.diff-row { padding: 1px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-xs); white-space: pre-wrap; }
+.diff-row { padding: 1px 8px; font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; }
 .diff-add { color: var(--green); }
 .diff-del { color: var(--red); text-decoration: line-through; }
 .diff-same { opacity: 0.72; }
 /* 提示词行内复制按钮：与正文留 8px，不再用内联 margin（规范 §3.1 按钮行与间距） */
 .copy-inline { margin-left: var(--space-2); }
-.cc { display: flex; flex-direction: column; gap: 20px; width: 100%; }
-.page-header { display: flex; align-items: flex-start; justify-content: space-between; }
 
-.empty-card {
-  display: flex; flex-direction: column; align-items: center; gap: var(--space-3);
-  padding: 48px 24px; text-align: center;
-}
-
-.prefill-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; }
+.prefill-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px var(--space-4); }
 
 /* 生成表单 */
-.gen-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
-.gen-label { font-size: 13px; color: var(--text-muted); width: 56px; flex-shrink: 0; }
-.gen-footer { display: flex; align-items: center; gap: 8px; margin-top: var(--space-3); flex-wrap: wrap; }
+.gen-row { display: flex; align-items: center; gap: 10px; margin-bottom: var(--space-2); flex-wrap: wrap; }
+.gen-label { font-size: var(--text-sm); color: var(--text-muted); width: 56px; flex-shrink: 0; }
+.gen-footer { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
 .tabs { display: flex; gap: 6px; }
 .tab {
-  padding: 5px 12px; font-size: 13px; border-radius: var(--radius-sm);
+  padding: 5px 12px; font-size: var(--text-sm); border-radius: var(--radius-sm);
   border: 1px solid var(--border-muted); background: var(--bg-base);
   color: var(--text-secondary); cursor: pointer; transition: all 0.12s;
 }
-.tab:hover { border-color: var(--accent); color: var(--accent); }
-.tab.on { background: var(--accent-muted); border-color: var(--accent); color: var(--accent); }
+.tab:hover { border-color: var(--accent-text); color: var(--accent-text); }
+.tab.on { background: var(--accent-muted); border-color: var(--accent-text); color: var(--accent-text); }
 
 /* 三路槽位 */
 .gen-slots { margin-top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); }
 .pack-hint { margin-bottom: 2px; }
 .slot { border: 1px solid var(--border-muted); border-radius: var(--radius-sm); background: var(--bg-elevated); }
-.slot-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+.slot-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) 10px; flex-wrap: wrap; }
 .slot-body {
   margin: 0; padding: 0 12px 12px; max-height: 280px; overflow: auto;
-  font-family: var(--font-mono); font-size: 12px; line-height: 1.6;
+  font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-normal);
   white-space: pre-wrap; word-break: break-word;
 }
 .gen-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
@@ -1986,23 +1984,16 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer;
   border: 1px solid var(--border-muted); border-radius: var(--radius-sm); background: var(--bg-elevated);
 }
-.item.on { border-color: var(--accent); }
-.item-title { flex: 1; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.on { border-color: var(--accent-text); }
+.item-title { flex: 1; font-size: var(--text-sm); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-time { white-space: nowrap; }
+/* 徽标中性修饰（基类与布局吃全局 .badge） */
 .badge-plain { background: var(--bg-base); border: 1px solid var(--border-muted); }
 
 /* 编辑弹窗 */
-.modal-mask {
-  position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.55);
-  display: flex; align-items: center; justify-content: center; padding: 24px;
-}
-.modal {
-  width: min(860px, 96vw); max-height: 90vh; overflow: auto; padding: 18px 20px;
-  border-radius: var(--radius); background: var(--bg-elevated); border: 1px solid var(--border-muted);
-}
-.edit-grid { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.edit-grid { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-3) 0; }
 .edit-grid .form-textarea { width: 100%; resize: vertical; }
-.edit-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: var(--space-3); }
+.edit-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-3); }
 /* 生成结果收起后的入口条（原内联样式收编） */
 .gen-collapsed-bar {
   margin-top: var(--space-3);
@@ -2011,28 +2002,23 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm);
 }
 .price-warn {
-  margin: 6px 0 0; padding: 8px 10px; border-radius: var(--radius-sm);
-  background: rgba(227, 179, 65, 0.15); border: 1px solid rgba(227, 179, 65, 0.55);
-  color: var(--yellow); font-size: 13px; font-weight: 600;
+  /* 提示条外观吃全局 .alert.alert-warning，本地只留间距 */
+  margin: 6px 0 0;
 }
 
 /* 版本 */
-.versions { margin-top: 16px; border-top: 1px solid var(--border-muted); padding-top: 10px; }
+.versions { margin-top: var(--space-4); border-top: 1px solid var(--border-muted); padding-top: 10px; }
 .ver { border: 1px solid var(--border-muted); border-radius: var(--radius-sm); margin-bottom: 6px; background: var(--bg-base); }
-.ver-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; flex-wrap: wrap; }
+.ver-head { display: flex; align-items: center; gap: var(--space-2); padding: 6px 10px; flex-wrap: wrap; }
 .ver-body {
-  margin: 0; padding: 8px 12px; max-height: 220px; overflow: auto;
-  font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  margin: 0; padding: var(--space-2) 12px; max-height: 220px; overflow: auto;
+  font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-normal); white-space: pre-wrap; word-break: break-word;
 }
-.badge-ai { background: rgba(122, 82, 255, 0.18); }
-.badge-user { background: rgba(63, 185, 80, 0.16); }
+/* AI 版本徽标：purple 不是语义色，用本地修饰类（不重定义 .badge） */
+.badge-ai { background: color-mix(in srgb, var(--purple) 18%, transparent); }
 
-.err { font-size: 13px; color: var(--red); }
-
-.toast {
-  position: fixed; bottom: 24px; right: 24px; padding: 10px 18px;
-  border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; z-index: 1100;
+.err {
+  /* 提示条外观吃全局 .alert.alert-danger，本地只留间距 */
+  margin-top: var(--space-2);
 }
-.toast.success { background: rgba(63, 185, 80, 0.9); color: #fff; }
-.toast.error { background: rgba(248, 81, 73, 0.9); color: #fff; }
 </style>

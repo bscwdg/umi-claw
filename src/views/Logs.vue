@@ -1,9 +1,9 @@
 <template>
   <div class="page-container logs-page">
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <h1>运行日志</h1>
-        <p class="text-muted text-sm" style="margin-top:4px">OpenClaw 实时输出日志</p>
+        <p class="page-sub">OpenClaw 实时输出日志</p>
       </div>
       <div class="flex gap-2">
         <label class="toggle-wrap">
@@ -60,17 +60,17 @@
           <button class="btn btn-sm" :disabled="approvalBusy" @click="loadApprovals">刷新</button>
         </div>
       </div>
-      <p v-if="!gateEnabled && !routeConnected" class="text-sm approval-warn">
+      <p v-if="!gateEnabled && !routeConnected" class="alert alert-warning approval-warn">
         审批路由未连接（网关未运行或仍在启动）：只能看 OpenClaw 原生 pending，不能启用闸门。
       </p>
-      <p v-else-if="!gateEnabled" class="text-sm approval-warn">
+      <p v-else-if="!gateEnabled" class="alert alert-warning approval-warn">
         审批闸门未启用：危险调用不会自动弹审批；路由已连接，可安全启用。
       </p>
-      <p v-else class="text-sm approval-warn">
+      <p v-else class="alert alert-warning approval-warn">
         审批闸门已启用（beta，文件写/删）：危险调用会在这里等待；超时或路由断开会被拒绝（页面关闭不影响路由）。
       </p>
-      <p v-if="approvalNotice" class="text-sm approval-notice">{{ approvalNotice }}</p>
-      <p v-if="approvalError" class="text-sm approval-error">{{ approvalError }}</p>
+      <p v-if="approvalNotice" class="alert alert-success approval-notice">{{ approvalNotice }}</p>
+      <p v-if="approvalError" class="alert alert-danger approval-error">{{ approvalError }}</p>
       <p v-else-if="approvalLoaded && !approvals.length" class="text-sm text-muted">没有待审批的工具调用</p>
       <ul v-if="approvals.length" class="approval-list">
         <li
@@ -80,7 +80,7 @@
           :class="{ 'approval-focus': approvalsStore.focusId === item.id }"
         >
           <pre class="approval-summary" :title="item.summary">{{ item.summary }}</pre>
-          <div v-if="item.summaryTruncated" class="text-xs approval-warn">摘要过长已截断，请到 OpenClaw 控制台查看完整内容</div>
+          <div v-if="item.summaryTruncated" class="alert alert-warning approval-truncated">摘要过长已截断，请到 OpenClaw 控制台查看完整内容</div>
           <div class="text-xs text-muted">
             {{ item.kind }} · {{ item.agent || '未知 agent' }}{{ item.session ? ' · ' + item.session : '' }}
             · 创建 {{ item.createdAtMs ? formatTime(new Date(item.createdAtMs).toISOString()) : '未知' }}
@@ -122,9 +122,9 @@
         <span class="log-type-badge" :class="`type-${entry.type}`">{{ entry.type }}</span>
         <span class="log-content">{{ entry.line }}</span>
       </div>
-      <div v-if="!filteredLogs.length" class="empty-state">
-        <div style="font-size:var(--text-hero)">📋</div>
-        <p class="text-muted">暂无日志，启动 OpenClaw 后日志将在此显示</p>
+      <div v-if="!filteredLogs.length" class="card empty-card empty-state">
+        <div class="empty-icon">📋</div>
+        <p class="empty-desc">暂无日志，启动 OpenClaw 后日志将在此显示</p>
       </div>
     </div>
   </div>
@@ -385,16 +385,22 @@ onUnmounted(() => {
 
 <style scoped>
 .logs-page { display: flex; flex-direction: column; gap: var(--space-4); height: 100%; }
-.page-header { display: flex; align-items: flex-start; justify-content: space-between; flex-shrink: 0; }
 .toggle-wrap { display: flex; align-items: center; gap: var(--space-2); }
 .stats-bar { display: flex; gap: var(--space-2); flex-shrink: 0; }
 
 /* 待审批卡片：只显示 pending，空态/错误都要可读 */
 .approval-card { flex-shrink: 0; }
 .approval-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
-.approval-error { color: var(--danger); }
-.approval-warn { color: var(--warning); }
-.approval-notice { color: var(--success); }
+/* 提示条吃全局 .alert.*；本地类只补块间距 */
+.approval-warn,
+.approval-notice,
+.approval-error {
+  margin: 0 0 var(--space-2);
+}
+.approval-truncated {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1) var(--space-2);
+}
 .approval-summary { margin: 0; padding: var(--space-2); background: var(--bg-base); border-radius: var(--radius-sm); max-height: 140px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: var(--text-sm); }
 .approval-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .approval-list li { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-1); }
@@ -454,13 +460,14 @@ onUnmounted(() => {
 .log-content { color: var(--text-primary); flex: 1; word-break: break-all; }
 .log-entry.stderr .log-content { color: var(--danger); }
 
+/* 空态吃全局 .card.empty-card；本地类只保留比常规空态更大的纵向呼吸感 */
 .empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-3);
-  /* 纵向留白刻意大于最大间距档（--space-10=40px），保留空状态的呼吸感 */
-  padding: 60px var(--space-5);
-  text-align: center;
+  padding: calc(var(--space-10) * 1.5) var(--space-5);
 }
+.empty-icon {
+  font-size: var(--text-hero);
+}
+
+/* 全局 .page-head 接管的页头：本页只补此前由本地 .page-header 承担的间距/收缩 */
+.logs-page .page-head { flex-shrink: 0; }
 </style>

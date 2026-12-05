@@ -15,31 +15,44 @@
   --border:       #30363d;
   --border-muted: #21262d;
 
-  --text-primary:   #e6edf3;
-  --text-secondary: #8b949e;
-  --text-muted:     #484f58;
+  /* 文字三级色：二级 ≥6:1、弱化 ≥4.5:1（WCAG AA），由 themes.ts 按主题重新派生兜底。
+     静态值只用于首帧（JS 应用主题前的兜底），与默认 dark 预设的派生结果逐字一致
+     （test/theme-contrast.accept.mjs TC6 校验）。 */
+  --text-primary:   #e7e7e8;
+  --text-secondary: #b1b2b4;
+  --text-muted:     #999a9c;
 
   --accent:         #f0883e;
-  --accent-hover:   #ffa45c;
+  --accent-hover:   #f39d61;
   --accent-muted:   rgba(240, 136, 62, 0.15);
+  /* accent 作为前景（文字/链接/描边/focus）时的颜色：浅色主题下自动压暗保证可读 */
+  --accent-text:    #f0883e;
+  /* accent 实底上的文字色：按 accent 亮度自动取黑/白，不再写死白字（carbon 主题曾因此不可见） */
+  --text-on-accent: #000000;
 
-  /* 语义色（默认深色值；themes.ts 按浅/深主题派生覆盖，不随 accent 变色） */
-  --success:        #3fb950;
-  --success-hover:  #56d364;
-  --success-muted:  rgba(63, 185, 80, 0.15);
-  --success-border: rgba(63, 185, 80, 0.4);
-  --danger:         #f85149;
-  --danger-hover:   #ff7b72;
-  --danger-muted:   rgba(248, 81, 73, 0.12);
-  --danger-border:  rgba(248, 81, 73, 0.4);
-  --warning:        #d29922;
-  --warning-hover:  #e3b341;
-  --warning-muted:  rgba(210, 153, 34, 0.15);
-  --warning-border: rgba(210, 153, 34, 0.4);
-  --info:           #58a6ff;
-  --info-hover:     #79b8ff;
-  --info-muted:     rgba(88, 166, 255, 0.15);
-  --info-border:    rgba(88, 166, 255, 0.4);
+  /* 语义色（默认深色值；themes.ts 按浅/深主题派生覆盖，不随 accent 变色）
+     muted alpha 深色 .10 / 浅色 .12：半透明底不能把同色系文字对比度再拉低一档 */
+  --success:        #56d364;
+  --success-hover:  #6fda7b;
+  --success-muted:  rgba(86, 211, 100, 0.1);
+  --success-border: rgba(86, 211, 100, 0.4);
+  --danger:         #ffa39e;
+  --danger-hover:   #ffb1ad;
+  --danger-muted:   rgba(255, 163, 158, 0.1);
+  --danger-border:  rgba(255, 163, 158, 0.4);
+  --warning:        #e3b341;
+  --warning-hover:  #e7be5e;
+  --warning-muted:  rgba(227, 179, 65, 0.1);
+  --warning-border: rgba(227, 179, 65, 0.4);
+  --info:           #79b8ff;
+  --info-hover:     #8dc3ff;
+  --info-muted:     rgba(121, 184, 255, 0.1);
+  --info-border:    rgba(121, 184, 255, 0.4);
+  /* 语义色实底（toast / 实心徽标）上的文字色，同样按亮度自动取黑/白 */
+  --text-on-success: #000000;
+  --text-on-danger:  #000000;
+  --text-on-warning: #000000;
+  --text-on-info:    #000000;
 
   /* 旧变量名别名：plugins 与存量页面在用，var() 动态跟随语义色 */
   --green:  var(--success);
@@ -58,8 +71,9 @@
   --terminal-bg: #0a0d14;
   --terminal-text: #e2e8f0;
 
-  /* accent 深底上的前景色（主按钮、序号圆点等），各主题 accent 均为深色饱和色，白字恒定可读 */
-  --text-on-accent: #ffffff;
+  /* mix-blend-mode:difference 的输入色（主题预览卡）：这是「混合运算的输入」不是文字前景色，
+     必须保持纯白才能与任意色块产生反相；语义上属于文档化例外，不随主题变化。 */
+  --blend-white: #ffffff;
 
   /* 表面叠加层：反向引用文字色，深主题=白叠加、浅主题=黑叠加，
      替代 rgba(255,255,255,*) 这类浅色主题下会隐形的写法 */
@@ -114,6 +128,7 @@
   /* 层级 */
   --z-banner: 1900;
   --z-modal:  2000;
+  --z-popover: 2050;
   --z-toast:  2100;
   --z-pet:    2200;
 
@@ -125,7 +140,6 @@
   /* 布局常量 */
   --sidebar-w:      220px;
   --titlebar-h:     40px;
-  --content-max-w:  1200px;
   --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, monospace;
 }
 
@@ -233,7 +247,7 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 
 .btn-outline {
   background: var(--accent-muted);
-  border-color: var(--accent);
+  border-color: var(--accent-text);
   color: var(--text-primary);
 }
 .btn-outline:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -289,7 +303,8 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 .form-input, .form-select { height: var(--control-h-md); }
 .form-textarea { min-height: 96px; resize: vertical; }
 .form-input:focus, .form-select:focus, .form-textarea:focus {
-  border-color: var(--accent);
+  /* focus 描边是可见性要求（UI 组件 ≥3:1），用 accent-text 保证浅色主题下也看得见 */
+  border-color: var(--accent-text);
   box-shadow: 0 0 0 3px var(--accent-muted);
 }
 .form-input::placeholder { color: var(--text-muted); }
@@ -331,10 +346,11 @@ h3 { font-size: var(--text-base); font-weight: 600; }
   border-radius: 50%;
   transition: all var(--duration-normal);
 }
-.toggle input:checked + .toggle-slider { background: var(--accent); border-color: var(--accent); }
+.toggle input:checked + .toggle-slider { background: var(--accent); border-color: var(--accent-text); }
 .toggle input:checked + .toggle-slider::before {
   left: 18px;
-  background: #fff;
+  /* 滑块与轨道是图形对比：accent 亮底用黑滑块、深底用白滑块（由主题自动决定） */
+  background: var(--text-on-accent);
 }
 
 /* ── 8. Card ──────────────────────────────────────────────── */
@@ -346,6 +362,16 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 }
 .card-compact { padding: var(--space-4); }
 
+/* 卡片头：标题在左、状态/动作在右。页面不再各自写 flex 布局 */
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.card-title { font-size: var(--text-md); font-weight: 600; color: var(--text-primary); }
+.card-subtitle { font-size: var(--text-sm); color: var(--text-secondary); }
+
 /* 空态卡（2026-11 收编，插件页原先各自重写）：图标/标题/说明/按钮居中纵排，
    gap 走 --space-3，保证按钮与正文至少隔 12px（规范 §3.1 按钮行与间距）。 */
 .empty-card {
@@ -355,6 +381,101 @@ h3 { font-size: var(--text-base); font-weight: 600; }
   gap: var(--space-3);
   padding: var(--space-8) var(--space-6);
   text-align: center;
+}
+.empty-card .empty-title { font-size: var(--text-lg); font-weight: 600; color: var(--text-primary); }
+.empty-card .empty-desc { font-size: var(--text-sm); color: var(--text-secondary); }
+.empty-card .empty-icon { font-size: var(--text-hero); }
+
+/* ── 8.1 Section title ────────────────────────────────────── */
+/* 页面内区块标题（h2/h3 级别）。禁止再各页写「muted 色的大号标题」——那是可读性债务 */
+.section-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ── 8.2 Table（表格全局基类） ─────────────────────────────── */
+/* 规范 §3.10：所有数据表格挂 .table；横向滚动容器挂 .table-wrap；
+   列宽/固定列/粘性操作列等特化用页面本地修饰类（如 .plugin-table）。 */
+.table-wrap { width: 100%; overflow-x: auto; }
+.table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+.table th,
+.table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.table th {
+  color: var(--text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.table tbody tr:hover { background: var(--surface-1); }
+.table .table-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+.table .table-link {
+  color: var(--info);
+  text-decoration: none;
+  cursor: pointer;
+}
+.table .table-link:hover { color: var(--info-hover); text-decoration: underline; }
+.table .table-link.disabled { opacity: 0.45; pointer-events: none; }
+
+/* ── 8.3 Popover / 菜单（表格行「更多」、下拉动作等） ────────── */
+.popover {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+}
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.menu-item:hover { background: var(--surface-1); }
+.menu-item:disabled,
+.menu-item.disabled { opacity: 0.45; pointer-events: none; }
+.menu-item.danger { color: var(--danger); }
+
+/* ── 8.4 Spinner（加载圈，跟随 currentColor） ──────────────── */
+.spinner {
+  width: var(--space-3);
+  height: var(--space-3);
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spinner-spin 0.7s linear infinite;
+  display: inline-block;
+  flex-shrink: 0;
+}
+@keyframes spinner-spin {
+  to { transform: rotate(360deg); }
 }
 
 /* ── 9. Badge ─────────────────────────────────────────────── */
@@ -366,6 +487,9 @@ h3 { font-size: var(--text-base); font-weight: 600; }
   border-radius: var(--radius-pill);
   font-size: var(--text-xs);
   font-weight: 500;
+  /* 默认中性样式：没有语义修饰的裸 .badge 也要有底色（否则「已启用/类型」等裸徽标像纯文字） */
+  background: var(--surface-2);
+  color: var(--text-secondary);
 }
 /* 旧色名与语义别名一一等同（plugins 在用旧名） */
 .badge-green, .badge-success { background: var(--success-muted); color: var(--success); }
@@ -393,7 +517,7 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--overlay-dim);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
@@ -450,6 +574,8 @@ h3 { font-size: var(--text-base); font-weight: 600; }
   flex-direction: column;
   gap: var(--space-2);
   z-index: var(--z-toast);
+  /* 容器常驻做 live region：空态/提示态都不拦截鼠标，只有 toast 本体可交互 */
+  pointer-events: none;
 }
 .toast {
   padding: 10px var(--space-5);
@@ -457,18 +583,22 @@ h3 { font-size: var(--text-base); font-weight: 600; }
   font-size: var(--text-sm);
   font-weight: 500;
   box-shadow: var(--shadow);
+  pointer-events: auto;
 }
-.toast.success { background: var(--success); color: #fff; }
-.toast.error   { background: var(--danger); color: #fff; }
-/* warning 实色底在深主题偏亮，压暗以保证白字对比度 */
-.toast.warning { background: color-mix(in srgb, var(--warning) 82%, #000); color: #fff; }
+/* 实色底上的文字色由主题按语义色亮度决定（深色主题语义色偏亮 → 黑字；
+   浅色主题语义色偏暗 → 白字），不再写死 #fff 导致深色主题下白字看不清 */
+.toast.success { background: var(--success); color: var(--text-on-success); }
+.toast.error   { background: var(--danger);  color: var(--text-on-danger); }
+.toast.warning { background: var(--warning); color: var(--text-on-warning); }
+.toast.info    { background: var(--info);    color: var(--text-on-info); }
 
 /* ── 13. Page skeleton & grids ────────────────────────────── */
-/* 外层 .content 已承担 padding，这里只做居中与纵向节奏 */
+/* 外层 .content 已承担 padding，这里只做纵向节奏。
+   2026-12 起不再做 1200px 居中：窗口最大化时宿主页与插件页（work/marketing）同为满宽，
+   左右留白一致。需要窄栏的「阅读/表单」页在页面本地类写 max-width（先例：work ContextPage 900 /
+   SettingsPage 860），不再用全局居中造成两类页面左右边缘对不齐。 */
 .page-container {
   width: 100%;
-  max-width: var(--content-max-w);
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
@@ -488,6 +618,14 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
 .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
+
+/* 两列表单网格（规范 §3.2「多字段弹窗表单」）：文本域/复选框/JSON 区跨整行用 .span-2 */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.form-grid .span-2 { grid-column: 1 / -1; }
 
 /* 统一响应式断点：1100px 降列、720px 单列 + 页头堆叠 */
 @media (max-width: 1100px) {
@@ -516,7 +654,14 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 .mt-2 { margin-top: var(--space-2); }
 .mt-3 { margin-top: var(--space-3); }
 .mt-4 { margin-top: var(--space-4); }
-.text-muted { color: var(--text-secondary); }
+.mb-1 { margin-bottom: var(--space-1); }
+.mb-2 { margin-bottom: var(--space-2); }
+.mb-3 { margin-bottom: var(--space-3); }
+.mb-4 { margin-bottom: var(--space-4); }
+/* 说明/辅助文字：.text-muted 取 --text-muted（≥4.5:1，语义与变量名一致）；
+   需要更高可读性的次级正文用 .text-secondary（≥6:1）；两者都不低于 AA */
+.text-secondary { color: var(--text-secondary); }
+.text-muted { color: var(--text-muted); }
 .text-sm { font-size: var(--text-xs); }
 .text-danger { color: var(--danger); }
 .text-success { color: var(--success); }

@@ -5500,3 +5500,30 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - **全量 accept 绿**：137 套（ACCEPT 131 + e2e 5 + smoke；e2e 新增 `plugin-ui-load.e2e.mjs`）。
 - `startup-app-protocol` 行数阈值按 A 方案调到 1943（仍低于 2000 行目标），测试注释已说明原因。
 - **二次对抗审查处置**：P0-1 策略闸门接入 setUiTrust/读 UI 文件 + revoke/吊销/安全模式收回；P0-2 全信任/回滚/卸载统一 ConfirmDialog；P0-3 真实 Electron e2e；P1-1 更新/回滚前无条件 dispose DB；P1-2 fingerprint 吊销；P1-3 读 UI 重验 Ed25519；P1-7 回滚 staging 原子替换；P2-3 run in-flight 锁；P2-5 keepData=false 删快照；P2-7 计数同步。残余 P2：日志路径未脱敏、同版本 broken 修复重装、部分 IP/部署路径展示未收窄，已登记不阻塞。
+
+## 2026-12-05 · 样式规范 v2：可读性 + 页面满宽 + 组件收口
+
+**背景**：用户反馈插件管理页文字太浅、窗口最大化后内容左右留白过多（与 work/marketing 插件页不对齐），要求检查卡片/表格/弹窗/按钮/提示等组件使用、补齐规范，并覆盖不同主题。
+
+**根因**
+1. `--text-muted` 旧派生在 7 预设下仅 2.4~2.9:1；`--text-on-accent` 写死 #fff，carbon（accent 近白）下 1.18:1；语义色文字 on `*-muted` 在浅色主题 3.0~4.4:1。
+2. `.page-container` 1200px 居中：窗口最大化时插件管理页比 work/marketing 全宽页两侧多出上百 px 留白。
+3. 组件各写各的：7 个文件 showToast 无渲染节点（49 次静默）、9 个插件页裸 toast、7 处自建遮罩、提示条/空态/徽标/表单控件大量本地实现；`--muted/--warn/--primary/--radius` 等未定义 token 让 fallback 恒生效。
+
+**修复**
+- 主题（src/theme/themes.ts）：text 三级色改为「意图系数派生 + base/surface/elevated/overlay 四表面 maximin 对比度兜底」（7/6/4.5）；语义色深/浅两套明度、muted alpha .10/.12；新增 `--accent-text`、`--text-on-accent` 与 `--text-on-success|danger|warning|info` 自动黑/白；accent-hover 按实底前景反向校正；修复 `--text-on-accent` 重复声明；新增静态 `--blend-white` 服务 mix-blend 预览卡。
+- 布局（src/assets/style.css）：`.page-container` 去 1200px 居中改满宽；表单/阅读页改为页面本地 max-width（Config 1100 / Voice advanced 1100 / About 1000 / work Context 900、Settings 860）。
+- 组件：新增 `.table/.table-wrap`、`.popover/.menu-item`、`.spinner`、`.section-title/.card-head/.card-title`、`.empty-title/.empty-desc/.empty-icon`、`.form-grid/.span-2`、`.badge` 默认中性底、`--z-popover`；Toast 改模块级单例 + App.vue 挂 `<ToastHost>` 唯一渲染点（常驻 live region + slide transition），删除 5 个页面 49 次无节点调用与 9 个插件页自造 toast；7 处自建弹窗迁全局 `.modal-*` 并补 role/aria-modal（PluginDetail 宽度恢复 980）；提示条→`.alert-*`、空态→`.empty-card`、select/textarea→`.form-select/.form-textarea`、`.field-hint`→`.form-hint`、徽标→`.badge`、accent 当文字全部→`--accent-text`、文件尾换行补齐。
+- 插件存量：work 8 页 + marketing 10 文件硬编码色/scoped 全局类/裸 px 全部 token 化；style-tokens plugins 组 51 硬编码色 / 35 重定义 / 16 裸圆角 / 118 裸字号 → 0。
+- 门禁/测试：style-tokens 增 `undefinedVar`、`inlineStyle`（128 处逐文件棘轮），正则补命名色/hsl/calc/分方向 radius/选择器列表/单引号 style，GLOBAL_CLASSES 扩到新全局类；新增 `test/theme-contrast.accept.mjs` 9 项；ui.accept 增 U46（Toast 单例/唯一宿主/SDK 同一模块）、U47（page-container/page-head 含 CharacterPage）、U48（modal-*/form-select/textarea/table/popover/spinner）。
+- 规范（docs/ui-style-guide.md）：文字三级色/对比度目标与用法、accent 前景/实底分离、`--text-on-*`、页面满宽口径、Toast 单例、§3.10~3.16（表格/浮层菜单/页签/空态/列表行/加载/统计卡）、弹窗 a11y、八项门禁与 baseline 现状、迁移映射。
+
+**对抗审查处置**（独立只读审查）：S1 关闭钮 hover 误用 text-on-accent（light/paper 2.27:1）属实→改 text-on-danger；S2 accent 当文字仅迁约 1/3 属实→全仓 53 处改 accent-text + TC9 用法门禁；S3 中灰自定义底只按 overlay 兜底属实→改四表面 maximin，TC5 增中灰 best-effort 用例，文档改「预设/常见深浅底达标、中灰 best-effort」；S4 文档八项/baseline files 描述失真属实→已改。一般项：U46/U47 假绿（class token 解析 + CharacterPage + 注释剥离）、门禁正则绕过（命名色/hsl/calc/radius 方向/选择器列表/单引号 style）、弹窗 role 移到卡片并补 4 个宿主弹窗、PluginDetail 宽度恢复 980、Config/Voice/About 本地 max-width、ModalShell 默认层级 1000→2000、ToastHost live region 常驻、静态 hover token 与派生对齐。保留/登记：页签与统计卡仍是设计目标（文档已降级为「设计目标+本地实现」）、中灰底色下语义色不保证、CharacterPage 内联 alert 与 PluginPageHost ctx.toast 登记例外、焦点陷阱/Esc 下一批。
+
+**验收（实测，2026-12-05）**
+- `npm run typecheck:node` / `typecheck:web` 0 错；`typecheck:vue` 45 < 52 基线；`npm run build` 通过；`check:boundary` 0/0/0。
+- `check:style-tokens`：src/plugins 前七项 0、inlineStyle 128 处逐文件棘轮（12 文件登记）；`accept:style-tokens` 11/11。
+- `accept:theme-contrast` 9/9、`accept:ui` 47/47。
+- 全量 `npm run accept`：**138 套全绿（accept×132 + e2e×5 + smoke），0 失败**（TEMP=C:\Temp，UMI_ALLOW_PACKAGE_SKIP=1）。
+
+**审查范围**：base `af0800f`；scope = 46 改动 + 2 新增文件；审查期间 Lead 仍在修 S 级（scope drift 已承认，最终内容按 13:05 后版本复核并再次全量验收）。

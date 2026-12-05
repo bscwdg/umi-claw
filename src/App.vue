@@ -126,6 +126,9 @@
     <!-- 冷启动向导（弹窗形态；走完或逐步跳过才关，只出现一次） -->
     <WizardModal v-if="workPluginEnabled" v-model:visible="wizardVisible" @done="onWizardDone" />
 
+    <!-- 全局 Toast：所有页面/插件共用一个容器，页面不再各写 .toast-container -->
+    <ToastHost />
+
     <!-- 关闭窗口确认 -->
     <ConfirmDialog
       v-model:visible="showCloseConfirm"
@@ -154,6 +157,7 @@ import { useConfigStore } from '@/stores/config'
 import { useApprovalsStore } from '@/stores/approvals'
 import { pluginNavGroups, pluginSlots, isPluginEnabled } from '@/renderer/pluginUi'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import ToastHost from '@/views/components/ToastHost.vue'
 import DiagnosticErrorBar from '@/views/components/DiagnosticErrorBar.vue'
 import UserAgreementModal from '@/views/components/UserAgreementModal.vue'
 import WizardModal from '@/views/components/WizardModal.vue'
@@ -177,7 +181,7 @@ function diag(message: string): void {
     // 诊断通道不可用（旧 preload）时忽略
   }
 }
-const { toast: appToast, showToast } = useToast()
+const { showToast } = useToast()
 // work 插件是否已启用且已激活：决定向导弹窗能否挂载（停用/激活失败时 work:* 通道不存在）
 const workPluginEnabled = computed(() => isPluginEnabled('work'))
 const router = useRouter()
@@ -586,7 +590,7 @@ async function onAgreementAgreed(): Promise<void> {
   transition: all var(--duration-fast);
 }
 .title-btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
-.close-btn:hover { background: var(--danger); color: var(--text-on-accent); }
+.close-btn:hover { background: var(--danger); color: var(--text-on-danger); }
 
 /* Body */
 .app-body {
@@ -678,7 +682,7 @@ async function onAgreementAgreed(): Promise<void> {
 }
 .nav-item.router-link-active {
   background: var(--accent-muted);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .nav-icon { font-size: var(--text-md); width: 20px; text-align: center; }
 .nav-badge {
@@ -688,7 +692,7 @@ async function onAgreementAgreed(): Promise<void> {
   padding: 0 5px;
   border-radius: var(--radius-pill);
   background: var(--danger);
-  color: var(--text-on-accent);
+  color: var(--text-on-danger);
   font-size: var(--text-xs);
   line-height: 18px;
   text-align: center;

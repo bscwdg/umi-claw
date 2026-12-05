@@ -1,8 +1,8 @@
 <template>
   <div class="plugin-page-host">
     <p v-if="loading" class="meta">正在加载插件页面…</p>
-    <p v-else-if="error" class="error-line">{{ error }}</p>
-    <p v-if="toastMessage" class="plugin-toast">{{ toastMessage }}</p>
+    <p v-else-if="error" class="alert alert-danger plugin-page-error">{{ error }}</p>
+    <p v-if="toastMessage" class="alert alert-info plugin-toast">{{ toastMessage }}</p>
     <div ref="mountEl" class="plugin-page-mount" :class="{ hidden: loading || Boolean(error) }"></div>
   </div>
 </template>
@@ -121,12 +121,9 @@ onBeforeUnmount(() => {
 .plugin-page-mount.hidden {
   display: none;
 }
+/* 提示条吃全局 .alert.*；本地类只补与挂载区的垂直间距 */
+.plugin-page-error,
 .plugin-toast {
   margin: 0 0 var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
 }
 </style>

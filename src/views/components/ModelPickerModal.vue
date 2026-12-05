@@ -1,7 +1,7 @@
 <template>
   <div v-if="visible" class="modal-overlay" @click.self="requestClose">
-    <div class="modal-card modal-md">
-      <div class="modal-header">
+    <div class="modal-card modal-md" role="dialog" aria-modal="true" :aria-label="`${provider?.name ?? ''} 模型管理`">
+      <div class="modal-header picker-head">
         <div class="title-group">
           <span>🧩</span>
           <h4>{{ provider?.name }} 模型管理</h4>
@@ -10,7 +10,7 @@
       </div>
 
       <div class="modal-body picker-body">
-        <div class="add-panel">
+        <div class="card add-panel">
           <div class="add-head" @click="showAddForm = !showAddForm">
             <span>{{ editingId ? `✏️ 编辑模型：${editingId}` : `➕ ${showAddForm ? "收起" : "新增自定义模型"}` }}</span>
             <span class="hint-icon" @click.stop>ℹ️<span class="hint-pop">提示：增加模型建议先搜索模型参数（上下文窗口、最大输出、输入模态、是否支持推理等），参数不准可能限制模型能力。</span></span>
@@ -86,7 +86,7 @@
               </div>
               <div class="model-meta">
                 <span v-if="m.source === 'preset'" class="badge badge-blue">预设</span>
-                <span v-else-if="m.source === 'custom'" class="badge badge-orange">自定义</span>
+                <span v-else-if="m.source === 'custom'" class="badge badge-warning">自定义</span>
                 <span v-else class="badge badge-gray">在线</span>
                 <span v-if="m.reasoning" class="badge badge-purple">推理</span>
                 <span v-if="m.contextWindow" class="tag">ctx {{ fmt(m.contextWindow) }}</span>
@@ -121,8 +121,8 @@
               </button>
             </div>
           </div>
-          <div v-if="!loading && !models.length && !error" class="text-muted text-sm empty">
-            暂无模型，可点击「拉取在线模型」或在上方新增
+          <div v-if="!loading && !models.length && !error" class="card empty-card empty picker-empty">
+            <p class="empty-desc">暂无模型，可点击「拉取在线模型」或在上方新增</p>
           </div>
         </div>
       </div>
@@ -519,16 +519,13 @@ function requestClose() {
 
 <style scoped>
 /* 弹窗骨架吃全局 modal-* / btn-* / alert；这里只留模型选择器独有样式，颜色全部走 token。
-   modal-header/modal-footer 不在全局保留类清单内，本页仅补回 space-between 布局。 */
+   modal-header/modal-footer 不在全局保留类清单内，用本地修饰类补 space-between 布局。 */
 .picker-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
-.modal-header {
-  justify-content: space-between;
-}
-.modal-footer {
+.picker-head {
   justify-content: space-between;
 }
 .title-group {
@@ -569,7 +566,7 @@ function requestClose() {
   background: var(--hover-overlay);
 }
 .model-item.selected {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
   background: var(--accent-muted);
 }
 .model-main {
@@ -612,26 +609,22 @@ function requestClose() {
   padding: 1px 6px;
   border-radius: var(--radius-xs);
 }
-/* 分类徽标：badge-blue 吃全局 info 样式；orange/gray/purple 是本页分类，走 token */
+/* 分类徽标：badge-blue 吃全局 info 样式；gray/purple 是本页分类，走本地修饰类 + token */
 .badge-gray {
   background: var(--surface-2);
   color: var(--text-muted);
-}
-.badge-orange {
-  background: var(--warning-muted);
-  color: var(--warning);
 }
 .badge-purple {
   background: color-mix(in srgb, var(--purple) 15%, transparent);
   color: var(--purple);
 }
-.empty {
-  text-align: center;
+.picker-empty {
   padding: var(--space-4) 0;
 }
+/* 新增/编辑面板：卡片骨架吃全局 .card；本地类只保留 accent 语义描边与浅底 */
 .add-panel {
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-sm);
+  padding: 0;
+  border-color: var(--accent-text);
   overflow: hidden;
   flex-shrink: 0;
   background: var(--accent-muted);
@@ -641,7 +634,7 @@ function requestClose() {
   cursor: pointer;
   font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
   user-select: none;
   display: flex;
   align-items: center;
@@ -658,7 +651,7 @@ function requestClose() {
   flex-shrink: 0;
 }
 .hint-icon:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .hint-pop {
   display: none;
@@ -708,7 +701,7 @@ function requestClose() {
 }
 .converted-hint {
   font-size: var(--text-xs);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .req {
   color: var(--danger);
@@ -739,5 +732,7 @@ function requestClose() {
 }
 .footer-hint {
   font-size: var(--text-xs);
+  /* 全局 modal-footer 右对齐；用自动外边距把说明推到左侧、关闭按钮留在右端 */
+  margin-right: auto;
 }
 </style>

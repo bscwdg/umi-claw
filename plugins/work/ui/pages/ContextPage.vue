@@ -1,21 +1,21 @@
 <template>
-  <div class="context-page">
-    <header class="cx-header">
+  <div class="page-container context-page">
+    <header class="page-head">
       <div>
         <h1>🔍 AI的世界</h1>
-        <span class="text-sm text-muted">
+        <p class="page-sub">
           只读预览：AI 处理时实际用到的资料组成。不含提示词全文与任何凭据。
-        </span>
+        </p>
       </div>
       <button class="btn" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新' }}</button>
     </header>
 
-    <div v-if="error" class="card error-box">{{ error }}</div>
+    <div v-if="error" class="alert alert-danger">{{ error }}</div>
 
     <template v-if="view">
       <!-- 概览 -->
       <section class="card">
-        <div class="s-head">
+        <div class="card-head ctx-head">
           <h2>本次输入</h2>
           <span class="badge badge-blue">{{ view.scope }}</span>
         </div>
@@ -29,7 +29,7 @@
 
       <!-- 预算 -->
       <section class="card">
-        <div class="s-head">
+        <div class="card-head ctx-head">
           <h2>上下文预算</h2>
           <span class="text-sm text-muted">模式：{{ view.memory_snapshot.budget.mode }}</span>
         </div>
@@ -43,7 +43,7 @@
 
       <!-- 资料组成 -->
       <section class="card">
-        <div class="s-head">
+        <div class="card-head ctx-head">
           <h2>资料组成</h2>
         </div>
 
@@ -98,7 +98,7 @@
 
       <!-- 被裁剪/过滤 -->
       <section class="card">
-        <div class="s-head">
+        <div class="card-head ctx-head">
           <h2>被裁剪 / 过滤的条目</h2>
           <span class="badge" :class="view.dropped.length ? 'badge-yellow' : ''">{{ view.dropped.length }}</span>
         </div>
@@ -113,7 +113,9 @@
       </section>
     </template>
 
-    <div v-else-if="!loading && !error" class="card text-muted">暂无快照</div>
+    <div v-else-if="!loading && !error" class="card empty-card">
+      <p class="empty-title">暂无快照</p>
+    </div>
   </div>
 </template>
 
@@ -181,37 +183,35 @@ onMounted(load)
 </script>
 
 <style scoped>
-.context-page { display: flex; flex-direction: column; gap: 16px; max-width: 900px; }
-.cx-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.s-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+/* 阅读页窄栏：只约束宽度，纵向节奏与页面骨架吃全局 .page-container */
+.context-page { max-width: 900px; }
+.ctx-head { margin-bottom: var(--space-3); }
 
-.kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.kv { display: flex; flex-direction: column; gap: 3px; }
-.k { font-size: 12px; color: var(--text-muted); }
-.v { font-size: 13px; }
+.kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.kv { display: flex; flex-direction: column; gap: var(--space-1); }
+.k { font-size: var(--text-xs); color: var(--text-muted); }
+.v { font-size: var(--text-sm); }
 
-.bar { height: 6px; background: var(--bg-base); border-radius: 3px; overflow: hidden; margin-bottom: 8px; }
+.bar { height: 6px; background: var(--bg-base); border-radius: var(--radius-xs); overflow: hidden; margin-bottom: var(--space-2); }
 .bar-fill { height: 100%; background: var(--accent); transition: width 0.3s; }
 
-.group { padding: 10px 0; border-bottom: 1px solid var(--border-muted); }
+.group { padding: var(--space-3) 0; border-bottom: 1px solid var(--border-muted); }
 .group:last-child { border-bottom: none; }
-.group-title { font-size: 13px; font-weight: 500; margin-bottom: 8px; }
-.count { font-size: 12px; color: var(--text-muted); font-weight: 400; margin-left: 4px; }
-.group-body { font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+.group-title { font-size: var(--text-sm); font-weight: 500; margin-bottom: var(--space-2); }
+.count { font-size: var(--text-xs); color: var(--text-muted); font-weight: 400; margin-left: var(--space-1); }
+.group-body { font-size: var(--text-sm); line-height: var(--leading-relaxed); white-space: pre-wrap; }
 
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .chip {
-  font-size: 12px; padding: 3px 10px; border-radius: 20px;
+  font-size: var(--text-xs); padding: 3px 10px; border-radius: var(--radius-pill);
   background: var(--bg-overlay); color: var(--text-secondary);
 }
 
-.mini-list { list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
-.due { color: var(--yellow); font-size: 12px; }
-.date { color: var(--text-muted); font-size: 12px; }
+.mini-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); }
+.due { color: var(--warning); font-size: var(--text-xs); }
+.date { color: var(--text-muted); font-size: var(--text-xs); }
 
-.drop-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
-.drop-list li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.drop-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
+.drop-list li { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 .drop-title { flex: 1; }
-
-.error-box { color: var(--red); border-color: var(--red); }
 </style>

@@ -1,13 +1,13 @@
 <template>
-  <div class="settings-page">
-    <header class="s-header">
+  <div class="page-container settings-page">
+    <header class="page-head">
       <h1>⚙️ 工作设置</h1>
       <button class="btn btn-sm" @click="router.push('/voice')">语音设置</button>
     </header>
 
     <!-- 完整度引导 -->
     <section class="card completeness">
-      <div class="c-head">
+      <div class="card-head">
         <h2>资料完整度</h2>
         <span class="c-percent">{{ completeness.percent }}%</span>
       </div>
@@ -22,7 +22,7 @@
 
     <!-- 工作画像 -->
     <section class="card">
-      <div class="s-head">
+      <div class="card-head s-head">
         <h2>工作画像</h2>
         <button class="btn btn-primary btn-sm" :disabled="!dirty" @click="saveProfile">保存</button>
       </div>
@@ -64,7 +64,7 @@
 
     <!-- 提醒开关（两个固定通知，硬规则 22） -->
     <section class="card">
-      <div class="s-head">
+      <div class="card-head s-head">
         <h2>提醒</h2>
         <span class="text-sm text-muted">两个固定本地通知，时刻可改，不依赖网关</span>
       </div>
@@ -108,7 +108,7 @@
 
     <!-- OpenClaw 当日总结（v0.18 桥接式）：到点问 OpenClaw「今天做了什么」 -->
     <section class="card">
-      <div class="s-head">
+      <div class="card-head s-head">
         <h2>OpenClaw 当日总结</h2>
         <span class="text-sm text-muted">到点问 OpenClaw「今天做了什么」，结果作为待确认记录</span>
       </div>
@@ -138,7 +138,7 @@
 
     <!-- 外发（方案 A：只推短提示，不推正文）。id 供今日页「去配置」跳来定位 -->
     <section id="push" class="card">
-      <div class="s-head">
+      <div class="card-head s-head">
         <h2>外发提醒到渠道</h2>
         <label class="toggle">
           <input type="checkbox" :checked="push.enabled" @change="togglePush(($event.target as HTMLInputElement).checked)" />
@@ -154,7 +154,7 @@
         待办到点提醒<strong>仍会在本机弹通知</strong>，只是不再外发到渠道（到点即消费，不补发）。
       </p>
 
-      <p class="text-sm push-hint">
+      <p class="form-hint push-hint">
         下拉只列出<strong>已在「渠道接入」配置好</strong>的渠道
         <template v-if="unconfiguredLabels.length">
           ；{{ unconfiguredLabels }} 尚未配置或暂不支持，配好后才会出现
@@ -167,7 +167,7 @@
           <div class="form-group">
             <label class="form-label">首选渠道</label>
             <select
-              class="form-input"
+              class="form-select"
               :value="push.channel ?? ''"
               @change="savePushChannel(($event.target as HTMLSelectElement).value)"
             >
@@ -178,7 +178,7 @@
           <div class="form-group">
             <label class="form-label">发给谁（自动识别）</label>
             <select
-              class="form-input"
+              class="form-select"
               :value="push.target ?? ''"
               :disabled="!push.channel"
               @change="savePushTarget(($event.target as HTMLSelectElement).value)"
@@ -186,7 +186,7 @@
               <option value="">未选择</option>
               <option v-for="t in primaryTargets" :key="t.target" :value="t.target">{{ t.label }}</option>
             </select>
-            <p class="text-sm text-muted push-note">
+            <p class="form-hint push-note">
               由 OpenClaw 自动识别（它记得谁跟它说过话），无需手填。
             </p>
           </div>
@@ -196,7 +196,7 @@
           <div class="form-group">
             <label class="form-label">次选渠道（兜底，可选）</label>
             <select
-              class="form-input"
+              class="form-select"
               :value="push.fallbackChannel ?? ''"
               @change="saveFallbackChannel(($event.target as HTMLSelectElement).value)"
             >
@@ -207,7 +207,7 @@
           <div class="form-group">
             <label class="form-label">次选发给谁</label>
             <select
-              class="form-input"
+              class="form-select"
               :value="push.fallbackTarget ?? ''"
               :disabled="!push.fallbackChannel"
               @change="saveFallbackTarget(($event.target as HTMLSelectElement).value)"
@@ -227,39 +227,39 @@
             {{ testResult.ok ? '✅' : '❌' }} {{ testResult.message }}
           </span>
         </div>
-        <p v-if="needStartClaw" class="text-sm push-warn push-startline">
+        <p v-if="needStartClaw" class="alert alert-warning push-startline mt-2">
           ⚠️ 推送测试需要 OpenClaw 处于运行中。
           <button class="btn btn-sm" @click="router.push('/dashboard')">去控制台启动</button>
         </p>
       </template>
 
-      <p v-else class="text-sm push-warn">
+      <p v-else class="alert alert-warning mt-2">
         ⚠️ 还没有任何已配置的渠道，请先到「渠道接入」完成配置。
       </p>
 
-      <p v-if="push.enabled && (!push.channel || !push.target)" class="text-sm push-warn">
+      <p v-if="push.enabled && (!push.channel || !push.target)" class="alert alert-warning mt-2">
         ⚠️ 还未配置首选通道与目标，无法开启外发。
       </p>
 
       <!-- 失败提示：最近一次外发结果 -->
-      <p v-if="pushStatus && !pushStatus.ok" class="text-sm push-fail">
+      <p v-if="pushStatus && !pushStatus.ok" class="alert alert-danger mt-2">
         ❌ 上次外发失败（{{ pushStatusLabel }}）：{{ pushStatus.message || '未知原因' }}
       </p>
-      <p v-else-if="pushStatus && pushStatus.ok" class="text-sm push-ok">
+      <p v-else-if="pushStatus && pushStatus.ok" class="alert alert-success mt-2">
         ✅ 上次外发成功（{{ pushStatusLabel }}）
       </p>
     </section>
 
     <!-- 工作须知（插件自有闸门：未同意时整个工作区被遮罩挡住；应用「用户协议」另在宿主弹窗） -->
     <section class="card">
-      <div class="s-head">
+      <div class="card-head s-head">
         <h2>工作须知</h2>
         <button class="btn btn-sm" @click="openNoticeReview">查看全文</button>
       </div>
       <p v-if="noticeAgreed" class="text-sm">
         ✅ 你已于 {{ noticeAtLabel }} 同意《工作须知》。
       </p>
-      <p v-else class="text-sm push-warn">
+      <p v-else class="alert alert-warning mt-2">
         ⚠️ 尚未同意工作须知，工作区无法使用；进入任意工作页面即可同意。
       </p>
       <div class="agreement-actions">
@@ -293,7 +293,7 @@
 
     <!-- 旧数据（可重入） -->
     <section class="card">
-      <div class="s-head">
+      <div class="card-head s-head">
         <h2>旧版本数据</h2>
       </div>
       <template v-if="wizard.oldDb">
@@ -314,16 +314,12 @@
 
     <!-- Context 快照入口 -->
     <section class="card">
-      <div class="s-head">
+      <div class="card-head s-head">
         <h2>AI的世界</h2>
         <button class="btn btn-sm" @click="router.push('/work/context')">查看当前上下文</button>
       </div>
       <p class="text-sm text-muted">只读预览：AI 处理时实际用到的资料组成，以及被裁剪/过滤的条目。</p>
     </section>
-
-    <div v-if="toast" class="toast" :class="toast.type">
-      {{ toast.msg }}
-    </div>
   </div>
 </template>
 
@@ -348,7 +344,7 @@ import {
 } from '../composables/useWorkNoticeGate'
 const router = useRouter()
 const route = useRoute()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 const revokeConfirmVisible = ref(false)
 const revoking = ref(false)
 
@@ -756,55 +752,36 @@ async function confirmRevokeConsent(): Promise<void> {
 </script>
 
 <style scoped>
-.settings-page { display: flex; flex-direction: column; gap: 16px; max-width: 860px; }
-.s-header { display: flex; align-items: center; justify-content: space-between; }
-.s-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.card { display: flex; flex-direction: column; }
+/* 页面骨架吃全局 .page-container/.page-head；本地只留布局修饰 */
+.settings-page { max-width: 860px; }
+/* .card-head 已给横向布局，这里只补标题与正文的纵向间距 */
+.s-head { margin-bottom: var(--space-3); }
 
-.completeness { gap: 10px; }
-.c-head { display: flex; align-items: center; justify-content: space-between; }
-.c-percent { font-size: 18px; font-weight: 600; color: var(--accent); }
-.bar { height: 6px; background: var(--bg-base); border-radius: 3px; overflow: hidden; }
+.completeness { display: flex; flex-direction: column; gap: var(--space-3); }
+.c-percent { font-size: var(--text-xl); font-weight: 600; color: var(--accent-text); }
+.bar { height: 6px; background: var(--bg-base); border-radius: var(--radius-xs); overflow: hidden; }
 .bar-fill { height: 100%; background: var(--accent); transition: width 0.3s; }
-.c-hint { line-height: 1.6; }
-
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.c-hint { line-height: var(--leading-normal); }
 
 .reminder-row {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 0; border-bottom: 1px solid var(--border-muted);
+  padding: var(--space-3) 0; border-bottom: 1px solid var(--border-muted);
 }
 .reminder-row:last-child { border-bottom: none; }
-.r-info { display: flex; flex-direction: column; gap: 3px; }
-.r-title { font-size: 13px; }
-.r-actions { display: flex; align-items: center; gap: 12px; }
-.time-input { width: 96px; padding: 4px 8px; font-size: 13px; }
-.push-grid { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; margin-top: 12px; }
-.push-warn { color: var(--yellow); margin-top: 8px; }
-.push-hint { margin: 8px 0 0; line-height: 1.7; }
+.r-info { display: flex; flex-direction: column; gap: var(--space-1); }
+.r-title { font-size: var(--text-sm); }
+.r-actions { display: flex; align-items: center; gap: var(--space-3); }
+.time-input { width: 96px; padding: var(--space-1) var(--space-2); }
+.push-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-3); margin-top: var(--space-3); }
+.push-hint { margin: var(--space-2) 0 0; line-height: var(--leading-relaxed); }
 .push-goto { margin-left: var(--space-2); }
-.push-fail { color: var(--red); margin-top: 8px; }
-.push-ok { color: var(--green); margin-top: 8px; }
-.push-note { margin: 4px 0 0; }
-.push-startline { display: flex; align-items: center; gap: 8px; }
-.agree-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.push-fail { color: var(--danger); }
+.push-ok { color: var(--success); }
+.push-note { margin: var(--space-1) 0 0; }
+.push-startline { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .agreement-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
-.agreement-hint { margin: 8px 0 0; line-height: 1.7; }
-.link-btn {
-  background: none; border: none; padding: 0;
-  color: var(--accent); cursor: pointer; font-size: 13px;
-  text-decoration: underline;
-}
-.push-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.agreement-hint { margin: var(--space-2) 0 0; line-height: var(--leading-relaxed); }
+.push-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
 
-.olddb-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
-
-.toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  padding: 10px 20px; border-radius: var(--radius-sm); font-size: 13px;
-  background: var(--bg-elevated); border: 1px solid var(--border); z-index: 300;
-}
-.toast.success { border-color: var(--green); color: var(--green); }
-.toast.error { border-color: var(--red); color: var(--red); }
-.toast.warning { border-color: var(--yellow); color: var(--yellow); }
+.olddb-actions { display: flex; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
 </style>

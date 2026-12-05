@@ -1,7 +1,7 @@
 <template>
   <transition name="fade">
     <div v-if="visible" class="modal-overlay wizard-overlay">
-      <div class="modal-card modal-lg wizard-card">
+      <div class="modal-card modal-lg wizard-card" role="dialog" aria-modal="true" aria-label="首次使用向导">
         <!-- 步骤指示 -->
         <div class="steps">
           <div
@@ -134,11 +134,6 @@
         <div v-if="error" class="error-box">{{ error }}</div>
       </div>
 
-      <transition name="slide">
-        <div v-if="toast" class="toast-container">
-          <div class="toast" :class="toast.type">{{ toast.msg }}</div>
-        </div>
-      </transition>
     </div>
   </transition>
 </template>
@@ -173,7 +168,7 @@ const emit = defineEmits<{
   (e: 'done'): void
 }>()
 
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 const status = ref<{ consent: boolean; completed: boolean; oldDb: { version: string } | null; oldDbDecision: string | null } | null>(null)
 const stepIndex = ref(0)
@@ -383,7 +378,7 @@ watch(
   border-radius: var(--radius-pill); background: var(--bg-base); border: 1px solid var(--border-muted);
   font-size: var(--text-xs); color: var(--text-muted);
 }
-.step-dot.active { border-color: var(--accent); color: var(--accent); }
+.step-dot.active { border-color: var(--accent-text); color: var(--accent-text); }
 .step-dot.done { border-color: var(--success); color: var(--success); }
 .dot-num {
   width: 16px; height: 16px; border-radius: 50%; background: var(--bg-overlay);
@@ -399,7 +394,7 @@ watch(
   padding: var(--space-3) var(--space-4); background: var(--bg-base); border: 1px solid var(--border-muted);
   border-radius: var(--radius-sm); cursor: pointer; color: var(--text-primary);
 }
-.branch.active { border-color: var(--accent); background: var(--accent-muted); }
+.branch.active { border-color: var(--accent-text); background: var(--accent-muted); }
 .branch-title { font-size: var(--text-sm); font-weight: 500; display: flex; align-items: center; gap: var(--space-2); }
 .branch-desc { font-size: var(--text-xs); color: var(--text-secondary); line-height: var(--leading-normal); }
 
@@ -410,7 +405,7 @@ watch(
 .mapping-title { color: var(--text-secondary); margin-bottom: var(--space-2); }
 .mapping-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-1); }
 
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+/* 两列表单网格吃全局 .form-grid（本组件不再重定义） */
 
 .kb-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .info-box {

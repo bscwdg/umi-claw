@@ -1,7 +1,7 @@
 <template>
   <transition name="fade">
     <div v-if="visible" class="modal-overlay agreement-overlay" @click.self="onOverlayClick">
-      <div class="modal-card modal-md agreement-card">
+      <div class="modal-card modal-md agreement-card" role="dialog" aria-modal="true" aria-label="用户协议">
         <div class="agreement-head">
           <div>
             <h2>用户协议</h2>
@@ -10,7 +10,7 @@
           <button v-if="!blocking" class="btn btn-icon btn-sm" title="关闭" @click="close">✕</button>
         </div>
 
-        <div class="notice">
+        <div class="alert alert-info agreement-notice">
           <p>
             资料默认仅保存在本地；当你主动发起需要 AI 处理的操作，或已开启的自动任务/插件功能
             触发时，被选中的上下文可能随请求发送至你所选的模型服务商。
@@ -23,7 +23,7 @@
         </div>
 
         <!-- 反显：之前同意过就展示当时的记录 -->
-        <p v-if="reviewMode && agreedAtLabel" class="agreed-note">
+        <p v-if="reviewMode && agreedAtLabel" class="alert alert-success agreement-agreed">
           ✅ 你已于 <strong>{{ agreedAtLabel }}</strong> 同意本协议。
         </p>
 
@@ -32,7 +32,7 @@
           <span>我已阅读并同意本用户协议</span>
         </label>
 
-        <p v-if="error" class="agree-error">{{ error }}</p>
+        <p v-if="error" class="alert alert-danger agree-error">{{ error }}</p>
 
         <div class="actions">
           <button
@@ -47,7 +47,7 @@
           >{{ saving ? '保存中…' : reviewMode ? '保存' : '同意并继续' }}</button>
         </div>
 
-        <p v-if="blocking" class="blocked-note">
+        <p v-if="blocking" class="form-hint blocked-note">
           同意后才能使用本应用。
         </p>
       </div>
@@ -163,15 +163,16 @@ async function submit(): Promise<void> {
   color: var(--text-muted);
 }
 /* 关闭钮吃全局 .btn.btn-icon.btn-sm，不再自定义 */
-.notice {
-  background: var(--bg-base);
-  border-radius: var(--radius-sm);
+/* 提示条吃全局 .alert.alert-info；本地类只补「整块纵排」与间距 */
+.agreement-notice {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   margin-bottom: var(--space-4);
 }
-.notice p {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-sm);
+.agreement-notice p {
+  margin: 0;
   line-height: var(--leading-relaxed);
 }
 .notice-list {
@@ -181,10 +182,10 @@ async function submit(): Promise<void> {
   line-height: var(--leading-relaxed);
   color: var(--text-muted);
 }
-.agreed-note {
-  font-size: var(--text-sm);
-  color: var(--success);
+.agreement-agreed {
   margin: 0 0 var(--space-3);
+  /* 整句提示含内联 <strong>：用 block 避免 .alert 的 flex gap 把句子拆开 */
+  display: block;
 }
 .agree {
   display: flex;
@@ -195,8 +196,6 @@ async function submit(): Promise<void> {
   cursor: pointer;
 }
 .agree-error {
-  color: var(--danger);
-  font-size: var(--text-sm);
   margin: 0 0 var(--space-3);
 }
 /* 底部操作区：关闭/取消与确认按钮只允许一种尺寸档（默认 md = 34px），
@@ -209,8 +208,6 @@ async function submit(): Promise<void> {
 }
 .blocked-note {
   margin: var(--space-3) 0 0;
-  font-size: var(--text-xs);
-  color: var(--text-muted);
   text-align: right;
 }
 </style>

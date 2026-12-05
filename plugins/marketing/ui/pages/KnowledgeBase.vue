@@ -1,9 +1,9 @@
 <template>
-  <div class="kb">
-    <div class="page-header">
+  <div class="kb page-container">
+    <div class="page-head">
       <div>
         <h1>商家资料库</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           {{
             marketing.currentProject
               ? `${marketing.currentProject.name} · 商家事实资料（价目 / 套餐 / FAQ 等，供 AI 生成/顾问引用）`
@@ -21,8 +21,8 @@
     <!-- 空态 -->
     <div v-if="!marketing.currentProjectId" class="card empty-card">
       <div style="font-size: 32px">📚</div>
-      <h3>还没有选择商家</h3>
-      <p class="text-muted text-sm" style="max-width: 460px; line-height: 1.7">
+      <h3 class="empty-title">还没有选择商家</h3>
+      <p class="empty-desc" style="max-width: 460px; line-height: 1.7">
         导入的资料属于某个商家：AI 生成内容、回答问题时会把它们当作事实依据。
       </p>
       <button class="btn btn-primary" @click="switcher.show()">打开商家切换器</button>
@@ -107,7 +107,7 @@
           </div>
         </div>
 
-        <div v-if="importError" class="err">
+        <div v-if="importError" class="alert alert-danger err">
           {{ importError }}
           <!-- 05b：扫描件/资料图的「用 AI 识别」——**用户显式触发**，识别结果人工确认后才入库 -->
           <div v-if="canRecognize" class="rec-actions">
@@ -127,7 +127,7 @@
             <span v-if="marketing.scanStreaming" class="text-sm text-muted">逐页识别中…</span>
             <span v-else-if="marketing.scanAborted" class="text-sm" style="color: var(--yellow)">已停止（保留已识别部分）</span>
           </div>
-          <div v-if="marketing.scanErrorCode" class="err" style="margin-top: 6px">
+          <div v-if="marketing.scanErrorCode" class="alert alert-danger err" style="margin-top: 6px">
             {{ scanErrorText }}
             <div v-if="scanErrorNeedsSetup" class="rec-actions">
               <button class="btn btn-sm" :disabled="gatewayStarting" @click="ensureGatewayReady()">
@@ -245,29 +245,33 @@
       </div>
     </template>
 
-    <transition name="slide">
-      <div v-if="toast" class="toast" :class="toast.type">{{ toast.msg }}</div>
-    </transition>
-
     <!-- 05b：识别结果人工确认弹窗（硬规则 10：确认后才入库，内容可就地校对） -->
-    <div v-if="confirmOpen" class="modal-mask" @click.self="closeConfirmDialog()">
-      <div class="modal">
-        <h3>确认识别结果</h3>
-        <p v-if="confirmPriceSuspected" class="price-warn">
-          ⚠️ 识别内容疑似包含价格：**价格数字请人工核对**后再入库（模型识别可能错读/串行）！
-        </p>
-        <p class="text-sm text-muted" style="margin: 4px 0 10px">
-          下方文本由 AI 从图像转录，尚未入库。可直接修改后确认；取消则不落库。
-        </p>
-        <input class="form-input" style="margin-bottom: 8px" placeholder="标题（默认用文件名）" v-model="confirmTitle" />
-        <textarea class="form-textarea" rows="12" v-model="confirmContent"></textarea>
-        <div class="rec-actions confirm-actions">
+    <div
+      v-if="confirmOpen"
+      class="modal-overlay"
+      @click.self="closeConfirmDialog()"
+    >
+      <div class="modal-card modal-lg" role="dialog" aria-modal="true" aria-label="确认识别结果">
+        <div class="modal-header">
+          <h4>确认识别结果</h4>
+        </div>
+        <div class="modal-body">
+          <p v-if="confirmPriceSuspected" class="alert alert-warning price-warn">
+            ⚠️ 识别内容疑似包含价格：**价格数字请人工核对**后再入库（模型识别可能错读/串行）！
+          </p>
+          <p class="text-sm text-muted" style="margin: 4px 0 10px">
+            下方文本由 AI 从图像转录，尚未入库。可直接修改后确认；取消则不落库。
+          </p>
+          <input class="form-input" style="margin-bottom: 8px" placeholder="标题（默认用文件名）" v-model="confirmTitle" />
+          <textarea class="form-textarea" rows="12" v-model="confirmContent"></textarea>
+          <div v-if="confirmError" class="alert alert-danger err" style="margin-top: 8px">{{ confirmError }}</div>
+        </div>
+        <div class="modal-footer">
           <button class="btn" :disabled="confirmSaving" @click="closeConfirmDialog()">取消</button>
           <button class="btn btn-primary" :disabled="confirmSaving || !confirmContent.trim()" @click="doCommitRecognized()">
             {{ confirmSaving ? '入库中…' : '确认入库' }}
           </button>
         </div>
-        <div v-if="confirmError" class="err" style="margin-top: 8px">{{ confirmError }}</div>
       </div>
     </div>
   </div>
@@ -282,7 +286,7 @@ import { useToast } from '@umi/plugin-sdk/client-official'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 const MODES = [
   { key: 'file', icon: '📄', label: '文件' },
@@ -758,19 +762,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.kb { display: flex; flex-direction: column; gap: 20px; width: 100%; }
-.page-header { display: flex; align-items: flex-start; justify-content: space-between; }
-
-.empty-card {
-  display: flex; flex-direction: column; align-items: center; gap: var(--space-3);
-  padding: 48px 24px; text-align: center;
-}
+/* 页面骨架（根容器/页头/空态）吃全局 .page-container/.page-head/.empty-card */
 
 /* 完整度小条 */
-.comp-strip { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
-.comp-label { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.comp-strip { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.comp-label { font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
 .comp-bar {
-  flex: 1; height: 8px; border-radius: 999px; background: var(--bg-base);
+  flex: 1; height: 8px; border-radius: var(--radius-pill); background: var(--bg-base);
   border: 1px solid var(--border-muted); overflow: hidden;
 }
 .comp-bar-fill {
@@ -779,82 +777,68 @@ onBeforeUnmount(() => {
 }
 
 /* tabs */
-.tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+.tabs { display: flex; gap: 6px; margin-bottom: var(--space-3); }
 .tab {
-  padding: 5px 12px; font-size: 13px; border-radius: var(--radius-sm);
+  padding: 5px 12px; font-size: var(--text-sm); border-radius: var(--radius-sm);
   border: 1px solid var(--border-muted); background: var(--bg-base);
   color: var(--text-secondary); cursor: pointer; transition: all 0.12s;
 }
-.tab:hover { border-color: var(--accent); color: var(--accent); }
-.tab.on { background: var(--accent-muted); border-color: var(--accent); color: var(--accent); }
+.tab:hover { border-color: var(--accent-text); color: var(--accent-text); }
+.tab.on { background: var(--accent-muted); border-color: var(--accent-text); color: var(--accent-text); }
 
 /* 导入区 */
 .imp-body {
   border: 1px dashed var(--border-muted); border-radius: var(--radius-sm);
-  padding: 14px; transition: all 0.15s;
+  padding: 14px; transition: all var(--duration-fast);
 }
-.imp-body.dropping { border-color: var(--accent); background: var(--accent-muted); }
+.imp-body.dropping { border-color: var(--accent-text); background: var(--accent-muted); }
 .file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .muted { color: var(--text-muted); }
-.imp-footer { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.imp-footer { display: flex; gap: var(--space-2); align-items: center; margin-top: var(--space-3); flex-wrap: wrap; }
 
 /* 检索 */
-.search-row { display: flex; gap: 8px; }
-.hits { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.search-row { display: flex; gap: var(--space-2); }
+.hits { margin-top: var(--space-3); display: flex; flex-direction: column; gap: 6px; }
 .hit {
   display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
   border-radius: var(--radius-sm); background: var(--bg-base); border: 1px solid var(--border-muted);
 }
-.hit-title { font-size: 13px; font-weight: 600; }
-.hit-snippet { font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
+.hit-title { font-size: var(--text-sm); font-weight: 600; }
+.hit-snippet { font-size: var(--text-xs); color: var(--text-secondary); line-height: var(--leading-normal); }
 
 /* 列表 */
 .items { display: flex; flex-direction: column; gap: 6px; }
 .item { border: 1px solid var(--border-muted); border-radius: var(--radius-sm); background: var(--bg-elevated); }
-.item.failed { border-color: rgba(248, 81, 73, 0.4); }
+.item.failed { border-color: var(--danger-border); }
 .item-head {
   display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer;
 }
-.item-title { flex: 1; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-title { flex: 1; font-size: var(--text-sm); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-time { white-space: nowrap; }
 .item-body { padding: 0 12px 12px; }
 .preview {
   margin: 0; max-height: 260px; overflow: auto; padding: 10px;
   background: var(--bg-base); border: 1px solid var(--border-muted);
   border-radius: var(--radius-sm); font-family: var(--font-mono);
-  font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  font-size: var(--text-xs); line-height: var(--leading-normal); white-space: pre-wrap; word-break: break-word;
 }
-.err { margin-top: 10px; font-size: 13px; color: var(--red); }
+.err {
+  /* 提示条外观吃全局 .alert.alert-danger，本地只留间距/纵向排布（内部可能带「用 AI 识别」动作行） */
+  margin-top: var(--space-2);
+  flex-direction: column;
+  align-items: flex-start;
+}
 
 /* 05b 扫描件识别 */
-.rec-actions { display: flex; align-items: center; gap: 8px; margin-top: var(--space-3); flex-wrap: wrap; }
-/* 识别确认弹窗底部动作行（原内联 margin 收编） */
-.confirm-actions { justify-content: flex-end; }
+.rec-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
 .rec-box {
-  margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm);
+  margin-top: var(--space-2); padding: 10px 12px; border-radius: var(--radius-sm);
   border: 1px solid var(--border-muted); background: var(--bg-base);
 }
-.rec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.rec-preview { margin-top: 8px; max-height: 220px; }
+.rec-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.rec-preview { margin-top: var(--space-2); max-height: 220px; }
 .price-warn {
-  margin: 0 0 8px; padding: 8px 10px; border-radius: var(--radius-sm);
-  background: rgba(227, 179, 65, 0.15); border: 1px solid rgba(227, 179, 65, 0.55);
-  color: var(--yellow); font-size: 13px; font-weight: 600;
+  /* 提示条外观吃全局 .alert.alert-warning，本地只留间距 */
+  margin: 0 0 var(--space-2);
 }
-.modal-mask {
-  position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.55);
-  display: flex; align-items: center; justify-content: center; padding: 24px;
-}
-.modal {
-  width: min(720px, 94vw); max-height: 88vh; overflow: auto; padding: 18px 20px;
-  border-radius: var(--radius); background: var(--bg-elevated); border: 1px solid var(--border-muted);
-}
-.modal .form-textarea { width: 100%; resize: vertical; }
-
-.toast {
-  position: fixed; bottom: 24px; right: 24px; padding: 10px 18px;
-  border-radius: var(--radius-sm); font-size: 13px; font-weight: 500; z-index: 999;
-}
-.toast.success { background: rgba(63, 185, 80, 0.9); color: #fff; }
-.toast.error { background: rgba(248, 81, 73, 0.9); color: #fff; }
 </style>

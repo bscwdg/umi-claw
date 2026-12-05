@@ -12,12 +12,13 @@
 
     <p v-if="retryNotice" class="meta retry-notice">{{ retryNotice }}</p>
 
-    <p v-if="devMode?.plugins" class="dev-banner">
+    <!-- .dev-banner 是 test/plugin-dev-mode.accept.mjs D4 的接线契约类名（风险横幅），保留作修饰 -->
+    <p v-if="devMode?.plugins" class="alert alert-warning dev-banner">
       ⚠️ {{ devMode.warning }}<span v-if="devMode.build"> 已允许源码构建。</span>
     </p>
 
     <!-- A3a：消费 manifest.contributes.settings/commands（只做可发现性，不静默执行插件代码） -->
-    <section v-if="contributions.settings.length || contributions.commands.length" class="plugin-card">
+    <section v-if="contributions.settings.length || contributions.commands.length" class="card card-compact">
       <h2 class="section-title">插件设置与命令</h2>
       <p v-if="settingsNotice" class="meta">{{ settingsNotice }}</p>
       <p v-for="item in contributions.settings" :key="'set-' + item.pluginId + item.path" class="meta">
@@ -30,7 +31,7 @@
       <p class="meta">命令只做展示；快捷键/命令面板执行属后续 A3a 小批，不在此静默调用插件代码。</p>
     </section>
 
-    <section v-if="isolatedPlugins.length" class="plugin-card">
+    <section v-if="isolatedPlugins.length" class="card card-compact">
       <h2 class="section-title">隔离插件（第三方进程）</h2>
       <p v-for="item in isolatedPlugins" :key="item.pluginId" class="meta">
         <strong>{{ item.name || item.pluginId }}</strong> {{ item.version || '—' }} · {{ item.state }}
@@ -38,7 +39,7 @@
     </section>
 
     <!-- C8：第三方插件总开关（安全模式）。开启后宿主拒绝第三方安装/更新/启动，并停掉运行中的隔离进程。 -->
-    <section class="plugin-card">
+    <section class="card card-compact">
       <h2 class="section-title">第三方插件总开关（安全模式）</h2>
       <p class="meta">
         出事故时一键止血：开启后拒绝<strong>安装/更新/启动</strong>所有第三方插件，并停止正在运行的隔离进程；官方内置插件不受影响。
@@ -55,7 +56,7 @@
       </div>
     </section>
 
-    <section class="plugin-card">
+    <section class="card card-compact">
       <h2 class="section-title">安全模式</h2>
       <p class="meta">
         开启后拒绝第三方插件的安装/更新/启动（官方内置不受影响），状态写入磁盘、重启后仍生效。与总开关的区别：安全模式还支持环境变量 UMI_PLUGIN_SAFE_MODE 进程级强制开启（环境闸开启时 UI 无法关闭）；两个开关都会立即停止运行中的第三方插件，任一开启都会阻断第三方。
@@ -70,7 +71,7 @@
       <p v-if="safeModeNotice" class="meta">{{ safeModeNotice }}</p>
     </section>
 
-    <section class="plugin-card">
+    <section class="card card-compact">
       <h2 class="section-title">第三方插件（.umi-plugin）</h2>
       <p class="meta">安装包需通过 Ed25519 验签；自签包需你明确确认首次安装（TOFU）。</p>
       <div class="actions">
@@ -121,9 +122,9 @@
         </button>
       </div>
       <p v-if="installNotice" class="meta">{{ installNotice }}</p>
-      <p v-if="installError" class="error-line">{{ installError }}</p>
-      <div v-if="installedList.length" class="plugin-table-wrap">
-        <table class="plugin-table">
+      <p v-if="installError" class="alert alert-danger error-line">{{ installError }}</p>
+      <div v-if="installedList.length" class="table-wrap plugin-table-wrap">
+        <table class="table plugin-table">
           <thead>
             <tr>
               <th>状态</th>
@@ -199,11 +200,11 @@
       <p v-else class="meta">还没有安装第三方插件。</p>
     </section>
 
-    <section class="plugin-card">
+    <section class="card card-compact">
       <h3>签名索引</h3>
       <p class="meta">只展示验签通过的索引条目；安装/更新会先下载并二次验签。</p>
-      <p v-if="indexError" class="error-banner">{{ indexError }}</p>
-      <p v-if="indexInstallError" class="error-banner">{{ indexInstallError }}</p>
+      <p v-if="indexError" class="alert alert-danger error-banner">{{ indexError }}</p>
+      <p v-if="indexInstallError" class="alert alert-danger error-banner">{{ indexInstallError }}</p>
       <p v-if="indexInstallNotice" class="meta">{{ indexInstallNotice }}</p>
       <p v-else-if="indexBusy" class="meta">正在读取索引…</p>
       <p v-else-if="!indexUpdates.length" class="meta">暂无可安装/可更新的索引插件。</p>
@@ -222,24 +223,24 @@
       <button class="btn btn-sm btn-ghost" :disabled="indexBusy" @click="loadIndex">刷新索引</button>
     </section>
 
-    <p v-if="loadError" class="error-banner">
+    <p v-if="loadError" class="alert alert-danger error-banner">
       {{ loadError }}
       <button class="btn btn-sm" @click="reload">重试</button>
     </p>
 
-    <div v-if="!plugins.length && !loading && !loadError" class="empty">
+    <div v-if="!plugins.length && !loading && !loadError" class="empty-card">
       没有已登记的插件。把插件放到 <code>resources/plugins/&lt;id&gt;/</code> 并重新构建即可。
     </div>
 
     <!-- 宿主模块：内置在宿主里的能力，不参与插件装卸；这里只做统一入口 -->
     <h2 class="section-title">宿主模块</h2>
-    <section class="plugin-card host-module-card">
+    <section class="card card-compact host-module-card">
       <div class="card-head">
         <div class="titles">
           <strong>🐟 大肥鱼</strong>
           <span class="text-muted">宿主模块 · 角色 M1</span>
         </div>
-        <span class="state" :class="characterEnabled ? 'state-activated' : ''">
+        <span class="badge" :class="characterEnabled ? 'badge-success' : 'badge-info'">
           {{ characterStateLabel }}
         </span>
       </div>
@@ -249,7 +250,7 @@
         自检 {{ characterReadyCount }}/{{ CHARACTER_CHECKS.length }} 项就绪。
       </p>
 
-      <p v-if="characterError" class="error-line">{{ characterError }}</p>
+      <p v-if="characterError" class="alert alert-danger error-line">{{ characterError }}</p>
       <p v-if="characterNotice" class="meta">{{ characterNotice }}</p>
 
       <div class="actions">
@@ -282,13 +283,13 @@
       </div>
     </section>
 
-    <section v-for="p in list" :key="p.id" class="plugin-card">
+    <section v-for="p in list" :key="p.id" class="card card-compact">
       <div class="card-head">
         <div class="titles">
           <strong>{{ p.name }}</strong>
           <span class="text-muted">{{ p.id }} · v{{ p.version }}</span>
         </div>
-        <span class="state" :class="'state-' + p.state">{{ stateLabel(p) }}</span>
+        <span class="badge" :class="pluginStateBadge(p)">{{ stateLabel(p) }}</span>
       </div>
 
       <p v-if="p.deprecation" class="meta perm-warn">⚠️ {{ p.deprecation }}</p>
@@ -299,7 +300,7 @@
         </template>
       </p>
 
-      <p v-if="p.error" class="error-line">{{ errorSummary(p) }}</p>
+      <p v-if="p.error" class="alert alert-danger error-line">{{ errorSummary(p) }}</p>
 
       <div v-if="permissionMap[p.id]" class="actions">
         <span class="text-muted">
@@ -414,7 +415,7 @@
     <Teleport to="body">
       <div
         v-if="moreItem"
-        class="more-popover"
+        class="popover"
         role="menu"
         :style="morePosition"
         @mouseenter="keepMoreMenu"
@@ -422,7 +423,7 @@
       >
         <a
           href="#"
-          class="more-popover-item danger"
+          class="menu-item danger"
           role="menuitem"
           :class="{ disabled: !permissionMap[String(moreItem.id)]?.granted }"
           title="撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除"
@@ -430,8 +431,8 @@
         >
           撤销授权
         </a>
-        <a href="#" class="more-popover-item danger" role="menuitem" @click.prevent="runMore(() => askRollback(moreItem!))">回滚</a>
-        <a href="#" class="more-popover-item danger" role="menuitem" @click.prevent="runMore(() => askUninstall(moreItem!))">卸载</a>
+        <a href="#" class="menu-item danger" role="menuitem" @click.prevent="runMore(() => askRollback(moreItem!))">回滚</a>
+        <a href="#" class="menu-item danger" role="menuitem" @click.prevent="runMore(() => askUninstall(moreItem!))">卸载</a>
       </div>
     </Teleport>
 
@@ -814,6 +815,17 @@ let unsubscribe: (() => void) | null = null
 let disposed = false
 
 const list = computed(() => sortForDisplay(plugins.value))
+
+/**
+ * 插件生命周期状态 → 全局徽标语义色。
+ * 为什么用函数而不是模板里拼 `state-${p.state}`：徽标统一走 .badge + badge-success/danger/info，
+ * 不再给本页保留一套 `.state-*` 局部色（样式规范 §3.4）。
+ */
+function pluginStateBadge(p: PluginStatus): string {
+  if (p.state === 'failed') return 'badge-danger'
+  if (p.state === 'activated') return 'badge-success'
+  return 'badge-info'
+}
 
 // ── 宿主模块：大肥鱼（内置在宿主里，不参与插件装卸；复用 character:* 通道） ──
 const CHARACTER_CHECKS = [
@@ -1365,49 +1377,35 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* .page-head 布局吃全局类，这里只补本页标题与卡片的间距 */
-.page-head {
-  margin-bottom: var(--space-4);
-}
+/* 本页只保留独有布局；卡片/徽标/提示/按钮/表格/弹窗一律吃全局类（docs/ui-style-guide.md §3）。
+   样式债清理点：旧 `.plugin-card`、`.state-*`、`.more-*`、`.table-link`、`.plugin-page-*` 都是全局类的重复实现，
+   已全部删除；其中 `.plugin-page-*` 还是无模板引用的死样式（页面本体在 PluginDetailDialog 里）。 */
 /* A3a：settings 入口做成文本按钮，保持「设置页」可点但不抢主操作视觉 */
 .btn-link {
   background: none;
   border: none;
   padding: 0;
   margin-left: var(--space-1);
-  color: var(--accent);
+  color: var(--accent-text);
   cursor: pointer;
   font: inherit;
 }
 .btn-link:hover {
   text-decoration: underline;
 }
-.plugin-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: var(--space-4);
-  margin-bottom: var(--space-3);
-  background: var(--bg-surface);
-}
-.card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
 .titles {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
 }
+/* 说明文字用 secondary（≥6:1）；--text-muted 只留给时间戳/占位这类真正的辅助信息 */
 .meta {
   margin: var(--space-2) 0 var(--space-3);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: var(--text-sm);
 }
-/* 已安装插件行：元信息 + 按钮行（.btn-row，gap 8）+ 配置表单，不再把按钮塞进文本流 */
-.installed-item {
-  margin: var(--space-2) 0 var(--space-3);
+.installed-meta {
+  margin: 0 0 var(--space-2);
 }
 .index-list {
   list-style: none;
@@ -1425,15 +1423,13 @@ onUnmounted(() => {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
 }
 .index-body {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
   min-width: 0;
-}
-.installed-meta {
-  margin: 0 0 var(--space-2);
 }
 .config-form {
   display: flex;
@@ -1453,38 +1449,10 @@ onUnmounted(() => {
 .kill-switch-error {
   color: var(--danger);
 }
-/* 状态徽标与全局 .badge 同构；保留 state-* 动态类名（取值来自插件生命周期），色值吃语义 token */
-.state {
-  font-size: var(--text-xs);
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-pill);
-  background: var(--info-muted);
-  color: var(--info);
-}
-.state-failed {
-  background: var(--danger-muted);
-  color: var(--danger);
-}
-.state-activated {
-  background: var(--success-muted);
-  color: var(--success);
-}
-.error-line {
-  color: var(--danger);
-  font-size: var(--text-sm);
-  margin: 0 0 var(--space-3);
-}
+/* 提示条吃全局 .alert.alert-*，这里只补块级间距（正文/表格之间） */
+.error-line,
 .error-banner {
-  color: var(--danger);
-  margin-bottom: var(--space-3);
-}
-.dev-banner {
-  color: var(--warning, var(--danger));
-  margin-bottom: var(--space-3);
-}
-.empty {
-  color: var(--text-muted);
-  padding: var(--space-6) 0;
+  margin: var(--space-2) 0 var(--space-3);
 }
 .actions {
   display: flex;
@@ -1494,12 +1462,7 @@ onUnmounted(() => {
   /* 按钮行与上方正文至少隔 12px（§3.1 按钮行与间距） */
   margin-top: var(--space-3);
 }
-.section-title {
-  margin: var(--space-4) 0 var(--space-3);
-  font-size: var(--text-md);
-  color: var(--text-muted);
-  font-weight: 600;
-}
+/* 宿主模块卡：虚线描边是「非插件、不参与装卸」的视觉提示，继承 .card 其余外观 */
 .host-module-card {
   border-style: dashed;
 }
@@ -1546,52 +1509,20 @@ onUnmounted(() => {
   min-width: 260px;
 }
 
-/* A：插件页面弹窗。页面本体在 Shadow DOM 里，不继承这些样式。 */
-.plugin-page-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: var(--overlay-dim);
-}
-.plugin-page-dialog {
-  width: min(920px, 94vw);
-  max-height: 88vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-}
-.plugin-page-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-}
-.plugin-page-dialog :deep(.plugin-page-host) {
-  overflow: auto;
-  padding: 16px;
-}
-
-/* 第三方插件表格：信息扫读 + 操作集中到「查看」 */
+/* 第三方插件表格：全局 .table 提供基样式，这里只做「固定布局 + 粘性操作列 + 列宽」特化 */
 .plugin-table-wrap {
-  overflow-x: auto;
   margin-top: var(--space-2);
 }
 .plugin-table {
-  width: 100%;
   min-width: 980px;
   table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: var(--text-sm);
+}
+.plugin-table th {
+  text-align: center;
+}
+.plugin-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* 操作列固定在右侧；左侧信息列横向滚动时按钮始终可见 */
 .plugin-table th:last-child,
@@ -1602,7 +1533,7 @@ onUnmounted(() => {
   width: 150px;
   min-width: 150px;
   overflow: visible;
-  /* sticky 单元格必须有实色背景；用 color-mix 半透明 token 会让左侧文字透出来 */
+  /* sticky 单元格必须有实色背景；用半透明 token 会让左侧文字透出来 */
   background: var(--bg-elevated);
   border-left: 1px solid var(--border);
   box-shadow: -8px 0 8px -8px var(--border);
@@ -1616,23 +1547,6 @@ onUnmounted(() => {
 .plugin-table .col-perm { width: 96px; }
 .plugin-table .col-time { width: 150px; }
 .plugin-table .col-plugin { width: auto; }
-.plugin-table td { overflow: hidden; text-overflow: ellipsis; }
-.plugin-table th,
-.plugin-table td {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  vertical-align: top;
-}
-.plugin-table th {
-  color: var(--text-secondary);
-  font-weight: 500;
-  text-align: center;
-  white-space: nowrap;
-}
-.plugin-table tr:hover td {
-  background: var(--surface-1);
-}
 .plugin-table .mono {
   color: var(--text-secondary);
   font-family: var(--font-mono);
@@ -1646,110 +1560,13 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.table-actions {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: nowrap;
-  white-space: nowrap;
-}
-.table-link {
-  color: var(--info);
-  text-decoration: none;
-  cursor: pointer;
-}
-.table-link:hover {
-  color: var(--info-hover);
-  text-decoration: underline;
-}
-.table-link.disabled {
-  opacity: 0.5;
-  pointer-events: none;
-}
 .table-sep {
   color: var(--border);
-}
-.more-popover {
-  position: fixed;
-  z-index: 2200;
-  display: flex;
-  flex-direction: column;
-  min-width: 150px;
-  padding: var(--space-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow);
-}
-.more-popover-item {
-  padding: 6px 8px;
-  border-radius: var(--radius-xs);
-  color: var(--text-primary);
-  text-decoration: none;
-  cursor: pointer;
-}
-.more-popover-item:hover {
-  background: var(--surface-1);
-}
-.more-popover-item.danger {
-  color: var(--danger);
-}
-.more-popover-item.disabled {
-  opacity: 0.45;
-  pointer-events: none;
-}
-.more-actions {
-  position: relative;
-}
-.more-menu {
-  display: none;
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 5;
-  min-width: 130px;
-  padding: var(--space-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow);
-  flex-direction: column;
-  gap: 2px;
-}
-.more-actions:hover .more-menu,
-.more-actions:focus-within .more-menu {
-  display: flex;
-}
-.more-item {
-  border: 0;
-  border-radius: var(--radius-xs);
-  padding: 6px 8px;
-  text-align: left;
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  font: inherit;
-}
-.more-item:hover {
-  background: var(--surface-1);
-}
-.more-item:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.more-item.danger,
-.more-item.btn-danger {
-  color: var(--danger);
-  background: transparent;
-  border-color: transparent;
-}
-.more-item.btn-danger:hover {
-  background: var(--surface-1);
 }
 .plugin-state {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   white-space: nowrap;
   color: var(--text-secondary);
 }

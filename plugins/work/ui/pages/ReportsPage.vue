@@ -1,6 +1,6 @@
 <template>
-  <div class="reports-page">
-    <header class="reports-header">
+  <div class="page-container reports-page">
+    <header class="page-head">
       <h1>📊 报告</h1>
       <div class="header-actions">
         <button class="btn" :disabled="stream.running.value" @click="generate('daily')">生成日报</button>
@@ -28,7 +28,7 @@
           <li
             v-for="r in filteredList"
             :key="r.id"
-            class="report-row"
+            class="card card-compact report-row"
             :class="{ active: currentId === r.id }"
             @click="select(r.id)"
           >
@@ -41,7 +41,9 @@
             </span>
           </li>
         </ul>
-        <div v-if="!list.length" class="empty">暂无报告，点右上角生成</div>
+        <div v-if="!list.length" class="empty-card">
+          <p class="empty-desc">暂无报告，点右上角生成</p>
+        </div>
       </section>
 
       <!-- 右：报告详情 -->
@@ -62,12 +64,14 @@
           </div>
         </template>
 
-        <div v-else-if="!detail && !failure" class="empty detail-empty">选择一份报告查看，或生成新报告</div>
+        <div v-else-if="!detail && !failure" class="empty-card detail-empty">
+          <p class="empty-desc">选择一份报告查看，或生成新报告</p>
+        </div>
 
         <template v-else>
           <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts）。
                失败不落半截报告：主进程只在成功时追加 generation，这里只提示 + 重试 -->
-          <div v-if="failure" class="error-box failure-box">
+          <div v-if="failure" class="alert alert-danger failure-box">
             <span>
               {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
             </span>
@@ -103,19 +107,15 @@
               <template v-if="detail.status === 'draft'">
                 <button class="btn" @click="saveDraft">保存草稿</button>
                 <button class="btn btn-primary" @click="confirm">确认报告</button>
-                <button class="btn" @click="regenerate">重生成</button>
+                <button class="btn btn-ghost" @click="regenerate">重生成</button>
               </template>
               <template v-else>
-                <button class="btn" @click="regenerate">重生成（新版本）</button>
+                <button class="btn btn-ghost" @click="regenerate">重生成（新版本）</button>
               </template>
             </div>
           </template>
         </template>
       </section>
-    </div>
-
-    <div v-if="toast" class="toast" :class="toast.type">
-      {{ toast.msg }}
     </div>
   </div>
 </template>
@@ -130,7 +130,7 @@ import { useToast } from '@umi/plugin-sdk/client-official'
 import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 const route = useRoute()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 const stream = useWorkStream()
 
 const list = ref<ReportSummary[]>([])
@@ -303,60 +303,47 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.reports-page { display: flex; flex-direction: column; gap: 16px; height: 100%; }
-.reports-header { display: flex; align-items: center; justify-content: space-between; }
-.header-actions { display: flex; gap: 8px; }
+/* 页面骨架吃全局 .page-container/.page-head；本地只留布局修饰 */
+.reports-page { height: 100%; }
+.header-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 
-.reports-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; flex: 1; min-height: 0; }
+.reports-layout { display: grid; grid-template-columns: minmax(240px, 280px) minmax(0, 1fr); gap: var(--space-4); flex: 1; min-height: 0; }
 
-.list-col { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
-.tabs { display: flex; gap: 4px; }
+.list-col { display: flex; flex-direction: column; gap: var(--space-3); overflow: hidden; }
+.tabs { display: flex; gap: var(--space-1); }
 .tab {
   flex: 1; padding: 6px; border: 1px solid var(--border); background: var(--bg-base);
-  color: var(--text-secondary); border-radius: var(--radius-sm); font-size: 12px; cursor: pointer;
+  color: var(--text-secondary); border-radius: var(--radius-sm); font-size: var(--text-xs); cursor: pointer;
 }
-.tab.active { background: var(--accent-muted); color: var(--accent); border-color: var(--accent); }
-.tab-count { margin-left: 4px; opacity: 0.7; }
+.tab.active { background: var(--accent-muted); color: var(--accent-text); border-color: var(--accent-text); }
+.tab-count { margin-left: var(--space-1); opacity: 0.7; }
 
-.report-list { list-style: none; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.report-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); overflow-y: auto; }
 .report-row {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px; background: var(--bg-base); border: 1px solid var(--border-muted);
-  border-radius: var(--radius-sm); cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between; cursor: pointer;
 }
-.report-row.active { border-color: var(--accent); background: var(--accent-muted); }
-.row-main { display: flex; align-items: center; gap: 8px; }
-.type-tag { font-size: 12px; color: var(--accent); }
-.period { font-size: 13px; }
-.empty { color: var(--text-muted); font-size: 13px; padding: 8px 0; }
+.report-row.active { border-color: var(--accent-text); background: var(--accent-muted); }
+.row-main { display: flex; align-items: center; gap: var(--space-2); }
+.type-tag { font-size: var(--text-xs); color: var(--accent-text); }
+.period { font-size: var(--text-sm); }
 
-.detail-col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-.detail-empty { flex: 1; display: flex; align-items: center; justify-content: center; }
+.detail-col { display: flex; flex-direction: column; gap: var(--space-3); min-height: 0; }
+.detail-empty { flex: 1; justify-content: center; }
 .detail-head { display: flex; align-items: center; justify-content: space-between; }
-.version-tabs { display: flex; gap: 4px; }
+.version-tabs { display: flex; gap: var(--space-1); }
 .version-btn {
-  padding: 5px 10px; font-size: 12px; border: 1px solid var(--border);
+  padding: 5px 10px; font-size: var(--text-xs); border: 1px solid var(--border);
   background: var(--bg-base); color: var(--text-secondary); border-radius: var(--radius-sm); cursor: pointer;
 }
-.version-btn.active { border-color: var(--accent); color: var(--accent); }
+.version-btn.active { border-color: var(--accent-text); color: var(--accent-text); }
 
-.editor { flex: 1; min-height: 200px; resize: none; line-height: 1.7; }
-.readonly-content { flex: 1; overflow-y: auto; white-space: pre-wrap; line-height: 1.7; font-size: 13px; }
+.editor { flex: 1; min-height: 200px; resize: none; line-height: var(--leading-relaxed); }
+.readonly-content { flex: 1; overflow-y: auto; white-space: pre-wrap; line-height: var(--leading-relaxed); font-size: var(--text-sm); }
 .generating { flex: 1; overflow-y: auto; }
-.stream-text { font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
-.caret { color: var(--accent); animation: blink 1s step-end infinite; }
+.stream-text { font-size: var(--text-sm); line-height: var(--leading-relaxed); white-space: pre-wrap; }
+.caret { color: var(--accent-text); animation: blink 1s step-end infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 
-.detail-actions { display: flex; gap: 8px; }
-.error-box { color: var(--red); font-size: 13px; padding: 8px; border: 1px solid var(--red); border-radius: var(--radius-sm); }
-.failure-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-
-.toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  padding: 10px 20px; border-radius: var(--radius-sm); font-size: 13px;
-  background: var(--bg-elevated); border: 1px solid var(--border); z-index: 100;
-}
-.toast.success { border-color: var(--green); color: var(--green); }
-.toast.error { border-color: var(--red); color: var(--red); }
-.toast.warning { border-color: var(--yellow); color: var(--yellow); }
+.detail-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.failure-box { justify-content: space-between; }
 </style>

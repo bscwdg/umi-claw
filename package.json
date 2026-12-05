@@ -106,6 +106,7 @@
     "check:boundary": "node scripts/check-boundaries.mjs",
     "check:style-tokens": "node scripts/check-style-tokens.mjs",
     "accept:style-tokens": "node test/style-tokens.accept.mjs",
+    "accept:theme-contrast": "node test/theme-contrast.accept.mjs",
     "accept:consent": "node test/consent.accept.mjs",
     "eval": "node scripts/eval.mjs",
     "eval:mock": "node scripts/eval.mjs --provider mock",

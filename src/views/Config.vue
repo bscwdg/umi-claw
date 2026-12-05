@@ -1,9 +1,9 @@
 <template>
   <div class="page-container config-page">
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <h1>模型配置</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           配置 AI 服务商和 API Key，保存后在 OpenClaw 聊天里输入 /model 可随时切换当前服务商的模型（无需重启）
         </p>
       </div>
@@ -47,7 +47,7 @@
           <div
             v-for="p in config.providers"
             :key="p.id"
-            class="provider-card"
+            class="card card-compact provider-card"
             :class="{
               active: config.activeProvider === p.id,
               configured: !!p.apiKey,
@@ -66,7 +66,7 @@
 
       <!-- 服务商详细配置 -->
       <div class="card section">
-        <h3 style="margin-bottom: 16px">{{ currentProvider?.name }} 配置</h3>
+        <h3 class="section-title mb-4">{{ currentProvider?.name }} 配置</h3>
         <div v-if="currentProvider" class="form-grid">
           <div class="form-group span-2">
             <label class="form-label">API Base URL</label>
@@ -152,24 +152,22 @@
 
       <!-- 各服务商快捷填入 -->
       <div class="card section">
-        <h3 style="margin-bottom: 12px">所有服务商 API Key</h3>
-        <p class="text-sm text-muted" style="margin-bottom: 16px">
+        <h3 class="section-title mb-3">所有服务商 API Key</h3>
+        <p class="text-sm text-muted mb-4">
           快速配置所有服务商，保存后生效
         </p>
         <div class="all-providers">
           <div v-for="p in config.providers" :key="p.id" class="provider-row">
             <div class="provider-row-name">{{ p.name }}</div>
             <input
-              class="form-input mono"
+              class="form-input mono provider-key-input"
               :type="'password'"
               v-model="p.apiKey"
               :placeholder="p.id === 'custom' ? '可留空' : 'API Key...'"
-              style="flex: 1"
             />
             <input
-              class="form-input mono"
+              class="form-input mono provider-model-input"
               v-model="p.model"
-              style="width: 200px"
             />
             <button
               class="btn btn-icon"
@@ -185,7 +183,7 @@
 
       <!-- 应用设置 -->
       <div class="card section">
-        <h3 style="margin-bottom: 16px">应用设置</h3>
+        <h3 class="section-title mb-4">应用设置</h3>
         <div class="settings-list">
           <div class="setting-row">
             <div>
@@ -193,10 +191,9 @@
               <div class="text-sm text-muted">OpenClaw 监听端口</div>
             </div>
             <input
-              class="form-input"
+              class="form-input port-input"
               type="number"
               v-model.number="config.port"
-              style="width: 120px"
             />
           </div>
           <div class="setting-row">
@@ -234,7 +231,7 @@
               <div class="setting-name">关闭窗口时</div>
               <div class="text-sm text-muted">点击右上角 X 时的行为</div>
             </div>
-            <select class="form-input" v-model="config.closeAction" style="width: 200px">
+            <select class="form-select select-narrow" v-model="config.closeAction">
               <option value="ask">每次询问</option>
               <option value="tray">最小化到托盘（后台运行）</option>
               <option value="exit">退出并停止 OpenClaw</option>
@@ -257,8 +254,8 @@
 
       <!-- 主题外观 -->
       <div class="card section">
-        <h3 style="margin-bottom: 4px">主题外观</h3>
-        <p class="text-sm text-muted" style="margin-bottom: 16px">
+        <h3 class="section-title mb-1">主题外观</h3>
+        <p class="text-sm text-muted mb-4">
           选择内置主题或自定义颜色，字体颜色会根据背景明暗自动适配
         </p>
 
@@ -333,11 +330,6 @@
     />
 
     <!-- Toast -->
-    <transition name="slide">
-      <div v-if="toast" class="toast-container">
-        <div class="toast" :class="toast.type">{{ toast.msg }}</div>
-      </div>
-    </transition>
   </div>
 </template>
 
@@ -355,7 +347,7 @@ const saving = ref(false);
 const showApiKey = ref(false);
 const testing = ref(false);
 const testResult = ref("");
-const { toast, showToast } = useToast();
+const { showToast } = useToast();
 const modelPickerVisible = ref(false);
 const pickerProvider = ref<ModelProvider | null>(null);
 const showResetConfirm = ref(false);
@@ -545,11 +537,6 @@ async function testConnection() {
   gap: var(--space-5);
   width: 100%;
 }
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
 .section-head {
   display: flex;
   align-items: center;
@@ -562,11 +549,9 @@ async function testConnection() {
   gap: var(--space-3);
 }
 
-/* Provider 网格吃全局 .grid-auto-narrow（auto-fill minmax(160px)，含断点） */
+/* Provider 网格吃全局 .grid-auto-narrow（auto-fill minmax(160px)，含断点）；
+   卡片外观吃全局 .card.card-compact，本类只保留可点选态的差异 */
 .provider-card {
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
   cursor: pointer;
   transition: all var(--duration-fast);
   background: var(--bg-elevated);
@@ -575,7 +560,7 @@ async function testConnection() {
   border-color: var(--text-muted);
 }
 .provider-card.active {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
   background: var(--accent-muted);
 }
 .provider-name {
@@ -590,15 +575,7 @@ async function testConnection() {
 .section-sub {
   margin: 0 0 var(--space-4);
 }
-/* Form */
-.form-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-4);
-}
-.span-2 {
-  grid-column: span 2;
-}
+/* Form：两列表单网格吃全局 .form-grid/.span-2（本页不再重定义） */
 .input-with-action {
   display: flex;
   align-items: center;
@@ -686,7 +663,7 @@ async function testConnection() {
   gap: var(--space-2);
   font-size: var(--text-md);
   font-weight: 600;
-  color: var(--text-on-accent);
+  color: var(--blend-white);
   mix-blend-mode: difference;
 }
 .theme-dot {
@@ -698,7 +675,7 @@ async function testConnection() {
 .theme-card-name {
   font-size: var(--text-xs);
   font-weight: 500;
-  color: var(--text-on-accent);
+  color: var(--blend-white);
   mix-blend-mode: difference;
 }
 .custom-theme {
@@ -726,4 +703,12 @@ async function testConnection() {
   cursor: pointer;
   flex-shrink: 0;
 }
+/* 服务商/端口输入框的固定宽度与伸展：只做布局，不重定义 .form-input */
+.provider-key-input { flex: 1; min-width: 0; }
+.provider-model-input { width: 200px; }
+.port-input { width: 120px; }
+.select-narrow { width: 200px; }
+
+/* 表单/阅读优先的窄栏：满宽页面下限制行长（对齐 work ContextPage 900 / SettingsPage 860 先例） */
+.config-page { max-width: 1100px; }
 </style>

@@ -1,10 +1,10 @@
 <template>
   <div class="page-container dashboard">
     <!-- Header -->
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <h1>控制台</h1>
-        <p class="text-muted text-sm" style="margin-top:4px">管理 OpenClaw 服务状态</p>
+        <p class="page-sub">管理 OpenClaw 服务状态</p>
       </div>
       <div class="flex gap-2">
         <!-- 必须等 ready（/health 200）才可打开：running 只代表进程已 spawn，网页此时还打不开 -->
@@ -20,7 +20,7 @@
     </div>
 
     <!-- Status Card -->
-    <div class="status-card" :class="{ running: clawStore.running }">
+    <div class="card status-card" :class="{ running: clawStore.running }">
       <div class="status-main">
         <div class="status-icon">{{ clawStore.ready ? '🟢' : (clawStore.starting || clawStore.maintenance ? '🟡' : '🔴') }}</div>
         <div class="status-info">
@@ -107,7 +107,7 @@
         <div class="stat-value">:{{ clawStore.port }}</div>
         <div class="stat-label text-muted text-sm">服务端口</div>
       </div>
-      <div class="stat-card card" style="cursor:pointer" @click="router.push('/logs')">
+      <div class="stat-card card stat-clickable" @click="router.push('/logs')">
         <div class="stat-icon">📋</div>
         <div class="stat-value">{{ clawStore.logs.length }}</div>
         <div class="stat-label text-muted text-sm">日志条数 →</div>
@@ -118,8 +118,8 @@
     <SessionUsageCard :gateway-ready="clawStore.ready" />
 
     <!-- Recent Logs Preview -->
-    <div class="card" style="margin-top:24px">
-      <div class="flex items-center justify-between" style="margin-bottom:12px">
+    <div class="card">
+      <div class="flex items-center justify-between log-head">
         <h3>最新日志</h3>
         <button class="btn btn-sm" @click="router.push('/logs')">查看全部</button>
       </div>
@@ -133,7 +133,7 @@
           <span class="log-time">{{ formatTime(entry.time) }}</span>
           <span class="log-text">{{ entry.line }}</span>
         </div>
-        <div v-if="!recentLogs.length" class="text-muted text-sm" style="padding:12px">
+        <div v-if="!recentLogs.length" class="log-empty">
           暂无日志
         </div>
       </div>
@@ -155,11 +155,6 @@
       </a>
     </div>
     <!-- Toast -->
-    <transition name="slide">
-      <div v-if="toast" class="toast-container">
-        <div class="toast" :class="toast.type">{{ toast.msg }}</div>
-      </div>
-    </transition>
   </div>
 </template>
 
@@ -189,7 +184,7 @@ const actionLoading = computed(() => pendingAction.value !== null)
 const errorMsg = ref('')
 const skillCount = ref(0)
 const logPreviewRef = ref<HTMLDivElement>()
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 const activeProviderName = computed(() => {
   const p = configStore.config?.providers.find(
@@ -328,13 +323,6 @@ window.api.skills.getInstalledSkills().then((s) => (skillCount.value = s.length)
 
 <style scoped>
 .dashboard { display: flex; flex-direction: column; gap: var(--space-5); width: 100%; }
-
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
 /* Status Card
    窄窗布局预算（900×600 最小窗口）：视口 900 − 侧栏 220 − .content 左右 padding 2×24 ≈ 632，
    .status-card 再扣 2×24 padding + 2px 边框 ≈ 582px；运行态三颗 btn-lg 约 380px。
@@ -348,8 +336,6 @@ window.api.skills.getInstalledSkills().then((s) => (skillCount.value = s.length)
   gap: var(--space-3);
   padding: var(--space-6);
   border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
   transition: all var(--duration-normal);
 }
 .status-card.running {
@@ -388,7 +374,7 @@ window.api.skills.getInstalledSkills().then((s) => (skillCount.value = s.length)
   text-align: center;
   transition: all var(--duration-fast);
 }
-.stat-card:hover { border-color: var(--accent); }
+.stat-card:hover { border-color: var(--accent-text); }
 .stat-icon { font-size: var(--text-title); }
 .stat-value { font-size: var(--text-lg); font-weight: 600; }
 
@@ -428,8 +414,11 @@ window.api.skills.getInstalledSkills().then((s) => (skillCount.value = s.length)
   color: var(--text-primary);
 }
 .quick-link:hover {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
   background: var(--accent-muted);
 }
 /* Toast 收编全局 .toast-container/.toast，本页不再自定义 */
+.stat-clickable { cursor: pointer; }
+.log-head { margin-bottom: var(--space-3); }
+.log-empty { padding: var(--space-3); color: var(--text-muted); font-size: var(--text-sm); }
 </style>

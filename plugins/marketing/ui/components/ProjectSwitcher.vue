@@ -67,7 +67,7 @@
           rows="2"
           placeholder="一句话描述（可选）"
         ></textarea>
-        <div v-if="errorMsg" class="ps-error">{{ errorMsg }}</div>
+        <div v-if="errorMsg" class="alert alert-danger ps-error">{{ errorMsg }}</div>
         <div class="ps-form-actions">
           <button class="btn btn-sm" :disabled="busy" @click="reset()">取消</button>
           <button class="btn btn-sm btn-primary" :disabled="busy" @click="submit">
@@ -76,7 +76,7 @@
         </div>
       </div>
 
-      <div v-else-if="errorMsg" class="ps-error">{{ errorMsg }}</div>
+      <div v-else-if="errorMsg" class="alert alert-danger ps-error">{{ errorMsg }}</div>
     </div>
 
     <!-- 删除确认（§十 v1.10：物理删除、先目录后行） -->
@@ -226,7 +226,7 @@ async function doDelete() {
   border: 1px solid var(--border-muted);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.15s;
+  transition: all var(--duration-fast);
   text-align: left;
 }
 .ps-current:hover {
@@ -238,7 +238,7 @@ async function doDelete() {
   background: var(--accent-muted);
 }
 .ps-avatar {
-  font-size: 16px;
+  font-size: var(--text-lg);
   flex-shrink: 0;
 }
 .ps-info {
@@ -249,12 +249,12 @@ async function doDelete() {
   flex: 1;
 }
 .ps-label {
-  font-size: 10px;
+  font-size: var(--text-xs);
   letter-spacing: 0.06em;
   color: var(--text-muted);
 }
 .ps-name {
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
@@ -262,7 +262,7 @@ async function doDelete() {
   white-space: nowrap;
 }
 .ps-caret {
-  font-size: 9px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -282,7 +282,7 @@ async function doDelete() {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow);
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -291,7 +291,7 @@ async function doDelete() {
   overflow-y: auto;
 }
 .ps-section-title {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.06em;
@@ -302,10 +302,10 @@ async function doDelete() {
   gap: 2px;
 }
 .ps-empty {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
   padding: 6px 4px;
-  line-height: 1.5;
+  line-height: var(--leading-normal);
 }
 .ps-item {
   display: flex;
@@ -327,7 +327,7 @@ async function doDelete() {
 }
 .ps-item.active {
   background: var(--accent-muted);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .ps-item-main {
   display: flex;
@@ -335,18 +335,18 @@ async function doDelete() {
   min-width: 0;
 }
 .ps-item-name {
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ps-item-meta {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
 }
 .ps-item-check {
-  font-size: 12px;
+  font-size: var(--text-xs);
   flex-shrink: 0;
 }
 .ps-actions {
@@ -369,32 +369,30 @@ async function doDelete() {
   gap: var(--space-2);
 }
 .ps-error {
-  font-size: 12px;
-  color: var(--red);
-  line-height: 1.5;
-  word-break: break-word;
+  /* 提示条外观吃全局 .alert.alert-danger，本地只留间距 */
+  margin-top: var(--space-1);
 }
 
 /* 删除确认内容 */
 .ps-del-line {
   margin: 0 0 8px;
-  line-height: 1.6;
+  line-height: var(--leading-relaxed);
 }
 .ps-del-list {
   margin: 0 0 8px;
   padding-left: 18px;
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
   color: var(--text-secondary);
 }
 .ps-del-note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--yellow);
-  line-height: 1.5;
+  line-height: var(--leading-normal);
 }
 .ps-del-list code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 </style>

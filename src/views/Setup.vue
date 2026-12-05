@@ -1,9 +1,9 @@
 <template>
   <div class="page-container setup-page">
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <h1>环境初始化</h1>
-        <p class="text-muted text-sm" style="margin-top: 4px">
+        <p class="page-sub">
           下载并配置 Node.js、OpenClaw 核心以及消息渠道运行环境
         </p>
       </div>
@@ -124,13 +124,13 @@
             </div>
             <div
               v-if="dataDirNotice"
-              class="text-sm data-dir-notice"
+              class="alert alert-info data-dir-notice"
             >
               {{ dataDirNotice }}
             </div>
             <div
               v-if="dataDirError"
-              class="text-sm data-dir-error"
+              class="alert alert-danger data-dir-error"
             >
               {{ dataDirError }}
             </div>
@@ -173,7 +173,7 @@
       >
         <select
           v-model="selectedNodeVersion"
-          class="form-input"
+          class="form-select"
           style="width: 320px"
           :disabled="loadingNodeVersions"
         >
@@ -312,7 +312,7 @@
         </div>
       </div>
 
-      <div v-if="progress?.error" class="error-msg">
+      <div v-if="progress?.error" class="alert alert-danger error-msg">
         ❌ {{ progress.error }}
         <button
           class="btn btn-sm mt-3"
@@ -783,11 +783,6 @@ onMounted(async () => {
 .node-update-card {
   margin-top: calc(var(--space-2) * -1);
 }
-.page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-}
 .env-items {
   display: flex;
   flex-direction: column;
@@ -811,14 +806,10 @@ onMounted(async () => {
   font-size: var(--text-base);
   font-weight: 500;
 }
-/* 数据目录更改提示：成功/待重启用正文色，失败用危险色（不加背景，避免抢环境卡片视觉） */
-.data-dir-notice {
-  margin-top: 2px;
-  color: var(--text-primary);
-}
+/* 数据目录提示条吃全局 .alert.*；本地类只补与上方路径的间距 */
+.data-dir-notice,
 .data-dir-error {
-  margin-top: 2px;
-  color: var(--danger);
+  margin-top: var(--space-1);
 }
 .success-card {
   display: flex;
@@ -886,16 +877,11 @@ onMounted(async () => {
 .step-dot {
   flex-shrink: 0;
 }
+/* 错误提示条吃全局 .alert.alert-danger；本地类只补顶部间距与按钮纵排 */
 .error-msg {
   margin-top: var(--space-4);
-  padding: var(--space-3);
-  background: var(--danger-muted);
-  border: 1px solid var(--danger-border);
-  border-radius: var(--radius-sm);
-  color: var(--danger);
-  font-size: var(--text-sm);
-  display: flex;
   flex-direction: column;
+  align-items: flex-start;
 }
 .version-compare {
   display: flex;

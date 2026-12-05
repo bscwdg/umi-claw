@@ -10,7 +10,11 @@
 //   4. globalOverride   scoped 样式重定义全局保留类（.btn/.card/.badge/.form-*/.toggle/.modal-*/.alert/.toast）
 //   5. bareRadius       border-radius 裸 px（应走 --radius-*）
 //   6. bareFontSize     font-size 裸 px（应走 --text-*、--text-lg 等）
-//   以上**六项**对未登记的新文件全部零容忍（写 rem 或重定义全局类一样会红）。
+//   7. undefinedVar     var() 里引用了不存在的变量名（--muted/--warn/--primary/--text-strong/--radius）：
+//                       fallback 会永久生效，主题切换对它是死代码（浅色主题常年看不到真实主题色）
+//   8. inlineStyle      模板里的静态 style="..."（规范 §1.5 只允许 :style 动态绑定）；存量按
+//                       逐文件棘轮只准降，新文件/新页面必须为 0
+//   以上**八项**对未登记的新文件全部零容忍（写 rem 或重定义全局类一样会红）。
 //
 // 白名单整体豁免：SVG 插画、透明桌宠窗、token 定义文件。
 //
@@ -42,11 +46,14 @@ export const STYLE_WHITELIST = [
 /** scoped 中禁止重定义的全局保留类（负向先行排除 .btn-primary 这类修饰符） */
 const GLOBAL_CLASSES = [
   'btn', 'card', 'badge', 'form-input', 'form-select', 'form-textarea',
-  'toggle', 'modal-overlay', 'modal-card', 'alert', 'toast'
+  'toggle', 'modal-overlay', 'modal-card', 'modal-header', 'modal-body', 'modal-footer',
+  'alert', 'toast', 'table', 'table-wrap', 'popover', 'menu-item', 'spinner',
+  'form-grid', 'card-head', 'card-title', 'card-subtitle', 'empty-card',
+  'empty-title', 'empty-desc', 'section-title', 'page-container', 'page-head', 'page-sub'
 ]
 
 export const CHECK_KEYS = [
-  'hardColor', 'rem', 'badVarName', 'globalOverride', 'bareRadius', 'bareFontSize'
+  'hardColor', 'rem', 'badVarName', 'globalOverride', 'bareRadius', 'bareFontSize', 'undefinedVar', 'inlineStyle'
 ]
 
 /** 剥离 /* * / 块注释（样式块内唯一合法注释形式） */
@@ -82,20 +89,46 @@ function collect(regex, content, baseOffset, file) {
 }
 
 const HEX_RE = /#[0-9a-fA-F]{3,8}\b/g
-const RGB_RE = /rgba?\([^)]*\)/g
+// 颜色函数族：rgb/rgba/hsl/hsla/hwb/color()（审查探针发现只认 rgb() 会被 hsl() 绕过）
+const RGB_RE = /(?:rgba?|hsla?|hwb|color)\([^)]*\)/g
+// 命名色：`color: red` / `background: black` 这类同样绕过 token 体系
+const NAMED_COLOR_RE = /(?:^|[;{\s])(?:color|background(?:-color)?|border(?:-[a-z-]+)?-color|fill|stroke)\s*:\s*(?:black|white|red|blue|green|gray|grey|orange|purple|yellow|pink|brown|cyan|magenta|lime|navy|teal|silver|maroon|olive|aqua|fuchsia)\b/gi
 const REM_RE = /[0-9.]+rem\b/gi
 const BAD_VAR_RE = /--(?:bg-primary|bg-secondary|border-color|text-color)\b/g
+// 「凭空发明 token」：这些名字在全项目任何 :root/themes.ts 里都不存在，var() 的 fallback 会永远生效。
+// 与 badVarName 分工：那条管旧命名迁移，这条管新造的名字；negative lookahead 放行 --primary-color 这类未来扩展。
+const UNDEFINED_VAR_RE = /var\(--(?:muted|warn|text-strong|primary|radius)(?![\w-])/g
 // 裸 px 正则：允许冒号前后空白与小数（font-size: 13.5px / font-size : 14px 也要抓）——
 // 否则「新文件零容忍」留一个只要写小数或加空格就能绕过的口子。
-const BARE_RADIUS_RE = /border-radius\s*:\s*([0-9]+(?:\.[0-9]+)?)px/gi
-const BARE_FONT_RE = /font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)px/gi
+// calc(4px + 2px) 与分方向 border-*-radius 也算裸值（审查探针发现旧正则会被这两种写法绕过）。
+const BARE_RADIUS_RE =
+  /(?:border-radius|border-(?:top-left|top-right|bottom-left|bottom-right)-radius)\s*:\s*(?:calc\([^;}]*[0-9]+(?:\.[0-9]+)?px[^;}]*\)|[0-9]+(?:\.[0-9]+)?px)/gi
+const BARE_FONT_RE =
+  /font-size\s*:\s*(?:calc\([^;}]*[0-9]+(?:\.[0-9]+)?px[^;}]*\)|[0-9]+(?:\.[0-9]+)?px)/gi
 const OVERRIDE_RE = new RegExp(
-  `(?:^|\\})\\s*\\.(${GLOBAL_CLASSES.join('|')})(?![\\w-])[^{]*\\{`,
+  `(?:^|[},])\\s*\\.(${GLOBAL_CLASSES.join('|')})(?![\\w-])[^{]*\\{`,
   'gm'
 )
+// 静态 inline style：只认模板里的 `style="..."`，`:style` / `v-bind:style` 是动态绑定，放行。
+// 模板切片取 <template>…</template>，避免把 script 字符串里的示例算进来。
+const INLINE_STYLE_RE = /\sstyle\s*=\s*("[^"]*"|'[^']*')/g
+
+/** 统计模板里静态 style 的处数（导出给 accept 测试做纯函数回归） */
+export function countInlineStyles(template) {
+  return [...String(template).matchAll(INLINE_STYLE_RE)].length
+}
+
+/** 取 SFC 的模板段；不是 .vue 返回空串（CSS 文件没有模板） */
+function templateSection(src, filename) {
+  if (!filename.endsWith('.vue')) return ''
+  const open = src.indexOf('<template>')
+  if (open < 0) return ''
+  const close = src.lastIndexOf('</template>')
+  return close > open ? src.slice(open, close) : ''
+}
 
 /**
- * 扫描单文件，返回六项命中数组（已剥注释、已按 style 块切分）。
+ * 扫描单文件，返回八项命中数组（已剥注释、已按 style 块切分；inlineStyle 扫模板段）。
  * 白名单文件由上层过滤，本函数不判白名单。
  */
 export function scanFile(absPath) {
@@ -103,13 +136,20 @@ export function scanFile(absPath) {
   const raw = readFileSync(absPath, 'utf8')
   const result = Object.fromEntries(CHECK_KEYS.map((k) => [k, []]))
   const blocks = extractStyleBlocks(raw, absPath)
+  // 静态 inline style 只可能在模板里出现，单独统计（每出现一次算一处）
+  const template = templateSection(raw, absPath)
+  for (const m of template.matchAll(INLINE_STYLE_RE)) {
+    result.inlineStyle.push({ file: rel, line: lineOf(template, m.index), match: m[0].trim() })
+  }
 
   for (const block of blocks) {
     const content = stripComments(block.content)
     result.hardColor.push(...collect(HEX_RE, content, 0, rel))
     result.hardColor.push(...collect(RGB_RE, content, 0, rel))
+    result.hardColor.push(...collect(NAMED_COLOR_RE, content, 0, rel))
     result.rem.push(...collect(REM_RE, content, 0, rel))
     result.badVarName.push(...collect(BAD_VAR_RE, content, 0, rel))
+    result.undefinedVar.push(...collect(UNDEFINED_VAR_RE, content, 0, rel))
     result.bareRadius.push(...collect(BARE_RADIUS_RE, content, 0, rel))
     result.bareFontSize.push(...collect(BARE_FONT_RE, content, 0, rel))
     if (block.scoped) {
@@ -151,11 +191,15 @@ export function collectAll() {
   }
   const byFile = {}
   const details = []
+  const fileCountByGroup = { src: 0, plugins: 0 }
+  let fileCount = 0
   for (const abs of files) {
     const rel = relative(repoRoot, abs).replace(/\\/g, '/')
     if (isWhitelisted(rel)) continue
+    fileCount += 1
     const scanned = scanFile(abs)
     const group = rel.startsWith('plugins/') ? 'plugins' : 'src'
+    fileCountByGroup[group] += 1
     const perFile = emptySummary()
     let hasHit = false
     for (const key of CHECK_KEYS) {
@@ -169,7 +213,7 @@ export function collectAll() {
     }
     if (hasHit) byFile[rel] = perFile
   }
-  return { groups, byFile, details }
+  return { groups, byFile, details, fileCount, fileCountByGroup }
 }
 
 function emptySummary() {
@@ -227,7 +271,7 @@ const BASELINE_NOTE =
   '样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升；' +
   '白名单见脚本 STYLE_WHITELIST（FishState 插画 / PetWindow 透明桌宠 / token 定义文件）；' +
   'plugins 组按「逐文件白名单」棘轮（2026-12 起）：files 里的文件冻结在案（各项 ≤ 登记值），' +
-  '未登记的新文件六项必须 0；某文件降到 0 后 --update 会自动把它从 files 移除，即迁移进度。' +
+  '未登记的新文件八项必须 0；某文件降到 0 后 --update 会自动把它从 files 移除，即迁移进度。' +
   '--update 遇「未登记新文件带违规」会拒绝，需 --allow-new-file --note "<原因>" 显式登记。'
 
 function writeBaseline(groups, byFile, note) {
@@ -268,7 +312,7 @@ if (isMain) {
       const noteIdx = process.argv.indexOf('--note')
       const givenNote = noteIdx >= 0 ? String(process.argv[noteIdx + 1] ?? '').trim() : ''
       if (!process.argv.includes('--allow-new-file')) {
-        console.error('\n✗ 拒绝把「未登记新文件」的违规写进基线（新文件六项必须为 0，请改样式或显式登记）：')
+        console.error('\n✗ 拒绝把「未登记新文件」的违规写进基线（新文件八项必须为 0，请改样式或显式登记）：')
         for (const o of offenders) console.error(`  - ${o.rel}: ${o.hits}`)
         console.error('  若确属存量迁移/改名，用 --allow-new-file --note "<原因>" 并写进提交信息')
         process.exit(1)

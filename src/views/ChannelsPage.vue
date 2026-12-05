@@ -1,14 +1,14 @@
 <template>
   <div class="page-container channels-page">
-    <div class="page-header">
+    <div class="page-head">
       <h2>渠道接入</h2>
       <p class="page-sub">配置聊天平台，让 AI 助手接入你的消息渠道</p>
     </div>
 
-    <div class="configured-summary">
+    <div class="card configured-summary">
       <div class="cs-header">
-        <span class="cs-title">已接入渠道</span>
-        <span class="cs-count">{{ configuredChannels.length }}</span>
+        <span class="section-title cs-title">已接入渠道</span>
+        <span class="badge badge-success">{{ configuredChannels.length }}</span>
       </div>
       <div v-if="configuredChannels.length" class="cs-chips">
         <div v-for="s in configuredChannels" :key="s.key" class="cs-chip">
@@ -17,12 +17,14 @@
           <span v-if="s.detail" class="cs-chip-detail">{{ s.detail }}</span>
         </div>
       </div>
-      <p v-else class="cs-empty">尚未配置任何渠道，选择下方渠道卡片开始接入</p>
+      <div v-else class="empty-card cs-empty">
+        <span class="empty-desc">尚未配置任何渠道，选择下方渠道卡片开始接入</span>
+      </div>
     </div>
 
-    <div class="plugin-panel">
+    <div class="card card-compact plugin-panel">
       <div class="plugin-panel-header">
-        <span class="plugin-panel-title">渠道插件</span>
+        <span class="section-title plugin-panel-title">渠道插件</span>
         <span class="plugin-panel-desc"
           >插件缺失/损坏时可一键安装或重装（首次约 1–2 分钟），装完需重启 OpenClaw</span
         >
@@ -50,7 +52,7 @@
         v-for="ch in CHANNELS"
         :key="ch.key"
         :class="[
-          'channel-card',
+          'card channel-card',
           expanded[ch.key] && 'expanded',
           (isConfigured(ch.key) || statusConfigured(ch.key)) && 'configured',
         ]"
@@ -61,17 +63,17 @@
             <span class="ch-label">{{ ch.label }}</span>
             <span class="ch-desc">{{ ch.desc }}</span>
           </div>
-          <span v-if="isConfigured(ch.key) || statusConfigured(ch.key)" class="ch-badge">已配置</span>
+          <span v-if="isConfigured(ch.key) || statusConfigured(ch.key)" class="badge badge-success ch-badge">已配置</span>
           <span class="ch-arrow">{{ expanded[ch.key] ? "▲" : "▼" }}</span>
         </div>
 
         <div v-if="expanded[ch.key]" class="channel-form">
           <div v-for="f in ch.fields" :key="f.id" class="form-group">
-            <label v-if="f.type !== 'checkbox'">{{ f.label }}</label>
+            <label v-if="f.type !== 'checkbox'" class="form-label">{{ f.label }}</label>
             <select
               v-if="f.type === 'select'"
               v-model="formValues[ch.key][f.id]"
-              class="form-input"
+              class="form-select"
             >
               <option v-for="opt in f.options" :key="opt.value" :value="opt.value">
                 {{ opt.label }}
@@ -149,7 +151,7 @@
       </p>
     </div>
 
-    <div class="weixin-card">
+    <div class="card weixin-card">
       <div class="weixin-header">
         <span class="ch-icon">💚</span>
         <div class="ch-info">
@@ -158,7 +160,7 @@
             >插件已默认安装，扫码登录即可接入微信，无需 AppID/Secret</span
           >
         </div>
-        <span v-if="statusConfigured('weixin')" class="ch-badge">已配置</span>
+        <span v-if="statusConfigured('weixin')" class="badge badge-success ch-badge">已配置</span>
         <button
           class="btn btn-ghost btn-sm"
           @click="
@@ -194,7 +196,7 @@
       <div v-if="weixinMsg" class="weixin-msg">{{ weixinMsg }}</div>
     </div>
 
-    <div class="weixin-card wecom-card">
+    <div class="card weixin-card wecom-card">
       <div class="weixin-header">
         <span class="ch-icon">💼</span>
         <div class="ch-info">
@@ -203,7 +205,7 @@
             >运行官方安装向导：安装插件、扫码接入、一键创建机器人，无需 CorpID/Secret</span
           >
         </div>
-        <span v-if="statusConfigured('wecom')" class="ch-badge">已配置</span>
+        <span v-if="statusConfigured('wecom')" class="badge badge-success ch-badge">已配置</span>
         <button
           class="btn btn-ghost btn-sm"
           @click="
@@ -814,29 +816,16 @@ async function save() {
   flex-direction: column;
   gap: 0;
 }
-.page-header {
-  margin-bottom: var(--space-5);
-}
-.page-header h2 {
-  font-size: var(--text-xl);
-  font-weight: 700;
-  color: var(--text-primary);
-  margin-bottom: 2px;
-}
-.page-sub {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-}
 .channels-list {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   margin-bottom: var(--space-5);
 }
-/* 顶部「已接入渠道」总览：判定依据是网关真实配置，不是表单内存值 */
+/* 顶部「已接入渠道」总览：判定依据是网关真实配置，不是表单内存值。
+   卡片骨架吃全局 .card；本地类只保留「已接入」语义的绿色描边/浅底与紧凑纵向间距 */
 .configured-summary {
-  border: 1px solid color-mix(in srgb, var(--success) 30%, transparent);
-  border-radius: var(--radius-md);
+  border-color: color-mix(in srgb, var(--success) 30%, transparent);
   background: color-mix(in srgb, var(--success) 6%, var(--bg-surface));
   padding: var(--space-3) var(--space-4);
   margin-bottom: var(--space-4);
@@ -849,15 +838,6 @@ async function save() {
 }
 .cs-title {
   font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.cs-count {
-  font-size: var(--text-xs);
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--success) 15%, transparent);
-  color: var(--success);
 }
 .cs-chips {
   display: flex;
@@ -886,15 +866,11 @@ async function save() {
   color: var(--text-secondary);
 }
 .cs-empty {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
+  padding: var(--space-2) 0;
 }
-/* 渠道插件面板：安装/重装入口，五个渠道插件共用一套行（不按渠道分支） */
+/* 渠道插件面板：安装/重装入口，五个渠道插件共用一套行（不按渠道分支）。
+   卡片骨架吃全局 .card.card-compact；本地类只保留与下方渠道列表的间距 */
 .plugin-panel {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  padding: var(--space-3) var(--space-4);
   margin-bottom: var(--space-4);
 }
 .plugin-panel-header {
@@ -906,8 +882,6 @@ async function save() {
 }
 .plugin-panel-title {
   font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--text-primary);
 }
 .plugin-panel-desc {
   font-size: var(--text-xs);
@@ -938,10 +912,9 @@ async function save() {
 .plugin-state.missing {
   color: var(--warning);
 }
+/* 渠道卡：卡片骨架吃全局 .card；本页只补「整卡可展开」需要的内边距归零与状态描边 */
 .channel-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  padding: 0;
   overflow: hidden;
   transition: border-color var(--duration-fast);
 }
@@ -949,7 +922,7 @@ async function save() {
   border-color: var(--success);
 }
 .channel-card.expanded {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 .channel-header {
   display: flex;
@@ -983,11 +956,6 @@ async function save() {
   margin-top: 1px;
 }
 .ch-badge {
-  font-size: var(--text-xs);
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--success) 15%, transparent);
-  color: var(--success);
   flex-shrink: 0;
 }
 .ch-arrow {
@@ -1003,12 +971,6 @@ async function save() {
   gap: var(--space-3);
   padding-top: var(--space-4);
 }
-/* .form-group/.form-input/.form-hint 吃全局类，这里只补裸 label 的字号 */
-.form-group label {
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  font-weight: 500;
-}
 .form-check {
   display: flex;
   align-items: center;
@@ -1020,12 +982,12 @@ async function save() {
 .form-check input {
   width: 15px;
   height: 15px;
-  accent-color: var(--accent);
+  accent-color: var(--accent-text);
 }
 .hint-link {
   background: none;
   border: none;
-  color: var(--accent);
+  color: var(--accent-text);
   cursor: pointer;
   font-size: inherit;
   padding: 0;
@@ -1052,21 +1014,7 @@ async function save() {
   color: var(--text-primary);
   font-weight: 500;
 }
-/* 保存按钮内的加载圈：currentColor 跟随按钮文字色（accent 底上即 --text-on-accent），零硬编码色 */
-.spinner {
-  width: var(--space-3);
-  height: var(--space-3);
-  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-top-color: currentColor;
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
-  display: inline-block;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
+/* 保存按钮内的加载圈吃全局 .spinner（currentColor 跟随按钮文字色），本页不再自定义 */
 /* 提示条/步骤描述里的行内代码：只挂本页修饰类，不重定义全局 .alert */
 .channels-tip code,
 .step-desc code {
@@ -1074,12 +1022,12 @@ async function save() {
   padding: 1px var(--space-1);
   border-radius: var(--radius-xs);
   font-size: 0.85em;
-  color: var(--accent);
+  color: var(--accent-text);
   font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
 }
+/* 微信/企微品牌卡：卡片骨架吃全局 .card；本地类只保留品牌描边/浅底与紧凑间距 */
 .weixin-card {
-  border: 1px solid color-mix(in srgb, var(--brand-weixin) 40%, transparent);
-  border-radius: var(--radius-md);
+  border-color: color-mix(in srgb, var(--brand-weixin) 40%, transparent);
   background: color-mix(in srgb, var(--brand-weixin) 5%, var(--bg-surface));
   padding: var(--space-4);
   margin-top: var(--space-1);
@@ -1141,4 +1089,7 @@ async function save() {
   background: var(--bg-elevated);
   border-radius: var(--radius-sm);
 }
+
+/* 全局 .page-head 接管的页头：本页只补此前由本地 .page-header 承担的间距/收缩 */
+.channels-page .page-head { margin-bottom: var(--space-5); }
 </style>

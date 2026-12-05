@@ -1,12 +1,12 @@
 <template>
-  <div v-if="visible && item" class="plugin-detail-overlay" @click.self="emit('close')">
-    <div class="plugin-detail-dialog">
-      <header class="plugin-detail-head">
-        <div>
-          <strong>{{ String(item.name || item.id) }}</strong>
+  <div v-if="visible && item" class="modal-overlay" @click.self="emit('close')">
+    <div class="modal-card modal-lg plugin-detail-dialog" role="dialog" aria-modal="true" aria-label="插件详情">
+      <header class="modal-header plugin-detail-head">
+        <div class="plugin-detail-title">
+          <h4>{{ String(item.name || item.id) }}</h4>
           <span class="muted"> {{ String(item.version || '—') }} · {{ String(item.trustLevel || '—') }}</span>
         </div>
-        <button class="btn btn-sm" @click="emit('close')">关闭</button>
+        <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" @click="emit('close')">✕</button>
       </header>
 
       <nav class="plugin-detail-tabs">
@@ -15,9 +15,9 @@
         </button>
       </nav>
 
-      <div class="plugin-detail-body">
-        <p v-if="notice" class="meta">{{ notice }}</p>
-        <p v-if="error" class="error-line">{{ error }}</p>
+      <div class="modal-body plugin-detail-body">
+        <p v-if="notice" class="alert alert-info plugin-detail-notice">{{ notice }}</p>
+        <p v-if="error" class="alert alert-danger plugin-detail-error">{{ error }}</p>
 
         <section v-if="activeTab === 'overview'" class="detail-grid">
           <label>id</label><span>{{ String(item.id) }}</span>
@@ -103,14 +103,14 @@
         </section>
       </div>
 
-      <footer class="plugin-detail-actions">
-        <button class="btn btn-sm" :disabled="busy" @click="startPlugin">{{ running ? '运行一次' : '启动' }}</button>
-        <button class="btn btn-sm btn-danger" :disabled="busy" @click="rollback">回滚</button>
-        <button class="btn btn-sm" :disabled="busy" @click="exportData">导出数据…</button>
-        <button class="btn btn-sm" :class="permissionGranted ? 'btn-danger' : 'btn-primary'" @click="togglePermission">
+      <footer class="modal-footer plugin-detail-actions">
+        <button class="btn" :disabled="busy" @click="startPlugin">{{ running ? '运行一次' : '启动' }}</button>
+        <button class="btn btn-danger" :disabled="busy" @click="rollback">回滚</button>
+        <button class="btn" :disabled="busy" @click="exportData">导出数据…</button>
+        <button class="btn" :class="permissionGranted ? 'btn-danger' : 'btn-primary'" @click="togglePermission">
           {{ permissionGranted ? '撤销权限' : '授权' }}
         </button>
-        <button class="btn btn-sm btn-danger" @click="uninstall">卸载</button>
+        <button class="btn btn-danger" @click="uninstall">卸载</button>
       </footer>
     </div>
 
@@ -386,48 +386,35 @@ watch(
 </script>
 
 <style scoped>
-.plugin-detail-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: var(--overlay-dim);
-}
+/* 弹窗骨架吃全局 .modal-overlay/.modal-card.modal-lg/.modal-header/-body/-footer；
+   本页 scoped 只保留「固定高度、页签布局、详情网格」等本地修饰，不再重定义全局类。 */
 .plugin-detail-dialog {
+  /* 固定高度，切换页签时不再随内容长短抖动；详情/日志需要比 modal-lg(720) 更宽，保留原 980 宽度。
+     宽度属于「本弹窗内容特化」，用本地修饰类覆盖全局档位（不重定义 .modal-lg 本身）。 */
   width: min(980px, 94vw);
-  /* 固定高度，切换页签时不再随内容长短抖动 */
   height: min(760px, 90vh);
-  max-height: 90vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
 }
-.plugin-detail-head,
-.plugin-detail-actions {
-  display: flex;
-  align-items: center;
+.plugin-detail-head {
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
+}
+.plugin-detail-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.plugin-detail-title h4 {
+  margin: 0;
 }
 .plugin-detail-actions {
-  border-top: 1px solid var(--border);
-  border-bottom: 0;
   flex-wrap: wrap;
-  justify-content: flex-end;
 }
 .plugin-detail-tabs {
   display: flex;
-  gap: 4px;
-  padding: 8px 16px 0;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4) 0;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .plugin-detail-tabs .tab {
   border: 0;
@@ -439,18 +426,20 @@ watch(
 }
 .plugin-detail-tabs .tab.active {
   color: var(--text-primary);
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--accent-text);
 }
 .plugin-detail-body {
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: 16px;
+}
+.plugin-detail-notice,
+.plugin-detail-error {
+  margin: 0 0 var(--space-3);
 }
 .detail-grid {
   display: grid;
   grid-template-columns: 110px 1fr;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   align-items: baseline;
 }
 .detail-grid label {
@@ -459,27 +448,29 @@ watch(
 .detail-settings {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .detail-settings .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .detail-logs pre {
   max-height: 50vh;
   overflow: auto;
-  padding: 10px;
+  padding: var(--space-2);
   background: var(--bg-base);
   border-radius: var(--radius-sm);
-  font: 12px/1.5 var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
   white-space: pre-wrap;
 }
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 .mono {
   font-family: var(--font-mono);

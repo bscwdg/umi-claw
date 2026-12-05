@@ -1,6 +1,6 @@
 <template>
-  <div class="records-page">
-    <header class="r-header">
+  <div class="page-container records-page">
+    <header class="page-head">
       <h1>🗂 工作记录</h1>
       <div class="header-actions">
         <button class="btn" @click="showMatters = !showMatters">
@@ -12,7 +12,7 @@
 
     <!-- 事项管理面板 -->
     <section v-if="showMatters" class="card matters-panel">
-      <div class="panel-head">
+      <div class="card-head panel-head">
         <h2>事项</h2>
         <div class="matter-add">
           <input v-model="newMatterName" class="form-input" placeholder="新事项名称" @keydown.enter="addMatter" />
@@ -34,7 +34,7 @@
         <li v-for="m in matters" :key="m.id" class="matter-row">
           <span class="dot" :style="{ background: m.color ?? '#6B7280' }"></span>
           <input
-            class="matter-name-input"
+            class="form-input matter-name-input"
             :value="m.name"
             @change="renameMatter(m.id, ($event.target as HTMLInputElement).value)"
           />
@@ -51,11 +51,13 @@
           <button class="btn btn-sm btn-danger" @click="askRemoveMatter(m)">删除</button>
         </li>
       </ul>
-      <div v-if="!matters.length" class="empty">还没有事项。事项是轻量的「这件事」，用来归拢记录和待办。</div>
+      <div v-if="!matters.length" class="empty-card">
+        <p class="empty-desc">还没有事项。事项是轻量的「这件事」，用来归拢记录和待办。</p>
+      </div>
     </section>
 
     <!-- 筛选栏 -->
-    <div class="card filter-bar">
+    <div class="card card-compact filter-bar">
       <div class="seg">
         <button
           v-for="t in statusTabs"
@@ -103,13 +105,13 @@
 
     <!-- 记录列表 -->
     <section class="card list-col">
-      <div class="list-head">
+      <div class="card-head">
         <h2>{{ listTitle }}</h2>
         <span class="badge badge-blue">{{ rows.length }}</span>
       </div>
 
       <ul class="rec-list">
-        <li v-for="r in rows" :key="r.id" class="rec-row">
+        <li v-for="r in rows" :key="r.id" class="card card-compact rec-row">
           <div class="rec-main">
             <div class="rec-line1">
               <span class="rec-date">{{ r.occurred_date }}</span>
@@ -127,24 +129,22 @@
           <div class="rec-actions">
             <template v-if="r.status === 'candidate'">
               <button class="btn btn-sm btn-success" @click="confirmRec(r.id)">记入</button>
-              <button class="btn btn-sm" @click="ignoreRec(r.id)">忽略</button>
+              <button class="btn btn-sm btn-ghost" @click="ignoreRec(r.id)">忽略</button>
             </template>
             <template v-else-if="r.status === 'ignored'">
-              <button class="btn btn-sm" @click="restoreRec(r.id)">恢复</button>
+              <button class="btn btn-sm btn-success" @click="restoreRec(r.id)">恢复</button>
             </template>
             <template v-else>
-              <button class="btn btn-sm" @click="startEdit(r)">编辑</button>
+              <button class="btn btn-sm btn-outline" @click="startEdit(r)">编辑</button>
             </template>
             <button class="btn btn-sm btn-danger" @click="removeRec(r)">删除</button>
           </div>
         </li>
       </ul>
-      <div v-if="!rows.length" class="empty">{{ emptyText }}</div>
+      <div v-if="!rows.length" class="empty-card">
+        <p class="empty-desc">{{ emptyText }}</p>
+      </div>
     </section>
-
-    <div v-if="toast" class="toast" :class="toast.type">
-      {{ toast.msg }}
-    </div>
 
     <ConfirmDialog
       v-model:visible="confirmVisible"
@@ -166,7 +166,7 @@ import type { MatterRow } from '../../domain/matterManager'
 import { useToast } from '@umi/plugin-sdk/client-official'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 
-const { toast, showToast } = useToast()
+const { showToast } = useToast()
 
 // 删除二次确认（工作记录 / 事项共用同一个 ConfirmDialog）：点删除只弹窗，确认后才真正删
 const confirmVisible = ref(false)
@@ -395,63 +395,46 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.records-page { display: flex; flex-direction: column; gap: 16px; }
-.r-header { display: flex; align-items: center; justify-content: space-between; }
-.header-actions { display: flex; gap: 8px; }
+/* 页面骨架吃全局 .page-container/.page-head；本地只留布局修饰 */
+.header-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 
-.matters-panel { display: flex; flex-direction: column; gap: 12px; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.matter-add { display: flex; align-items: center; gap: 8px; }
-.color-pick { display: flex; gap: 4px; }
+.matters-panel { display: flex; flex-direction: column; gap: var(--space-3); }
+.panel-head { flex-wrap: wrap; }
+.matter-add { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.color-pick { display: flex; gap: var(--space-1); }
 .swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .swatch.active { border-color: var(--text-primary); }
 
-.matter-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.matter-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
 .matter-row { display: flex; align-items: center; gap: var(--space-2); }
-.matter-name-input {
-  flex: 1; background: var(--bg-base); border: 1px solid var(--border-muted);
-  border-radius: var(--radius-sm); color: var(--text-primary); font-size: 13px; padding: 5px 8px;
-}
+.matter-name-input { flex: 1; min-width: 0; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
 
-.filter-bar { display: flex; gap: 10px; align-items: center; padding: 12px 16px; }
-.seg { display: flex; gap: 4px; }
+.filter-bar { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.seg { display: flex; gap: var(--space-1); }
 .seg-btn {
-  padding: 6px 12px; font-size: 12px; border: 1px solid var(--border);
+  padding: 6px 12px; font-size: var(--text-xs); border: 1px solid var(--border);
   background: var(--bg-base); color: var(--text-secondary); border-radius: var(--radius-sm); cursor: pointer;
 }
-.seg-btn.active { background: var(--accent-muted); color: var(--accent); border-color: var(--accent); }
-.search-input { flex: 1; }
+.seg-btn.active { background: var(--accent-muted); color: var(--accent-text); border-color: var(--accent-text); }
+.search-input { flex: 1; min-width: 0; }
 .matter-select { width: 160px; }
 
-.edit-form { display: flex; flex-direction: column; gap: 12px; }
-.form-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
-.form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.edit-form { display: flex; flex-direction: column; gap: var(--space-3); }
+.form-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
+.form-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
-.list-col { display: flex; flex-direction: column; gap: 12px; }
-.list-head { display: flex; align-items: center; justify-content: space-between; }
-.rec-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.list-col { display: flex; flex-direction: column; gap: var(--space-3); }
+.rec-list { list-style: none; display: flex; flex-direction: column; gap: var(--space-2); }
 .rec-row {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 10px 12px; background: var(--bg-base);
-  border: 1px solid var(--border-muted); border-radius: var(--radius-sm);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3);
 }
-.rec-main { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
-.rec-line1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.rec-date { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); }
-.rec-time { font-family: var(--font-mono); font-size: 12px; color: var(--accent); }
+.rec-main { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-width: 0; }
+.rec-line1 { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.rec-date { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-secondary); }
+.rec-time { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--accent-text); }
 .src-badge { background: var(--bg-overlay); color: var(--text-secondary); }
-.matter-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); }
-.rec-content { font-size: 13px; line-height: 1.6; word-break: break-word; }
+.matter-tag { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-xs); color: var(--text-secondary); }
+.rec-content { font-size: var(--text-sm); line-height: var(--leading-normal); word-break: break-word; }
 .rec-actions { display: flex; gap: var(--space-2); flex-shrink: 0; }
-.empty { color: var(--text-muted); font-size: 13px; padding: 12px 0; text-align: center; }
-
-.toast {
-  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-  padding: 10px 20px; border-radius: var(--radius-sm); font-size: 13px;
-  background: var(--bg-elevated); border: 1px solid var(--border); z-index: 100;
-}
-.toast.success { border-color: var(--green); color: var(--green); }
-.toast.error { border-color: var(--red); color: var(--red); }
-.toast.warning { border-color: var(--yellow); color: var(--yellow); }
 </style>

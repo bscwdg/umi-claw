@@ -401,7 +401,7 @@ watch(
 }
 .seg-btn.active {
   background: var(--accent-muted);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .su-model-select {
   width: 220px;
@@ -420,8 +420,8 @@ watch(
   flex-wrap: wrap;
 }
 .su-range-active {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
 }
 .su-custom {
   display: inline-flex;

@@ -5,7 +5,7 @@
         <h1>🔊 语音设置</h1>
         <p class="page-sub">预设音色与授权克隆音色共用一套本地缓存、预算和 Key 管理。</p>
       </div>
-      <span class="state-pill" :class="{ ready: settings?.hasTtsKey }">
+      <span class="badge" :class="settings?.hasTtsKey ? 'badge-success' : 'badge-gray'">
         {{ settings?.hasTtsKey ? '预设 TTS 已配置' : '预设 TTS 未配置' }}
       </span>
       <button v-if="currentJobId" class="btn" @click="cancelSpeak">
@@ -25,11 +25,11 @@
       </button>
     </nav>
 
-    <div v-if="error" class="notice notice-error">
+    <div v-if="error" class="alert alert-danger notice">
       <span>{{ error }}</span>
       <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="showError('')">✕</button>
     </div>
-    <div v-else-if="notice" class="notice">
+    <div v-else-if="notice" class="alert alert-info notice">
       <span>{{ notice }}</span>
       <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="dismissNotice">✕</button>
     </div>
@@ -72,7 +72,7 @@
         </div>
         <textarea
           v-model="quickText"
-          class="form-input text-area"
+          class="form-textarea text-area"
           maxlength="800"
           placeholder="输入要朗读的短句"
         />
@@ -101,7 +101,7 @@
     </section>
 
     <section v-else-if="activeTab === 'keys'" class="tab-panel">
-      <div v-if="settings && !settings.encryptionAvailable" class="notice notice-error">
+      <div v-if="settings && !settings.encryptionAvailable" class="alert alert-danger notice">
         系统安全存储不可用，API Key 无法持久化。请检查系统凭据服务后重试。
       </div>
 
@@ -111,7 +111,7 @@
             <h2>Agent Plan TTS Key</h2>
             <p>用于精选音色，走 Agent Plan 语音接口。</p>
           </div>
-          <span class="key-state">{{ settings?.hasTtsKey ? settings.ttsKeyTail : '未保存' }}</span>
+          <span class="badge key-state" :class="settings?.hasTtsKey ? 'badge-success' : 'badge-gray'">{{ settings?.hasTtsKey ? settings.ttsKeyTail : '未保存' }}</span>
         </div>
         <div class="key-row">
           <input
@@ -133,7 +133,7 @@
             <h2>语音服务 Key</h2>
             <p>用于克隆管理和克隆音色合成，不能复用 Agent Plan Key。</p>
           </div>
-          <span class="key-state">{{ settings?.hasCloneKey ? settings.cloneKeyTail : '未保存' }}</span>
+          <span class="badge key-state" :class="settings?.hasCloneKey ? 'badge-success' : 'badge-gray'">{{ settings?.hasCloneKey ? settings.cloneKeyTail : '未保存' }}</span>
         </div>
         <div class="key-row">
           <input
@@ -184,16 +184,16 @@
           <div class="form-group">
             <label class="form-label">克隆训练接口（voice_clone）</label>
             <input v-model="advancedForm.cloneTrainEndpoint" class="form-input" :placeholder="VOICE_DEFAULTS.cloneTrainEndpoint" />
-            <p class="field-hint">上传样本、训练音色。只需 X-Api-Key，不带 Resource。</p>
+            <p class="form-hint">上传样本、训练音色。只需 X-Api-Key，不带 Resource。</p>
           </div>
           <div class="form-group">
             <label class="form-label">克隆状态查询接口（get_voice）</label>
             <input v-model="advancedForm.cloneStatusEndpoint" class="form-input" :placeholder="VOICE_DEFAULTS.cloneStatusEndpoint" />
-            <p class="field-hint">轮询训练进度、取试听地址。只需 X-Api-Key。</p>
+            <p class="form-hint">轮询训练进度、取试听地址。只需 X-Api-Key。</p>
           </div>
         </div>
 
-        <p class="field-hint">
+        <p class="form-hint">
           接口只接受 https + openspeech.bytedance.com 的 /api/v3/ 路径；Resource 是计费与效果版本，切换后试听与合成立即生效。
           改动会与「音色」页的保存互不影响。
         </p>
@@ -218,7 +218,7 @@
         <div class="voice-form">
           <div class="form-group">
             <label class="form-label">音色</label>
-            <select v-model="voiceForm.defaultSpeaker" class="form-input">
+            <select v-model="voiceForm.defaultSpeaker" class="form-select">
               <!-- 当前值不在任何分组里（如已删除的克隆音色）：保留回显，避免下拉显示空白 -->
               <option
                 v-if="voiceForm.defaultSpeaker && !selectableSpeakers.includes(voiceForm.defaultSpeaker)"
@@ -237,7 +237,7 @@
                 </option>
               </optgroup>
             </select>
-            <p class="field-hint">{{ selectedVoice?.languageSummary }}</p>
+            <p class="form-hint">{{ selectedVoice?.languageSummary }}</p>
           </div>
           <div class="form-group">
             <label class="form-label">语速 {{ voiceForm.speedRatio.toFixed(2) }}</label>
@@ -247,7 +247,7 @@
             <label class="form-label">情绪（可选）</label>
             <select
               v-model="voiceForm.emotion"
-              class="form-input"
+              class="form-select"
               :disabled="!isPresetSelected"
             >
               <option value="">不指定（用音色默认）</option>
@@ -257,16 +257,16 @@
                 </option>
               </optgroup>
             </select>
-            <p class="field-hint" v-if="!isPresetSelected">
+            <p class="form-hint" v-if="!isPresetSelected">
               克隆音色不支持情绪，只使用你提供的样本自身音色（官方限制）。
             </p>
-            <p class="field-hint" v-else>
+            <p class="form-hint" v-else>
               官方取值分中/英文两组，仅部分音色支持且范围不同；以语音指令方式下发。
             </p>
           </div>
           <div class="form-group">
             <label class="form-label">自动朗读</label>
-            <select v-model="voiceForm.autoSpeak" class="form-input">
+            <select v-model="voiceForm.autoSpeak" class="form-select">
               <option value="off">关闭</option>
               <option value="tagged">仅标记事件</option>
               <option value="always">所有短提示</option>
@@ -274,13 +274,13 @@
           </div>
           <div class="form-group">
             <label class="form-label">对话内语音（OpenClaw）</label>
-            <select v-model="voiceForm.conversationTts" class="form-input">
+            <select v-model="voiceForm.conversationTts" class="form-select">
               <option value="off">关闭</option>
               <option value="tagged">仅在回复里带语音标记时</option>
               <option value="inbound">只在你发语音时回语音</option>
               <option value="always">每条回复都发语音</option>
             </select>
-            <p class="field-hint">
+            <p class="form-hint">
               走 OpenClaw 自带的语音通道；改完需重启网关生效（密钥只走环境变量，不写进配置文件）。
             </p>
           </div>
@@ -334,7 +334,7 @@
                 <span>不降级，直接报错</span>
               </label>
             </div>
-            <p class="field-hint">{{ openclawStatusText }}</p>
+            <p class="form-hint">{{ openclawStatusText }}</p>
             <div class="actions">
               <button class="btn btn-sm" :disabled="busy" @click="testOpenClaw">
                 测试通道
@@ -346,12 +346,12 @@
           </div>
           <div class="form-group">
             <label class="form-label">应用内朗读路由</label>
-            <select v-model="voiceForm.speakRoute" class="form-input">
+            <select v-model="voiceForm.speakRoute" class="form-select">
               <option value="cloud">火山云</option>
               <option value="external">本地 TTS</option>
               <option value="auto">自动（本地不可用回落云端）</option>
             </select>
-            <p class="field-hint">
+            <p class="form-hint">
               {{
                 voiceForm.speakRoute === 'cloud'
                   ? '应用内提醒、试听和角色短句都使用火山云。'
@@ -369,18 +369,18 @@
             "
           >
             <label class="form-label">本地 TTS 实例</label>
-            <select v-model="voiceForm.externalProviderId" class="form-input">
+            <select v-model="voiceForm.externalProviderId" class="form-select">
               <option value="">未选择</option>
               <option v-for="item in externalServices" :key="item.id" :value="item.id">
                 {{ item.label }}{{ item.available ? '' : '（冷却中）' }}
               </option>
             </select>
-            <p class="field-hint" v-if="selectedExternalService">
+            <p class="form-hint" v-if="selectedExternalService">
               {{ selectedExternalService.baseUrl }} · {{ selectedExternalService.model }} ·
               音色 {{ selectedExternalService.voice }}
             </p>
-            <p class="field-hint" v-else>请先在下方「本地 TTS 服务」中添加并选择实例。</p>
-            <p class="field-hint" v-if="voiceForm.conversationChannel === 'local-external'">
+            <p class="form-hint" v-else>请先在下方「本地 TTS 服务」中添加并选择实例。</p>
+            <p class="form-hint" v-if="voiceForm.conversationChannel === 'local-external'">
               地址/音色改动即时生效；切换实例或改 API Key 后需重启网关，否则旧 Key 会发往新实例。
             </p>
           </div>
@@ -388,17 +388,17 @@
             <label class="form-label">复刻模型（仅克隆音色）</label>
             <select
               v-model="voiceForm.cloneModel"
-              class="form-input"
+              class="form-select"
               :disabled="!isCloneSelected"
             >
               <option value="seed-tts-2.0-standard">标准版 seed-tts-2.0-standard</option>
               <option value="seed-tts-2.0-expressive">表现力增强版 seed-tts-2.0-expressive</option>
             </select>
-            <p class="field-hint" v-if="isCloneSelected">
+            <p class="form-hint" v-if="isCloneSelected">
               官方只有这两个枚举。选定后不再支持语音指令（context_texts），情感风格由你训练时提供的样本音频决定；
               表现力增强版更适合需要情绪起伏的场景。
             </p>
-            <p class="field-hint" v-else>只有选中克隆音色时才可设置（预设音色不传 model）。</p>
+            <p class="form-hint" v-else>只有选中克隆音色时才可设置（预设音色不传 model）。</p>
           </div>
         </div>
 
@@ -428,7 +428,7 @@
           <label class="form-label">STT Resource</label>
           <input v-model="sttForm.resourceId" class="form-input" :placeholder="VOICE_DEFAULTS.sttResourceId" />
         </div>
-        <p class="field-hint">
+        <p class="form-hint">
           {{
             settings?.sttReady
               ? '已就绪：Key 已配置，角色收到语音条会转文字。'
@@ -459,7 +459,7 @@
           </div>
         </div>
 
-        <p v-if="externalStatus" class="external-status" :class="externalStatus.kind">
+        <p v-if="externalStatus" class="alert external-status" :class="externalStatus.kind === 'ok' ? 'alert-success' : 'alert-warning'">
           {{ externalStatus.text }}
         </p>
 
@@ -486,7 +486,7 @@
               @input="staleExternalProfiles"
               placeholder="http://192.168.1.20:7860"
             />
-            <p class="field-hint">
+            <p class="form-hint">
               填主机和端口即可（会自动补 http:// 与 /v1）；只支持 http/https。
               <span v-if="externalEditingId">修改服务地址会自动清除原 Key。</span>
             </p>
@@ -510,12 +510,12 @@
                 {{ externalProfilesQuerying ? '查询中…' : '查询音色' }}
               </button>
             </div>
-            <p class="field-hint">
+            <p class="form-hint">
               换模型服务时改成它的音色列表地址即可；不查询也能在「音色」里手填。
               跨主机查询不会发送该实例的 API Key。
               注意跨主机地址只用于查询音色，实际合成仍发往上面的服务地址。
             </p>
-            <p v-if="externalProfilesError" class="external-form-error">{{ externalProfilesError }}</p>
+            <p v-if="externalProfilesError" class="alert alert-danger external-form-error">{{ externalProfilesError }}</p>
             <div v-if="externalProfiles.length" class="profiles-result">
               <p class="profiles-result-head">
                 查询到 {{ externalProfiles.length }} 个音色<span v-if="externalProfilesSource">（{{ externalProfilesSource }}）</span>，点击可用音色直接填入
@@ -557,14 +557,14 @@
               maxlength="256"
               placeholder="服务支持的 voice 名称"
             />
-            <p class="field-hint">
+            <p class="form-hint">
               Voicebox 原生服务（如 17493）：模型名可填 voicebox，音色填 /profiles 里的 name 或 id；
               仅在 OpenAI 接口 404/405 时自动改走 /generate/stream，原生固定返回 WAV、语速/响应格式不生效。
             </p>
           </div>
           <div class="form-group">
             <label class="form-label">响应格式</label>
-            <select v-model="externalForm.responseFormat" class="form-input">
+            <select v-model="externalForm.responseFormat" class="form-select">
               <option value="mp3">mp3</option>
               <option value="wav">wav</option>
             </select>
@@ -578,20 +578,20 @@
               :disabled="externalForm.clearKey"
               :placeholder="externalEditingId ? '留空则保持原 Key' : '本地服务通常可留空'"
             />
-            <p class="field-hint">Key 单独加密保存，不会写入实例 JSON，也不会复用火山云 Key。</p>
-            <label v-if="externalEditingId" class="field-hint">
+            <p class="form-hint">Key 单独加密保存，不会写入实例 JSON，也不会复用火山云 Key。</p>
+            <label v-if="externalEditingId" class="form-hint">
               <input v-model="externalForm.clearKey" type="checkbox" />
               清除该实例已保存的 Key
             </label>
-            <p class="field-hint">
+            <p class="form-hint">
               合成文本会发送到上面填写的服务地址；请只接入你信任的本机或局域网服务。
             </p>
-            <p v-if="externalHttpKeyRisk" class="field-hint warning">
+            <p v-if="externalHttpKeyRisk" class="form-hint hint-warning">
               HTTP 不加密，当前配置的 API Key 会以明文传输。请改用 HTTPS，或只在不敏感的局域网环境中使用。
             </p>
           </div>
-          <p v-if="externalFormNotice" class="external-form-result" :class="externalFormNoticeKind">{{ externalFormNotice }}</p>
-          <p v-if="externalFormError" class="external-form-error">{{ externalFormError }}</p>
+          <p v-if="externalFormNotice" class="alert external-form-result" :class="externalFormNoticeKind === 'ok' ? 'alert-success' : 'alert-warning'">{{ externalFormNotice }}</p>
+          <p v-if="externalFormError" class="alert alert-danger external-form-error">{{ externalFormError }}</p>
           <div class="form-group external-form-actions">
             <button class="btn" :disabled="busy || externalDraftProbing" @click="closeExternalForm">
               取消
@@ -613,18 +613,18 @@
           </div>
         </div>
 
-        <div v-if="!externalServices.length" class="empty-clone">
-          暂无本地 TTS 实例。可填写本机或局域网里 OpenAI Audio Speech 兼容服务的地址接入。
+        <div v-if="!externalServices.length" class="card empty-card empty-clone">
+          <p class="empty-desc">暂无本地 TTS 实例。可填写本机或局域网里 OpenAI Audio Speech 兼容服务的地址接入。</p>
         </div>
         <div v-else class="external-list">
           <div v-for="item in externalServices" :key="item.id" class="external-row">
             <div class="clone-main">
               <div class="clone-title">
                 <strong>{{ item.label }}</strong>
-                <span class="clone-status" :class="item.available ? 'active' : 'failed'">
+                <span class="badge clone-status" :class="item.available ? 'active' : 'failed'">
                   {{ item.available ? '可用' : '冷却中' }}
                 </span>
-                <span class="clone-status" :class="item.hasKey ? 'success' : ''">
+                <span class="badge clone-status" :class="item.hasKey ? 'success' : ''">
                   {{ item.hasKey ? `Key ${item.keyTail}` : '无 Key' }}
                 </span>
               </div>
@@ -660,7 +660,7 @@
 
       <article class="card">
         <h2>试听文本</h2>
-        <textarea v-model="previewInput" class="form-input text-area" maxlength="800" />
+        <textarea v-model="previewInput" class="form-textarea text-area" maxlength="800" />
       </article>
 
       <article class="card">
@@ -688,7 +688,7 @@
             <div class="clone-main">
               <div class="clone-title">
                 <strong>{{ record.displayName }}</strong>
-                <span class="clone-status" :class="record.status">{{ cloneStatusLabel(record) }}</span>
+                <span class="badge clone-status" :class="record.status">{{ cloneStatusLabel(record) }}</span>
               </div>
               <span class="clone-meta">
                 {{ languageLabel(record.language) }} · {{ record.speakerId }}
@@ -743,8 +743,8 @@
             </div>
           </div>
         </div>
-        <div v-else class="empty-clone">
-          还没有克隆音色。准备 15–30 秒清晰、单人、无背景音乐的样本后开始。
+        <div v-else class="card empty-card empty-clone">
+          <p class="empty-desc">还没有克隆音色。准备 15–30 秒清晰、单人、无背景音乐的样本后开始。</p>
         </div>
       </article>
     </section>
@@ -794,29 +794,37 @@
     </section>
 
     <Teleport to="body">
-      <div v-if="cloneWizardOpen" class="modal-mask" @click.self="closeCloneWizard">
-        <div class="clone-modal">
-          <div class="modal-head">
+      <div
+        v-if="cloneWizardOpen"
+        class="modal-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-label="新建克隆音色"
+        @click.self="closeCloneWizard"
+      >
+        <div class="modal-card modal-lg clone-modal">
+          <div class="modal-header clone-head">
             <div>
-              <h2>新建克隆音色</h2>
+              <h4>新建克隆音色</h4>
               <p>训练成功后先试听；首次正式合成会收取槽位费。</p>
             </div>
             <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" :disabled="cloneBusy" @click="closeCloneWizard">✕</button>
           </div>
 
-          <!--
-            向导内的提示条：页面级 error/notice 是普通文档流且位于遮罩（z-index 80）之下，
-            训练成功/失败时用户看不到任何反馈（历史现象：点了「开始训练」像没反应）。
-            所以向导内部单独渲染同一份状态，保证「成功/失败」在弹窗里立刻可见。
-          -->
-          <div v-if="error" class="notice notice-error clone-inline-notice">
-            <span>{{ error }}</span>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="showError('')">✕</button>
-          </div>
-          <div v-else-if="notice" class="notice clone-inline-notice">
-            <span>{{ notice }}</span>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="dismissNotice">✕</button>
-          </div>
+          <div class="modal-body clone-body">
+            <!--
+              向导内的提示条：页面级 error/notice 是普通文档流且位于遮罩之下，
+              训练成功/失败时用户看不到任何反馈（历史现象：点了「开始训练」像没反应）。
+              所以向导内部单独渲染同一份状态，保证「成功/失败」在弹窗里立刻可见。
+            -->
+            <div v-if="error" class="alert alert-danger notice clone-inline-notice">
+              <span>{{ error }}</span>
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="showError('')">✕</button>
+            </div>
+            <div v-else-if="notice" class="alert alert-info notice clone-inline-notice">
+              <span>{{ notice }}</span>
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" title="关闭" aria-label="关闭" @click="dismissNotice">✕</button>
+            </div>
 
           <div class="clone-form">
             <div class="form-group">
@@ -825,7 +833,7 @@
             </div>
             <div class="form-group">
               <label class="form-label">样本语种</label>
-              <select v-model.number="cloneForm.language" class="form-input">
+              <select v-model.number="cloneForm.language" class="form-select">
                 <option v-for="lang in VOICE_CLONE_LANGUAGES" :key="lang.value" :value="lang.value">
                   {{ lang.label }}
                 </option>
@@ -833,7 +841,7 @@
             </div>
             <div class="form-group form-span">
               <label class="form-label">样本对应文字（可选，越准确越稳）</label>
-              <textarea v-model="cloneForm.text" class="form-input text-area" maxlength="2000" />
+              <textarea v-model="cloneForm.text" class="form-textarea text-area" maxlength="2000" />
             </div>
             <div class="form-group">
               <label class="form-label">试听文本（4–300 字，需与语种一致）</label>
@@ -841,18 +849,18 @@
             </div>
             <div class="form-group">
               <label class="form-label">音频降噪</label>
-              <select v-model="cloneForm.enableAudioDenoise" class="form-input">
+              <select v-model="cloneForm.enableAudioDenoise" class="form-select">
                 <option :value="false">关闭（样本干净时推荐）</option>
                 <option :value="true">开启（样本有底噪时推荐）</option>
               </select>
             </div>
             <div class="form-group">
               <label class="form-label">音量归一化</label>
-              <select v-model="cloneForm.disableVolumeNormalization" class="form-input">
+              <select v-model="cloneForm.disableVolumeNormalization" class="form-select">
                 <option :value="false">开启（默认，多音色音量统一）</option>
                 <option :value="true">关闭（更贴近样本音量，相似度更高）</option>
               </select>
-              <p class="field-hint">
+              <p class="form-hint">
                 关闭后合成音量随你的样本走，适合在意音色相似度的场景；日常播报建议保持开启。
               </p>
             </div>
@@ -865,7 +873,7 @@
             </div>
             <button class="btn" :disabled="cloneBusy" @click="pickCloneSample">选择音频</button>
           </div>
-          <div v-if="cloneValidation?.warnings.length" class="notice">
+          <div v-if="cloneValidation?.warnings.length" class="alert alert-warning notice clone-validation-notice">
             <div v-for="warning in cloneValidation.warnings" :key="warning">{{ warning }}</div>
           </div>
 
@@ -883,7 +891,9 @@
             </span>
           </div>
 
-          <div class="modal-foot">
+          </div>
+
+          <div class="modal-footer clone-foot">
             <button
               class="btn btn-primary"
               :disabled="cloneBusy || !cloneSample || !cloneForm.consent || !cloneForm.displayName.trim() || !!cloneWizardRecord"
@@ -2118,32 +2128,29 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* 布局类保留在本页；颜色/圆角/字号/遮罩全部走 design token（docs/ui-style-guide.md）。
+   .page-head/.page-sub 吃全局类（规范 §3.8），本页不再重定义。
    白叠加用 --surface-*（深主题=白叠加、浅主题=黑叠加），语义状态用 --success/--warning/--danger/--info。 */
-.page-head,
 .section-head,
 .key-row,
 .budget-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
 }
 
-.page-head h1,
 .section-head h2 {
   margin: 0;
 }
 
-.page-sub,
 .section-head p,
-.field-hint,
 .stat-hint {
-  margin: 4px 0 0;
+  margin: var(--space-1) 0 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
 
-.field-hint.warning {
+.hint-warning {
   color: var(--warning);
 }
 
@@ -2166,7 +2173,7 @@ onBeforeUnmount(() => {
   width: 15px;
   height: 15px;
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: var(--accent-text);
   cursor: pointer;
 }
 
@@ -2187,19 +2194,14 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
 }
 
-.state-pill,
-.key-state {
-  padding: 6px 10px;
-  border-radius: var(--radius-pill);
+/* 状态徽标：形状吃全局 .badge，颜色用全局语义修饰（badge-success）或本地灰阶修饰 */
+.badge-gray {
   background: var(--surface-2);
   color: var(--text-muted);
-  font-size: var(--text-sm);
-  white-space: nowrap;
 }
 
-.state-pill.ready {
-  color: var(--success);
-  background: var(--success-muted);
+.key-state {
+  white-space: nowrap;
 }
 
 .tabs {
@@ -2252,36 +2254,26 @@ onBeforeUnmount(() => {
   font-size: var(--text-title);
 }
 
+/* 提示条吃全局 .alert.*；本地类只补提示条内部的左右排布 */
 .notice {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: var(--radius-sm);
-  background: var(--info-muted);
-  border: 1px solid var(--info-border);
-  color: var(--info);
-}
-
-.notice-error {
-  background: var(--danger-muted);
-  border-color: var(--danger-border);
-  color: var(--danger);
 }
 
 /* 克隆向导内的提示条：与弹窗内容同宽、不参与页面级提示的布局 */
 .clone-inline-notice {
-  margin: 12px 0 0;
-  font-size: var(--text-sm);
-  line-height: var(--leading-normal);
+  margin: var(--space-3) 0 0;
 }
 
+.clone-validation-notice {
+  margin: var(--space-3) 0 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+}
+
+/* textarea 高度/宽度/resize 吃全局 .form-textarea，本页只补与上方内容的间距 */
 .text-area {
-  width: 100%;
-  min-height: 96px;
-  resize: vertical;
-  margin-top: 12px;
+  margin-top: var(--space-3);
 }
 
 .route-grid {
@@ -2327,8 +2319,10 @@ onBeforeUnmount(() => {
 .advanced-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin-top: 16px;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  /* 表单阅读优先：满宽页面下限制两列总宽 */
+  max-width: 1100px;
 }
 
 .advanced-form .form-input {
@@ -2354,50 +2348,21 @@ onBeforeUnmount(() => {
   background: var(--surface-1);
 }
 
+/* 提示条吃全局 .alert.alert-success/-warning；本地类只补间距 */
 .external-form-result {
   grid-column: 1 / -1;
   margin: 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--success-border);
-  background: var(--success-muted);
-  color: var(--success);
-  font-size: var(--text-sm);
-}
-
-.external-form-result.warn {
-  border-color: var(--warning-border);
-  background: var(--warning-muted);
-  color: var(--warning);
 }
 
 .external-status {
-  margin: 12px 0 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
-}
-.external-status.ok {
-  border: 1px solid var(--success-border);
-  background: var(--success-muted);
-  color: var(--success);
-}
-.external-status.warn {
-  border: 1px solid var(--warning-border);
-  background: var(--warning-muted);
-  color: var(--warning);
+  margin: var(--space-3) 0 0;
 }
 
+/* 错误提示条吃全局 .alert.alert-danger；本地类只补跨整行与间距（跨整行：错误在表单顶部，
+   保存失败时不会被滚出视野） */
 .external-form-error {
-  /* 跨整行：错误在表单顶部，保存失败时不会被滚出视野 */
   grid-column: 1 / -1;
   margin: 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--danger-border);
-  background: var(--danger-muted);
-  color: var(--danger);
-  font-size: var(--text-sm);
 }
 
 .external-form-actions {
@@ -2469,11 +2434,11 @@ onBeforeUnmount(() => {
 }
 
 .profile-chip:hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 
 .profile-chip.picked {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 
 .profile-chip.disabled {
@@ -2567,10 +2532,7 @@ onBeforeUnmount(() => {
 }
 
 .clone-status {
-  padding: 3px 8px;
-  border-radius: var(--radius-pill);
   background: var(--surface-2);
-  font-size: var(--text-xs);
 }
 
 .clone-status.training {
@@ -2586,8 +2548,7 @@ onBeforeUnmount(() => {
   color: var(--danger);
 }
 
-.clone-meta,
-.empty-clone {
+.clone-meta {
   color: var(--text-muted);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
@@ -2633,58 +2594,30 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+/* 空态吃全局 .card.empty-card；本地类只补紧凑纵向间距 */
 .empty-clone {
-  margin-top: 14px;
-  padding: 24px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-md);
-  text-align: center;
+  margin-top: var(--space-3);
+  padding: var(--space-4);
 }
 
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: var(--overlay-dim);
-  backdrop-filter: blur(6px);
-}
-
+/* 克隆向导弹窗：骨架吃全局 .modal-overlay/.modal-card.modal-lg/.modal-header/-body/-footer；
+   本页只保留标题排版与内容块布局，不再重定义全局类 */
 .clone-modal {
-  width: min(720px, 100%);
+  /* 固定内容较多时允许卡片内部滚动（全局 modal-body 已 overflow-y:auto） */
   max-height: min(86vh, 900px);
-  overflow: auto;
-  padding: 20px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-lg);
 }
 
-.modal-head,
-.sample-box,
-.consent-row,
-.wizard-status,
-.modal-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.modal-head {
+.clone-head {
   align-items: flex-start;
+  justify-content: space-between;
 }
 
-.modal-head h2 {
+.clone-head h4 {
   margin: 0;
 }
 
-.modal-head p {
-  margin: 5px 0 0;
+.clone-head p {
+  margin: var(--space-1) 0 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
@@ -2703,9 +2636,12 @@ onBeforeUnmount(() => {
 .sample-box,
 .consent-row,
 .wizard-status {
+  display: flex;
+  align-items: center;
   justify-content: flex-start;
-  margin-top: 14px;
-  padding: 12px;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-3);
   border-radius: var(--radius-md);
   background: var(--surface-1);
 }
@@ -2736,13 +2672,7 @@ onBeforeUnmount(() => {
   align-items: flex-start;
 }
 
-.modal-foot {
-  justify-content: flex-end;
-  margin-top: 18px;
-}
-
 @media (max-width: 720px) {
-  .page-head,
   .section-head,
   .key-row {
     align-items: flex-start;
