@@ -122,8 +122,6 @@
       </div>
       <p v-if="installNotice" class="meta">{{ installNotice }}</p>
       <p v-if="installError" class="error-line">{{ installError }}</p>
-      <p v-if="installNotice" class="meta">{{ installNotice }}</p>
-      <p v-if="installError" class="error-line">{{ installError }}</p>
       <div v-if="installedList.length" class="plugin-table-wrap">
         <table class="plugin-table">
           <thead>
@@ -138,44 +136,60 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in installedList" :key="String(item.id)">
-              <td>
+            <tr
+              v-for="item in installedList"
+              :key="String(item.id)"
+              :title="`${String(item.name || item.id)} ${String(item.version || '')} · ${installedStateText(item)} · ${String(item.trustLevel || '')} · ${String(item.keyId || '')} · ${String(item.description || '')}`"
+            >
+              <td class="col-state">
                 <span class="plugin-state" :class="{ 'is-on': isInstalledRunning(item), 'is-bad': item.status === 'broken' }">
                   {{ installedStateText(item) }}
                 </span>
               </td>
-              <td>
+              <td class="col-plugin">
                 <strong>{{ String(item.name || item.id) }}</strong>
                 <span v-if="item.deprecation" class="perm-risk risk-medium" :title="String(item.deprecation)">旧 API</span>
                 <div class="mono">{{ String(item.id) }}</div>
-                <div class="plugin-desc">{{ String(item.description || '—') }}</div>
+                <div class="plugin-desc" :title="String(item.description || '—')">{{ String(item.description || '—') }}</div>
               </td>
-              <td>{{ String(item.version || '—') }}</td>
-              <td>
+              <td class="col-version">{{ String(item.version || '—') }}</td>
+              <td class="col-sign" :title="`${String(item.trustLevel || '')} / ${String(item.keyId || '')}`">
                 <div>{{ String(item.trustLevel || '—') }}</div>
                 <div class="mono">{{ shortKey(item.keyId) }}</div>
               </td>
-              <td>{{ installedPermissionLabel(item) }}</td>
-              <td>{{ formatInstalledTime(item.updatedAt) }}</td>
-              <td>
+              <td class="col-perm" :title="installedPermissionLabel(item)">{{ installedPermissionLabel(item) }}</td>
+              <td class="col-time">{{ formatInstalledTime(item.updatedAt) }}</td>
+              <td class="col-actions">
                 <div class="table-actions">
-                  <button class="btn btn-sm btn-primary" @click="openDetail(item)">查看</button>
-                  <button v-if="isInstalledRunning(item)" class="btn btn-sm" :disabled="runBusy === String(item.id)" @click="runOnce(item)">
-                    {{ runBusy === String(item.id) ? '运行中…' : '运行' }}
-                  </button>
-                  <button v-else class="btn btn-sm" :disabled="startBusy === String(item.id)" @click="startInstalled(item)">
-                    {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
-                  </button>
-                  <button
-                    class="btn btn-sm"
-                    :class="permissionMap[String(item.id)]?.granted ? 'btn-danger' : 'btn-primary'"
-                    :title="permissionMap[String(item.id)]?.granted ? '撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除' : '授权后插件才能调用 manifest 声明的宿主服务'"
-                    @click="toggleInstalledPermission(item)"
+                  <a href="#" class="table-link" @click.prevent="openDetail(item)">查看</a>
+                  <span class="table-sep">|</span>
+                  <a
+                    v-if="isInstalledRunning(item)"
+                    href="#"
+                    class="table-link"
+                    :class="{ disabled: runBusy === String(item.id) }"
+                    @click.prevent="runOnce(item)"
                   >
-                    {{ permissionMap[String(item.id)]?.granted ? '撤销授权' : '授权' }}
-                  </button>
-                  <button class="btn btn-sm btn-ghost" @click="askRollback(item)">回滚</button>
-                  <button class="btn btn-sm btn-danger" @click="askUninstall(item)">卸载</button>
+                    {{ runBusy === String(item.id) ? '运行中…' : '运行' }}
+                  </a>
+                  <a v-else href="#" class="table-link" :class="{ disabled: startBusy === String(item.id) }" @click.prevent="startInstalled(item)">
+                    {{ startBusy === String(item.id) ? '启动中…' : '启动' }}
+                  </a>
+                  <template v-if="!permissionMap[String(item.id)]?.granted">
+                    <span class="table-sep">|</span>
+                    <a href="#" class="table-link" title="授权后插件才能调用 manifest 声明的宿主服务" @click.prevent="toggleInstalledPermission(item)">授权</a>
+                  </template>
+                  <span class="table-sep">|</span>
+                  <a
+                    href="#"
+                    class="table-link"
+                    title="更多操作：撤销授权 / 回滚 / 卸载"
+                    @mouseenter="openMoreMenu($event, item)"
+                    @focus="openMoreMenu($event, item)"
+                    @click.prevent="openMoreMenu($event, item)"
+                  >
+                    更多
+                  </a>
                 </div>
               </td>
             </tr>
@@ -397,6 +411,30 @@
       </p>
     </ConfirmDialog>
 
+    <Teleport to="body">
+      <div
+        v-if="moreItem"
+        class="more-popover"
+        role="menu"
+        :style="morePosition"
+        @mouseenter="keepMoreMenu"
+        @mouseleave="scheduleCloseMore"
+      >
+        <a
+          href="#"
+          class="more-popover-item danger"
+          role="menuitem"
+          :class="{ disabled: !permissionMap[String(moreItem.id)]?.granted }"
+          title="撤销只停用宿主服务调用；文件/进程权限需卸载插件才会移除"
+          @click.prevent="runMore(() => toggleInstalledPermission(moreItem!))"
+        >
+          撤销授权
+        </a>
+        <a href="#" class="more-popover-item danger" role="menuitem" @click.prevent="runMore(() => askRollback(moreItem!))">回滚</a>
+        <a href="#" class="more-popover-item danger" role="menuitem" @click.prevent="runMore(() => askUninstall(moreItem!))">卸载</a>
+      </div>
+    </Teleport>
+
     <PluginDetailDialog
       :visible="detailVisible"
       :item="detailItem"
@@ -456,6 +494,38 @@ const installedList = computed(() => Object.values(installed.value.plugins ?? {}
 /** 表格 + 查看弹窗 */
 const detailVisible = ref(false)
 const detailItem = ref<Record<string, unknown> | null>(null)
+const moreItem = ref<Record<string, unknown> | null>(null)
+const morePosition = ref({ left: '0px', top: '0px' })
+let moreCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+function openMoreMenu(event: MouseEvent | FocusEvent, item: Record<string, unknown>): void {
+  if (moreCloseTimer) clearTimeout(moreCloseTimer)
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const width = 150
+  morePosition.value = {
+    left: `${Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width))}px`,
+    top: `${rect.bottom + 4}px`
+  }
+  moreItem.value = item
+}
+
+function keepMoreMenu(): void {
+  if (moreCloseTimer) clearTimeout(moreCloseTimer)
+  moreCloseTimer = null
+}
+
+function scheduleCloseMore(): void {
+  if (moreCloseTimer) clearTimeout(moreCloseTimer)
+  moreCloseTimer = setTimeout(() => {
+    moreItem.value = null
+    moreCloseTimer = null
+  }, 120)
+}
+
+function runMore(action: () => void): void {
+  moreItem.value = null
+  action()
+}
 /** 「运行一次」正在执行的插件 id（防连点） */
 const runBusy = ref('')
 /** 「启动/重试」正在执行的插件 id（防连点） */
@@ -1517,10 +1587,36 @@ onUnmounted(() => {
 }
 .plugin-table {
   width: 100%;
-  min-width: 820px;
-  border-collapse: collapse;
+  min-width: 980px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: var(--text-sm);
 }
+/* 操作列固定在右侧；左侧信息列横向滚动时按钮始终可见 */
+.plugin-table th:last-child,
+.plugin-table td:last-child {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  width: 150px;
+  min-width: 150px;
+  overflow: visible;
+  /* sticky 单元格必须有实色背景；用 color-mix 半透明 token 会让左侧文字透出来 */
+  background: var(--bg-elevated);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 8px -8px var(--border);
+}
+.plugin-table tr:hover td:last-child {
+  background: var(--bg-elevated);
+}
+.plugin-table .col-state { width: 82px; }
+.plugin-table .col-version { width: 62px; }
+.plugin-table .col-sign { width: 104px; }
+.plugin-table .col-perm { width: 96px; }
+.plugin-table .col-time { width: 150px; }
+.plugin-table .col-plugin { width: auto; }
+.plugin-table td { overflow: hidden; text-overflow: ellipsis; }
 .plugin-table th,
 .plugin-table td {
   padding: 8px 10px;
@@ -1531,6 +1627,7 @@ onUnmounted(() => {
 .plugin-table th {
   color: var(--text-secondary);
   font-weight: 500;
+  text-align: center;
   white-space: nowrap;
 }
 .plugin-table tr:hover td {
@@ -1551,8 +1648,103 @@ onUnmounted(() => {
 }
 .table-actions {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
   flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.table-link {
+  color: var(--info);
+  text-decoration: none;
+  cursor: pointer;
+}
+.table-link:hover {
+  color: var(--info-hover);
+  text-decoration: underline;
+}
+.table-link.disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.table-sep {
+  color: var(--border);
+}
+.more-popover {
+  position: fixed;
+  z-index: 2200;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+}
+.more-popover-item {
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  color: var(--text-primary);
+  text-decoration: none;
+  cursor: pointer;
+}
+.more-popover-item:hover {
+  background: var(--surface-1);
+}
+.more-popover-item.danger {
+  color: var(--danger);
+}
+.more-popover-item.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.more-actions {
+  position: relative;
+}
+.more-menu {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 5;
+  min-width: 130px;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  flex-direction: column;
+  gap: 2px;
+}
+.more-actions:hover .more-menu,
+.more-actions:focus-within .more-menu {
+  display: flex;
+}
+.more-item {
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: 6px 8px;
+  text-align: left;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+}
+.more-item:hover {
+  background: var(--surface-1);
+}
+.more-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.more-item.danger,
+.more-item.btn-danger {
+  color: var(--danger);
+  background: transparent;
+  border-color: transparent;
+}
+.more-item.btn-danger:hover {
+  background: var(--surface-1);
 }
 .plugin-state {
   display: inline-flex;

@@ -49,12 +49,15 @@
         <section v-else-if="activeTab === 'settings'" class="detail-settings">
           <p v-if="!fields.length" class="muted">该插件没有 configSchema 配置项。</p>
           <label v-for="field in fields" :key="field.key" class="field">
-            <span>{{ field.label }}（{{ field.type }}）</span>
+            <span>{{ field.label }}</span>
             <select v-if="field.enumValues.length" v-model="configValues[field.key]" class="form-select">
-              <option v-for="value in field.enumValues" :key="String(value)" :value="value">{{ value }}</option>
+              <option v-for="(value, index) in field.enumValues" :key="String(value)" :value="value">
+                {{ field.enumNames[index] ?? value }}
+              </option>
             </select>
             <input v-else-if="field.type === 'boolean'" v-model="configValues[field.key]" type="checkbox" />
-            <input v-else v-model="configValues[field.key]" class="form-input" :type="field.type === 'number' ? 'number' : 'text'" />
+            <input v-else-if="field.type === 'number'" v-model.number="configValues[field.key]" class="form-input" type="number" />
+            <input v-else v-model="configValues[field.key]" class="form-input" type="text" />
           </label>
           <button v-if="fields.length" class="btn btn-primary" :disabled="busy" @click="saveConfig">保存配置</button>
         </section>
@@ -102,7 +105,7 @@
 
       <footer class="plugin-detail-actions">
         <button class="btn btn-sm" :disabled="busy" @click="startPlugin">{{ running ? '运行一次' : '启动' }}</button>
-        <button class="btn btn-sm" :disabled="busy" @click="rollback">回滚</button>
+        <button class="btn btn-sm btn-danger" :disabled="busy" @click="rollback">回滚</button>
         <button class="btn btn-sm" :disabled="busy" @click="exportData">导出数据…</button>
         <button class="btn btn-sm" :class="permissionGranted ? 'btn-danger' : 'btn-primary'" @click="togglePermission">
           {{ permissionGranted ? '撤销权限' : '授权' }}
@@ -162,12 +165,15 @@ const notice = ref('')
 const error = ref('')
 
 const fields = computed(() => {
-  const schema = props.item?.configSchema as { properties?: Record<string, { type?: string; title?: string; enum?: unknown[]; default?: unknown }> } | undefined
+  const schema = props.item?.configSchema as {
+    properties?: Record<string, { type?: string; title?: string; enum?: unknown[]; enumNames?: unknown[]; default?: unknown }>
+  } | undefined
   return Object.entries(schema?.properties ?? {}).map(([key, value]) => ({
     key,
     label: value.title ?? key,
     type: value.type ?? 'string',
     enumValues: value.enum ?? [],
+    enumNames: (value.enumNames ?? []).map((name) => String(name)),
     default: value.default
   }))
 })
@@ -392,6 +398,8 @@ watch(
 }
 .plugin-detail-dialog {
   width: min(980px, 94vw);
+  /* 固定高度，切换页签时不再随内容长短抖动 */
+  height: min(760px, 90vh);
   max-height: 90vh;
   display: flex;
   flex-direction: column;
@@ -434,6 +442,8 @@ watch(
   border-bottom-color: var(--accent);
 }
 .plugin-detail-body {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 16px;
 }

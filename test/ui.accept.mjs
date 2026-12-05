@@ -2439,13 +2439,13 @@ await r.check('U30', '插件管理页「运行一次/启动」：隔离子进程
   assert(installedStart >= 0, '已安装插件卡片存在')
   const installedSlice = src.slice(installedStart, installedStart + 2600)
   assert(/\{\{ runBusy/.test(installedSlice), '已安装插件表格应有运行按钮（忙碌态文案）')
-  assert(/@click="runOnce\(item\)"/.test(installedSlice), '按钮必须接 runOnce(item)')
-  assert(/class="btn btn-sm"/.test(installedSlice), '复用现有 btn btn-sm 样式')
+  assert(/@click(?:\.prevent)?="runOnce\(item\)"/.test(installedSlice), '操作必须接 runOnce(item)')
+  assert(/class="table-link"/.test(installedSlice), '表格操作用轻量文字链接')
   assert(/runBusy === String\(item\.id\)/.test(installedSlice), '运行中按插件 id 禁用（防连点）')
   // 非 running 时给「启动」恢复入口（保存配置重启失败/熔断后会停在 stopped）
   assert(/v-if="isInstalledRunning\(item\)"/.test(installedSlice), 'running 才显示「运行一次」')
   assert(/v-else/.test(installedSlice), '非 running 显示「启动」')
-  assert(/@click="startInstalled\(item\)"/.test(installedSlice), '启动按钮接 startInstalled(item)')
+  assert(/@click(?:\.prevent)?="startInstalled\(item\)"/.test(installedSlice), '启动接 startInstalled(item)')
   assert(/startBusy === String\(item\.id\)/.test(installedSlice), '启动中按插件 id 禁用（防连点）')
 
   const runStart = src.indexOf('async function runOnce')
