@@ -210,6 +210,18 @@ export function registerContentIpc(manager: ContentManager): void {
           inputTokens: aggregate.inputTokens,
           outputTokens: aggregate.outputTokens
         })
+        // 失败/零产出收尾：只删「本轮新建」的空占位草稿（取消保留——中止时用户仍能看到载体）。
+        // 对抗审查 P1-2/P2-8：不能按「空」删任意草稿（用户只填了 topic 的既有草稿要保护），
+        // 也不能只在 !ok 时删（三路空文本 done 会留下空草稿）；用 run.createdDraftId 表达来源。
+        if (!outcome.cancelled && run.createdDraftId) {
+          try {
+            const removed = await manager.discardEmptyDraft(run.projectId, run.createdDraftId)
+            // 草稿被删后，配图 KV 索引/资产目录也要级联清，避免孤儿
+            if (removed) await registeredImages?.removeForContent(run.projectId, run.createdDraftId)
+          } catch {
+            /* 清理是尽力而为：失败不影响生成结果/记录 */
+          }
+        }
       })()
         .catch(() => undefined)
         .finally(() => activeGens.delete(run.genTaskId))

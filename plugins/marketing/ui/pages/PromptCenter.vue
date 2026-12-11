@@ -221,21 +221,75 @@
           要关闭编辑锁：输入当前 PIN，新 PIN 留空，点下方「解除锁定」即可。
         </p>
         <p class="text-sm text-muted">
-          PIN 经系统安全存储加密保存，不明文落盘，也不进日志。开启前请记牢：忘记 PIN 没有自助找回入口。
+          PIN 经系统安全存储加密保存，不明文落盘，也不进日志。忘记 PIN 可用恢复密码重置。
         </p>
-        <label v-if="lock.locked" class="text-sm">当前 PIN</label>
-        <input v-if="lock.locked" v-model="lockDialog.currentPin" type="password" class="form-input" placeholder="输入当前 PIN" autocomplete="off" />
-        <label class="text-sm">{{ lock.locked ? '新 PIN（留空则仅解除）' : '设置 PIN' }}</label>
-        <input v-model="lockDialog.newPin" type="password" class="form-input" placeholder="6-12 位字母或数字" autocomplete="off" />
-        <!-- 二次确认只在「真的要设置新 PIN」时出现：首次开启必填；已锁时填了新 PIN 才出现，留空解除不打扰 -->
-        <template v-if="showPinConfirm">
-          <label class="text-sm">确认 PIN</label>
-          <input v-model="lockDialog.confirmPin" type="password" class="form-input" placeholder="再输入一次，两次必须一致" autocomplete="off" />
+        <!-- 口径（对抗审查 P1）：恢复码是公开项目地址，本机任何使用者都能重置；这道锁只防误触，不防他人 -->
+        <p class="text-sm text-muted">
+          提醒：编辑锁的作用是防误触，不用于防他人。恢复密码是本项目地址，本机任何使用者都能用它重设 PIN。
+        </p>
+        <!-- 忘记 PIN：只在已锁时出现；恢复码对错仍由主进程判定，这里只负责采集输入 -->
+        <div v-if="lock.locked" class="pc-recover-entry">
+          <button type="button" class="btn btn-sm" @click="toggleRecovery()">
+            {{ lockDialog.recoverOpen ? '收起恢复区' : '忘记 PIN？' }}
+          </button>
+        </div>
+        <div v-if="lock.locked && lockDialog.recoverOpen" class="pc-recover-form">
+          <p class="text-sm text-muted">
+            输入恢复密码与新 PIN，即可把编辑锁重设为新 PIN（不会解除编辑锁）。恢复密码是项目地址：
+          </p>
+          <p class="text-sm pc-recover-code">https://github.com/bscwdg/umi-claw</p>
+          <label class="text-sm">恢复密码</label>
+          <input
+            v-model="lockDialog.recoveryCode"
+            type="password"
+            class="form-input"
+            placeholder="输入恢复密码"
+            autocomplete="off"
+          />
+          <label class="text-sm">新 PIN</label>
+          <input
+            v-model="lockDialog.recoverPin"
+            type="password"
+            class="form-input"
+            placeholder="6-12 位字母或数字"
+            autocomplete="off"
+          />
+          <label class="text-sm">确认新 PIN</label>
+          <input
+            v-model="lockDialog.recoverConfirmPin"
+            type="password"
+            class="form-input"
+            placeholder="再输入一次，两次必须一致"
+            autocomplete="off"
+          />
+          <div class="pc-recover-actions">
+            <button type="button" class="btn btn-primary" :disabled="busy" @click="confirmRecovery()">重置 PIN</button>
+          </div>
+        </div>
+        <!-- 恢复区展开时隐藏常规改 PIN 表单：两个「新 PIN」同屏很容易填错（对抗审查 P4） -->
+        <template v-if="!lockDialog.recoverOpen">
+          <label v-if="lock.locked" class="text-sm">当前 PIN</label>
+          <input v-if="lock.locked" v-model="lockDialog.currentPin" type="password" class="form-input" placeholder="输入当前 PIN" autocomplete="off" />
+          <label class="text-sm">{{ lock.locked ? '新 PIN（留空则仅解除）' : '设置 PIN' }}</label>
+          <input v-model="lockDialog.newPin" type="password" class="form-input" placeholder="6-12 位字母或数字" autocomplete="off" />
+          <!-- 二次确认只在「真的要设置新 PIN」时出现：首次开启必填；已锁时填了新 PIN 才出现，留空解除不打扰 -->
+          <template v-if="showPinConfirm">
+            <label class="text-sm">确认 PIN</label>
+            <input v-model="lockDialog.confirmPin" type="password" class="form-input" placeholder="再输入一次，两次必须一致" autocomplete="off" />
+          </template>
         </template>
       </div>
       <div class="pc-dialog-actions">
         <button type="button" class="btn" @click="lockDialog.open = false">取消</button>
-        <button type="button" class="btn btn-primary" :disabled="busy" @click="confirmLockAction()">{{ lockSubmitLabel }}</button>
+        <button
+          v-if="!lockDialog.recoverOpen"
+          type="button"
+          class="btn btn-primary"
+          :disabled="busy"
+          @click="confirmLockAction()"
+        >
+          {{ lockSubmitLabel }}
+        </button>
       </div>
     </ModalShell>
   </div>
@@ -253,6 +307,7 @@ import {
   buildSavePlan,
   buildVersionView,
   decideLockAction,
+  decideRecoveryAction,
   decideSaveRequest,
   diffDraft,
   initialDraft,
@@ -260,7 +315,8 @@ import {
   validateDraft,
   type LockActionDecision,
   type PromptRecordView,
-  type PromptSpecView
+  type PromptSpecView,
+  type RecoveryActionDecision
 } from '../promptEditor'
 
 const { showToast } = useToast()
@@ -605,7 +661,18 @@ async function doReset(): Promise<void> {
 }
 
 // ── 编辑锁设置/解除 ──
-const lockDialog = reactive({ open: false, title: '', currentPin: '', newPin: '', confirmPin: '' })
+const lockDialog = reactive({
+  open: false,
+  title: '',
+  currentPin: '',
+  newPin: '',
+  confirmPin: '',
+  // 忘记 PIN 的恢复区：恢复码 + 新 PIN 两次输入；恢复码对错由主进程判
+  recoverOpen: false,
+  recoveryCode: '',
+  recoverPin: '',
+  recoverConfirmPin: ''
+})
 
 // 二次确认输入框的显隐：首次开启必填；已锁时只有填了新 PIN（=改 PIN）才需要，留空解除不打扰
 const showPinConfirm = computed(() => !lock.locked || lockDialog.newPin.trim().length > 0)
@@ -620,7 +687,77 @@ function openLockDialog(): void {
   lockDialog.currentPin = ''
   lockDialog.newPin = ''
   lockDialog.confirmPin = ''
+  lockDialog.recoverOpen = false
+  lockDialog.recoveryCode = ''
+  lockDialog.recoverPin = ''
+  lockDialog.recoverConfirmPin = ''
   lockDialog.open = true
+}
+
+// 切换恢复区：展开时清掉可能残留的输入，避免把上一次的恢复码/新 PIN 留在 password 框里
+function toggleRecovery(): void {
+  lockDialog.recoverOpen = !lockDialog.recoverOpen
+  if (lockDialog.recoverOpen) {
+    lockDialog.recoveryCode = ''
+    lockDialog.recoverPin = ''
+    lockDialog.recoverConfirmPin = ''
+  }
+}
+
+// 恢复区提交：先过纯逻辑前置校验（空/不一致/格式错留在弹窗里改），通过后再发 IPC。
+// 恢复码是否正确不在这里判——那是主进程的职责，UI 只做表单完整性检查。
+function confirmRecovery(): void {
+  if (busy.value) return
+  const decision = decideRecoveryAction({
+    recoveryCode: lockDialog.recoveryCode,
+    newPin: lockDialog.recoverPin,
+    confirmPin: lockDialog.recoverConfirmPin
+  })
+  if (decision.action === 'block') {
+    showToast(decision.message, 'warning')
+    return
+  }
+  void doRecoveryReset(decision)
+}
+
+async function doRecoveryReset(decision: RecoveryActionDecision): Promise<void> {
+  if (decision.action !== 'reset') return
+  busy.value = true
+  try {
+    const res = await marketingApi().prompt.lockRecover({
+      recoveryCode: decision.recoveryCode,
+      pin: decision.pin
+    })
+    if (!res?.ok) {
+      // 按 code/reason 分支：恢复码错单独提示，安全存储不可用给环境提示，其余走信封文案
+      const code = res?.error?.code
+      const reason = res?.error?.details?.reason
+      if (code === 'PLUGIN_PERMISSION_DENIED' && reason === 'prompt-recovery-mismatch') {
+        showToast('恢复密码不正确，无法重置 PIN', 'warning')
+      } else if (code === 'SETUP_REQUIRED') {
+        showToast(res?.error?.message ?? '当前环境不支持安全存储，无法重置 PIN', 'error')
+      } else {
+        showToast(res?.error?.message ?? '重置 PIN 失败', 'error')
+      }
+      return
+    }
+    // 成功才关窗：失败分支上面已 return，恢复区与已填内容都保留，改对恢复码再试即可
+    lockDialog.open = false
+    lockDialog.recoverOpen = false
+    // 成功即清掉所有明文 PIN 输入（含切到恢复区前可能填过的常规字段），reactive 里不长期留值
+    lockDialog.recoveryCode = ''
+    lockDialog.recoverPin = ''
+    lockDialog.recoverConfirmPin = ''
+    lockDialog.currentPin = ''
+    lockDialog.newPin = ''
+    lockDialog.confirmPin = ''
+    showToast('PIN 已重置，请用新 PIN 保存提示词', 'success')
+    await loadAll()
+  } catch (e) {
+    showToast((e as Error)?.message ?? '重置 PIN 失败', 'error')
+  } finally {
+    busy.value = false
+  }
 }
 
 // 编辑锁弹窗的确认动作：先过纯逻辑校验（不一致/格式错留在弹窗里改，不关窗、不丢已输入内容），
@@ -862,5 +999,26 @@ onMounted(loadAll)
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+/* 忘记 PIN 的恢复区：与常规表单用虚线分隔，降低「日常改 PIN」时误入的概率 */
+.pc-recover-entry {
+  display: flex;
+  justify-content: flex-start;
+}
+.pc-recover-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border-muted);
+}
+.pc-recover-code {
+  word-break: break-all;
+  color: var(--info);
+}
+.pc-recover-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-2);
 }
 </style>

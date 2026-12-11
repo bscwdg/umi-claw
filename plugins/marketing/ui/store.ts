@@ -398,6 +398,10 @@ export interface ImageGeneratePayload {
   prompts: string[]
   count: number
   size?: '2K' | '3K'
+  /** raw=用户描述（主进程追加画面句）；final=确认页里最终提示词（原样发送） */
+  promptMode?: 'raw' | 'final'
+  /** 逐页参考图（data URL，与 prompts 对齐；有值时走 Seedream 图生图） */
+  references?: string[][]
   /** 归属内容：生成成功后主进程会把资产索引到这条内容下 */
   contentId?: string | null
 }
@@ -417,12 +421,48 @@ export interface ContentImageItem {
 export interface ImageGenResultView {
   level: 'L1' | 'L3'
   reason: string | null
-  /** 实际发给 skill 的完整提示词（主进程回传；旧字段缺失时 UI 回落草稿） */
+  /** 实际发给 skill 的完整提示词（多张时用空行连接；旧字段缺失时 UI 回落草稿） */
   composedPrompt?: string
-  images: Array<{ url: string; localPath: string | null; assetRel: string | null; downloadOk: boolean }>
+  /** 逐张实际发送的提示词（确认页展示/结果区核对用） */
+  composedPrompts?: string[]
+  images: Array<{
+    url: string
+    localPath: string | null
+    assetRel: string | null
+    downloadOk: boolean
+    /** 这张图对应 composedPrompts 的下标（旧后端缺失时按成功图顺序兜底） */
+    promptIndex?: number
+  }>
   cards: Array<{ prompt: string; aspect: string; note: string }>
   progress: string[]
   durationMs: number
+  /** 逐张生成里失败的张数（部分成功时 >0） */
+  failedCount?: number
+  /** 失败张下标（对应 composedPrompts） */
+  failedIndexes?: number[]
+}
+
+/** P1：从参考图学到的风格（与 domain LearnedImageStyle 对齐） */
+export interface LearnedImageStyleView {
+  id: string
+  name: string
+  tagline: string
+  prompt: string
+  bestFor: string[]
+  source: 'reference'
+  palette: string
+  fonts: string
+  composition: string
+  decoration: string
+  mood: string
+  createdAt: number
+}
+
+/** P1：AI 方案建议（未组装提示词；UI 用 imagePlan.composePagePrompt 组装） */
+export interface ImagePlanSuggestionView {
+  styleId: string
+  reason: string
+  pages: Array<{ role: string; title: string; points: string[]; visual: string }>
 }
 
 /** 生成记录（主进程 ContentRunView 的渲染端子集；F1） */
@@ -438,6 +478,8 @@ export interface ContentRunRowView {
 /** 生成入参（与主进程 GenerateContentSpec 一致；platform 必填） */
 export interface ContentGenerateSpec {
   contentId?: string | null
+  /** 仅「重试」用：cursor 里的草稿可能已被失败清理，允许回落新建 */
+  allowMissingDraft?: boolean
   contentType?: string
   businessLine?: string | null
   platform: string
@@ -1755,6 +1797,9 @@ export const useMarketingStore = defineStore('marketing', () => {
   //   - 不自动发布（硬规则 10）：状态推进/发布标记全是人工按钮。
   const contents = ref<ContentItem[]>([]) as Ref<ContentItem[]>
   const contentsLoading = ref<boolean>(false)
+  /** 生成前正在等待 OpenClaw 网关就绪（首次启动/维护可能数分钟）：UI 用它显示等待态并允许停止 */
+  const gatewayWaiting = ref<boolean>(false)
+  let gatewayWaitCancelled = false
   const contentGen = ref<ContentGenState | null>(null) as Ref<ContentGenState | null>
   let contentStreamIds = new Set<string>()
   let contentOff: Array<() => void> = []
@@ -1954,6 +1999,50 @@ export const useMarketingStore = defineStore('marketing', () => {
     return Array.isArray(res.data) ? res.data : []
   }
 
+  // ── P1：本地风格库（从参考图学到的风格） + AI 方案建议 ─────────────────────
+
+  async function listLearnedImageStyles(): Promise<LearnedImageStyleView[]> {
+    const res = (await marketingApi().content.images.styles.list()) as IpcEnvelope<LearnedImageStyleView[]>
+    if (!res?.ok) throw envelopeToError(res, '读取风格库失败')
+    return Array.isArray(res.data) ? res.data : []
+  }
+
+  async function saveLearnedImageStyle(style: LearnedImageStyleView): Promise<LearnedImageStyleView[]> {
+    const res = (await marketingApi().content.images.styles.save(style)) as IpcEnvelope<LearnedImageStyleView[]>
+    if (!res?.ok) throw envelopeToError(res, '保存风格失败')
+    return Array.isArray(res.data) ? res.data : []
+  }
+
+  async function removeLearnedImageStyle(id: string): Promise<LearnedImageStyleView[]> {
+    const res = (await marketingApi().content.images.styles.remove(id)) as IpcEnvelope<LearnedImageStyleView[]>
+    if (!res?.ok) throw envelopeToError(res, '删除风格失败')
+    return Array.isArray(res.data) ? res.data : []
+  }
+
+  /** 从参考图学风格（多模态模型；失败由 UI 提示，不影响内置风格） */
+  async function learnImageStyle(projectId: string, images: string[]): Promise<LearnedImageStyleView> {
+    const res = (await marketingApi().content.images.styles.learn(projectId, images)) as IpcEnvelope<LearnedImageStyleView>
+    if (!res?.ok) throw envelopeToError(res, '从参考图学风格失败')
+    return res.data
+  }
+
+  /** AI 按文案出方案（模型没给出可用方案时返回空数组，UI 回落本地 3 套） */
+  async function suggestImagePlans(
+    projectId: string,
+    input: {
+      topic?: string | null
+      title?: string | null
+      content?: string | null
+      count: number
+      styles: Array<{ id: string; name: string; tagline: string }>
+      roles: Array<{ id: string; name: string; hint: string }>
+    }
+  ): Promise<ImagePlanSuggestionView[]> {
+    const res = (await marketingApi().content.images.planSuggest(projectId, input)) as IpcEnvelope<ImagePlanSuggestionView[]>
+    if (!res?.ok) throw envelopeToError(res, 'AI 生成方案失败')
+    return Array.isArray(res.data) ? res.data : []
+  }
+
   /**
    * M3a：配图 Key 状态。
    * source=plugin 表示插件设置里单独填过；source=model 表示正在复用模型配置页的 ark- Key；
@@ -2021,6 +2110,27 @@ export const useMarketingStore = defineStore('marketing', () => {
   }
 
   /**
+   * 生成前等待网关就绪：OpenClaw 首次启动/维护（大库完整性检查、会话回填）可能持续数分钟，
+   * 这段时间里直接发请求只会得到 OPENCLAW_NOT_READY / OPENCLAW_TIMEOUT，还会白建一条空草稿。
+   * 这里复用 marketing:gateway:ensureReady（主进程单飞 + 10 分钟预算），就绪后再真正发起生成。
+   * 返回 false = 用户点了「停止生成」（ensureReady 本身不可中断，但保证不再继续发生成请求）。
+   */
+  async function waitGatewayReady(): Promise<boolean> {
+    gatewayWaitCancelled = false
+    gatewayWaiting.value = true
+    try {
+      const res = (await marketingApi().gateway.ensureReady()) as IpcEnvelope<{ ready?: boolean }>
+      if (!res?.ok) throw envelopeToError(res, 'OpenClaw 网关未就绪')
+      if (res.data?.ready !== true) {
+        throw new MarketingIpcError('OPENCLAW_NOT_READY', 'OpenClaw 网关未就绪，请稍后重试')
+      }
+      return !gatewayWaitCancelled
+    } finally {
+      gatewayWaiting.value = false
+    }
+  }
+
+  /**
    * 发起一次生成（3 版供选）。返回后三路开始流式；若 await 期间切商家/停止（代际变了），
    * 结果丢弃并补发 abort，返回 null（同 05b 语义）。
    */
@@ -2033,6 +2143,9 @@ export const useMarketingStore = defineStore('marketing', () => {
     contentCurrentProjectId = projectId
     ensureContentSubscription()
     try {
+      // 先等网关就绪，再创建草稿/发起三路流：避免「启动中必失败 + 留空草稿」
+      const ready = await waitGatewayReady()
+      if (!ready || seq !== contentCallSeq) return null
       const res = (await marketingApi().content.generate(projectId, spec)) as IpcEnvelope<any>
       if (seq !== contentCallSeq) {
         const staleId = String(res?.ok && res.data?.genTaskId ? res.data.genTaskId : '') || null
@@ -2085,6 +2198,13 @@ export const useMarketingStore = defineStore('marketing', () => {
 
   /** 停止生成（两路定位）：先断上游再收尾 UI；幂等 */
   async function stopGenerate(): Promise<void> {
+    // 还在等网关就绪：没有 genTaskId 可中止，但必须让等待结束后的续体不再发起生成
+    if (gatewayWaiting.value) {
+      gatewayWaitCancelled = true
+      contentCallSeq += 1
+      gatewayWaiting.value = false
+      return
+    }
     const gen = contentGen.value
     const id = gen?.genTaskId ?? null
     const pid = gen?.projectId ?? contentCurrentProjectId
@@ -2109,6 +2229,10 @@ export const useMarketingStore = defineStore('marketing', () => {
   /** 清空生成面板（采纳完成/忽略/切商家）；推代际使在途 await 续体失效 */
   function clearGenerate(): void {
     contentCallSeq += 1
+    // 对抗审查 P1-5：clearGenerate 常用于切商家/卸载；等待网关不能只靠 finally 复位，
+    // 否则新页面会卡在「等待中」且按钮禁用（旧 wait 的 seq 已失效，永远不会真的开始）。
+    gatewayWaitCancelled = true
+    gatewayWaiting.value = false
     contentGen.value = null
     contentStreamIds = new Set()
   }
@@ -2453,6 +2577,8 @@ export const useMarketingStore = defineStore('marketing', () => {
     contentsLoading,
     contentGen,
     contentGenStreaming,
+    /** 生成前正在等待 OpenClaw 就绪（首次启动/维护可能数分钟） */
+    gatewayWaiting,
     loadContents,
     createContent,
     updateContent,
@@ -2464,6 +2590,12 @@ export const useMarketingStore = defineStore('marketing', () => {
     generateImages,
     readImageAsset,
     listContentImages,
+    // P1：本地风格库 + 参考图学风格 + AI 方案建议
+    listLearnedImageStyles,
+    saveLearnedImageStyle,
+    removeLearnedImageStyle,
+    learnImageStyle,
+    suggestImagePlans,
     // M3a：配图 Key 设置入口（状态只回来源）
     getImageKeyStatus,
     setImageKey,

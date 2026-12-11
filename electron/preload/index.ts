@@ -623,7 +623,7 @@ const api = {
       // 一次生成 3 版供选（三路并行流式；硬规则 10：产出一律人工采纳，永不自动发）
       generate: (
         projectId: string,
-        spec: { contentId?: string | null; contentType?: string; businessLine?: string | null; platform: string; topic?: string | null; title?: string | null; customer?: string | null; sourceTopicId?: string | null; query?: string | null; previousDraft?: string | null; feedback?: string | null }
+        spec: { contentId?: string | null; allowMissingDraft?: boolean; contentType?: string; businessLine?: string | null; platform: string; topic?: string | null; title?: string | null; customer?: string | null; sourceTopicId?: string | null; query?: string | null; previousDraft?: string | null; feedback?: string | null }
       ) => ipcRenderer.invoke('marketing:content:generate', projectId, spec),
       // 停止生成：两路定位（同 05b 口径）；幂等
       abortGenerate: (genTaskId?: string | null, projectId?: string | null) =>
@@ -647,7 +647,18 @@ const api = {
       images: {
         generate: (
           projectId: string,
-          payload: { runId: string; prompts: string[]; count: number; size?: '2K' | '3K' }
+          payload: {
+            runId: string
+            prompts: string[]
+            count: number
+            size?: '2K' | '3K'
+            /** raw=用户描述（主进程追加比例/构图句）；final=生图确认页里最终提示词（原样发送） */
+            promptMode?: 'raw' | 'final'
+            /** 逐页参考图（data URL，与 prompts 对齐；有值时走图生图） */
+            references?: string[][]
+            /** 归属内容：生成成功后主进程把资产索引到这条内容下 */
+            contentId?: string | null
+          }
         ) => ipcRenderer.invoke('marketing:content:images:generate', projectId, payload),
         assetRead: (runId: string, relPath: string) =>
           ipcRenderer.invoke('marketing:content:images:asset:read', runId, relPath),
@@ -657,7 +668,27 @@ const api = {
         // M3a：Key 设置入口（只回来源，不回 Key 本体）
         keyStatus: () => ipcRenderer.invoke('marketing:content:images:key:status'),
         keySet: (value: string) => ipcRenderer.invoke('marketing:content:images:key:set', value),
-        keyClear: () => ipcRenderer.invoke('marketing:content:images:key:clear')
+        keyClear: () => ipcRenderer.invoke('marketing:content:images:key:clear'),
+        // P1：本地风格库（从参考图学到）+ 从参考图学风格
+        styles: {
+          list: () => ipcRenderer.invoke('marketing:content:images:styles:list'),
+          save: (style: unknown) => ipcRenderer.invoke('marketing:content:images:styles:save', { style }),
+          remove: (id: string) => ipcRenderer.invoke('marketing:content:images:styles:remove', id),
+          learn: (projectId: string, images: string[]) =>
+            ipcRenderer.invoke('marketing:content:images:styles:learn', projectId, { images })
+        },
+        // P1：AI 按文案出方案（失败时渲染端回落本地 3 套）
+        planSuggest: (
+          projectId: string,
+          input: {
+            topic?: string | null
+            title?: string | null
+            content?: string | null
+            count: number
+            styles: Array<{ id: string; name: string; tagline: string }>
+            roles: Array<{ id: string; name: string; hint: string }>
+          }
+        ) => ipcRenderer.invoke('marketing:content:images:plan:suggest', projectId, input)
       }
     },
     // Commit 11：热点雷达。list 打开页看时间差决定是否立即采集（force 强制）；
@@ -695,7 +726,11 @@ const api = {
       lockSet: (input: { pin: string; oldPin?: string | null }) =>
         ipcRenderer.invoke('marketing:prompt:lock:set', input),
       lockClear: (input: { pin: string }) =>
-        ipcRenderer.invoke('marketing:prompt:lock:clear', input)
+        ipcRenderer.invoke('marketing:prompt:lock:clear', input),
+      // 忘记 PIN：用恢复密码把编辑锁重设为新 PIN。恢复码是公开项目地址（UI 会展示），
+      // 桥只透传、不缓存/不回显；判定（timingSafeEqual/哈希）只在主进程。
+      lockRecover: (input: { recoveryCode: string; pin: string }) =>
+        ipcRenderer.invoke('marketing:prompt:lock:recover', input)
     }
   },
 

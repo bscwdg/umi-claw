@@ -153,6 +153,48 @@ export function decideLockAction(state: {
   return { action: 'set', pin: newPin, oldPin: locked ? currentPin : null }
 }
 
+export type RecoveryActionDecision =
+  | {
+      action: 'block'
+      reason: 'RECOVERY_REQUIRED' | 'NEW_PIN_REQUIRED' | 'PIN_MISMATCH' | 'PIN_FORMAT'
+      message: string
+    }
+  | { action: 'reset'; recoveryCode: string; pin: string }
+
+/**
+ * 「忘记 PIN」恢复区的提交决策（纯函数）：只做前置形态校验，恢复码是否正确由主进程比对。
+ * 为什么不在渲染端判恢复码：比对逻辑属于主进程（渲染端判定可被改包/改源码绕过，当安全边界是假锁）。
+ * 注意：恢复码本身是公开项目地址（UI 会展示），不是秘密；这里只保证「填了恢复码、新 PIN 两次一致且形态合法」。
+ */
+export function decideRecoveryAction(state: {
+  recoveryCode?: string | null
+  newPin?: string | null
+  confirmPin?: string | null
+}): RecoveryActionDecision {
+  const recoveryCode = typeof state.recoveryCode === 'string' ? state.recoveryCode : ''
+  const newPin = typeof state.newPin === 'string' ? state.newPin : ''
+  const confirmPin = typeof state.confirmPin === 'string' ? state.confirmPin : ''
+  // 恢复码只 trim 判空，原样交给主进程归一化比对（大小写/尾斜杠的放宽口径只在主进程定义一次）
+  if (!recoveryCode.trim()) {
+    return { action: 'block', reason: 'RECOVERY_REQUIRED', message: '请输入恢复密码' }
+  }
+  if (!newPin.trim()) {
+    return { action: 'block', reason: 'NEW_PIN_REQUIRED', message: '请设置 6-12 位字母或数字的新 PIN' }
+  }
+  // 逐字比较而不是 trim 后比较：多打一个尾随空格不能被悄悄当成「一致」
+  if (newPin !== confirmPin) {
+    return { action: 'block', reason: 'PIN_MISMATCH', message: '两次输入的新 PIN 不一致，请重新输入' }
+  }
+  if (!PIN_PATTERN.test(newPin)) {
+    return {
+      action: 'block',
+      reason: 'PIN_FORMAT',
+      message: '新 PIN 必须是 6-12 位字母或数字，不能含空格或中文'
+    }
+  }
+  return { action: 'reset', recoveryCode, pin: newPin }
+}
+
 export interface DraftError {
   code:
     | 'PROMPT_NOT_EDITABLE'

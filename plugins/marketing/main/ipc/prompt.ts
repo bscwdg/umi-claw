@@ -35,7 +35,10 @@ export const MARKETING_PROMPT_CHANNELS = {
   abort: 'marketing:prompt:abort',
   lockStatus: 'marketing:prompt:lock:status',
   lockSet: 'marketing:prompt:lock:set',
-  lockClear: 'marketing:prompt:lock:clear'
+  lockClear: 'marketing:prompt:lock:clear',
+  // 忘记 PIN：用恢复密码把 PIN 重设为新 PIN。恢复码是公开项目地址（UI 会展示），
+  // 「只在主进程比对」指判定位置，不是秘密；不要把它当凭证写进日志/错误信封。
+  lockRecover: 'marketing:prompt:lock:recover'
 } as const
 
 /**
@@ -366,6 +369,17 @@ export function registerPromptIpc(deps: PromptIpcDeps): void {
       const arg = requireObject(input, MARKETING_PROMPT_CHANNELS.lockClear)
       const { previouslyLocked } = await lock.clearPin({ pin: arg.pin as string })
       return { locked: false, previouslyLocked }
+    })
+  )
+
+  // 忘记 PIN 的恢复通道：恢复码与新 PIN 都只是入参，本层不做任何判定（比对/哈希/落盘全在 promptLock）。
+  // 恢复码是公开项目地址（UI 会展示），这里只是把「判定位置」收在主进程，不代表它是秘密。
+  // 成功只回 { locked: true }——不回 PIN、不回恢复码，避免信封成为旁路信息源。
+  channelHandle(MARKETING_PROMPT_CHANNELS.lockRecover, (input: { recoveryCode: string; pin: string }) =>
+    wrap(async () => {
+      const arg = requireObject(input, MARKETING_PROMPT_CHANNELS.lockRecover)
+      await lock.resetPinWithRecovery({ recoveryCode: arg.recoveryCode as string, pin: arg.pin as string })
+      return { locked: true }
     })
   )
 }

@@ -692,6 +692,11 @@ try {
     assertEq(crossGet.code, 'NOT_FOUND', '跨 project get → NOT_FOUND')
     const crossGen = await outcome(manager.generate(other.id, { contentId: mine.id, platform: 'douyin' }))
     assertEq(crossGen.code, 'NOT_FOUND', '拿别家草稿生成 → NOT_FOUND')
+    // 对抗审查 P1-4：重试回落新建只允许「真的不存在」；别家 id 不能被静默当成已删除
+    const crossRetry = await outcome(
+      manager.generate(other.id, { contentId: mine.id, platform: 'douyin', allowMissingDraft: true })
+    )
+    assertEq(crossRetry.code, 'NOT_FOUND', '跨 project + allowMissingDraft 仍必须 NOT_FOUND（不串项目新建）')
     const crossUpd = await outcome(manager.updateContent(other.id, mine.id, { status: 'archived' }))
     assertEq(crossUpd.code, 'NOT_FOUND', '跨 project update → NOT_FOUND')
 
@@ -718,6 +723,63 @@ try {
     const badProject = await outcome(manager.createContent('no-such-project', { title: '孤儿' }))
     assertEq(badProject.code, 'NOT_FOUND', 'project 不存在 → NOT_FOUND（不落孤儿行）')
     return '隔离 ×3 + 白名单 + PATCH + 级联/幂等 ✓'
+  })
+
+  await r.check('C6b', '失败收尾：只删「无正文/无标题/无版本/0 修订」的空占位草稿；重试可回落新建', async () => {
+    // ① 纯空占位草稿：可删，重复删幂等 false
+    const empty = await manager.createContent(project.id, { platform: 'xiaohongshu', topic: '空占位' })
+    assertEq(await manager.discardEmptyDraft(project.id, empty.id), true, '空占位草稿可清理')
+    assertEq(await manager.discardEmptyDraft(project.id, empty.id), false, '已删再删幂等 false')
+    assertEq((await outcome(manager.getContent(project.id, empty.id))).code, 'NOT_FOUND', '清理后确实不存在')
+
+    // ② 有正文 / 有标题 / 有版本 / 有修订：一律不删（用户数据不能误伤）
+    const withBody = await manager.createContent(project.id, { platform: 'xiaohongshu', topic: '有正文' })
+    await manager.updateContent(project.id, withBody.id, { content: '已经写好的正文' })
+    assertEq(await manager.discardEmptyDraft(project.id, withBody.id), false, '有正文不删')
+    const withTitle = await manager.createContent(project.id, { platform: 'xiaohongshu', title: '有标题' })
+    assertEq(await manager.discardEmptyDraft(project.id, withTitle.id), false, '有标题不删')
+    const withVersion = await manager.createContent(project.id, { platform: 'xiaohongshu', topic: '有版本' })
+    await manager.saveVersion(project.id, withVersion.id, { content: '一个版本', source: 'user' })
+    assertEq(await manager.discardEmptyDraft(project.id, withVersion.id), false, '有版本不删')
+    // 对抗审查 P1-1：版本查询失败必须 fail-closed，不能把「读不到」当成「没有版本」而删草稿
+    const flakyEmpty = await manager.createContent(project.id, { platform: 'xiaohongshu', topic: '读库抖动' })
+    const flakyManager = createContentManager({
+      database: {
+        request: (action, payload) =>
+          action === 'content_versions.list' && payload?.where?.content_id === flakyEmpty.id
+            ? Promise.reject(new Error('db down'))
+            : database.request(action, payload)
+      },
+      contextEngine,
+      gateway,
+      logger
+    })
+    let flakyThrew = false
+    try {
+      await flakyManager.discardEmptyDraft(project.id, flakyEmpty.id)
+    } catch {
+      flakyThrew = true
+    }
+    assert(flakyThrew, '版本查询失败要抛错（不静默删）')
+    assertEq(await countRows(database, 'contents', { id: flakyEmpty.id }), 1, '读库失败不得误删用户草稿')
+    await manager.deleteContent(project.id, flakyEmpty.id)
+    for (const id of [withBody.id, withTitle.id, withVersion.id]) await manager.deleteContent(project.id, id)
+
+    // ③ 重试：cursor 里的草稿已被清理时——默认仍 NOT_FOUND，allowMissingDraft 才回落新建
+    const staleId = empty.id
+    const strict = await outcome(manager.generate(project.id, { contentId: staleId, platform: 'xiaohongshu' }))
+    assertEq(strict.code, 'NOT_FOUND', '普通调用拿死 contentId 仍要显式失败')
+    const retry = await manager.generate(project.id, {
+      contentId: staleId,
+      allowMissingDraft: true,
+      platform: 'xiaohongshu',
+      topic: '重试回落新建'
+    })
+    assert(retry.contentId && retry.contentId !== staleId, '重试应回落新建，而不是 NOT_FOUND')
+    assertEq(retry.createdDraftId, retry.contentId, '本轮新建的草稿要标记 createdDraftId（失败清理只删本轮新建）')
+    await Promise.all(retry.streams.map((s) => s.result.catch(() => null)))
+    await manager.deleteContent(project.id, retry.contentId)
+    return '空占位清理 + 用户数据保护 + 重试回落 ✓'
   })
 
   // ── C7 版本流 ──

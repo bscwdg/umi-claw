@@ -12,8 +12,10 @@ import { registerAdvisorIpc } from './main/ipc/advisor'
 import { registerScanIpc } from './main/ipc/scan'
 import { registerContentIpc } from './main/ipc/content'
 import { registerContentRunIpc } from './main/ipc/contentRun'
-import { registerImageIpc, setImageAssetsStore } from './main/ipc/image'
+import { registerImageIpc, setImageAssetsStore, setImageAssistant, setImageStylesStore } from './main/ipc/image'
 import { createContentImagesStore } from './domain/contentImages'
+import { createImageAssistant } from './domain/imageAssistant'
+import { createImageStylesStore } from './domain/imageStyles'
 import { pickImageApiKey } from './domain/imageGen'
 import { setContentImagesStore, setContentRunManager } from './main/ipc/content'
 import { setKnowledgeAnalysis } from './main/ipc/marketing'
@@ -183,6 +185,11 @@ export default definePlugin({
       assetsRoot: join(ctx.host.dataDir, 'plugins', 'marketing', 'assets'),
       logger: (m) => ctx.logger.info(m)
     })
+    // P1：本地「学到的风格」库（插件 KV；未注入时自动关闭，内置 12 个风格仍可用）
+    const imageStyleStore = createImageStylesStore({
+      kv: ctx.services.kv ?? null,
+      logger: (m) => ctx.logger.info(m)
+    })
 
     // M3a：配图 Key 设置入口（Key 只走 safeStorage；状态只回来源不回本体）
     //
@@ -290,6 +297,14 @@ export default definePlugin({
       setProjectImagesStore(contentImages)
       registerContentRunIpc(marketing.contentRun)
       registerImageIpc(marketing.images, imageKeyStore)
+      // P1：参考图学风格 + AI 方案建议（都走同一个 openclaw 窄网关，失败显式降级）
+      setImageAssistant(
+        createImageAssistant({
+          gateway: buildOpenClawGateway(openclaw),
+          logger: (m) => ctx.logger.info(m)
+        })
+      )
+      setImageStylesStore(imageStyleStore)
       // M3c-1：生成成功后把资产索引到内容下（刷新/重开后还能看到历史配图）
       setImageAssetsStore(contentImages)
       registerHotIpc(marketing.hot, marketing.hotScore, { config: ctx.services.config ?? null })

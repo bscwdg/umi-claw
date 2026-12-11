@@ -235,6 +235,12 @@ export interface SaveVersionInput {
 export interface GenerateContentSpec {
   /** 为既有草稿再生成（不给 = 自动新建一条 draft） */
   contentId?: string | null
+  /**
+   * contentId 指向的草稿已不存在时是否回落新建（仅「重试」用）。
+   * 为什么需要：生成失败的空占位草稿会被清理，失败记录的 cursor 里 contentId 就成了死引用；
+   * 重试应当重新开一条，而不是报 NOT_FOUND。默认 false：普通调用传错 id 仍要显式失败。
+   */
+  allowMissingDraft?: boolean
   /** 产物类型：post（三路角度，默认）/ shooting_script（单路 JSON 契约） */
   contentType?: string
   /** 业务线预设（photography/fashion/ai/空=通用）；不落 schema，进 prompt 快照 */
@@ -285,6 +291,8 @@ export interface ContentGenerationRun {
   angles: GenerationStreamInfo[]
   /** 每条流的聚合句柄（iterator + result[resolve 前已落版本行] + cancel） */
   streams: Array<GatewayStreamHandle>
+  /** 本次 run 新建的草稿 id；为空表示复用既有草稿（失败清理只删本轮新建的） */
+  createdDraftId?: string | null
   cancel(): void
 }
 
@@ -471,6 +479,38 @@ export class ContentManager {
     return { projectId: pid, id: cid, deleted: true }
   }
 
+  /**
+   * 生成失败收尾：删除「本次失败留下、且完全空」的占位草稿。
+   *
+   * 为什么需要：草稿先行会让失败任务也留下一条空 content 行；用户能从内容列表点进去，
+   * 文案都没生成出来却还能配图（用户实测反馈的流程错误）。只在以下同时成立时删：
+   * 无正文、无标题、无版本、revision_count=0 —— 任何用户输入/已生成产物都不会被删。
+   * 返回是否删除；调用方（content IPC）在 run 收口后调用，失败不影响记录本身。
+   */
+  async discardEmptyDraft(projectId: string, id: string): Promise<boolean> {
+    const pid = requireId(projectId, 'discardEmptyDraft')
+    const cid = requireText(id, 'discardEmptyDraft', 'id')
+    const row = await this.database
+      .request<ContentRow | null>('contents.get', { keys: { id: cid } })
+      .catch(() => null)
+    if (!row || row.project_id !== pid) return false
+    const body = typeof row.content === 'string' ? row.content.trim() : ''
+    const title = typeof row.title === 'string' ? row.title.trim() : ''
+    if (body || title) return false
+    if (Number(row.revision_count) > 0) return false
+    // 对抗审查 P1-1：删除前必须「成功确认 0 版本」。读失败/结构异常一律不删（fail-closed），
+    // 否则 DB 抖动会把有版本的用户草稿当空占位删掉。
+    const versions = await this.database.request<unknown[]>('content_versions.list', {
+      where: { content_id: cid },
+      limit: 1
+    })
+    if (!Array.isArray(versions)) return false
+    if (versions.length) return false
+    await this.database.request('contents.delete', { keys: { id: cid } })
+    this.log(`[content] 清理生成失败的空占位草稿 ${cid}`)
+    return true
+  }
+
   // ── 版本 ───────────────────────────────────────────────────────────────────
 
   /** 该内容的版本清单（version 升序；UI 历史面板直接渲染） */
@@ -535,21 +575,38 @@ export class ContentManager {
     // 草稿先行：三路共写一条，生成前就有 contentId（中止时老板至少能看到「生成到一半的草稿」载体）
     let contentId = optionalText(spec?.contentId)
     if (contentId) {
-      const existing = await this.getContent(pid, contentId)
-      contentId = existing.id
-      // 行上的 content_type 是**读取侧的唯一真相**（listVersions 按它决定要不要 parseShootingScript），
-      // 生成侧必须与它一致：显式传了别的类型 → 报错，而不是把图文版本写进脚本草稿（反之亦然）。
-      // 两个真相来源一旦漂移，版本行里的 JSON/纯文本就永远拿不到 rendered_content。
-      const rowType = normalizeContentType(existing.content_type)
-      if (declaredType && declaredType !== rowType) {
-        throw new AppError(
-          ERROR_CODES.VALIDATION_ERROR,
-          `产物类型与草稿不一致：草稿是 ${rowType}，本次请求是 ${declaredType}`,
-          { field: 'contentType', contentId, expected: rowType, actual: declaredType }
-        )
+      // 失败占位草稿会被主进程清理；重试沿用旧 cursor 时 contentId 可能已不存在 → 回落新建，
+      // 而不是让「重试」直接报 NOT_FOUND（用户只想要一次新的生成）。
+      let existing: ContentRow | null = null
+      try {
+        existing = await this.getContent(pid, contentId)
+      } catch (e) {
+        if ((e as { code?: string })?.code !== ERROR_CODES.NOT_FOUND || spec?.allowMissingDraft !== true) throw e
+        // 对抗审查 P1-4：NOT_FOUND 同时覆盖「不存在」和「别的 project」，不能一律回落新建。
+        // 只有确认这一行真的不存在（跨 project 查不到也行）才允许重试回落。
+        const anywhere = await this.database.request<ContentRow | null>('contents.get', { keys: { id: contentId } })
+        if (anywhere) throw e
+        this.log(`[content] 重试指向的草稿已不存在（${contentId}），改为新建草稿`)
+        contentId = null
       }
-      contentType = rowType
-    } else {
+      if (existing) {
+        contentId = existing.id
+        // 行上的 content_type 是**读取侧的唯一真相**（listVersions 按它决定要不要 parseShootingScript），
+        // 生成侧必须与它一致：显式传了别的类型 → 报错，而不是把图文版本写进脚本草稿（反之亦然）。
+        // 两个真相来源一旦漂移，版本行里的 JSON/纯文本就永远拿不到 rendered_content。
+        const rowType = normalizeContentType(existing.content_type)
+        if (declaredType && declaredType !== rowType) {
+          throw new AppError(
+            ERROR_CODES.VALIDATION_ERROR,
+            `产物类型与草稿不一致：草稿是 ${rowType}，本次请求是 ${declaredType}`,
+            { field: 'contentType', contentId, expected: rowType, actual: declaredType }
+          )
+        }
+        contentType = rowType
+      }
+    }
+    let createdDraftId: string | null = null
+    if (!contentId) {
       const created = await this.createContent(pid, {
         contentType,
         title: spec?.title ?? null,
@@ -558,8 +615,10 @@ export class ContentManager {
         sourceTopicId: spec?.sourceTopicId ?? null
       })
       contentId = created.id
+      createdDraftId = created.id
     }
 
+    try {
     // M1 修订记账（**主进程唯一真源**）：驳回一次 = 一次修订，按库里 `revision_count` 递增。
     // 两个坑都在这里绕开：
     //   ① 不采信客户端传来的序号（否则永远传 1 就能无限重写，模型费用不受控）；
@@ -698,6 +757,7 @@ export class ContentManager {
       promptSnapshot,
       angles: runAngles,
       streams,
+      createdDraftId,
       cancel: () => {
         cancel()
       }
@@ -710,6 +770,18 @@ export class ContentManager {
       this.activeGenerations.delete(genTaskId)
     })
     return run
+    } catch (error) {
+      // 对抗审查 P1-7：建草稿后、run 返回前的任何异常（上下文包/建流/修订上限）都要清掉本轮新建的
+      // 空草稿；不清理的话 IPC 拿不到 contentId，失败清理永远够不着。
+      if (createdDraftId) {
+        try {
+          await this.discardEmptyDraft(pid, createdDraftId)
+        } catch {
+          /* 清理是尽力而为：原始错误优先抛给调用方 */
+        }
+      }
+      throw error
+    }
   }
 
   /** abort 两路定位（05b 同语义）：taskId 优先，回落 projectId；返回是否命中 */

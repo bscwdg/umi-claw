@@ -16,6 +16,8 @@ import { channelHandle } from './channelRegistrar'
 import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
 import { isArkKey, type ImageApiKeySource, type ImageGenResult, type ImageGenService } from '../../domain/imageGen'
 import type { ContentImageRecord, ContentImagesStore } from '../../domain/contentImages'
+import type { ImageAssistantService, ImagePlanSuggestion, LearnedImageStyle, SuggestPlanInput } from '../../domain/imageAssistant'
+import type { ImageStylesStore } from '../../domain/imageStyles'
 
 export type ImageIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
 
@@ -25,7 +27,13 @@ export const MARKETING_IMAGE_CHANNELS = {
   keyStatus: 'marketing:content:images:key:status',
   keySet: 'marketing:content:images:key:set',
   keyClear: 'marketing:content:images:key:clear',
-  list: 'marketing:content:images:list'
+  list: 'marketing:content:images:list',
+  // P1：本地风格库（从参考图学到的风格） + AI 方案建议
+  stylesList: 'marketing:content:images:styles:list',
+  stylesSave: 'marketing:content:images:styles:save',
+  stylesRemove: 'marketing:content:images:styles:remove',
+  stylesLearn: 'marketing:content:images:styles:learn',
+  planSuggest: 'marketing:content:images:plan:suggest'
 } as const
 
 /**
@@ -39,13 +47,77 @@ export function setImageAssetsStore(store: ContentImagesStore | null): void {
   imageAssets = store
 }
 
+/** P1：AI 助手（学风格/出方案）与本地风格库，同样用 setter 注入，保持 registerImageIpc 形状不变 */
+let imageAssistant: ImageAssistantService | null = null
+let imageStyles: ImageStylesStore | null = null
+
+export function setImageAssistant(assistant: ImageAssistantService | null): void {
+  imageAssistant = assistant
+}
+
+export function setImageStylesStore(store: ImageStylesStore | null): void {
+  imageStyles = store
+}
+
 export interface ImageGeneratePayload {
   runId: string
   prompts: string[]
   count: number
   size?: '2K' | '3K'
+  /** raw=用户描述（主进程追加画面句）；final=确认页里用户最终确认的完整提示词（原样发送） */
+  promptMode?: 'raw' | 'final'
+  /** 逐页参考图（data URL，与 prompts 对齐；有值时走 Seedream 图生图） */
+  references?: string[][]
   /** 归属内容：生成成功后把资产索引到这条内容下（缺省不索引，兼容旧调用） */
   contentId?: string | null
+}
+
+/** 参考图校验：只接受 png/jpeg/webp 的 data URL，单张 ≤8MB（base64 后约 10.7MB 字符） */
+const REF_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/
+const REF_DATA_URL_MAX = 11 * 1024 * 1024
+
+/**
+ * 把渲染端传来的逐页参考图规整成 `string[][]`：
+ * - 非法格式/超大 → VALIDATION_ERROR（不把任意字符串塞进子进程配置）；
+ * - 条数与 count 不一致的尾部忽略；每页最多 3 张。
+ */
+function normalizeReferences(input: unknown, rawCount: unknown): string[][] | undefined {
+  if (!Array.isArray(input)) return undefined
+  // 先校验 count：这是 renderer 输入，Infinity/1e6 会让下面的循环挂死主进程（对抗审查 F2）
+  const count = Number(rawCount)
+  if (!Number.isInteger(count) || count < 1 || count > 4) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '配图张数只能是 1–4', { field: 'count', actual: rawCount })
+  }
+  const total = Math.min(count, input.length)
+  const out: string[][] = []
+  for (let i = 0; i < total; i += 1) {
+    const page = input[i]
+    if (!Array.isArray(page) || !page.length) {
+      out.push([])
+      continue
+    }
+    const refs: string[] = []
+    for (const item of page.slice(0, 3)) {
+      const value = typeof item === 'string' ? item.trim() : ''
+      if (!REF_DATA_URL_RE.test(value)) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参考图必须是 png/jpeg/webp 图片', {
+          field: 'references',
+          index: i
+        })
+      }
+      if (value.length > REF_DATA_URL_MAX) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参考图太大（单张 ≤8MB）', {
+          field: 'references',
+          index: i
+        })
+      }
+      refs.push(value)
+    }
+    out.push(refs)
+  }
+  // 头部 count 与 references 长度不一致时用空页补齐（domain final 模式仍会校验 prompts 条数）
+  while (out.length < count) out.push([])
+  return out.some((page) => page.length) ? out : undefined
 }
 
 /** 当前模型与配图的关系（不含 Key 本体） */
@@ -83,6 +155,14 @@ async function wrap<T>(fn: () => Promise<T> | T): Promise<ImageIpcResult<T>> {
   }
 }
 
+/** 入参对象校验（畸形直调回 VALIDATION_ERROR，不被兜成 DB_ERROR） */
+function requireObject(input: unknown, channel: string): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, `${channel} 的入参必须是对象`, { reason: 'bad-input' })
+  }
+  return input as Record<string, unknown>
+}
+
 export function registerImageIpc(images: ImageGenService, keyStore?: ImageKeyStore): void {
   channelHandle(MARKETING_IMAGE_CHANNELS.generate, async (projectId: string, payload: ImageGeneratePayload) =>
     wrap<ImageGenResult>(async () => {
@@ -90,20 +170,31 @@ export function registerImageIpc(images: ImageGenService, keyStore?: ImageKeySto
         runId: String(payload?.runId ?? ''),
         prompts: Array.isArray(payload?.prompts) ? payload.prompts : [],
         count: Number(payload?.count),
-        size: payload?.size === '3K' ? '3K' : '2K'
+        size: payload?.size === '3K' ? '3K' : '2K',
+        promptMode: payload?.promptMode === 'final' ? 'final' : 'raw',
+        referenceImages: normalizeReferences(payload?.references, payload?.count)
       })
       // 落索引失败不影响本次出图（图已落盘、本次也能显示）；下次打开内容时才会缺历史
       const contentId = typeof payload?.contentId === 'string' ? payload.contentId.trim() : ''
       if (contentId && result.level === 'L1' && imageAssets) {
         try {
+          // domain 一定回 composedPrompts；对老版本/测试夹具缺失做兜底，避免整条索引失败
+          const firstPrompt =
+            result.composedPrompts?.[0] ||
+            result.composedPrompt ||
+            (Array.isArray(payload?.prompts) ? payload.prompts[0] ?? '' : '')
           await imageAssets.add(projectId, contentId, {
             runId: String(payload?.runId ?? ''),
-            // 存**实际发给模型**的完整提示词（含比例/构图句），历史「用此提示词」才有意义
-            prompt: result.composedPrompt || (Array.isArray(payload?.prompts) ? payload.prompts[0] ?? '' : ''),
+            // 存**实际发给模型**的完整提示词（run 级兜底；逐张词在 prompts 里）
+            prompt: firstPrompt,
+            // 逐张提示词：历史记录是每张图一条，store 按图片的 promptIndex 取对应那条，
+            // 这样部分失败/逐张不同词时「用此提示词」不会拿错
+            prompts: result.composedPrompts,
             images: result.images.map((img) => ({
               assetRel: img.assetRel,
               localPath: img.localPath,
-              url: img.url
+              url: img.url,
+              promptIndex: img.promptIndex
             }))
           })
         } catch (e) {
@@ -163,6 +254,69 @@ export function registerImageIpc(images: ImageGenService, keyStore?: ImageKeySto
       }
       await keyStore?.clear()
       return { cleared: true as const }
+    })
+  )
+
+  // ── P1：本地风格库（从参考图学到） ──
+  channelHandle(MARKETING_IMAGE_CHANNELS.stylesList, () =>
+    wrap<LearnedImageStyle[]>(async () => (imageStyles ? imageStyles.list() : []))
+  )
+  channelHandle(MARKETING_IMAGE_CHANNELS.stylesSave, (input: { style: LearnedImageStyle }) =>
+    wrap<LearnedImageStyle[]>(async () => {
+      const arg = requireObject(input, MARKETING_IMAGE_CHANNELS.stylesSave)
+      if (!imageStyles) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, '当前环境不支持本地风格库', {
+          reason: 'plugin-kv-unavailable'
+        })
+      }
+      return imageStyles.save(arg.style)
+    })
+  )
+  channelHandle(MARKETING_IMAGE_CHANNELS.stylesRemove, (id: string) =>
+    wrap<LearnedImageStyle[]>(async () => {
+      if (!imageStyles) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, '当前环境不支持本地风格库', {
+          reason: 'plugin-kv-unavailable'
+        })
+      }
+      return imageStyles.remove(id)
+    })
+  )
+
+  // ── P1：从参考图学风格 ──
+  channelHandle(MARKETING_IMAGE_CHANNELS.stylesLearn, (projectId: string, input: { images: string[] }) =>
+    wrap<LearnedImageStyle>(async () => {
+      const arg = requireObject(input, MARKETING_IMAGE_CHANNELS.stylesLearn)
+      if (!imageAssistant) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, 'AI 网关未就绪，无法从参考图学风格', {
+          reason: 'image-assistant-no-gateway'
+        })
+      }
+      return imageAssistant.learnStyle({
+        projectId: String(projectId ?? ''),
+        images: Array.isArray(arg.images) ? (arg.images as string[]) : []
+      })
+    })
+  )
+
+  // ── P1：AI 按文案出方案（失败时渲染端回落本地 3 套） ──
+  channelHandle(MARKETING_IMAGE_CHANNELS.planSuggest, (projectId: string, input: SuggestPlanInput) =>
+    wrap<ImagePlanSuggestion[]>(async () => {
+      const arg = requireObject(input, MARKETING_IMAGE_CHANNELS.planSuggest)
+      if (!imageAssistant) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, 'AI 网关未就绪，无法生成方案', {
+          reason: 'image-assistant-no-gateway'
+        })
+      }
+      return imageAssistant.suggestPlans({
+        projectId: String(projectId ?? ''),
+        topic: (arg.topic as string | null | undefined) ?? null,
+        title: (arg.title as string | null | undefined) ?? null,
+        content: (arg.content as string | null | undefined) ?? null,
+        count: Number(arg.count),
+        styles: Array.isArray(arg.styles) ? (arg.styles as SuggestPlanInput['styles']) : [],
+        roles: Array.isArray(arg.roles) ? (arg.roles as SuggestPlanInput['roles']) : []
+      })
     })
   )
 }

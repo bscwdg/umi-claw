@@ -14,10 +14,18 @@
 import { mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
+import { Recorder, assert, assertEq, assertDeepEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
 
 const modPath = bundleEntry('plugins/marketing/domain/imageGen.ts', 'marketing-image-gen.mjs')
-const { createImageGenService, IMAGE_MAX_COUNT, IMAGE_GEN_REASONS, pickImageApiKey, isArkKey } = await import(pathToFileURL(modPath).href)
+const {
+  createImageGenService,
+  IMAGE_MAX_COUNT,
+  IMAGE_GEN_MAX_TIMEOUT_MS,
+  IMAGE_GEN_REASONS,
+  pickImageApiKey,
+  isArkKey,
+  SINGLE_PROMPT_NOTE
+} = await import(pathToFileURL(modPath).href)
 
 // 宿主侧「从模型配置挑 Ark Key」是纯函数：一起打真源码验回退规则
 const modelConfigPath = bundleEntry('electron/main/modelConfig.ts', 'marketing-model-config.mjs')
@@ -36,12 +44,18 @@ const dataDir = join(tmpAssets, 'data')
 const runId = 'img-run-1'
 const assetsRoot = join(dataDir, 'plugins', 'marketing', 'assets', runId)
 
-/** 造一个可注入的假子进程：按脚本吐 stderr/stdout，再 close */
+/** 造一个可注入的假子进程：按脚本吐 stderr/stdout，再 close。
+ *  plan 可以是单个计划，也可以是**按调用顺序**排列的计划数组（逐张生成 = N 次 spawn，测试要能区分每次结果）。 */
 function fakeSpawn(plan) {
+  const plans = Array.isArray(plan) ? plan : [plan]
   const calls = []
+  let callIndex = 0
   const spawnImpl = (cmd, args, options) => {
     calls.push({ cmd, args, env: options?.env ?? {} })
+    const current = plans[Math.min(callIndex, plans.length - 1)]
+    callIndex += 1
     const listeners = { stdout: [], stderr: [], error: [], close: [] }
+    if (typeof current.onSpawn === 'function') current.onSpawn(cmd, args)
     const child = {
       stdout: { on: (_ev, cb) => listeners.stdout.push(cb) },
       stderr: { on: (_ev, cb) => listeners.stderr.push(cb) },
@@ -49,17 +63,25 @@ function fakeSpawn(plan) {
       kill: () => undefined
     }
     queueMicrotask(() => {
-      for (const line of plan.stderr ?? []) for (const cb of listeners.stderr) cb(line)
-      for (const cb of listeners.stdout) cb(plan.stdout ?? '')
-      if (plan.error) {
-        for (const cb of listeners.error) cb(new Error(plan.error))
+      for (const line of current.stderr ?? []) for (const cb of listeners.stderr) cb(line)
+      for (const cb of listeners.stdout) cb(current.stdout ?? '')
+      if (current.error) {
+        for (const cb of listeners.error) cb(new Error(current.error))
         return
       }
-      for (const cb of listeners.close) cb(plan.code ?? 0)
+      for (const cb of listeners.close) cb(current.code ?? 0)
     })
     return child
   }
   return { spawnImpl, calls }
+}
+
+/** 从 argv 取最终 prompt：必须是单个 `--prompt=<text>` token。
+ *  为什么单 token：skill 的 parseArgv 只把「下一个不以 -- 开头的 token」当作 --prompt 的值；
+ *  用户词若以 -- 开头，分两 token 传会被丢成 flag（实测 skill 实际发送 "true"）。 */
+function promptOf(args) {
+  const token = args.find((item) => typeof item === 'string' && item.startsWith('--prompt='))
+  return token === undefined ? undefined : token.slice('--prompt='.length)
 }
 
 function makeService(overrides = {}) {
@@ -101,12 +123,30 @@ try {
     return 'argv/env 均合规'
   })
 
+  await r.check('I1b', '用户提示词以 -- 开头也原样进入单 token --prompt=<text>，不产生额外 flag', async () => {
+    for (const text of ['--api-key', '--save-api-key', '--ar 3:4 一只猫']) {
+      const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+      await makeService({ spawnImpl }).generate({ runId, prompts: [text], count: 1 })
+      const args = calls[0].args
+      assert(!args.includes('--api-key'), `argv 不得出现独立 --api-key（实际：${args.join(' ')}）`)
+      assert(!args.includes('--save-api-key'), 'argv 不得出现独立 --save-api-key')
+      assertEq(promptOf(args), `${text}。${SINGLE_PROMPT_NOTE}`, '以 -- 开头的提示词必须原样作为 --prompt 值')
+      assertEq(args.filter((item) => item.startsWith('--prompt')).length, 1, '--prompt 只能出现一次')
+    }
+    return '单 token --prompt= 阻断 flag 注入'
+  })
+
   await r.check('I2', '落盘目录强制指到 assets/<runId>；Key 缺失不注入空值；env 走白名单', async () => {
     const leakKey = 'ACP_HOST_UMI_ACCEPT_SHOULD_NOT_LEAK'
     process.env[leakKey] = 'super-secret'
     const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
     await makeService({ spawnImpl }).generate({ runId, prompts: ['一只猫'], count: 2 })
+    assertEq(calls.length, 2, 'N=2 逐张调用 → 2 次 spawn（旧实现一次调用传 --sequential 被 skill 拒）')
     assertEq(calls[0].env.ARK_SEEDREAM_SAVE_PATH, assetsRoot, '保存路径必须是 assets/<runId>')
+    // skill 自带 HTTP 超时必须与「本次单张预算」同口径（默认 300s，而不是固定 120s）
+    const skillTimeout = Number(calls[0].env.ARK_SEEDREAM_TIMEOUT_MS)
+    assert(Number.isFinite(skillTimeout) && skillTimeout > 0, 'ARK_SEEDREAM_TIMEOUT_MS 必须是正数')
+    assert(skillTimeout <= 300_000, `单张预算不应超过 IMAGE_GEN_TIMEOUT_MS（实际 ${skillTimeout}）`)
     assertEq(calls[0].env[leakKey], undefined, '宿主其它环境变量不得递给外部 skill')
     delete process.env[leakKey]
 
@@ -150,14 +190,14 @@ try {
 
   await r.check('I4', '真实多行 beautify JSON 能解析成 L1（B1 回归）；stderr 进度照常解析', async () => {
     const { spawnImpl } = fakeSpawn({
-      stderr: ['[生成中] ██████░░░ 50% (2/4) · 12.3s\n', '🖼️  第 2 张图已生成！\n'],
+      stderr: ['[生成中] ██████░░░ 50% (1/1) · 12.3s\n', '🖼️  第 2 张图已生成！\n'],
       stdout: OK_STDOUT,
       code: 0
     })
-    const res = await makeService({ spawnImpl }).generate({ runId, prompts: ['一只猫'], count: 4 })
+    const res = await makeService({ spawnImpl }).generate({ runId, prompts: ['一只猫'], count: 1 })
     assertEq(res.level, 'L1', '多行 JSON 必须解析成功（否则真实调用 100% 降级）')
     assertEq(res.images.length, 2, '应解析出 2 张')
-    assert(res.progress.includes('2/4'), `stderr 进度应解析出 2/4（实际 ${JSON.stringify(res.progress)}）`)
+    assert(res.progress.includes('1/1'), `stderr 进度应解析出 1/1（实际 ${JSON.stringify(res.progress)}）`)
 
     const noisy = await makeService({ spawnImpl: fakeSpawn({ stderr: [], stdout: NOISY_STDOUT, code: 0 }).spawnImpl }).generate(
       { runId, prompts: ['猫'], count: 1 }
@@ -196,46 +236,225 @@ try {
     return '失败分支齐全'
   })
 
-  await r.check('I6', '组图（N≥2）：prompt 含「N 张一组」+ --sequential/--count；提示词卡只给一张整组', async () => {
+  await r.check('I6', 'N≥2 逐张生成：N 次单图调用，不带 --sequential/--count；逐张提示词按序；卡片逐张一条', async () => {
     const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
     const res = await makeService({ spawnImpl }).generate({ runId, prompts: ['春', '夏', '秋'], count: 3 })
-    const args = calls[0].args
-    const prompt = args[args.indexOf('--prompt') + 1]
-    assert(prompt.includes('3 张一组'), `组图语义必须进 prompt（实际 ${prompt.slice(0, 60)}）`)
-    assert(prompt.includes('统一画风'), '风格一致约束要在')
-    assert(args.includes('--sequential'), '要传 --sequential')
-    assertEq(args[args.indexOf('--count') + 1], '3', '--count 与选择一致')
-    assertEq(res.cards.length, 1, '组图只给一张整组提示词卡（不是 N 张同文卡）')
-    assert(res.cards[0].prompt.includes('3 张一组'), '整组卡提示词要包含张数语义')
-    return '组图参数/卡片语义正确'
+    assertEq(calls.length, 3, 'N 张必须调用 N 次（v5.2.6 内置模型不支持 sequential，不能一次调用传 count）')
+    for (const call of calls) {
+      const args = call.args
+      const joined = args.join(' ')
+      assert(!args.includes('--sequential'), `不得传 --sequential（实际 ${joined}）`)
+      assert(!args.includes('--count'), `不得传 --count（实际 ${joined}）`)
+      assertEq(args[args.indexOf('--optimize') + 1], 'false', '关闭 skill 侧隐藏 optimize：确认页看到的就是实际请求')
+      assert(promptOf(args).includes('3:4'), '每张都追加画面句（raw 模式）')
+    }
+    const sent = calls.map((call) => promptOf(call.args))
+    assert(sent[0].includes('春') && sent[1].includes('夏') && sent[2].includes('秋'), `逐张提示词要按顺序（实际 ${JSON.stringify(sent)}）`)
+    assertEq(res.composedPrompts.length, 3, '回传逐张实际发送值')
+    assertEq(res.cards.length, 3, '提示词卡逐张一条（逐张生成后不再是整组一张卡）')
+    assert(res.cards.every((card) => card.prompt.includes('3:4')), '卡片内容是最终提示词')
+    assertEq(res.failedCount, 0, '全部成功 failedCount=0')
+    return '逐张调用参数/提示词/卡片正确'
   })
 
-  await r.check('I7', '单张（N=1）：不传 --sequential，prompt 不含组图语义', async () => {
+  await r.check('I6b', '兼容：只传 1 条描述但选 3 张 → 循环取用，仍逐张调用', async () => {
+    const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+    const res = await makeService({ spawnImpl }).generate({ runId, prompts: ['一只猫'], count: 3 })
+    assertEq(calls.length, 3, 'N=3 仍逐张调用')
+    assert(calls.every((call) => promptOf(call.args).includes('一只猫')), '不足 count 时循环同一描述')
+    assertEq(res.composedPrompts.length, 3)
+    return '单描述循环取用兼容'
+  })
+
+  await r.check('I7', '单张（N=1）：不传 --sequential/--count，prompt 追加画面句；卡片一张', async () => {
     const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
     const res = await makeService({ spawnImpl }).generate({ runId, prompts: ['一只猫'], count: 1 })
+    assertEq(calls.length, 1, '单张只调用一次')
     const args = calls[0].args
-    const prompt = args[args.indexOf('--prompt') + 1]
+    const prompt = promptOf(args)
     assert(!args.includes('--sequential'), '单张不该带 --sequential')
-    assert(!prompt.includes('张一组'), '单张 prompt 不该有组图语义')
+    assert(!args.includes('--count'), '单张不该带 --count')
     assert(prompt.includes('3:4'), '单张提示里给竖版建议')
     assertEq(res.cards.length, 1, '单张一张卡')
+    assertEq(res.composedPrompts.length, 1, 'composedPrompts 长度 1')
     return '单张参数正确'
   })
 
   await r.check('I20', 'composedPrompt 回传：UI 的「本次发送提示词」必须等于实际传给 skill 的 --prompt', async () => {
     const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
     const single = await makeService({ spawnImpl }).generate({ runId, prompts: ['一只猫'], count: 1 })
-    const singlePrompt = calls[0].args[calls[0].args.indexOf('--prompt') + 1]
+    const singlePrompt = promptOf(calls[0].args)
     assertEq(single.composedPrompt, singlePrompt, '单张：composedPrompt = 实际 --prompt（含比例/构图句）')
     assert(single.composedPrompt.includes('3:4'), 'composedPrompt 要含自动追加的比例句')
 
     const { spawnImpl: spawnSeq, calls: callsSeq } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
     const group = await makeService({ spawnImpl: spawnSeq }).generate({ runId, prompts: ['春', '夏', '秋'], count: 3 })
-    const groupPrompt = callsSeq[0].args[callsSeq[0].args.indexOf('--prompt') + 1]
-    assertEq(group.composedPrompt, groupPrompt, '组图：composedPrompt = 实际 --prompt（组图模板）')
+    assertEq(callsSeq.length, 3, '逐张调用 3 次')
+    for (let i = 0; i < callsSeq.length; i += 1) {
+      assertEq(group.composedPrompts[i], promptOf(callsSeq[i].args), `第 ${i + 1} 张回传值要等于实际 --prompt`)
+    }
+    assertEq(group.composedPrompt, group.composedPrompts.join('\n\n'), 'composedPrompt 多张时是逐张拼接（老 UI 兜底）')
     return '实际发送提示词可回传给 UI'
   })
-  await r.check('I21', '索引落库：assets.add 的 prompt 必须是实际发送值（composedPrompt），不是用户草稿', async () => {
+
+  await r.check('I22', 'promptMode=final：确认页里用户确认的提示词原样发送，不重复追加画面句', async () => {
+    const finals = ['用户确认的最终提示词 A', '用户确认的最终提示词 B']
+    const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+    const res = await makeService({ spawnImpl }).generate({ runId, prompts: finals, count: 2, promptMode: 'final' })
+    assertEq(calls.length, 2, 'final 模式也逐张调用')
+    const sent = calls.map((call) => promptOf(call.args))
+    assertDeepEq(sent, finals, 'final 模式必须原样发送（不能二次追加）')
+    assert(!sent[0].includes('3:4'), 'final 模式不得再自动追加画面句')
+    assertDeepEq(res.composedPrompts, finals, '回传值就是用户确认值')
+    return 'final 模式原样发送'
+  })
+
+  await r.check('I23', '逐张部分失败：保留成功图并回传 failedCount；全失败才整批降级', async () => {
+    const partial = fakeSpawn([
+      { stderr: ['boom'], stdout: '', code: 2 },
+      { stderr: [], stdout: OK_STDOUT, code: 0 }
+    ])
+    const res = await makeService({ spawnImpl: partial.spawnImpl }).generate({ runId, prompts: ['甲', '乙'], count: 2 })
+    assertEq(res.level, 'L1', '至少一张成功就不能整批降级（否则用户已花的那张白花）')
+    assertEq(res.failedCount, 1, '失败张数回传 UI')
+    assertDeepEq(res.failedIndexes, [0], '失败张下标回传（UI 用来标「未生成」）')
+    assert(res.images.length >= 1, '成功图必须保留')
+    assert(res.images.every((img) => img.promptIndex === 1), '成功图要带自己的提示词下标（不能按成功顺序错位）')
+
+    const allFail = fakeSpawn([{ stdout: '', code: 2 }, { stdout: '', code: 2 }])
+    const failed = await makeService({ spawnImpl: allFail.spawnImpl }).generate({ runId, prompts: ['甲', '乙'], count: 2 })
+    assertEq(failed.level, 'L3', '全失败才降级')
+    assertEq(failed.reason, IMAGE_GEN_REASONS.skillFailed, '原因可分支')
+    assertEq(failed.cards.length, 2, 'L3 提示词卡逐张一条')
+    assertEq(failed.failedCount, 2, '全失败 failedCount = 全部张数')
+    assertDeepEq(failed.failedIndexes, [0, 1], '全失败 failedIndexes = 全部下标')
+    return '部分失败保留成果；全失败降级'
+  })
+
+  await r.check('I24', 'final 模式 prompts 条数必须等于 count（否则静默循环/丢弃 = 重复付费）', async () => {
+    const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+    let code = null
+    let reason = null
+    try {
+      await makeService({ spawnImpl }).generate({ runId, prompts: ['只有一条'], count: 3, promptMode: 'final' })
+    } catch (e) {
+      code = e?.code ?? null
+      reason = e?.details?.reason ?? null
+    }
+    assertEq(code, 'VALIDATION_ERROR', '条数不一致必须显式拒绝')
+    assertEq(reason, 'image-final-count-mismatch', 'reason 可分支')
+    assertEq(calls.length, 0, '校验失败不能 spawn（不能先花钱）')
+    return 'final 条数契约生效'
+  })
+
+  await r.check('I25', '空/仅标点提示词与超长提示词：入口拒绝，不 spawn', async () => {
+    const { spawnImpl, calls } = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+    const svc = makeService({ spawnImpl })
+    for (const prompts of [['。'], ['  。  ']]) {
+      let code = null
+      try {
+        await svc.generate({ runId, prompts, count: 1 })
+      } catch (e) {
+        code = e?.code ?? null
+      }
+      assertEq(code, 'VALIDATION_ERROR', `仅标点 ${JSON.stringify(prompts)} 必须拒绝`)
+    }
+    // 长度口径与 skill 一致：UTF-16 length，不是 code point（1600 个 emoji = 3200 > 3000）
+    let longCode = null
+    try {
+      await svc.generate({ runId, prompts: ['🎨'.repeat(1600)], count: 1 })
+    } catch (e) {
+      longCode = e?.code ?? null
+    }
+    assertEq(longCode, 'VALIDATION_ERROR', '超长（UTF-16 口径）必须拒绝')
+    // final 是生产路径：纯标点/纯符号/纯 emoji 也必须拒绝（之前只修了 raw，final 会花钱 spawn 一次）
+    for (const prompts of [['。'], ['...'], [' ，。 '], ['——'], ['…'], ['🎨']]) {
+      let finalCode = null
+      try {
+        await svc.generate({ runId, prompts, count: 1, promptMode: 'final' })
+      } catch (e) {
+        finalCode = e?.code ?? null
+      }
+      assertEq(finalCode, 'VALIDATION_ERROR', `final 纯标点/符号 ${JSON.stringify(prompts)} 必须拒绝`)
+    }
+    assertEq(calls.length, 0, '全部校验失败都不应 spawn')
+    return '空/超长/纯标点入口拒绝'
+  })
+
+  await r.check('I26', '总预算 = 单张超时 × N 且封顶 900s：预算耗尽不再 spawn，剩余张记失败', async () => {
+    assertEq(IMAGE_GEN_MAX_TIMEOUT_MS, 900_000, '总预算封顶常量必须与实现一致')
+    let tick = 0
+    const fakeClock = () => {
+      tick += 1
+      // 第 1 次是 startedAt（0）；后续每次 now() 都跳到 10000ms，第一次循环就超预算
+      return tick === 1 ? 0 : 10_000
+    }
+    const svc = createImageGenService({
+      dataDir,
+      nodePath: 'node',
+      skillDirs: [join(tmpAssets, 'skills', 'byted-ark-seedream-skill')],
+      existsImpl: () => true,
+      readApiKey: async () => null,
+      timeoutMs: 100,
+      now: fakeClock,
+      spawnImpl: () => {
+        throw new Error('should-not-spawn')
+      }
+    })
+    const res = await svc.generate({ runId, prompts: ['甲', '乙', '丙'], count: 3 })
+    assertEq(res.level, 'L3', '预算耗尽应降级')
+    assertEq(res.failedCount, 3, '剩余 3 张全部记失败')
+    assertDeepEq(res.failedIndexes, [0, 1, 2], 'failedIndexes 覆盖全部未执行下标')
+    return '预算耗尽短路正确'
+  })
+  await r.check('I27', '参考图：大 base64 走配置文件 + runner（不占命令行）；非法参考图入口拒绝', async () => {
+    const ref = 'data:image/png;base64,' + 'A'.repeat(9000)
+    const spawns = []
+    const cfgs = []
+    const { spawnImpl } = fakeSpawn({
+      stderr: [],
+      stdout: OK_STDOUT,
+      code: 0,
+      onSpawn: (cmd, args) => {
+        spawns.push({ cmd, args })
+        if (args[0] === '-e') cfgs.push(JSON.parse(readFileSync(args[3], 'utf8')))
+      }
+    })
+    const res = await makeService({ spawnImpl }).generate({
+      runId,
+      prompts: ['一只猫'],
+      count: 1,
+      referenceImages: [[ref]]
+    })
+    assertEq(res.level, 'L1', '带参考图应正常生成')
+    assertEq(spawns.length, 1, '只 spawn 一次')
+    assertEq(spawns[0].args[0], '-e', '大参考图必须走 runner（-e），不能直接塞命令行')
+    assert(!spawns[0].args.join(' ').includes('A'.repeat(100)), '命令行不得出现大块 base64')
+    assertEq(cfgs.length, 1, 'runner 配置文件可读')
+    const refArgIndex = cfgs[0].args.indexOf('--reference_images')
+    assert(refArgIndex > 0, '配置里必须有 --reference_images')
+    const refs = JSON.parse(cfgs[0].args[refArgIndex + 1])
+    assertDeepEq(refs, [ref], '参考图原样进 skill 参数')
+
+    // 非法参考图（非图片 data URL）：入口拒绝，不 spawn
+    const bad = fakeSpawn({ stderr: [], stdout: OK_STDOUT, code: 0 })
+    let code = null
+    try {
+      await makeService({ spawnImpl: bad.spawnImpl }).generate({
+        runId,
+        prompts: ['一只猫'],
+        count: 1,
+        referenceImages: [['not-an-image']]
+      })
+    } catch (e) {
+      code = e?.code ?? null
+    }
+    assertEq(code, 'VALIDATION_ERROR', '非法参考图必须拒绝')
+    assertEq(bad.calls.length, 0, '非法参考图不能 spawn')
+    return '参考图走 runner + 入口校验正确'
+  })
+
+  await r.check('I21', '索引落库：第一张实际发送值 + 逐张提示词/promptIndex 都要进索引', async () => {
     const entryRel = 'test/.tmp/image-ipc-entry2.ts'
     const entryAbs = join(repoRoot, entryRel)
     mkdirSync(dirname(entryAbs), { recursive: true })
@@ -253,37 +472,74 @@ try {
       handleEvent: (channel, fn) => handlers3.set(channel, fn)
     })
     const adds = []
+    const generateArgs = []
     ipcMod2.setImageAssetsStore({
       add: async (projectId, contentId, record) => { adds.push({ projectId, contentId, record }) },
       list: async () => []
     })
     ipcMod2.registerImageIpc({
-      generate: async () => ({
-        level: 'L1',
-        reason: null,
-        images: [{ url: 'https://x/1.jpg', localPath: null, assetRel: '2026-11-29/1.jpg', downloadOk: true }],
-        cards: [],
-        composedPrompt: '一只猫。画面比例 3:4（竖版，适合小红书图文首图），主体清晰、留白干净。',
-        progress: [],
-        durationMs: 1
-      }),
+      generate: async (request) => {
+        generateArgs.push(request)
+        return {
+          level: 'L1',
+          reason: null,
+          images: [
+            { url: 'https://x/1.jpg', localPath: null, assetRel: '2026-11-29/1.jpg', downloadOk: true, promptIndex: 0 },
+            { url: 'https://x/2.jpg', localPath: null, assetRel: '2026-11-29/2.jpg', downloadOk: true, promptIndex: 2 }
+          ],
+          cards: [],
+          composedPrompt: `一只猫。${SINGLE_PROMPT_NOTE}\n\n一只狗。${SINGLE_PROMPT_NOTE}\n\n一只鸟。${SINGLE_PROMPT_NOTE}`,
+          composedPrompts: [`一只猫。${SINGLE_PROMPT_NOTE}`, `一只狗。${SINGLE_PROMPT_NOTE}`, `一只鸟。${SINGLE_PROMPT_NOTE}`],
+          progress: [],
+          durationMs: 1,
+          failedCount: 0,
+          failedIndexes: []
+        }
+      },
       readAsset: () => ({ dataUrl: 'data:image/png;base64,AA==' })
     })
     ipcMod2.setChannelRegistrar(null)
     const channels2 = ipcMod2.MARKETING_IMAGE_CHANNELS
+    const ref = 'data:image/png;base64,AA=='
     const res = await handlers3.get(channels2.generate)('p1', {
       runId: 'img-test-1',
-      prompts: ['一只猫'],
-      count: 1,
+      prompts: [`一只猫。${SINGLE_PROMPT_NOTE}`, `一只狗。${SINGLE_PROMPT_NOTE}`, `一只鸟。${SINGLE_PROMPT_NOTE}`],
+      count: 3,
+      promptMode: 'final',
+      references: [[ref], [], []],
       contentId: 'c1'
     })
     assertEq(res.ok, true, 'generate 成功')
+    assertEq(generateArgs[0]?.referenceImages?.[0]?.[0], ref, '合法参考图要透传到 domain')
+    // 非法参考图：IPC 入口拒绝，不把脏字符串交给 domain/skill
+    const badRef = await handlers3.get(channels2.generate)('p1', {
+      runId: 'img-test-2',
+      prompts: ['一只猫'],
+      count: 1,
+      references: [['not-an-image']],
+      contentId: 'c1'
+    })
+    assertEq(badRef.ok, false, '非法参考图必须拒绝')
+    assertEq(badRef.error.code, 'VALIDATION_ERROR', '非法参考图走校验码')
+    // 对抗审查 F2：renderer 传 count=Infinity + references 曾会让主进程死循环（循环边界吃未校验 count）
+    const badCount = await handlers3.get(channels2.generate)('p1', {
+      runId: 'img-test-3',
+      prompts: ['一只猫'],
+      count: Infinity,
+      references: [[]],
+      contentId: 'c1'
+    })
+    assertEq(badCount.ok, false, 'count=Infinity 必须拒绝')
+    assertEq(badCount.error.code, 'VALIDATION_ERROR', 'count 越界走校验码（不能进循环）')
     assertEq(adds.length, 1, 'L1 + contentId 要落索引')
-    assertEq(adds[0].record.prompt, '一只猫。画面比例 3:4（竖版，适合小红书图文首图），主体清晰、留白干净。', '索引要存实际发送值（composedPrompt）')
+    assertEq(adds[0].record.prompt, `一只猫。${SINGLE_PROMPT_NOTE}`, '索引 run 级兜底=第一张实际发送值')
+    // 逐张提示词 + promptIndex 必须原样进索引（删掉 image.ts 的 prompts/promptIndex 接线要红）
+    assertDeepEq(adds[0].record.prompts, [`一只猫。${SINGLE_PROMPT_NOTE}`, `一只狗。${SINGLE_PROMPT_NOTE}`, `一只鸟。${SINGLE_PROMPT_NOTE}`], '索引要带逐张提示词')
+    assertDeepEq(adds[0].record.images.map((img) => img.promptIndex), [0, 2], '索引图片要带 promptIndex（部分失败不错位）')
     // 回填还原：索引里的附加句剥掉后等于原草稿
     const sharedMod = await import(pathToFileURL(bundleEntry('plugins/marketing/shared/promptText.ts', 'prompt-text.mjs')).href)
-    assertEq(sharedMod.stripComposedPrompt(adds[0].record.prompt), '一只猫', '历史回填要能还原用户草稿（P7 不叠加）')
-    return '索引存实际发送值，且可还原草稿'
+    assertEq(sharedMod.stripComposedPrompt(adds[0].record.prompts[0]), '一只猫', '历史回填要能还原用户草稿（P7 不叠加）')
+    return '索引存实际发送值 + 逐张提示词，且可还原草稿'
   })
 
   await r.check('I8', `张数越界（0 / ${IMAGE_MAX_COUNT + 1}）与非法 runId → VALIDATION_ERROR`, async () => {
@@ -758,13 +1014,21 @@ try {
     assert(!/doubao-seedream-5\.0-lite/.test(pageSrc), 'UI 不得再出现已下线的 Lite 型号')
     assert(/source === 'none'/.test(pageSrc), '非方舟警告只在「未配置」时出现（已单独配置/复用时不打脸）')
     assert(/type="password"/.test(pageSrc), 'Key 输入框是 password')
+    // 2026-12-11 用户要求：配图 Key 默认折叠；状态用括号小字，展开用最右侧 ^ 符号（不是按钮）
+    assert(/imageKeyExpanded = ref\(false\)/.test(pageSrc), '配图 Key 默认折叠')
+    assert(/class="image-key-caret"/.test(pageSrc), '展开/收起入口是最右侧的 ^ 符号（不是按钮）')
+    assert(/>\s*\^\s*</.test(pageSrc), '折叠/展开统一用 ^ 符号，不切换字符')
+    assert(/is-expanded/.test(pageSrc), '展开状态靠 class 旋转同一个符号')
+    assert(/imageKeyStatusBrief/.test(pageSrc) && /复用模型 Key/.test(pageSrc), '折叠态只显示括号小字状态')
+    assert(/v-if="imageKeyExpanded"/.test(pageSrc), 'Key 输入区只在展开时渲染')
     assert(/本机无法单独保存/.test(pageSrc), 'safeStorage 不可用时有明确提示')
     assert(/available\(\)/.test(ipcSrc), 'IPC 显式查 safeStorage 可用性')
     assert(/hostOpsForPlugin/.test(read('electron/main/services/pluginHostOps.ts')), '收窄逻辑集中在一个纯函数里')
 
     // 用户反馈「看不到配图/配图 Key」：这两块必须在弹窗顶部（正文 textarea 之前），否则要滚动才看见
+    // 注意：确认页自己也用 form-textarea，所以定位正文框要用它独有的 rows="12"（不能用类名）
     assert(
-      pageSrc.indexOf('配图 Key') > 0 && pageSrc.indexOf('配图 Key') < pageSrc.indexOf('form-textarea'),
+      pageSrc.indexOf('配图 Key') > 0 && pageSrc.indexOf('配图 Key') < pageSrc.indexOf('class="form-textarea" rows="12"'),
       '配图区（含 Key 行）必须在正文编辑框之前，打开弹窗就能看到'
     )
     assert(/function resetImageState\(\)/.test(pageSrc), '配图状态有统一重置函数（避免 A 的图串到 B）')
@@ -797,7 +1061,13 @@ try {
     assert(sliceFn(pageSrc, 'runConfirm').includes('action?.()'), '确认框要真的执行待确认动作')
     assert(!/ConfirmDialog/.test(pageSrc), '不得 import 宿主确认组件（pluginUiHostImport ratchet 4/4）')
     assert(sliceFn(pageSrc, 'formatTime').includes('Number.isNaN(date.getTime())'), 'formatTime 必须防非法时间')
-    assert(sliceFn(pageSrc, 'doGenerateImages').includes('seq !== imageSeq'), '在途配图响应必须按序号丢弃（防串台）')
+    assert(sliceFn(pageSrc, 'executeImageGeneration').includes('seq !== imageSeq'), '在途配图响应必须按序号丢弃（防串台）')
+    // 2026-12 用户反馈：配图要先展示实际提示词给用户确认/修改后再生成
+    assert(/imagePromptConfirmDrafts/.test(pageSrc), '要有生成前提示词确认页（逐张可编辑）')
+    assert(/openImagePromptConfirm\(\)/.test(pageSrc), '「生成配图」先打开确认页，不直接花钱生成')
+    assert(/promptMode: 'final'/.test(pageSrc), '确认后按 final 原样发送（不再二次追加）')
+    assert(/确认生成/.test(pageSrc), '要有「确认生成」按钮')
+    assert(/@click="confirmGenerateImages\(\)"/.test(pageSrc), '确认按钮要接 confirmGenerateImages')
     assert(sliceFn(pageSrc, 'doGenerate').includes("filterStatus.value = ''"), '非「全部」筛选下生成后要复位筛选')
     assert(/@close="onModalClose\(\)"/.test(pageSrc), 'ModalShell 关闭要经 onModalClose')
     assert(/@click\.self="closeEditor\(\)"/.test(pageSrc) === false, '不得有绕过确认的遮罩直关')

@@ -7,7 +7,8 @@
 // 现在的口径：
 //   - 默认从「选题/标题 + 正文第一句（≤60 字）」抽一个短描述（≤160 字）
 //   - 用户在配图区可以改；留空时回落到默认
-//   - 画面比例/画质词由主进程与 skill 追加，这里不重复
+//   - 画面比例句由主进程（shared/promptText.composeSinglePrompt）追加；skill 侧已 `--optimize false`，
+//     不再偷偷追加画质词（提示词确认页看到的就是实际请求）
 //
 // 边界（对抗审查 P6）：
 //   - 按 Unicode code point 截断（不能把 emoji 代理对切成 �）
@@ -43,6 +44,18 @@ function firstSentence(content: string): string {
   return clip(sentence, FIRST_SENTENCE_MAX)
 }
 
+/** 取正文前 N 句（每句截断到 60 字），作为多张图各自的画面线索 */
+function firstSentences(content: string, max: number): string[] {
+  const text = plainText(content)
+  if (!text) return []
+  return text
+    .split(/[。！？!?；;\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, Math.max(1, max))
+    .map((s) => clip(s, FIRST_SENTENCE_MAX))
+}
+
 export interface ImagePromptInput {
   topic?: string | null
   title?: string | null
@@ -56,6 +69,22 @@ export function deriveImagePrompt(input: ImagePromptInput): string {
   const base = clue ? `${subject}：${clue}` : subject
   const budget = Math.max(12, IMAGE_PROMPT_MAX - STYLE_SUFFIX.length)
   return clip(base, budget) + STYLE_SUFFIX
+}
+
+/**
+ * 多张图的默认描述：第 1 张沿用 deriveImagePrompt，第 2..N 张取正文后续句子作为不同画面线索
+ * （句子不够时重复最后一条）。它只是**确认页的初始值**，用户在生成前可逐张改/整条替换。
+ */
+export function deriveImagePrompts(input: ImagePromptInput, count: number): string[] {
+  const total = Math.max(1, Math.min(8, Math.floor(Number(count) || 1)))
+  const subject = plainText(String(input.topic ?? '')) || plainText(String(input.title ?? '')) || '商家主推卖点'
+  const sentences = firstSentences(String(input.content ?? ''), total)
+  const budget = Math.max(12, IMAGE_PROMPT_MAX - STYLE_SUFFIX.length)
+  return Array.from({ length: total }, (_, index) => {
+    const clue = sentences[index] ?? sentences[sentences.length - 1] ?? ''
+    const base = clue ? `${subject}：${clue}` : subject
+    return clip(base, budget) + STYLE_SUFFIX
+  })
 }
 
 /**

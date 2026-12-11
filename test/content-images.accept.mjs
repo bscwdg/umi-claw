@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
+import { Recorder, assert, assertEq, assertDeepEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
 
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
 
@@ -82,7 +82,29 @@ try {
     assertEq((await store.list('p1', 'other')).length, 0, '按内容隔离')
     await store.add('p1', 'c1', { runId: 'img-b', prompt: '', images: [{ assetRel: 'b.png', localPath: null, url: '' }] })
     assertEq((await store.list('p1', 'c1')).length, 2, '多次生成是追加')
-    return '写入/读取/隔离正确'
+
+    // 逐张提示词：每张图存自己的词（部分失败时成功图的 promptIndex 不是 0，不能按成功顺序取词）
+    await store.add('p1', 'c-multi', {
+      runId: 'img-multi',
+      prompt: 'run 级兜底',
+      prompts: ['第一张的词', '第二张的词', '第三张的词'],
+      images: [
+        { assetRel: 'm1.png', localPath: null, url: '', promptIndex: 0 },
+        { assetRel: 'm2.png', localPath: null, url: '', promptIndex: 2 }
+      ]
+    })
+    const multi = await store.list('p1', 'c-multi')
+    assertDeepEq(multi.map((item) => item.prompt), ['第一张的词', '第三张的词'], '每张历史记录按 promptIndex 存自己的提示词')
+    // 空串位置不能被 filter 挤掉：prompts=['', 'B'] 且 promptIndex=1 时必须取到 B
+    await store.add('p1', 'c-gap', {
+      runId: 'img-gap',
+      prompt: 'run 级兜底',
+      prompts: ['', 'B'],
+      images: [{ assetRel: 'g1.png', localPath: null, url: '', promptIndex: 1 }]
+    })
+    const gap = await store.list('p1', 'c-gap')
+    assertEq(gap[0].prompt, 'B', '空串占位不能让后续 promptIndex 错位')
+    return '写入/读取/隔离/逐张提示词正确'
   })
 
   await r.check('A2', `cap=${CONTENT_IMAGES_MAX}：保留最新，且被挤掉 runId 的目录必须一起删`, async () => {
@@ -481,7 +503,7 @@ try {
       /!\(imageResult\.value\?\.level === 'L1' && item\.runId === lastImageRunId\.value\)/.test(code),
       '只有本次 L1 结果在场时才排除同 run（L3 不能藏掉历史）'
     )
-    assert(/lastImageRunId\.value = null/.test(stripComments(sliceFn(pageSrc, 'doGenerateImages'))), '新一轮开始要清上一次 runId')
+    assert(/lastImageRunId\.value = null/.test(stripComments(sliceFn(pageSrc, 'executeImageGeneration'))), '新一轮开始要清上一次 runId')
 
     // 复制按钮必须真的渲染出来（不是只留 handler）
     assert(
@@ -513,10 +535,18 @@ try {
     assert(/class="btn btn-primary"\s*\n\s*:disabled="saving"/.test(pageSrc), 'workflow 主按钮要用 .btn（不得 btn-sm）')
     const keyRow = pageSrc.slice(pageSrc.indexOf('@click="saveImageKey()"') - 300, pageSrc.indexOf('@click="saveImageKey()"'))
     assert(!/btn-sm/.test(keyRow), '配图 Key 行按钮不得用 btn-sm（与输入框同高）')
-    // 生图提示词：可编辑、派生默认、生成用草稿、本次提示词可见
-    assert(/v-model="imagePromptDraft"/.test(pageSrc), '配图区要有可编辑的描述输入框')
-    assert(/deriveImagePrompt\(/.test(code) && /normalizeImagePrompt\(/.test(code), '默认派生 + 归一化都要接')
-    assert(/imagePromptDraft\.value = prompt/.test(stripComments(sliceFn(pageSrc, 'doGenerateImages'))), '生成后要把实际提示词写回输入框')
+    // 生图方案：先提案（风格 + 分页 + 每页文字）→ 逐页确认（用途/提示词/参考图）
+    assert(/v-model="imagePromptDraft"/.test(pageSrc), '配图区要有可编辑的补充描述输入框')
+    assert(/buildImagePlanProposals\(/.test(code), '要能生成 2–3 套方案（先提案后生成）')
+    assert(/imageProposalOpen/.test(pageSrc) && /applyImageProposal\(p\)/.test(pageSrc), '方案卡片可选中进入逐页确认')
+    assert(/imagePlanPages/.test(pageSrc) && /IMAGE_ROLES/.test(pageSrc), '逐页用途（封面/内容页/细节/对比…）要接线')
+    assert(/onImagePageRoleChange/.test(pageSrc), '换用途要重算该页提示词')
+    assert(/IMAGE_STYLES/.test(code), '丰富风格库要接线（整组可换风格）')
+    assert(/onPageReferenceChange/.test(pageSrc) && /image-ref-input/.test(pageSrc), '逐页可上传参考图（图生图）')
+    assert(/imagePromptConfirmDrafts/.test(code), '确认页要展示每页实际发送的提示词')
+    assert(/promptMode: 'final'/.test(code), '确认后按最终提示词原样发送')
+    assert(/references: imagePlanPages\.value\.map/.test(code), '参考图要随生成请求下发')
+    assert(/@click="confirmGenerateImages\(\)"/.test(pageSrc), '确认页要有「确认生成」')
     assert(/lastUsedImagePrompt/.test(pageSrc), '本次实际提示词要可见')
     assert(/@click="resetImagePrompt\(\)">恢复默认/.test(pageSrc), '恢复默认按钮要真的渲染')
     assert(
@@ -524,25 +554,25 @@ try {
       '历史配图要有真的「用此提示词」按钮'
     )
     assert(/res\.composedPrompt/.test(code), '成功后要显示主进程回传的实际发送值')
-    assert(/@input="imagePromptEdited = true"/.test(pageSrc), '手改标记要接线')
-    // 手改分支：没改过时按当前内容重算（不能恒用草稿）
+    assert(/imageSentPrompts/.test(code), '结果区要逐张列出实际发送的提示词')
+    assert(/@input="imagePromptEdited = true"/.test(pageSrc), '补充描述手改标记要接线')
     assert(
-      /imagePromptEdited\.value \? imagePromptDraft\.value : ''/.test(code),
-      '未手改时要按当前内容重算派生值'
+      /imagePromptEdited\.value \? imagePromptDraft\.value\.trim\(\) : ''/.test(code),
+      '手改补充描述要作为整组补充要求'
     )
     // maxlength 必须与归一化上限一致
     assert(/:maxlength="IMAGE_PROMPT_MAX"/.test(pageSrc), '输入框 maxlength 要用 IMAGE_PROMPT_MAX')
     // 清位锁：reset 与失败分支都要清「本次发送提示词」
     assert(/lastUsedImagePrompt\.value = ''/.test(stripComments(sliceFn(pageSrc, 'resetImageState'))), 'reset 要清本次提示词')
     assert(
-      /lastUsedImagePrompt\.value = ''/.test(stripComments(sliceFn(pageSrc, 'doGenerateImages'))),
+      /lastUsedImagePrompt\.value = ''/.test(stripComments(sliceFn(pageSrc, 'executeImageGeneration'))),
       '生成失败要清本次提示词'
     )
     // 顺序锁：先判丢弃，再落 ref（否则在途响应会写进别的弹窗）
-    const genBody = stripComments(sliceFn(pageSrc, 'doGenerateImages'))
+    const genBody = stripComments(sliceFn(pageSrc, 'executeImageGeneration'))
     const guardIdx = genBody.indexOf('seq !== imageSeq')
-    const draftIdx = genBody.indexOf('imagePromptDraft.value = prompt')
-    assert(guardIdx > 0 && draftIdx > guardIdx, '草稿赋值必须在丢弃判断之后')
+    const draftIdx = genBody.indexOf('lastUsedImagePrompt.value = res.composedPrompt')
+    assert(guardIdx > 0 && draftIdx > guardIdx, '提示词赋值必须在丢弃判断之后')
     // 复制按钮：说明改 hover title，不再占一行文字；行有外边距。
     // e877f2b（按钮规范收口）起间距迁移到 token（旧 6px/10px 违反 guide「按钮行上下 ≥12」），
     // 断言同步为 var(--space-3)/var(--space-4)，并做三件事防松：去注释后匹配、只允许一条规则
@@ -569,14 +599,130 @@ try {
     )
     assert(/class="prompt-head"[\s\S]{0,400}复制全文/.test(pageSrc), '要有「复制全文」按钮')
     assert(/@click="copyPromptText\(\)"/.test(pageSrc), '复制全文要接 copyPromptText')
-    assert(/本次发送提示词：\{\{ lastUsedImagePrompt \}\}/.test(pageSrc), '要显示实际发送的提示词')
+    assert(/v-for="\(sent, i\) in imageSentPrompts"/.test(pageSrc), '要逐张显示实际发送的提示词')
+    assert(/\{\{ sent \}\}/.test(pageSrc), '实际发送提示词要渲染出来')
+    // 2026-12 对抗审查修补：空条目不许静默少生成；await 后必须再判丢弃（防关窗后仍付费）
+    assert(/prompts\.some\(\(p\) => !p\)/.test(code), '确认页空提示词要拦截（不能静默少生成）')
+    assert(
+      /await loadImageKeyStatus\(\)[\s\S]{0,300}?seq !== imageSeq/.test(genBody),
+      'await 之后必须再判一次丢弃（否则关窗/切内容仍会发起付费生成）'
+    )
+    // 部分失败：结果图带 promptIndex、失败张要标出来；L3 不显示「实际发送」
+    assert(/img\.promptIndex \?\? i/.test(pageSrc), '结果图按 promptIndex 标「第几张」（失败时不能按成功顺序错位）')
+    assert(/failedIndexes/.test(pageSrc), '未生成张要标出来')
+    assert(
+      /imageResult\?\.level === 'L1' && imageSentPrompts\.length/.test(pageSrc),
+      'L3 语义是「未生成」，不能显示「实际发送」列表'
+    )
+    // 结果返回后的三道丢弃判断都要在：提示词/结果/图片 URL 任一提前落 ref 都会造成 A 的结果写进 B（M4）
+    const seqGuardCount = (genBody.match(/seq !== imageSeq/g) || []).length
+    assert(seqGuardCount >= 4, `结果处理路径至少要 4 处 seq 守卫（实际 ${seqGuardCount}）`)
+    for (const assign of [
+      'lastUsedImagePrompt.value = res.composedPrompt',
+      'imageDataUrls.value = urls',
+      'imageResult.value = res'
+    ]) {
+      const at = genBody.indexOf(assign)
+      assert(at > 0, `找不到赋值：${assign}`)
+      assert(genBody.lastIndexOf('seq !== imageSeq', at) > 0, `${assign} 之前必须有 seq 丢弃判断`)
+    }
+    // 部分失败：保留确认页草稿 + 不能承诺「只重试失败的张」（实际是全量重生成）
+    assert(/if \(failed > 0\)/.test(genBody), '部分失败要分支处理（不能无条件清草稿）')
+    assert(/重新请求全部/.test(pageSrc), '部分失败的提示要如实说明会重新请求全部张数')
+    // 生成中不允许改张数/编辑确认草稿/无提示覆盖草稿
+    assert(/:disabled="imageBusy"[\s\S]{0,80}?@click="setImageCount\(n\)"/.test(pageSrc), '生成中张数选择要禁用')
+    assert(/imageConfirmOpen\.value \|\| imageProposalOpen\.value\)[\s\S]{0,160}?方案页已打开/.test(code), '方案/确认页已打开时再点生成要提示，不能静默覆盖')
+    // 生成中关闭必须二次确认（IPC 已发出后无法停止计费）
+    assert(/if \(imageBusy\.value\)[\s\S]{0,200}?openConfirm\(/.test(stripComments(sliceFn(pageSrc, 'requestCloseEditor'))), '生成中关闭要二次确认')
+    // 确认页上限用共享常量（=600），不能继续硬编码
+    assert(/:maxlength="IMAGE_FINAL_PROMPT_MAX"/.test(pageSrc), '确认页 textarea 上限要用共享常量')
+    // 全部成功后 600 字最终词不能丢：保存上次确认方案 + 内容快照，重开确认页复用
+    assert(/lastConfirmedImagePlan/.test(code), '要保存上次确认的整套方案')
+    assert(
+      /lastConfirmedImagePlan\.value\.length === count[\s\S]{0,200}?lastConfirmedImageSnapshot\.value === snapshotOf\(c\)/.test(
+        code
+      ),
+      '内容未变、张数一致时才复用上次确认方案'
+    )
+    // 生成中关闭：必须同时提示未保存正文也会丢（不能只提示图片）
+    assert(
+      /dirtyHint[\s\S]{0,400}?openConfirm\(/.test(stripComments(sliceFn(pageSrc, 'requestCloseEditor'))),
+      '生成中关闭要把 dirty 提示合并进确认文案'
+    )
+    // 2026-12-11 用户反馈：文案生成失败/网关未就绪时仍能进空草稿点配图，流程不对
+    const storeSrc = read('plugins/marketing/ui/store.ts')
+    assert(
+      /waitGatewayReady/.test(storeSrc) && /gateway\.ensureReady\(\)/.test(storeSrc),
+      '发起生成前必须先等 OpenClaw 就绪（启动/维护中不白建草稿）'
+    )
+    assert(/gatewayWaiting/.test(storeSrc) && /gatewayWaiting/.test(pageSrc), '等待网关要有可见态（页面能显示并停止）')
+    assert(/停止等待/.test(pageSrc), '等待网关时可停止，避免一直转圈')
+    assert(
+      /imageCopyReady/.test(pageSrc) && /文案还没生成成功，暂时不能生成配图/.test(pageSrc),
+      '空草稿（生成失败占位）不允许配图'
+    )
+    assert(/allowMissingDraft: true/.test(pageSrc), '重试允许在空草稿已被清理时回落新建')
+    assert(/failedRefreshTimer/.test(pageSrc), '失败清理后要补一次刷新，空草稿才能从列表消失')
+    // P1：参考图学风格 + AI 方案建议接线
+    const storeCode = read('plugins/marketing/ui/store.ts')
+    assert(/learnImageStyle\b/.test(storeCode) && /suggestImagePlans\b/.test(storeCode), 'store 要暴露学风格/AI 方案方法')
+    assert(/styles\.learn/.test(storeCode) && /planSuggest/.test(storeCode), 'store 要调 styles.learn / planSuggest 通道')
+    assert(/从参考图学风格/.test(pageSrc) && /styleLearnDraft/.test(pageSrc), '页面要有「从参考图学风格」面板')
+    assert(/AI 按文案再出方案/.test(pageSrc) && /suggestPlansByAI/.test(pageSrc), '方案页要有 AI 再出方案按钮')
+    assert(/applyReferencesToAllPages/.test(pageSrc), '参考图支持应用到全部页（一致性）')
+    assert(/allImageStyles/.test(pageSrc), '风格下拉要合并「内置 + 学到的」风格')
+    const mainSrc = read('plugins/marketing/main.ts')
+    assert(
+      /createImageAssistant/.test(mainSrc) && /setImageAssistant/.test(mainSrc),
+      'main.ts 要装配 AI 助手（学风格/方案）'
+    )
+    assert(
+      /createImageStylesStore/.test(mainSrc) && /setImageStylesStore/.test(mainSrc),
+      'main.ts 要装配本地风格库（插件 KV）'
+    )
+    // 对抗审查修复：状态/竞态的行为锁（防「字符串还在但逻辑被改坏」）
+    assert(
+      /String\(c\.title \?\? ''\)\.trim\(\)/.test(code),
+      '配图门禁要允许「只写标题」的草稿（P1-6）'
+    )
+    assert(
+      /finalPrompts\[index\] \?\? page\.prompt/.test(code),
+      '确认生成时要把 drafts 回写方案页（否则复用丢逐页改词，F1）'
+    )
+    assert(/lastConfirmedImageStyleId/.test(code), '复用上次方案要同时恢复 styleId（F13）')
+    assert(
+      /gatewayWaitCancelled = true[\s\S]{0,120}gatewayWaiting\.value = false/.test(stripComments(storeCode)),
+      'clearGenerate 要复位等待态（否则切商家后卡在等待，P1-5）'
+    )
+    assert(/genStarting/.test(pageSrc), '生成/重试按钮要绑 genStarting（防连点开第二轮，P2-2）')
+    assert(
+      /editor\.value\?\.id !== editorId/.test(code),
+      '参考图 FileReader/在途响应要校验内容身份（P2-4/P2-12）'
+    )
+    assert(/imageRefPending/.test(code), '参考图读取在途要禁用确认生成（P2-4）')
+    assert(/image-plan-pages/.test(pageSrc), '方案卡片要展示每页文字（P2-5）')
+    const retryBody = stripComments(sliceFn(pageSrc, 'retryRun'))
+    assert(
+      /genStarting\.value = true/.test(retryBody) && /genStarting\.value = false/.test(retryBody),
+      'retryRun 必须自己置位/复位 genStarting（否则重试连点仍可开第二轮，复核发现）'
+    )
+    const preloadSrc = read('electron/preload/index.ts')
+    for (const channel of [
+      'marketing:content:images:styles:list',
+      'marketing:content:images:styles:save',
+      'marketing:content:images:styles:remove',
+      'marketing:content:images:styles:learn',
+      'marketing:content:images:plan:suggest'
+    ]) {
+      assert(preloadSrc.includes(channel), `preload 要暴露 ${channel}`)
+    }
     return '复制/驳回收窗/按钮高度/历史回显/生图提示词 均已处理'
   })
 
   await r.check('A15', '生图提示词：从选题+正文首句派生短描述（≤160 字），可归一化/回落默认', async () => {
     const modPath = bundleEntry('plugins/marketing/ui/imagePrompt.ts', 'image-prompt.mjs')
     const mod = await import(pathToFileURL(modPath).href)
-    const { deriveImagePrompt, normalizeImagePrompt, IMAGE_PROMPT_MAX } = mod
+    const { deriveImagePrompt, deriveImagePrompts, normalizeImagePrompt, IMAGE_PROMPT_MAX } = mod
 
     const derived = deriveImagePrompt({
       topic: 'umiclaw的宣传',
@@ -643,6 +789,21 @@ try {
     const longSentence = deriveImagePrompt({ topic: 't', content: '一'.repeat(200) + '。后面' })
     assert(!longSentence.includes('二'), '只取首句')
     assert(longSentence.length <= IMAGE_PROMPT_MAX, '首句超长仍受总上限约束')
+
+    // 多张：逐张派生 + 与 domain 共用的组装函数（确认页=实际发送值）
+    const multi = deriveImagePrompts({ topic: '夏日饮品', content: '第一句。第二句。第三句。' }, 3)
+    assertEq(multi.length, 3, '选 3 张要派生 3 条描述')
+    assert(multi[0].includes('第一句'), '第 1 张用正文首句')
+    assert(multi[1].includes('第二句') && multi[2].includes('第三句'), '后续张取正文后续句子作不同线索')
+    assert(multi.every((text) => text.length <= IMAGE_PROMPT_MAX), '每条都受 160 上限约束')
+    assertEq(deriveImagePrompts({}, 2).length, 2, '空内容也要给出可编辑的条目数')
+
+    const composedList = shared.composePromptList(['甲', '乙'], 3)
+    assertEq(composedList.length, 3, 'composePromptList 按 count 补齐')
+    assert(composedList[2].startsWith('甲'), '描述不足 count 时循环取用')
+    assert(composedList.every((text) => text.includes(note)), '每条都追加固定画面句')
+    assertEq(shared.composeSinglePrompt('一只猫。'), '一只猫。' + note, '描述末尾已有句号时不重复')
+    assertEq(shared.stripComposedPrompt(composedList[0]), '甲', '组装结果能被回填还原')
     return '生图提示词派生/归一化/边界正确'
   })
 

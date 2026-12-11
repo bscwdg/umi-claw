@@ -16,7 +16,7 @@
 // 边界：纯 Node 可测——spawn / exists / 时钟 / Key 读取全部注入，不 import electron。
 
 import { spawn as nodeSpawn } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
@@ -30,11 +30,12 @@ export const IMAGE_MAX_COUNT = 4
 export const SEEDREAM_SKILL_DIR = 'byted-ark-seedream-skill'
 /** 读回本地图片的上限（超了让用户直接开文件夹，别把主进程内存撑爆） */
 export const IMAGE_ASSET_MAX_BYTES = 12 * 1024 * 1024
-/** 单次生成整体超时（skill 内部默认 120s/张；组图 4 张要留够） */
+/** 单张生成的超时预算（N 张逐张调用，总预算 = 单张预算 × N，并有 IMAGE_GEN_MAX_TIMEOUT_MS 上限） */
 export const IMAGE_GEN_TIMEOUT_MS = 300_000
-/** 连贯组图张数靠 prompt 语义触发（skill 的 --count 不透传 API），这句必须拼进去 */
-export const SEQUENTIAL_PROMPT_TEMPLATE = (count: number, items: string) =>
-  `生成 ${count} 张一组的连贯插画/图片：${items}。统一画风，保持风格一致。`
+/** 总预算上限：4 张 × 300s = 1200s 太长，封顶 15 分钟（skill 内部默认 120s/张） */
+export const IMAGE_GEN_MAX_TIMEOUT_MS = 900_000
+/** 最终提示词上限：与 skill 的 prepareParams（model-routing.js，prompt.length ≤ 3000，UTF-16 口径）对齐，超了在入口直接拒 */
+export const IMAGE_MAX_PROMPT_CHARS = 3000
 export const CHILD_ENV_WHITELIST = [
   'PATH',
   'Path',
@@ -54,7 +55,25 @@ export const CHILD_ENV_WHITELIST = [
 ] as const
 
 export { SINGLE_PROMPT_NOTE } from '../shared/promptText'
-import { SINGLE_PROMPT_NOTE as SINGLE_PROMPT_NOTE_VALUE } from '../shared/promptText'
+import { composePromptList, stripComposedPrompt } from '../shared/promptText'
+
+/** 提示词里是否还有「可见内容」：剥掉历史追加句后，必须至少有一个字母/数字（Unicode 口径）。
+ *  raw 模式由 composeSinglePrompt 保证；final 模式是用户原样确认值，必须单独校验（否则「。」/「——」/纯 emoji 也会付费 spawn）。
+ *  用 \p{L}\p{N} 而不是固定标点黑名单：破折号/省略号/间隔号/波浪号等标点集合永远补不完。 */
+function hasVisiblePromptText(prompt: string): boolean {
+  return /[\p{L}\p{N}]/u.test(stripComposedPrompt(prompt))
+}
+
+/** 参考图校验：只接受图片 data URL（IPC 层已校验，domain 直调也要挡） */
+const REF_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp);base64,/
+
+/**
+ * skill 参数中含 base64 参考图时，参数会远超 Windows 命令行 32k 限制。
+ * 这时不直接 spawn `node skill ...`，而是 spawn `node -e <runner> skill cfgPath`：
+ * runner 从配置文件读 args 再 require(skill)，大参数不经过命令行。
+ */
+const SKILL_RUNNER_CODE =
+  "const fs=require('fs');const Module=require('module');const [skill,cfgPath]=process.argv.slice(1);const cfg=JSON.parse(fs.readFileSync(cfgPath,'utf8'));process.argv=[process.execPath,skill,...cfg.args.slice(1)];Module._load(skill,null,true)"
 
 // ── 类型 ─────────────────────────────────────────────────────────────────────
 
@@ -110,6 +129,8 @@ export interface ImageGenImage {
   /** 相对 assets 根的可读路径（经 asset:read 打开）；null = 不在受控目录内 */
   assetRel: string | null
   downloadOk: boolean
+  /** 这张图对应 composedPrompts 的下标（部分失败时 UI 靠它与提示词对齐，不能只按成功图顺序） */
+  promptIndex: number
 }
 
 /** L3 降级产物：提示词卡（用户复制到任意生图工具） */
@@ -126,13 +147,19 @@ export interface ImageGenResult {
   images: ImageGenImage[]
   cards: ImageGenCard[]
   /**
-   * 实际发给 skill 的完整提示词（= 用户描述 + 主进程追加的比例/构图句，
-   * 或组图模板）。UI 的「本次提示词」必须显示它，而不是用户草稿。
+   * 实际发给 skill 的完整提示词（逐张生成后：单张=该张；多张=用 \n\n 连起来，供老 UI 兜底）。
+   * UI 展示「本次发送提示词」优先用 composedPrompts（逐张一条）。
    */
   composedPrompt: string
+  /** 逐张实际发送的完整提示词（长度 = 本次选择的张数） */
+  composedPrompts: string[]
   /** stderr 里解析出的进度文案（"2/4" 这类） */
   progress: string[]
   durationMs: number
+  /** 逐张生成时失败的张数（部分成功时 >0） */
+  failedCount: number
+  /** 失败的张下标（对应 composedPrompts）；UI 用它把「第几张」标成未生成 */
+  failedIndexes: number[]
 }
 
 export interface ImageGenRequest {
@@ -141,6 +168,16 @@ export interface ImageGenRequest {
   prompts: string[]
   count: number
   size?: '2K' | '3K'
+  /**
+   * raw（默认）= prompts 是「用户描述」，由主进程追加比例/构图句；
+   * final = prompts 是确认页里用户最终确认的完整提示词，原样发送（不再追加，避免二次叠加）。
+   */
+  promptMode?: 'raw' | 'final'
+  /**
+   * 逐页参考图（data URL，与 prompts 对齐；每页最多 3 张）。
+   * 有值时 skill 走图生图（reference_images），把用户上传的图「放进」生成画面。
+   */
+  referenceImages?: string[][]
 }
 
 export interface SpawnLike {
@@ -299,6 +336,26 @@ export class ImageGenService {
     this.now = options.now ?? (() => Date.now())
     this.timeoutMs = Number.isFinite(options.timeoutMs) ? Number(options.timeoutMs) : IMAGE_GEN_TIMEOUT_MS
     this.logger = options.logger
+    // 参考图 runner 的临时配置含 base64；进程崩溃/强杀时 finish 不会执行，启动时扫掉残留
+    this.sweepTmpConfigs()
+  }
+
+  /** 清掉上次异常退出遗留的 skill 参数临时文件（只删本模块固定前缀，避免误删用户文件） */
+  private sweepTmpConfigs(): void {
+    try {
+      const dir = join(this.dataDir, 'plugins', 'marketing', 'tmp')
+      if (!existsSync(dir)) return
+      for (const name of readdirSync(dir)) {
+        if (!/^skill-args-.*\.json$/.test(name)) continue
+        try {
+          unlinkSync(join(dir, name))
+        } catch {
+          /* 单文件清理失败不影响启动 */
+        }
+      }
+    } catch {
+      /* 临时目录不可读：不影响生成 */
+    }
   }
 
   isEnabled(): boolean {
@@ -327,10 +384,20 @@ export class ImageGenService {
     ]
   }
 
-  /** 生成：L1 真出图；任何前提不满足都显式降级到 L3（提示词卡），不抛裸错 */
+  /**
+   * 生成：L1 真出图；任何前提不满足都显式降级到 L3（提示词卡），不抛裸错。
+   *
+   * 2026-12 修复（用户反馈「选 1 张能生成，选 2 张及以上不能生成」）：
+   *   旧实现把 N 张拼成一句「生成 N 张一组的连贯插画」并把 `--sequential/--count` 传给 skill。
+   *   但安装的 byted-ark-seedream-skill v5.2.6 内置模型注册表只接受 count=1，sequential 不支持，
+   *   skill 会以「Seedream 5.0 Flash 不支持 sequential」退出 1 → 适配器降级 L3，用户看到「不能生成」。
+   *   现在改为**逐张调用**：N 张 = N 次单图调用，每次一张独立提示词；不再传 sequential/count。
+   *   代价是 N 次计费/耗时（用户自己选张数），换来的是版本无关的确定行为与可逐张改词。
+   */
   async generate(request: ImageGenRequest): Promise<ImageGenResult> {
     const startedAt = this.now()
     const count = Math.floor(Number(request?.count))
+    const promptMode: 'raw' | 'final' = request?.promptMode === 'final' ? 'final' : 'raw'
     const prompts = (Array.isArray(request?.prompts) ? request!.prompts : [])
       .map((p) => (typeof p === 'string' ? p.trim() : ''))
       .filter(Boolean)
@@ -348,48 +415,116 @@ export class ImageGenService {
     // runId 会拼进文件路径（读资产 / 交给 skill 的保存目录），必须白名单校验（对抗审查 B2）
     const runId = requireRunId(request?.runId)
 
-    const cards = this.buildCards(prompts, count)
+    // final 模式是「确认页逐条确认过的最终值」：条数必须和张数一一对应，
+    // 否则不足会静默循环补齐、多余会静默丢弃（IPC 直调时是付费行为，不能靠 UI 自觉）
+    if (promptMode === 'final' && prompts.length !== count) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '最终提示词条数必须与配图张数一致', {
+        field: 'prompts',
+        reason: 'image-final-count-mismatch',
+        prompts: prompts.length,
+        count
+      })
+    }
+
+    // 最终提示词：raw 模式追加比例/构图句，final 模式原样使用（确认页里用户已看过/改过）
+    const finalPrompts = this.resolvePrompts(prompts, count, promptMode)
+    // 组装后可能出现空串/纯标点（如用户只填了「。」）：raw 由 compose 兜住，final 原样值也要挡，
+    // 否则会拿空 prompt 去 spawn（skill 白跑一次、用户付费）。
+    if (!finalPrompts.length || finalPrompts.some((p) => !hasVisiblePromptText(p))) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '提示词不能为空（每张都要有画面描述）', {
+        field: 'prompts'
+      })
+    }
+    // 长度口径必须与 skill 的 validateParams 一致（UTF-16 length，不是 code point）
+    const oversize = finalPrompts.find((p) => p.length > IMAGE_MAX_PROMPT_CHARS)
+    if (oversize !== undefined) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, `单张提示词不能超过 ${IMAGE_MAX_PROMPT_CHARS} 字`, {
+        field: 'prompts',
+        max: IMAGE_MAX_PROMPT_CHARS,
+        actual: oversize.length
+      })
+    }
+    const composedPrompt = this.joinPrompts(finalPrompts)
+    const cards = this.buildCards(finalPrompts)
+    const allIndexes = finalPrompts.map((_, index) => index)
     if (!this.enabled) {
-      return this.degraded(IMAGE_GEN_REASONS.disabled, cards, [], startedAt, this.composePrompt(prompts, count))
+      return this.degraded(IMAGE_GEN_REASONS.disabled, cards, [], startedAt, composedPrompt, finalPrompts, allIndexes)
     }
     const script = this.findSkillScript()
     if (!script) {
-      return this.degraded(IMAGE_GEN_REASONS.skillMissing, cards, [], startedAt, this.composePrompt(prompts, count))
+      return this.degraded(IMAGE_GEN_REASONS.skillMissing, cards, [], startedAt, composedPrompt, finalPrompts, allIndexes)
     }
 
     const root = assetRoot(this.dataDir, runId)
-    const composedPrompt = this.composePrompt(prompts, count)
-    const args = this.buildArgs(script, composedPrompt, count, request.size)
-    // 只递「跑起来必需」的环境变量：`...process.env` 会把宿主里其它密钥/令牌一起交给外部脚本
-    const env: Record<string, string> = {}
-    for (const key of CHILD_ENV_WHITELIST) {
-      const value = process.env[key]
-      if (typeof value === 'string' && value) env[key] = value
-    }
-    // 保存目录：不设它 skill 会写用户桌面（删记录也不删图）
-    env.ARK_SEEDREAM_SAVE_PATH = root
-    // skill 内部默认 120s/张；组图给足（它自己读这个变量）
-    env.ARK_SEEDREAM_TIMEOUT_MS = '120000'
+    const env = this.buildEnv(root)
+    // Key 只读一次：N 张逐次调用共用同一把，避免中途配置变化导致半组成功半组失败
     const apiKey = this.readApiKey ? await this.readApiKey().catch(() => null) : null
     if (apiKey) env.ANTHROPIC_AUTH_TOKEN = apiKey
 
-    const outcome = await this.runSkill(args, env)
-    if (!outcome.ok) {
-      this.log(`[images] skill 失败 run=${runId} reason=${outcome.reason}`)
-      return this.degraded(outcome.reason, cards, outcome.progress, startedAt, composedPrompt)
-    }
+    // 总预算随张数放大（skill 内部 120s/张；固定 300s 会让 3-4 张在慢模型下稳定丢尾），再封顶
+    const deadline = startedAt + Math.min(this.timeoutMs * finalPrompts.length, IMAGE_GEN_MAX_TIMEOUT_MS)
     const images: ImageGenImage[] = []
-    for (const item of outcome.images) {
-      const localPath = typeof item.localPath === 'string' ? item.localPath : null
-      images.push({
-        url: typeof item.url === 'string' ? item.url : '',
-        localPath,
-        assetRel: toAssetRel(root, localPath),
-        downloadOk: item.downloadOk === true
-      })
+    const progress: string[] = []
+    const failedIndexes: number[] = []
+    let firstFailure: string | null = null
+    for (let index = 0; index < finalPrompts.length; index += 1) {
+      const remaining = deadline - this.now()
+      if (remaining <= 0) {
+        // 总预算用完：剩余张数按失败计（保留已成功的图，不整批作废）
+        for (let rest = index; rest < finalPrompts.length; rest += 1) failedIndexes.push(rest)
+        firstFailure = firstFailure ?? IMAGE_GEN_REASONS.skillFailed
+        this.log(`[images] 总超时 run=${runId} 已完成 ${index}/${finalPrompts.length}`)
+        break
+      }
+      // 逐页参考图：只接受图片 data URL、每页最多 3 张；非法直接拒绝（不把脏字符串塞进子进程）
+      const pageRefs = request.referenceImages?.[index]
+      const references = Array.isArray(pageRefs) ? pageRefs.slice(0, 3) : []
+      if (references.some((ref) => typeof ref !== 'string' || !REF_IMAGE_DATA_URL_RE.test(ref))) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参考图必须是 png/jpeg/webp 图片', {
+          field: 'referenceImages',
+          index
+        })
+      }
+      const args = this.buildArgs(script, finalPrompts[index], request.size, references)
+      // skill 自带的 HTTP 超时（ARK_SEEDREAM_TIMEOUT_MS）默认 120s；这里按「本次单张预算」下发，
+      // 否则固定 120s 会让「单张 300s」形同虚设，慢图会被 skill 先超时掉。
+      const callBudget = Math.max(1000, Math.min(this.timeoutMs, remaining))
+      const callEnv = { ...env, ARK_SEEDREAM_TIMEOUT_MS: String(callBudget) }
+      const outcome = await this.runSkill(args, callEnv, callBudget)
+      // 保留 skill 自己吐的进度（单张时是 1/1），再追加整体进度，UI 侧能看出「第几张/共几张」
+      if (outcome.progress.length) progress.push(...outcome.progress)
+      progress.push(`${index + 1}/${finalPrompts.length}`)
+      if (!outcome.ok || !outcome.images.length) {
+        failedIndexes.push(index)
+        firstFailure = firstFailure ?? (outcome.ok ? IMAGE_GEN_REASONS.emptyResult : outcome.reason)
+        this.log(
+          `[images] skill 失败 run=${runId} index=${index + 1}/${finalPrompts.length} reason=${
+            outcome.ok ? IMAGE_GEN_REASONS.emptyResult : outcome.reason
+          }`
+        )
+        continue
+      }
+      for (const item of outcome.images) {
+        const localPath = typeof item.localPath === 'string' ? item.localPath : null
+        images.push({
+          url: typeof item.url === 'string' ? item.url : '',
+          localPath,
+          assetRel: toAssetRel(root, localPath),
+          downloadOk: item.downloadOk === true,
+          promptIndex: index
+        })
+      }
     }
     if (!images.length) {
-      return this.degraded(IMAGE_GEN_REASONS.emptyResult, cards, outcome.progress, startedAt, composedPrompt)
+      return this.degraded(
+        firstFailure ?? IMAGE_GEN_REASONS.emptyResult,
+        cards,
+        progress,
+        startedAt,
+        composedPrompt,
+        finalPrompts,
+        failedIndexes
+      )
     }
     return {
       level: 'L1',
@@ -397,8 +532,11 @@ export class ImageGenService {
       images,
       cards,
       composedPrompt,
-      progress: outcome.progress,
-      durationMs: Math.max(0, this.now() - startedAt)
+      composedPrompts: finalPrompts,
+      progress,
+      durationMs: Math.max(0, this.now() - startedAt),
+      failedCount: failedIndexes.length,
+      failedIndexes
     }
   }
 
@@ -451,36 +589,73 @@ export class ImageGenService {
 
   // ── 内部 ───────────────────────────────────────────────────────────────────
 
-  /** 组装实际发给 skill 的提示词（单张补比例句；组图用连贯模板） */
-  private composePrompt(prompts: string[], count: number): string {
-    return count > 1
-      ? SEQUENTIAL_PROMPT_TEMPLATE(count, prompts.slice(0, count).join('；'))
-      : `${prompts[0]}。${SINGLE_PROMPT_NOTE_VALUE}`
+  /** 逐张解析最终提示词：raw 追加画面句，final 原样；不足 count 时循环取用 */
+  private resolvePrompts(prompts: string[], count: number, mode: 'raw' | 'final'): string[] {
+    const items = prompts.map((p) => (typeof p === 'string' ? p.trim() : '')).filter(Boolean)
+    if (!items.length) return []
+    if (mode === 'final') {
+      // final：用户在确认页里逐张看过/改过，原样发送（不足 count 才循环补齐）
+      return Array.from({ length: count }, (_, index) => items[index % items.length])
+    }
+    return composePromptList(items, count)
   }
 
-  private buildArgs(script: string, composed: string, count: number, size?: '2K' | '3K'): string[] {
-    const args = [script, '--prompt', composed, '--size', size ?? '2K', '--response_format', 'jpeg', '--watermark', 'false']
-    // 组图必须同时给 sequential + count（张数靠 prompt 语义，count 供 skill 本地校验/进度）
-    if (count > 1) args.push('--sequential', 'true', '--count', String(count))
-    // 安全红线：这两个参数**永不**出现
-    // --api-key（进命令行）、--save-api-key（把 Key 写进配置文件）
+  /** 多张时用空行连接（老 UI / 索引只存一个字符串时的兜底展示） */
+  private joinPrompts(prompts: string[]): string {
+    return prompts.length === 1 ? prompts[0] : prompts.join('\n\n')
+  }
+
+  /**
+   * 单次调用 argv：只跑「一张图」。
+   * - 不传 `--sequential/--count`：v5.2.6 内置模型只接受 count=1，传了直接 capability 报错退出 1
+   *   （这正是「选 2 张及以上不能生成」的根因）；
+   * - `--prompt=<prompt>` 必须是**单个 token**：skill 的 parseArgv 只把「下一个不以 -- 开头的 token」
+   *   当作 `--prompt` 的值；用户提示词可以从别的工具粘贴成 `--ar 3:4` 这类以 -- 开头的文本，
+   *   分两个 token 传会被当成未知 flag（实测 skill 实际发送的是 "true"），且 argv 会出现
+   *   `--api-key` 字样。单 token 形式 skill 已验证可原样解析。
+   * - 传 `--optimize false`：让用户在确认页看到的提示词就是**实际请求**的提示词，不做隐藏增强。
+   * - 安全红线：`--api-key` / `--save-api-key` 绝不作为独立 flag 出现。
+   */
+  private buildArgs(script: string, prompt: string, size?: '2K' | '3K', references: string[] = []): string[] {
+    const args = [
+      script,
+      `--prompt=${prompt}`,
+      '--size',
+      size ?? '2K',
+      '--response_format',
+      'jpeg',
+      '--watermark',
+      'false',
+      '--optimize',
+      'false'
+    ]
+    if (references.length) {
+      // skill 自动从 reference_images 推断 image-to-image；JSON 数组形式（最多 3 张/页）
+      args.push('--reference_images', JSON.stringify(references))
+    }
     return args
   }
 
-  private buildCards(prompts: string[], count: number): ImageGenCard[] {
-    // 组图是「一次生成 N 张」，所以只给**一张**整组提示词卡；
-    // 按张生成 N 张同文卡（每张都写「生成 N 张一组」）是自相矛盾的（对抗审查 R2）。
-    if (count > 1) {
-      const items = prompts.slice(0, count).join('；')
-      return [
-        {
-          prompt: SEQUENTIAL_PROMPT_TEMPLATE(count, items),
-          aspect: '3:4',
-          note: `整组 ${count} 张（一次生成，风格统一）`
-        }
-      ]
+  private buildEnv(root: string): Record<string, string> {
+    // 只递「跑起来必需」的环境变量：`...process.env` 会把宿主里其它密钥/令牌一起交给外部脚本
+    const env: Record<string, string> = {}
+    for (const key of CHILD_ENV_WHITELIST) {
+      const value = process.env[key]
+      if (typeof value === 'string' && value) env[key] = value
     }
-    return [{ prompt: `${prompts[0]}。${SINGLE_PROMPT_NOTE_VALUE}`, aspect: '3:4', note: '单张首图' }]
+    // 保存目录：不设它 skill 会写用户桌面（删记录也不删图）
+    env.ARK_SEEDREAM_SAVE_PATH = root
+    // ARK_SEEDREAM_TIMEOUT_MS 不在这里固定：逐张循环按「本次单张预算」覆盖下发（见 generate 循环）
+    return env
+  }
+
+  /** L3 提示词卡：逐张一条（用户复制到任意生图工具，第 i 条对应第 i 张） */
+  private buildCards(prompts: string[]): ImageGenCard[] {
+    return prompts.map((prompt, index) => ({
+      prompt,
+      aspect: '3:4',
+      note: prompts.length > 1 ? `第 ${index + 1}/${prompts.length} 张（逐张生成）` : '单张首图'
+    }))
   }
 
   private degraded(
@@ -488,7 +663,9 @@ export class ImageGenService {
     cards: ImageGenCard[],
     progress: string[],
     startedAt: number,
-    composedPrompt = ''
+    composedPrompt = '',
+    composedPrompts: string[] = [],
+    failedIndexes: number[] = []
   ): ImageGenResult {
     return {
       level: 'L3',
@@ -496,15 +673,19 @@ export class ImageGenService {
       images: [],
       cards,
       composedPrompt,
+      composedPrompts,
       progress,
-      durationMs: Math.max(0, this.now() - startedAt)
+      durationMs: Math.max(0, this.now() - startedAt),
+      failedCount: failedIndexes.length,
+      failedIndexes
     }
   }
 
-  /** 真跑 skill：收 stderr 进度 + 末段 JSON；失败给可分支 reason */
+  /** 真跑 skill：收 stderr 进度 + 末段 JSON；失败给可分支 reason。timeoutMs 由逐张循环按总预算分配 */
   private runSkill(
     args: string[],
-    env: Record<string, string>
+    env: Record<string, string>,
+    timeoutMs: number
   ): Promise<{ ok: true; images: Array<Record<string, unknown>>; progress: string[] } | { ok: false; reason: string; progress: string[] }> {
     return new Promise((resolvePromise) => {
       const progress: string[] = []
@@ -512,10 +693,20 @@ export class ImageGenService {
       let stderr = ''
       let settled = false
       let child: ChildLike
+      let cfgPath: string | null = null
       const finish = (value: { ok: true; images: Array<Record<string, unknown>>; progress: string[] } | { ok: false; reason: string; progress: string[] }): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        // 参考图走配置文件时，子进程结束后清理临时配置（避免 base64 残留在 tmp）
+        if (cfgPath) {
+          try {
+            unlinkSync(cfgPath)
+          } catch {
+            /* 清理失败不影响结果 */
+          }
+          cfgPath = null
+        }
         resolvePromise(value)
       }
       const timer = setTimeout(() => {
@@ -525,10 +716,24 @@ export class ImageGenService {
           /* 忽略 */
         }
         finish({ ok: false, reason: IMAGE_GEN_REASONS.skillFailed, progress })
-      }, this.timeoutMs)
+      }, timeoutMs)
 
+      // 参数里有大块 base64（参考图）时不能直接上命令行：写配置文件 + 用 runner 读回 args
+      let spawnArgs = args
+      if (args.some((arg) => typeof arg === 'string' && arg.length > 8000)) {
+        try {
+          const dir = join(this.dataDir, 'plugins', 'marketing', 'tmp')
+          mkdirSync(dir, { recursive: true })
+          cfgPath = join(dir, `skill-args-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`)
+          writeFileSync(cfgPath, JSON.stringify({ args }), 'utf8')
+          spawnArgs = ['-e', SKILL_RUNNER_CODE, args[0], cfgPath]
+        } catch {
+          finish({ ok: false, reason: IMAGE_GEN_REASONS.skillFailed, progress })
+          return
+        }
+      }
       try {
-        child = this.spawnImpl(this.nodePath, args, { env, windowsHide: true })
+        child = this.spawnImpl(this.nodePath, spawnArgs, { env, windowsHide: true })
       } catch (e) {
         finish({ ok: false, reason: IMAGE_GEN_REASONS.skillMissing, progress })
         return

@@ -100,12 +100,21 @@
           <div class="gen-footer">
             <button
               class="btn btn-primary"
-              :disabled="marketing.contentGenStreaming || !platform"
+              :disabled="marketing.contentGenStreaming || marketing.gatewayWaiting || genStarting || !platform"
               @click="doGenerate()"
             >
               {{ marketing.contentGenStreaming ? '生成中…' : contentType === 'post' ? '生成 3 个版本' : '生成分镜脚本' }}
             </button>
-            <button v-if="marketing.contentGenStreaming" class="btn" @click="marketing.stopGenerate()">停止生成</button>
+            <button
+              v-if="marketing.contentGenStreaming || marketing.gatewayWaiting"
+              class="btn"
+              @click="marketing.stopGenerate()"
+            >
+              {{ marketing.gatewayWaiting ? '停止等待' : '停止生成' }}
+            </button>
+            <span v-if="marketing.gatewayWaiting" class="text-sm text-muted">
+              OpenClaw 正在启动/维护，就绪后会自动开始生成（首次启动可能需要几分钟）…
+            </span>
             <span v-if="genError" class="alert alert-danger err" style="margin-top: 0">{{ genError }}</span>
           </div>
         </div>
@@ -216,7 +225,7 @@
           <button
             v-if="run.status === 'failed'"
             class="btn btn-sm"
-            :disabled="marketing.contentGenStreaming"
+            :disabled="marketing.contentGenStreaming || marketing.gatewayWaiting || genStarting"
             @click="retryRun(run)"
           >
             重试
@@ -332,9 +341,13 @@
         </div>
 
         <!-- M3a：配图。L1 真出图；skill 不在/没 Key/调用失败 → 显式降级成提示词卡（不静默换图）。
-             注意：不要用 `editor.content` 当前置条件——空正文的草稿也要能看到 1–4 张选择器
-             （生图 prompt 在空正文时会回落到标题/选题，见 doGenerateImages）。 -->
-        <div class="gen-row" v-if="editor">
+             2026-12-11 用户反馈：文案生成失败留下的空草稿也能点「生成配图」——流程不对。
+             现在只有「已有正文 或 已有生成版本」才允许配图；空草稿（失败占位）先提示去重试/写正文。 -->
+        <div v-if="editor && !imageCopyReady" class="alert alert-warning image-copy-blocked">
+          文案还没生成成功，暂时不能生成配图。请先用上方「生成记录 → 重试」把文案生成出来，
+          或直接在标题/正文里写好内容后再配图。
+        </div>
+        <div class="gen-row" v-if="editor && imageCopyReady">
           <span class="gen-label">配图</span>
           <div class="tabs">
             <button
@@ -342,18 +355,19 @@
               :key="n"
               class="tab"
               :class="{ on: imageCount === n }"
-              @click="imageCount = n"
+              :disabled="imageBusy"
+              @click="setImageCount(n)"
             >
               {{ n }} 张
             </button>
           </div>
-          <button class="btn" :disabled="imageBusy" @click="doGenerateImages()">
+          <button class="btn" :disabled="imageBusy" @click="openImagePromptConfirm()">
             {{ imageBusy ? '生成中…' : '生成配图' }}
           </button>
         </div>
 
         <!-- 生图提示词：默认自动派生（选题 + 正文首句，≤160 字），可改；留空回落默认 -->
-        <div class="gen-row" style="margin-top: 4px">
+        <div class="gen-row" v-if="imageCopyReady" style="margin-top: 4px">
           <span class="gen-label">描述</span>
           <input
             class="form-input"
@@ -361,57 +375,227 @@
             v-model="imagePromptDraft"
             @input="imagePromptEdited = true"
             placeholder="画面描述：主体 / 场景 / 风格（留空自动生成）"
-            title="这里只写画面，不写营销文案；比例与画质词由生成器自动追加"
+            title="这里只写画面，不写营销文案；画面比例句由生成器追加，画质词可在确认页自行改"
           />
           <button class="btn" :disabled="imageBusy" @click="resetImagePrompt()">恢复默认</button>
         </div>
 
-        <!-- M3a：Key 设置入口。单独配置优先；没配就复用模型配置页里 ark- 前缀的 Key。 -->
-        <div class="gen-row" style="margin-top: 4px">
-          <span class="gen-label">配图 Key</span>
-          <span class="text-sm text-muted" style="min-width: 180px">
-            <template v-if="!imageKeyStatus.loaded">检查中…</template>
-            <template v-else-if="imageKeyStatus.source === 'plugin'">已单独配置（本机安全存储）</template>
-            <template v-else-if="imageKeyStatus.source === 'model'">复用模型配置里的 Ark Key</template>
-            <template v-else-if="!imageKeyStatus.available">未配置（本机无法单独保存，可在模型配置页配方舟 Key）</template>
-            <template v-else>未配置（生成时降级为提示词卡）</template>
-          </span>
-          <input
-            class="form-input"
-            type="password"
-            autocomplete="off"
-            maxlength="256"
-            :disabled="!imageKeyStatus.available"
-            v-model="imageKeyDraft"
-            placeholder="ark-...（只存本机 safeStorage，不写配置/日志）"
-          />
-          <button
-            class="btn"
-            :disabled="imageKeyBusy || !imageKeyStatus.available || !imageKeyDraft.trim()"
-            @click="saveImageKey()"
-          >
-            保存
-          </button>
-          <button
-            v-if="imageKeyStatus.source === 'plugin'"
-            class="btn btn-danger"
-            :disabled="imageKeyBusy"
-            @click="clearImageKeyHandler()"
-          >
-            清除
-          </button>
+        <!-- 方案提案：先选风格 + 分页编排，再进逐页确认；避免生成完才后悔 -->
+        <div v-if="imageProposalOpen" class="image-confirm">
+          <div class="text-sm text-muted">
+            先选一套方案（风格 + 分页 + 每页文字），选完还能逐页改提示词、上传参考图。
+          </div>
+          <div class="image-proposal-list">
+            <div v-for="p in imagePlanProposals" :key="p.key" class="slot">
+              <div class="slot-head">
+                <strong>{{ p.styleName }}</strong>
+                <span class="text-sm text-muted">{{ p.reason }}</span>
+              </div>
+              <div class="text-sm text-muted image-plan-roles">
+                {{ p.pages.map((pg) => roleName(pg.role)).join(' → ') }}
+              </div>
+              <div class="text-sm text-muted image-plan-pages">
+                <div v-for="(pg, pi) in p.pages" :key="pi">
+                  {{ pi + 1 }}. {{ roleName(pg.role) }}：{{ pg.title || pg.points.join('、') || pg.visual }}
+                </div>
+              </div>
+              <div class="gen-row">
+                <button class="btn btn-primary" :disabled="imageBusy" @click="applyImageProposal(p)">用这套方案</button>
+              </div>
+            </div>
+          </div>
+          <div class="gen-row image-confirm-actions">
+            <button class="btn" :disabled="planSuggestBusy" @click="suggestPlansByAI()">
+              {{ planSuggestBusy ? 'AI 生成中…' : 'AI 按文案再出方案' }}
+            </button>
+            <button class="btn" :disabled="imageBusy" @click="cancelImagePromptConfirm()">取消</button>
+          </div>
         </div>
 
-        <!-- 口径说明：Seedream 只走火山方舟 Agent Plan（模型默认 Flash/PRO），别的厂商 Key 用不了 -->
-        <div class="text-sm text-muted" style="margin-top: 2px">
-          配图使用火山方舟 Seedream 5.0（默认 Flash，可切 Pro），需要方舟 Agent Plan 的 Ark Key（ark-
-          开头）；其他厂商的 Key 不能用于生图。
-          <template v-if="imageKeyStatus.source === 'none' && imageKeyStatus.capability && !imageKeyStatus.capability.arkProvider">
-            当前模型（{{ imageKeyStatus.capability.provider }}<template v-if="imageKeyStatus.capability.model">
-              /{{ imageKeyStatus.capability.model }}</template
-            >）不是方舟系，请单独配置 Ark Key，或到模型配置页配置一个方舟 provider。
-          </template>
+        <!-- 逐页确认：用途（封面/内容页/细节/对比…）+ 提示词 + 参考图，确认后才花钱生成 -->
+        <div v-if="imageConfirmOpen" class="image-confirm">
+          <div class="gen-row">
+            <span class="gen-label">整组风格</span>
+            <select class="form-select" v-model="imagePlanStyleId" :disabled="imageBusy" @change="onImagePlanStyleChange()">
+              <option v-for="s in allImageStyles" :key="s.id" :value="s.id">{{ s.name }}</option>
+            </select>
+            <button class="btn" :disabled="imageBusy" @click="resetImageConfirmDrafts()">按风格重算</button>
+            <button class="btn" :disabled="imageBusy" @click="reopenImageProposals()">重新提案</button>
+            <button class="btn" :disabled="styleLearnBusy" @click="toggleStyleLearn()">
+              {{ styleLearnOpen ? '收起风格学习' : '从参考图学风格' }}
+            </button>
+          </div>
+          <div class="text-sm text-muted">
+            共 {{ imagePlanPages.length }} 页，按用途逐页生成；每页提示词可改，也可上传参考图（图生图）。
+          </div>
+          <div v-for="(page, i) in imagePlanPages" :key="i" class="image-confirm-item">
+            <div class="gen-row">
+              <label class="text-sm">第 {{ i + 1 }} 页</label>
+              <select class="form-select" v-model="page.role" :disabled="imageBusy" @change="onImagePageRoleChange(i)">
+                <option v-for="r in IMAGE_ROLES" :key="r.id" :value="r.id">{{ r.name }}</option>
+              </select>
+              <label class="btn btn-sm image-ref-upload" :class="{ disabled: imageBusy }">
+                上传参考图
+                <input
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp"
+                  class="image-ref-input"
+                  :disabled="imageBusy"
+                  @change="onPageReferenceChange(i, $event)"
+                />
+              </label>
+              <span v-if="page.references.length" class="text-sm text-muted">{{ page.references.length }}/3 张</span>
+              <button
+                v-if="page.references.length"
+                class="btn btn-sm"
+                :disabled="imageBusy"
+                @click="applyReferencesToAllPages(i)"
+              >
+                应用到全部页
+              </button>
+            </div>
+            <div v-if="page.references.length" class="image-ref-thumbs">
+              <span v-for="(ref, ri) in page.references" :key="ri" class="image-ref-thumb">
+                <img :src="ref" alt="参考图" />
+                <button class="image-ref-remove" :disabled="imageBusy" @click="removePageReference(i, ri)">×</button>
+              </span>
+            </div>
+            <textarea
+              v-model="imagePromptConfirmDrafts[i]"
+              class="form-textarea"
+              rows="3"
+              :maxlength="IMAGE_FINAL_PROMPT_MAX"
+              :disabled="imageBusy"
+              placeholder="这一页的最终提示词（可改）"
+            />
+          </div>
+          <div class="gen-row image-confirm-actions">
+            <button class="btn btn-primary" :disabled="imageBusy || imageRefPending > 0" @click="confirmGenerateImages()">
+              {{ imageBusy ? '生成中…' : imageRefPending > 0 ? '参考图读取中…' : '确认生成' }}
+            </button>
+            <button class="btn" :disabled="imageBusy" @click="resetImageConfirmDrafts()">恢复默认</button>
+            <button class="btn" :disabled="imageBusy" @click="cancelImagePromptConfirm()">取消</button>
+          </div>
         </div>
+
+        <!-- P1：从参考图学风格（多模态提取配色/字体/构图/氛围 → 存本地风格库） -->
+        <div v-if="styleLearnOpen" class="image-confirm">
+          <div class="text-sm text-muted">
+            上传 1–5 张喜欢的封面/图片，AI 提取配色、字体、构图、装饰与氛围；保存后可在「整组风格」里直接选用。
+          </div>
+          <div class="gen-row">
+            <label class="btn btn-sm image-ref-upload" :class="{ disabled: styleLearnBusy }">
+              选择参考图
+              <input
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp"
+                multiple
+                class="image-ref-input"
+                :disabled="styleLearnBusy"
+                @change="onStyleLearnFiles"
+              />
+            </label>
+            <span class="text-sm text-muted">{{ styleLearnRefs.length }}/5 张</span>
+            <button
+              class="btn"
+              :disabled="styleLearnBusy || !styleLearnRefs.length"
+              @click="learnStyleFromRefs()"
+            >
+              {{ styleLearnBusy ? '学习中…' : '开始学习' }}
+            </button>
+            <button class="btn" :disabled="styleLearnBusy" @click="toggleStyleLearn()">取消</button>
+          </div>
+          <div v-if="styleLearnRefs.length" class="image-ref-thumbs">
+            <span v-for="(ref, ri) in styleLearnRefs" :key="ri" class="image-ref-thumb">
+              <img :src="ref" alt="风格参考图" />
+              <button class="image-ref-remove" :disabled="styleLearnBusy" @click="removeStyleLearnRef(ri)">×</button>
+            </span>
+          </div>
+          <div v-if="styleLearnDraft" class="image-key-detail">
+            <label class="text-sm">风格名</label>
+            <input v-model="styleLearnDraft.name" class="form-input" maxlength="20" />
+            <label class="text-sm">一句话说明</label>
+            <input v-model="styleLearnDraft.tagline" class="form-input" maxlength="40" />
+            <label class="text-sm">视觉提示词（可改，保存后进风格库）</label>
+            <textarea v-model="styleLearnDraft.prompt" class="form-textarea" rows="4" maxlength="800" />
+            <div class="gen-row">
+              <button class="btn btn-primary" :disabled="styleLearnBusy" @click="saveLearnedStyle()">保存到风格库</button>
+            </div>
+          </div>
+          <div v-if="learnedImageStyles.length" class="image-key-detail">
+            <div class="text-sm text-muted">已保存的学到的风格：</div>
+            <div v-for="style in learnedImageStyles" :key="style.id" class="gen-row">
+              <span class="text-sm">{{ style.name }}</span>
+              <span class="text-sm text-muted">{{ style.tagline }}</span>
+              <span class="image-key-spacer" />
+              <button class="btn btn-danger" :disabled="styleLearnBusy" @click="deleteLearnedStyle(style)">删除</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- M3a：Key 设置入口。默认折叠：绝大多数情况复用模型配置里的 ark- Key。
+             折叠态只留「状态（括号小字）」，展开/收起用最右侧的 ^ 符号（不是按钮，少一个视觉噪音）。 -->
+        <div class="gen-row image-key-row">
+          <span class="gen-label">配图 Key</span>
+          <span class="text-sm text-muted image-key-status">（{{ imageKeyStatusBrief }}）</span>
+          <span class="image-key-spacer" />
+          <span
+            class="image-key-caret"
+            :class="{ 'is-expanded': imageKeyExpanded }"
+            role="button"
+            tabindex="0"
+            :aria-expanded="imageKeyExpanded"
+            aria-label="展开或收起配图 Key 设置"
+            :title="imageKeyExpanded ? '收起 Key 设置' : '展开 Key 设置'"
+            @click="toggleImageKeyExpanded()"
+            @keydown.enter.prevent="toggleImageKeyExpanded()"
+            @keydown.space.prevent="toggleImageKeyExpanded()"
+          >
+            ^
+          </span>
+        </div>
+
+        <template v-if="imageKeyExpanded">
+          <div class="gen-row image-key-detail">
+            <span class="gen-label" />
+            <input
+              class="form-input"
+              type="password"
+              autocomplete="off"
+              maxlength="256"
+              :disabled="!imageKeyStatus.available"
+              v-model="imageKeyDraft"
+              placeholder="ark-...（只存本机 safeStorage，不写配置/日志）"
+            />
+            <button
+              class="btn"
+              :disabled="imageKeyBusy || !imageKeyStatus.available || !imageKeyDraft.trim()"
+              @click="saveImageKey()"
+            >
+              保存
+            </button>
+            <button
+              v-if="imageKeyStatus.source === 'plugin'"
+              class="btn btn-danger"
+              :disabled="imageKeyBusy"
+              @click="clearImageKeyHandler()"
+            >
+              清除
+            </button>
+          </div>
+
+          <!-- 口径说明：Seedream 只走火山方舟 Agent Plan（模型默认 Flash/PRO），别的厂商 Key 用不了 -->
+          <div class="text-sm text-muted image-key-hint">
+            配图使用火山方舟 Seedream 5.0（默认 Flash，可切 Pro），需要方舟 Agent Plan 的 Ark Key（ark-
+            开头）；其他厂商的 Key 不能用于生图。
+            <template v-if="!imageKeyStatus.available">本机无法单独保存，可到模型配置页配置一个方舟 provider。</template>
+            <template v-if="imageKeyStatus.source === 'none' && imageKeyStatus.capability && !imageKeyStatus.capability.arkProvider">
+              当前模型（{{ imageKeyStatus.capability.provider }}<template v-if="imageKeyStatus.capability.model">
+                /{{ imageKeyStatus.capability.model }}</template
+              >）不是方舟系，请单独配置 Ark Key，或到模型配置页配置一个方舟 provider。
+            </template>
+          </div>
+        </template>
 
         <div v-if="imageError" class="alert alert-danger err">{{ imageError }}</div>
         <div v-if="imageResult" class="text-sm" style="margin-top: 8px">
@@ -420,35 +604,47 @@
           </template>
           <template v-else>
             <span class="text-muted">已生成 {{ imageResult.images.length }} 张（耗时 {{ imageResult.durationMs }}ms）</span>
+            <span v-if="(imageResult.failedCount ?? 0) > 0" class="text-sm image-failed-note">
+              · {{ imageResult.failedCount }} 张未生成（可修改提示词后重新生成）
+            </span>
           </template>
         </div>
         <div v-if="imageResult && imageResult.level === 'L1'" class="gen-slots">
           <div v-for="(img, i) in imageResult.images" :key="i" class="slot">
+            <div class="text-sm text-muted image-slot-title">
+              第 {{ (img.promptIndex ?? i) + 1 }} 张
+            </div>
             <img
               v-if="img.assetRel && imageDataUrls[img.assetRel]"
               :src="imageDataUrls[img.assetRel]"
               alt="配图"
-              style="width: 100%; max-height: 220px; object-fit: contain; border-radius: 8px"
+              class="image-result-thumb"
             />
             <div v-else class="text-sm text-muted">
               {{ img.downloadOk ? '图片已落盘（路径见下）' : '下载失败，可用原链接' }}
             </div>
-            <div v-if="img.localPath" class="text-sm" style="word-break: break-all">
+            <div v-if="img.localPath" class="text-sm image-local-path">
               {{ img.localPath }}
             </div>
             <div v-if="imageReadError" class="alert alert-danger err">{{ imageReadError }}</div>
             <div v-if="!img.downloadOk && img.url" class="text-sm">{{ img.url }}</div>
           </div>
         </div>
-        <!-- 本次实际发给模型的提示词（L1/L3 都显示）：想微调就改上面的「描述」再生成 -->
+        <!-- 本次实际发给模型的提示词（仅 L1：L3 根本没发出去，由下方提示词卡负责展示拟用词） -->
         <div
-          v-if="lastUsedImagePrompt"
-          class="text-sm text-muted"
-          style="margin-top: 6px; word-break: break-all"
-          title="这是实际发给生成器的完整提示词（已含自动追加的比例/构图句）"
+          v-if="imageResult?.level === 'L1' && imageSentPrompts.length"
+          class="text-sm text-muted image-sent-list"
+          title="这是实际发给生成器的完整提示词（逐张一条，已含自动追加的画面句；生成器不会再隐藏追加）"
         >
-          本次发送提示词：{{ lastUsedImagePrompt }}
-          <button class="btn btn-sm copy-inline" @click="copyImagePrompt(lastUsedImagePrompt)">复制</button>
+          <div v-for="(sent, i) in imageSentPrompts" :key="i" class="image-sent-item">
+            <template v-if="imageSentPrompts.length > 1">
+              第 {{ i + 1 }} 张<template v-if="(imageResult?.failedIndexes ?? []).includes(i)">
+                <span class="image-failed-note">（未生成）</span></template
+              >：
+            </template>
+            {{ sent }}
+            <button class="btn btn-sm copy-inline" @click="copyImagePrompt(sent)">复制</button>
+          </div>
         </div>
 
         <div v-if="imageResult && imageResult.level === 'L3'" style="margin-top: 8px">
@@ -542,7 +738,7 @@
           <button v-if="editor.status === 'approved' || editor.status === 'draft'" class="btn" :disabled="saving" @click="markPublished()">标记已发布</button>
           <button v-if="editor.status !== 'archived'" class="btn" :disabled="saving" @click="setStatus('archived')">归档</button>
           <button v-else class="btn" :disabled="saving" @click="setStatus('draft')">恢复为草稿</button>
-          <button class="btn" @click="regenOnEditor()" :disabled="marketing.contentGenStreaming">
+          <button class="btn" @click="regenOnEditor()" :disabled="marketing.contentGenStreaming || genStarting">
             {{ editor.content_type === 'shooting_script' ? '在此草稿上重新生成脚本' : '在此草稿上再生成 3 版' }}
           </button>
           <span v-if="marketing.contentGenStreaming" class="text-sm text-muted">
@@ -663,11 +859,25 @@ import {
   type ContentVersion,
   type ContentRunRowView,
   type ImageGenResultView,
-  type ContentImageItem
+  type ContentImageItem,
+  type LearnedImageStyleView
 } from '../store'
 import ModalShell from '../components/ModalShell.vue'
 import { IMAGE_PROMPT_MAX, deriveImagePrompt, normalizeImagePrompt } from '../imagePrompt'
-import { stripComposedPrompt } from '../../shared/promptText'
+import { stripComposedPrompt, IMAGE_FINAL_PROMPT_MAX } from '../../shared/promptText'
+import {
+  IMAGE_STYLES,
+  IMAGE_ROLES,
+  buildImagePlanProposals,
+  composePagePrompt,
+  findImageRole,
+  findImageStyle,
+  rebuildPagePrompt,
+  rebuildPlanPrompts,
+  type ImagePagePlan,
+  type ImagePlanProposal,
+  type ImageStyle
+} from '../imagePlan'
 import { BUSINESS_LINE_LABELS, deriveBusinessLine, type BusinessLine } from '../../shared/businessLine'
 import { initialPromptExpanded, splitPromptSections } from '../promptSections'
 import { priceConflictPrompt } from '../../domain/priceConflict'
@@ -1105,6 +1315,17 @@ function snapshotOf(e: EditorState): string {
 }
 
 function requestCloseEditor() {
+  // 生成在途时关闭会丢弃结果、但已发出的请求不会停（最长继续到总预算）→ 必须先明确告知
+  if (imageBusy.value) {
+    const dirtyHint = dirty.value ? '正文/标题还有未保存改动，也会一起丢失。' : ''
+    openConfirm({
+      title: '图片还在生成中，确定关闭？',
+      message: `关闭后本次生成结果不会显示；已发出的生成请求可能仍在继续计费，直到单张/总预算超时。${dirtyHint}`,
+      confirmText: '仍然关闭',
+      action: closeEditor
+    })
+    return
+  }
   // 有未保存修改时先确认：saveDraftEdit 之外没有自动保存，直接关会静默丢改动
   if (dirty.value || imageResult.value) {
     openConfirm({
@@ -1355,20 +1576,20 @@ async function regenOnEditor() {
   genError.value = ''
   genCollapsed.value = false
   genStarting.value = true
-  // 先把当前编辑落库：生成用的是这些值，随后收弹窗也不至于丢掉改动
-  if (dirty.value) {
-    // 用默认 keepSnapshot=false：draftPatch 是全量正文，保存后 dirty 应归零，
-    // 否则生成失败后关闭弹窗会误报「有未保存改动」
-    const ok = await persistEditor({ ...draftPatch(e) }, '已保存当前编辑')
-    if (!ok) return
-  }
-  for (const k of Object.keys(adopted)) delete adopted[k]
   try {
+    // 先把当前编辑落库：生成用的是这些值，随后收弹窗也不至于丢掉改动
+    if (dirty.value) {
+      // 用默认 keepSnapshot=false：draftPatch 是全量正文，保存后 dirty 应归零，
+      // 否则生成失败后关闭弹窗会误报「有未保存改动」
+      const ok = await persistEditor({ ...draftPatch(e) }, '已保存当前编辑')
+      if (!ok) return
+    }
+    for (const k of Object.keys(adopted)) delete adopted[k]
     // 类型取编辑器自己带着的 content_type —— 不去列表里反查：列表受 filterStatus 过滤，
     // 草稿一旦被过滤掉（如刚「标记已发布」）反查就会落空、退化成 'post'，对脚本草稿发起三路图文。
     const type = e.content_type === 'shooting_script' ? 'shooting_script' : 'post'
     contentType.value = type
-    await marketing.generateContent(pid, {
+    const started = await marketing.generateContent(pid, {
       contentId: e.id,
       contentType: type,
       businessLine: type === 'shooting_script' ? businessLine.value || null : null,
@@ -1376,6 +1597,11 @@ async function regenOnEditor() {
       topic: e.topic.trim() || null,
       customer: null
     })
+    // 等待网关期间被取消/被新一轮抢走：不能弹「生成中」假成功
+    if (!started) {
+      showToast('已取消，未发起生成', 'warning')
+      return
+    }
     showToast(
       type === 'shooting_script'
         ? '新分镜脚本生成中，完成后可采用'
@@ -1486,6 +1712,8 @@ function runStatusText(status: string): string {
 }
 
 let runsPollTimer: ReturnType<typeof setTimeout> | null = null
+/** 失败收尾后的补刷新：主进程删空占位草稿晚于流结束，补一次让列表跟上 */
+let failedRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 有「生成中/等待中」记录时轻量轮询：记录在主进程异步收口，UI 不刷新就会一直显示生成中 */
 let runsDisposed = false
@@ -1535,15 +1763,24 @@ async function retryRun(run: ContentRunRowView) {
   const cursor = run.cursor ?? {}
   const platformValue = typeof cursor.platform === 'string' ? cursor.platform : platform.value
   const contentTypeValue = typeof cursor.contentType === 'string' ? cursor.contentType : 'post'
+  // 对抗审查 P2-2：重试也要占住 genStarting，否则 ensureReady/建草稿窗口里可再次点击，
+  // 旧请求被 abort 后可能留下空草稿。finally 必须复位（失败也要恢复按钮）。
+  genStarting.value = true
   try {
-    await marketing.generateContent(pid, {
+    const started = await marketing.generateContent(pid, {
       platform: platformValue,
       contentType: contentTypeValue,
       businessLine: typeof cursor.businessLine === 'string' ? cursor.businessLine : null,
       topic: typeof cursor.topic === 'string' ? cursor.topic : null,
-      // 带上原 contentId：重跑落在同一条草稿上，不新建内容（对抗审查 R5）
-      contentId: typeof cursor.contentId === 'string' ? cursor.contentId : null
+      // 带上原 contentId：重跑落在同一条草稿上，不新建内容（对抗审查 R5）。
+      // 但失败空草稿会被主进程清理：allowMissingDraft 让「重试」在草稿已删时回落新建，不报 NOT_FOUND。
+      contentId: typeof cursor.contentId === 'string' ? cursor.contentId : null,
+      allowMissingDraft: true
     })
+    if (!started) {
+      showToast('已取消等待，未发起重试', 'warning')
+      return
+    }
     showToast('已按上次记录重试生成', 'success')
     void loadRuns()
     // 同 doGenerate：筛选态下新草稿会被过滤掉，复位到全部并回第 1 页
@@ -1552,6 +1789,8 @@ async function retryRun(run: ContentRunRowView) {
     await reload()
   } catch (e) {
     showToast(e instanceof MarketingIpcError ? humanize(e) : '重试失败', 'error')
+  } finally {
+    genStarting.value = false
   }
 }
 
@@ -1631,13 +1870,47 @@ const visibleImageHistory = computed(() =>
 let imageSeq = 0
 
 // M3a：Key 设置入口状态（source: plugin=单独配置 / model=复用模型配置 / none=都没配）
-/** 生图提示词草稿：打开弹窗时按内容自动派生，用户可改；生成时写回实际发送值 */
+/**
+ * 生图提示词草稿：打开弹窗时按内容自动派生，用户可改。
+ * 它只作为「逐张派生/历史回填」的基准，不再在生成后写回最终发送值（最终值在确认页逐张展示/编辑）。
+ */
 const imagePromptDraft = ref('')
 /** 用户是否手改过描述：没改就让生成时按当前正文重算（改了正文也能跟上） */
 const imagePromptEdited = ref(false)
-/** 本次实际发给模型的提示词（L1/L3 都显示，便于核对/复制） */
+/**
+ * 生成前确认页：逐张展示「实际发送」的完整提示词（可修改/整条替换），确认后才真正调用生图。
+ * 之前是点一下就按内部组装值直接花钱生成，用户看不到最终提示词，也没法改。
+ */
+const imageConfirmOpen = ref(false)
+const imagePromptConfirmDrafts = ref<string[]>([])
+/** 本次实际发给模型的提示词：只在 L1 显示（L3 未发出，由提示词卡负责） */
 const lastUsedImagePrompt = ref('')
+/**
+ * 上次确认过的逐张提示词 + 生成时的内容快照。
+ * 为什么需要：确认页上限 600，而「描述」/历史回填上限 160；全部成功后若草稿直接清掉，
+ * 用户辛苦改的 600 字最终词就再也回不到确认页。内容没变、张数一致时重开确认页复用它。
+ */
+const lastConfirmedImageSnapshot = ref<string | null>(null)
+/**
+ * 是否允许生成配图：已有正文，或已有生成版本（采纳前正文仍可能是空的）。
+ * 失败生成留下的空占位草稿两项都没有 → 不允许配图（用户反馈的流程错误）。
+ */
+const imageCopyReady = computed(() => {
+  const c = editor.value
+  if (!c) return false
+  // 对抗审查 P1-6：标题/正文都算用户文案；只写标题也要能配图（提示文案本来就写了「标题/正文」）
+  if (String(c.content ?? '').trim() || String(c.title ?? '').trim()) return true
+  return versions.value.length > 0
+})
+/** 结果区「本次发送提示词」：优先逐张数组；老结果只有 composedPrompt 时兜底单条 */
+const imageSentPrompts = computed(() => {
+  const list = imageResult.value?.composedPrompts
+  if (Array.isArray(list) && list.length) return list
+  return lastUsedImagePrompt.value ? [lastUsedImagePrompt.value] : []
+})
 const imageKeyDraft = ref('')
+/** 配图 Key 输入区默认折叠：复用模型配置是常态，避免弹窗一打开就被 Key 输入框占位 */
+const imageKeyExpanded = ref(false)
 const imageKeyBusy = ref(false)
 const imageKeyStatus = reactive({
   loaded: false,
@@ -1645,6 +1918,17 @@ const imageKeyStatus = reactive({
   available: true,
   capability: null as null | { arkProvider: boolean; provider: string; model: string; hasArkKey: boolean }
 })
+/** 折叠态的短状态（只标「有没有、从哪来」，完整解释放展开区，避免一行看不懂的长句） */
+const imageKeyStatusBrief = computed(() => {
+  if (!imageKeyStatus.loaded) return '检查中'
+  if (imageKeyStatus.source === 'plugin') return '已单独配置'
+  if (imageKeyStatus.source === 'model') return '复用模型 Key'
+  if (!imageKeyStatus.available) return '未配置 · 本机不可保存'
+  return '未配置'
+})
+function toggleImageKeyExpanded() {
+  imageKeyExpanded.value = !imageKeyExpanded.value
+}
 
 async function loadImageKeyStatus() {
   try {
@@ -1711,6 +1995,24 @@ function resetImageState() {
   // 本次提示词属于「这一次生成」，关窗/切内容后必须清（否则失败也会显示上次的值）
   lastUsedImagePrompt.value = ''
   imagePromptEdited.value = false
+  // 生成前确认页属于当前内容：关窗/切内容必须收起，否则草稿会串到另一条内容
+  imageConfirmOpen.value = false
+  imageProposalOpen.value = false
+  imagePromptConfirmDrafts.value = []
+  imagePlanPages.value = []
+  imagePlanProposals.value = []
+  // 上次确认方案也属于当前内容：换内容后不能再复用
+  lastConfirmedImagePlan.value = []
+  lastConfirmedImagePlan.value = []
+  lastConfirmedImageStyleId.value = null
+  lastConfirmedImageSnapshot.value = null
+  // 学风格/AI 方案是在途请求，也必须随内容身份作废（对抗审查 P2-12）
+  styleLearnOpen.value = false
+  styleLearnRefs.value = []
+  styleLearnDraft.value = null
+  styleLearnBusy.value = false
+  planSuggestBusy.value = false
+  imageRefPending.value = 0
   // 关窗/切内容后本次 run 已不存在：不清掉它，历史区会把刚生成的图当成「本次」过滤掉，
   // 表现就是「关掉再打开历史配图不反显」
   lastImageRunId.value = null
@@ -1745,7 +2047,425 @@ async function loadImageHistory(pid: string, contentId: string) {
   }
 }
 
-async function doGenerateImages() {
+const imageProposalOpen = ref(false)
+const imagePlanProposals = ref<ImagePlanProposal[]>([])
+const imagePlanStyleId = ref(IMAGE_STYLES[0].id)
+const imagePlanPages = ref<ImagePagePlan[]>([])
+/** 上次确认过的整套方案（不只是一串词）：重开时内容没变、张数一致可复用 */
+const lastConfirmedImagePlan = ref<ImagePagePlan[]>([])
+const lastConfirmedImageStyleId = ref<string | null>(null)
+// ── P1：本地学到的风格 + 从参考图学风格 + AI 方案建议 ──
+const learnedImageStyles = ref<LearnedImageStyleView[]>([])
+/** 内置 12 个风格 + 用户从参考图学到的风格（整组风格下拉都用这一份） */
+const allImageStyles = computed<ImageStyle[]>(() => [
+  ...IMAGE_STYLES,
+  ...learnedImageStyles.value.map((style) => ({
+    id: style.id,
+    name: style.name,
+    tagline: style.tagline,
+    prompt: style.prompt,
+    bestFor: style.bestFor as ImageStyle['bestFor']
+  }))
+])
+const styleLearnOpen = ref(false)
+const styleLearnRefs = ref<string[]>([])
+const styleLearnBusy = ref(false)
+const styleLearnDraft = ref<LearnedImageStyleView | null>(null)
+const planSuggestBusy = ref(false)
+/** 参考图 FileReader 在途计数：读取完成前不允许确认生成（防止 refs 与 prompts 不同步） */
+const imageRefPending = ref(0)
+
+/** 把方案页的提示词同步到确认页 drafts（模板/测试仍按 drafts 走） */
+function syncImagePromptDrafts() {
+  imagePromptConfirmDrafts.value = imagePlanPages.value.map((page) => page.prompt)
+}
+
+function roleName(id: string): string {
+  return findImageRole(id).name
+}
+
+/** 深拷贝方案页（不缓存 Vue 响应式引用） */
+function clonePages(pages: ImagePagePlan[]): ImagePagePlan[] {
+  return pages.map((page) => ({ ...page, points: [...page.points], references: [...page.references] }))
+}
+
+/**
+ * 点击「生成配图」：先出 2–3 套方案（风格 + 分页 + 每页文字），选完再逐页改提示词。
+ * 为什么先提案：用户要的是「一套图」，生成完再后悔成本太高（图 + 时间）。
+ */
+function openImagePromptConfirm() {
+  const c = editor.value
+  if (!c) return
+  // 文案还没生成成功（空占位草稿）：不允许配图（用户反馈：失败草稿还能点生成图片，流程不对）
+  if (!imageCopyReady.value) {
+    showToast('文案还没生成成功，先重试生成或写好正文后再配图', 'warning')
+    return
+  }
+  if (imageConfirmOpen.value || imageProposalOpen.value) {
+    showToast('方案页已打开：可直接改，或先「取消」再重新生成', 'warning')
+    return
+  }
+  const count = Math.max(1, Math.min(4, Math.floor(Number(imageCount.value) || 1)))
+  // 内容没变、张数一致、描述没手改：复用上次确认的整套方案
+  if (
+    !imagePromptEdited.value &&
+    lastConfirmedImagePlan.value.length === count &&
+    lastConfirmedImageSnapshot.value === snapshotOf(c)
+  ) {
+    imagePlanPages.value = clonePages(lastConfirmedImagePlan.value)
+    if (lastConfirmedImageStyleId.value) imagePlanStyleId.value = lastConfirmedImageStyleId.value
+    syncImagePromptDrafts()
+    imageConfirmOpen.value = true
+    imageError.value = ''
+    return
+  }
+  const proposals = buildImagePlanProposals({ topic: c.topic, title: c.title, content: c.content }, count)
+  // 用户手改过「描述」：当成整组补充要求，追加进每页画面描述
+  const extra = imagePromptEdited.value ? imagePromptDraft.value.trim() : ''
+  imagePlanProposals.value = extra
+    ? proposals.map((proposal) => ({
+        ...proposal,
+        pages: proposal.pages.map((page) => {
+          const visual = `${page.visual}${page.visual.endsWith('。') ? '' : '。'}补充：${extra}`
+          return {
+            ...page,
+            visual,
+            prompt: composePagePrompt({
+              style: findImageStyle(proposal.styleId, allImageStyles.value),
+              role: findImageRole(page.role),
+              title: page.title,
+              points: page.points,
+              visual,
+              referenceCount: page.references.length
+            })
+          }
+        })
+      }))
+    : proposals
+  imageProposalOpen.value = true
+  imageConfirmOpen.value = false
+  imageError.value = ''
+}
+
+/** 选中一套方案：进入逐页确认页（可改用途/提示词/加参考图） */
+function applyImageProposal(proposal: ImagePlanProposal) {
+  imagePlanStyleId.value = proposal.styleId
+  imagePlanPages.value = clonePages(proposal.pages)
+  syncImagePromptDrafts()
+  imageProposalOpen.value = false
+  imageConfirmOpen.value = true
+  imageError.value = ''
+}
+
+/** 重新提案：回到方案选择（当前逐页改动会丢，先提示） */
+function reopenImageProposals() {
+  const c = editor.value
+  if (!c) return
+  const count = Math.max(1, Math.min(4, Math.floor(Number(imageCount.value) || 1)))
+  imagePlanProposals.value = buildImagePlanProposals({ topic: c.topic, title: c.title, content: c.content }, count)
+  imageProposalOpen.value = true
+  imageConfirmOpen.value = false
+}
+
+/** 整组换风格：重算所有页提示词（会覆盖手改，先提示） */
+function onImagePlanStyleChange() {
+  if (!imagePlanPages.value.length) return
+  imagePlanPages.value = rebuildPlanPrompts(imagePlanPages.value, imagePlanStyleId.value, allImageStyles.value)
+  syncImagePromptDrafts()
+  showToast('已按新风格重算提示词（逐页手改会覆盖）', 'success')
+}
+
+/** 单页换用途：只重算这一页提示词，保留标题/要点/画面描述 */
+function onImagePageRoleChange(index: number) {
+  const page = imagePlanPages.value[index]
+  if (!page) return
+  imagePlanPages.value[index] = rebuildPagePrompt(page, imagePlanStyleId.value, allImageStyles.value)
+  syncImagePromptDrafts()
+}
+
+/** 逐页上传参考图（data URL；Seedream 图生图会把它作为参考） */
+function onPageReferenceChange(index: number, event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (input) input.value = ''
+  if (!file) return
+  // 与 main/IPC 同一 MIME 口径：accept 只是提示，gif/heic 不能等到生成时才报错
+  if (!/^image\/(?:png|jpeg|jpg|webp)$/i.test(file.type)) {
+    showToast('只能上传 png/jpg/webp 图片', 'warning')
+    return
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    showToast('参考图不能超过 8MB，请压缩后再传', 'warning')
+    return
+  }
+  const page = imagePlanPages.value[index]
+  if (!page) return
+  if (page.references.length >= 3) {
+    showToast('单页最多 3 张参考图', 'warning')
+    return
+  }
+  const editorId = editor.value?.id ?? null
+  const pageToken = page
+  imageRefPending.value += 1
+  const reader = new FileReader()
+  reader.onload = () => {
+    imageRefPending.value = Math.max(0, imageRefPending.value - 1)
+    // 读取期间切了内容/重新提案/换页：结果作废，不能把 A 的图写进 B（对抗审查 P2-4）
+    if (!editorId || editor.value?.id !== editorId) return
+    if (!imagePlanPages.value.includes(pageToken)) return
+    if (pageToken.references.length >= 3) return
+    const dataUrl = typeof reader.result === 'string' ? reader.result : ''
+    if (!dataUrl.startsWith('data:image/')) return
+    pageToken.references.push(dataUrl)
+    const pageIndex = imagePlanPages.value.indexOf(pageToken)
+    if (pageIndex < 0) return
+    imagePlanPages.value[pageIndex] = rebuildPagePrompt(pageToken, imagePlanStyleId.value, allImageStyles.value)
+    syncImagePromptDrafts()
+  }
+  reader.onerror = () => {
+    imageRefPending.value = Math.max(0, imageRefPending.value - 1)
+  }
+  reader.readAsDataURL(file)
+}
+
+function removePageReference(index: number, refIndex: number) {
+  const page = imagePlanPages.value[index]
+  if (!page) return
+  page.references.splice(refIndex, 1)
+  imagePlanPages.value[index] = rebuildPagePrompt(page, imagePlanStyleId.value, allImageStyles.value)
+  syncImagePromptDrafts()
+}
+
+/** 把某页参考图应用到全部页（同一人物/产品保持一致，免得逐页重传） */
+function applyReferencesToAllPages(index: number) {
+  const source = imagePlanPages.value[index]
+  if (!source?.references.length) return
+  imagePlanPages.value = imagePlanPages.value.map((page, pageIndex) => {
+    if (pageIndex === index) return page
+    const next = { ...page, references: [...source.references] }
+    return rebuildPagePrompt(next, imagePlanStyleId.value, allImageStyles.value)
+  })
+  syncImagePromptDrafts()
+  showToast(`已把第 ${index + 1} 页的参考图应用到全部页`, 'success')
+}
+
+// ── P1：从参考图学风格 ─────────────────────────────────────────────────────
+
+async function loadLearnedImageStyles() {
+  try {
+    learnedImageStyles.value = await marketing.listLearnedImageStyles()
+  } catch {
+    // 风格库是增强能力：读失败不影响内置 12 个风格
+    learnedImageStyles.value = []
+  }
+}
+
+function toggleStyleLearn() {
+  styleLearnOpen.value = !styleLearnOpen.value
+  if (!styleLearnOpen.value) {
+    styleLearnRefs.value = []
+    styleLearnDraft.value = null
+  }
+}
+
+function onStyleLearnFiles(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const files = Array.from(input?.files ?? [])
+  if (!files.length) return
+  const remain = 5 - styleLearnRefs.value.length
+  if (remain <= 0) {
+    showToast('最多上传 5 张参考图', 'warning')
+    if (input) input.value = ''
+    return
+  }
+  for (const file of files.slice(0, remain)) {
+    if (!file.type.startsWith('image/')) continue
+    if (file.size > 8 * 1024 * 1024) {
+      showToast(`「${file.name}」超过 8MB，已跳过`, 'warning')
+      continue
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : ''
+      if (dataUrl.startsWith('data:image/') && styleLearnRefs.value.length < 5) {
+        styleLearnRefs.value.push(dataUrl)
+      }
+    }
+    reader.readAsDataURL(file)
+  }
+  if (input) input.value = ''
+}
+
+function removeStyleLearnRef(index: number) {
+  styleLearnRefs.value.splice(index, 1)
+}
+
+async function learnStyleFromRefs() {
+  const pid = marketing.currentProjectId
+  const editorId = editor.value?.id ?? null
+  if (!pid || !editorId || !styleLearnRefs.value.length || styleLearnBusy.value) return
+  styleLearnBusy.value = true
+  styleLearnDraft.value = null
+  try {
+    const draft = await marketing.learnImageStyle(pid, styleLearnRefs.value)
+    // 在途期间切了内容/项目：结果不能写进别人的弹窗（对抗审查 P2-12）
+    if (editor.value?.id !== editorId || marketing.currentProjectId !== pid) return
+    styleLearnDraft.value = draft
+    showToast('已提取风格，可改名字/描述后保存', 'success')
+  } catch (e) {
+    if (editor.value?.id === editorId && marketing.currentProjectId === pid) {
+      showToast(e instanceof MarketingIpcError ? humanize(e) : '从参考图学风格失败', 'error')
+    }
+  } finally {
+    styleLearnBusy.value = false
+  }
+}
+
+async function saveLearnedStyle() {
+  const draft = styleLearnDraft.value
+  if (!draft || styleLearnBusy.value) return
+  styleLearnBusy.value = true
+  try {
+    learnedImageStyles.value = await marketing.saveLearnedImageStyle(draft)
+    styleLearnDraft.value = null
+    styleLearnRefs.value = []
+    styleLearnOpen.value = false
+    showToast('风格已保存，可在「整组风格」里选用', 'success')
+  } catch (e) {
+    showToast(e instanceof MarketingIpcError ? humanize(e) : '保存风格失败', 'error')
+  } finally {
+    styleLearnBusy.value = false
+  }
+}
+
+function deleteLearnedStyle(style: LearnedImageStyleView) {
+  openConfirm({
+    title: '删除这个风格？',
+    message: `「${style.name}」会从本地风格库移除，已生成图片不受影响。`,
+    confirmText: '删除',
+    action: async () => {
+      try {
+        learnedImageStyles.value = await marketing.removeLearnedImageStyle(style.id)
+        if (imagePlanStyleId.value === style.id) imagePlanStyleId.value = IMAGE_STYLES[0].id
+        showToast('风格已删除', 'success')
+      } catch (e) {
+        showToast(e instanceof MarketingIpcError ? humanize(e) : '删除风格失败', 'error')
+      }
+    }
+  })
+}
+
+// ── P1：AI 按文案出方案（失败回落本地 3 套） ───────────────────────────────
+
+function suggestionToProposal(
+  suggestion: { styleId: string; reason: string; pages: Array<{ role: string; title: string; points: string[]; visual: string }> },
+  index: number
+): ImagePlanProposal {
+  const style = findImageStyle(suggestion.styleId, allImageStyles.value)
+  const pages: ImagePagePlan[] = suggestion.pages.map((page) => {
+    const role = findImageRole(page.role)
+    return {
+      role: role.id,
+      title: page.title,
+      points: page.points,
+      visual: page.visual,
+      references: [],
+      prompt: composePagePrompt({
+        style,
+        role,
+        title: page.title,
+        points: page.points,
+        visual: page.visual,
+        referenceCount: 0
+      })
+    }
+  })
+  return { key: `ai-${index}-${style.id}`, styleId: style.id, styleName: style.name, reason: suggestion.reason || 'AI 按文案推荐', pages }
+}
+
+async function suggestPlansByAI() {
+  const pid = marketing.currentProjectId
+  const c = editor.value
+  if (!pid || !c || planSuggestBusy.value) return
+  const editorId = c.id
+  const count = Math.max(1, Math.min(4, Math.floor(Number(imageCount.value) || 1)))
+  planSuggestBusy.value = true
+  try {
+    const suggestions = await marketing.suggestImagePlans(pid, {
+      topic: c.topic,
+      title: c.title,
+      content: c.content,
+      count,
+      styles: allImageStyles.value.map((style) => ({ id: style.id, name: style.name, tagline: style.tagline })),
+      roles: IMAGE_ROLES.map((role) => ({ id: role.id, name: role.name, hint: role.hint }))
+    })
+    // 在途期间切了内容/项目：A 的方案不能覆盖 B 的方案页（对抗审查 P2-12）
+    if (editor.value?.id !== editorId || marketing.currentProjectId !== pid) return
+    if (!suggestions.length) {
+      showToast('AI 没有给出可用方案，先保留本地 3 套', 'warning')
+      return
+    }
+    imagePlanProposals.value = suggestions.map((suggestion, index) => suggestionToProposal(suggestion, index))
+    showToast(`AI 已按文案给出 ${imagePlanProposals.value.length} 套方案`, 'success')
+  } catch (e) {
+    if (editor.value?.id === editorId && marketing.currentProjectId === pid) {
+      const message = e instanceof MarketingIpcError ? humanize(e) : 'AI 生成方案失败'
+      showToast(`${message}；可先用本地 3 套方案`, 'warning')
+    }
+  } finally {
+    planSuggestBusy.value = false
+  }
+}
+
+/** 确认页「恢复默认」：按当前风格重算整套提示词（丢弃逐页手改） */
+function resetImageConfirmDrafts() {
+  if (!imagePlanPages.value.length) return
+  imagePlanPages.value = rebuildPlanPrompts(imagePlanPages.value, imagePlanStyleId.value, allImageStyles.value)
+  syncImagePromptDrafts()
+}
+
+function cancelImagePromptConfirm() {
+  if (imageBusy.value) return
+  imageConfirmOpen.value = false
+  imageProposalOpen.value = false
+  imagePromptConfirmDrafts.value = []
+  imagePlanPages.value = []
+  imagePlanProposals.value = []
+}
+
+/** 张数变了：方案页的逐页编排已不匹配，收起等用户重新点生成 */
+function setImageCount(n: number) {
+  if (imageBusy.value) return
+  imageCount.value = n
+  imageConfirmOpen.value = false
+  imageProposalOpen.value = false
+  imagePromptConfirmDrafts.value = []
+  imagePlanPages.value = []
+  imagePlanProposals.value = []
+}
+
+/** 用户点「确认生成」：提示词已是最终值，promptMode=final 原样发送（主进程不再追加） */
+function confirmGenerateImages() {
+  if (imageBusy.value) return
+  if (imageRefPending.value > 0) {
+    showToast('参考图还在读取，稍等一下再生成', 'warning')
+    return
+  }
+  // 每一条都必须是最终值：空条目静默过滤会让「选 3 张」只生成 2 张，与页头条数对不上
+  const drafts = imagePromptConfirmDrafts.value
+  const prompts = drafts.map((p) => p.trim())
+  if (prompts.some((p) => !p)) {
+    showToast('有提示词为空，请补全或点「恢复默认」后再生成', 'warning')
+    return
+  }
+  if (!prompts.length) {
+    showToast('提示词不能为空，请先补全或恢复默认', 'warning')
+    return
+  }
+  void executeImageGeneration(prompts)
+}
+
+async function executeImageGeneration(finalPrompts: string[]) {
   const pid = marketing.currentProjectId
   const c = editor.value
   if (!pid || !c) return
@@ -1758,27 +2478,35 @@ async function doGenerateImages() {
   imageReadError.value = ''
   // 新一轮开始：上一轮的 runId 不再代表「本次」，清掉（否则历史区继续隐藏它）
   lastImageRunId.value = null
-  // 生成前刷新 Key 来源：用户可能刚在模型配置页改了 Ark Key，状态行不该陈旧
-  await loadImageKeyStatus()
   try {
+    // 生成前刷新 Key 来源：用户可能刚在模型配置页改了 Ark Key，状态行不该陈旧
+    await loadImageKeyStatus()
+    // await 期间用户可能已关窗/切内容：此时不能再发起付费生成（旧实现要等响应回来才丢弃）
+    if (seq !== imageSeq || editor.value?.id !== contentId) return
     // 资产目录按 runId 隔离；runId 只含安全字符（进文件路径）
     const runId = `img-${c.id.slice(0, 8)}-${Date.now().toString(36)}`
-    // 用户可改「描述」；留空/清空回落到派生默认值。
-    // 没手改过：按「当前」编辑中的标题/选题/正文重算（打开弹窗时预填的值可能已过时）
-    const derived = deriveImagePrompt({ topic: c.topic, title: c.title, content: c.content })
-    const prompt = normalizeImagePrompt(imagePromptEdited.value ? imagePromptDraft.value : '', derived)
+    // 记录本次确认词 + 整套方案 + 内容快照：全部成功清掉确认草稿后，重开确认页仍能复用。
+    // 对抗审查 F1：drafts 是真正发送源，必须回写到 plan.prompt；否则复用会把用户逐页改的词丢回旧值。
+    imagePlanPages.value = imagePlanPages.value.map((page, index) => ({
+      ...page,
+      prompt: finalPrompts[index] ?? page.prompt
+    }))
+    lastConfirmedImagePlan.value = clonePages(imagePlanPages.value)
+    lastConfirmedImageStyleId.value = imagePlanStyleId.value
+    lastConfirmedImageSnapshot.value = snapshotOf(c)
     const res = await marketing.generateImages(pid, {
       runId,
-      prompts: [prompt],
-      count: imageCount.value,
+      prompts: finalPrompts,
+      count: finalPrompts.length,
+      promptMode: 'final',
+      // 逐页参考图（data URL）：有值时主进程走 Seedream 图生图，把图「放进」生成画面
+      references: imagePlanPages.value.map((page) => page.references),
       contentId: c.id
     })
     // 先判丢弃再落 ref：生成中关窗/切内容时，在途响应不能把 A 的提示词写进 B 的弹窗
     if (seq !== imageSeq || editor.value?.id !== contentId) return
-    imagePromptDraft.value = prompt
-    // 主进程回传的是实际发送值（含比例/构图句）；老版本没有该字段时回落草稿
-    lastUsedImagePrompt.value = res.composedPrompt || prompt
-    // 本次 run 的图已经显示在「本次结果」区，历史区不再重复展示
+    // 主进程回传的是实际发送值；老版本没有该字段时回落本次确认的提示词
+    lastUsedImagePrompt.value = res.composedPrompt || finalPrompts[0] || ''
     // 期间关过弹窗/切过内容？直接丢弃，别把结果写到别人的弹窗里
     if (seq !== imageSeq || editor.value?.id !== contentId) return
     // L1：先把落盘图全部读成 dataURL，再一次性置 imageResult —— 否则「结果已置、图还没读」的
@@ -1798,7 +2526,22 @@ async function doGenerateImages() {
     if (seq !== imageSeq || editor.value?.id !== contentId) return
     imageDataUrls.value = urls
     imageResult.value = res
-    if (res.level === 'L1') lastImageRunId.value = runId
+    if (res.level === 'L1') {
+      lastImageRunId.value = runId
+      const failed = res.failedCount ?? 0
+      if (failed > 0) {
+        // 部分失败：保留确认页，用户改完可再生成；但重生成是全量（没有「只补失败张」接口），
+        // 文案不能承诺「只重试失败张」，否则会让用户以为不会再花前几张的钱
+        showToast(
+          `${res.images.length} 张成功、${failed} 张失败；可修改提示词后再生成（会重新请求全部 ${finalPrompts.length} 张）`,
+          'warning'
+        )
+      } else {
+        // 全部成功：确认页使命完成，收起；结果区会逐张显示「本次发送提示词」
+        imageConfirmOpen.value = false
+        imagePromptConfirmDrafts.value = []
+      }
+    }
   } catch (e) {
     if (seq === imageSeq && editor.value?.id === contentId) {
       imageError.value = e instanceof MarketingIpcError ? humanize(e) : '生成配图失败'
@@ -1837,6 +2580,8 @@ onMounted(async () => {
   if (!marketing.projects.length) await marketing.load()
   void loadRuns()
   void loadImageKeyStatus()
+  // P1：本地学到的风格（全局风格库，进页面读一次）
+  void loadLearnedImageStyles()
   // 业务线是 computed（自动跟随 currentProject.industry），这里不需要预选赋值
   // 热点 payload 一次性消费（11 未上线前不会有真值；路径先行）
   const p = consumeContentPrefill()
@@ -1862,6 +2607,10 @@ watch(
       clearTimeout(runsPollTimer)
       runsPollTimer = null
     }
+    if (failedRefreshTimer) {
+      clearTimeout(failedRefreshTimer)
+      failedRefreshTimer = null
+    }
     closeEditor()
     prefill.value = null
     filterStatus.value = ''
@@ -1880,6 +2629,17 @@ watch(
     if (!streaming && marketing.contentGen) {
       void loadRuns()
       void reload()
+      // 失败时主进程会清理空占位草稿（run 收口之后），可能晚于这次刷新：补一次延迟刷新
+      const failed = marketing.contentGen.angles.some((a) => a.errorCode && !a.aborted)
+      if (failed) {
+        if (failedRefreshTimer) clearTimeout(failedRefreshTimer)
+        failedRefreshTimer = setTimeout(() => {
+          failedRefreshTimer = null
+          if (runsDisposed) return
+          void loadRuns()
+          void reload()
+        }, 1500)
+      }
     }
   }
 )
@@ -1894,6 +2654,10 @@ onBeforeUnmount(() => {
   if (runsPollTimer) {
     clearTimeout(runsPollTimer)
     runsPollTimer = null
+  }
+  if (failedRefreshTimer) {
+    clearTimeout(failedRefreshTimer)
+    failedRefreshTimer = null
   }
 })
 </script>
@@ -1965,6 +2729,71 @@ onBeforeUnmount(() => {
 }
 .tab:hover { border-color: var(--accent-text); color: var(--accent-text); }
 .tab.on { background: var(--accent-muted); border-color: var(--accent-text); color: var(--accent-text); }
+
+/* 生成前提示词确认：逐张可编辑（边框区分「这块是花钱前最后一道确认」） */
+.image-confirm {
+  margin: 6px 0 var(--space-2);
+  padding: 10px 12px;
+  border: 1px solid var(--accent-text);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.image-confirm-item { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.image-copy-blocked { margin-top: 4px; }
+.image-proposal-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.image-plan-roles { margin: 4px 0 6px; }
+.image-plan-pages { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.image-ref-upload { cursor: pointer; }
+.image-ref-upload.disabled { cursor: not-allowed; opacity: 0.6; }
+.image-ref-input { display: none; }
+.image-ref-thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+.image-ref-thumb { position: relative; display: inline-block; }
+.image-ref-thumb img {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-muted);
+}
+.image-ref-remove {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  line-height: 14px;
+  font-size: var(--text-xs);
+  border: none;
+  border-radius: 50%;
+  background: var(--danger);
+  color: var(--text-on-danger);
+  cursor: pointer;
+}
+.image-key-row { margin-top: 4px; }
+.image-key-status { min-width: 0; }
+.image-key-spacer { flex: 1; }
+.image-key-caret {
+  cursor: pointer;
+  user-select: none;
+  display: inline-block;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  transform: rotate(180deg);
+  transition: transform 0.12s;
+}
+.image-key-caret.is-expanded { transform: rotate(0deg); }
+.image-key-caret:hover { color: var(--accent-text); }
+.image-key-detail { margin-top: 4px; }
+.image-key-hint { margin-top: 2px; }
+.image-confirm-actions { margin-top: 6px; }
+.image-failed-note { color: var(--warning); }
+.image-sent-list { margin-top: 6px; word-break: break-all; }
+.image-sent-item { margin-top: 2px; }
+.image-slot-title { padding: 6px 10px 0; }
+.image-result-thumb { width: 100%; max-height: 220px; object-fit: contain; border-radius: var(--radius-sm); }
+.image-local-path { padding: 0 10px 8px; word-break: break-all; }
 
 /* 三路槽位 */
 .gen-slots { margin-top: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); }

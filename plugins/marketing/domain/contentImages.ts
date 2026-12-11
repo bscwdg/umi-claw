@@ -14,9 +14,12 @@
 import { existsSync, rmSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
+import { IMAGE_FINAL_PROMPT_MAX } from '../shared/promptText'
 
 /** 单条内容最多保留多少张配图索引（防止 KV 值无限长） */
 export const CONTENT_IMAGES_MAX = 60
+/** 单条历史记录的提示词上限：与生图确认页 textarea 共用同一常量，避免入库即截断 */
+export const CONTENT_IMAGE_PROMPT_MAX = IMAGE_FINAL_PROMPT_MAX
 
 /** runId 白名单：它会拼进文件路径（删除目录时尤其要防穿越） */
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -58,8 +61,15 @@ export interface ContentImagesOptions {
 
 export interface ContentImageInput {
   runId: string
+  /** run 级兜底提示词（逐张生成后由下方 prompts/promptIndex 覆盖） */
   prompt: string
-  images: Array<{ assetRel: string | null; localPath: string | null; url: string }>
+  /**
+   * 逐张提示词（与 images[].promptIndex 对齐）。
+   * 为什么需要：一次生成 N 张、每张提示词可以不同；历史记录是「每张图一条」，
+   * 只存 run 级第一条会让第 2/3 张的「用此提示词」拿错词。
+   */
+  prompts?: string[]
+  images: Array<{ assetRel: string | null; localPath: string | null; url: string; promptIndex?: number }>
 }
 
 /** projectId/contentId 白名单：它们会拼进 KV 键，避免 `a:b` 之类碰撞与超长键 */
@@ -134,7 +144,11 @@ export class ContentImagesStore {
     if (!RUN_ID_RE.test(runId)) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'runId 非法', { field: 'runId' })
     }
-    const prompt = typeof input?.prompt === 'string' ? input.prompt.slice(0, 500) : ''
+    const prompt = typeof input?.prompt === 'string' ? input.prompt.slice(0, CONTENT_IMAGE_PROMPT_MAX) : ''
+    const promptList = (Array.isArray(input?.prompts) ? input.prompts : []).map((item) =>
+      // 保留位置、不 filter：空串被挤掉会让后续下标整体前移，promptIndex 取词就会错位
+      typeof item === 'string' ? item.slice(0, CONTENT_IMAGE_PROMPT_MAX) : ''
+    )
     const images = Array.isArray(input?.images) ? input.images : []
     const createdAt = this.now()
     const fresh: ContentImageRecord[] = []
@@ -143,6 +157,11 @@ export class ContentImagesStore {
       const url = typeof img?.url === 'string' ? img.url : ''
       // 只索引「能回显」的资产：有受控相对路径；没有就只剩远程链接，意义不大
       if (!assetRel) return
+      // 每张图存自己的提示词：优先用 promptIndex 对齐逐张提示词，缺省才回落 run 级 prompt。
+      // 部分失败时 result.images 只含成功图，按成功顺序取词会错位，必须用原始下标（promptIndex）。
+      const promptIndex = Number.isInteger(img?.promptIndex) ? Number(img!.promptIndex) : index
+      // 空串按「该位置没有词」处理，回落 run 级兜底（不能把空串写进历史）
+      const ownPrompt = promptList[promptIndex] || prompt
       fresh.push({
         id: `${runId}#${index}`,
         projectId: pid,
@@ -151,7 +170,7 @@ export class ContentImagesStore {
         assetRel,
         localPath: typeof img?.localPath === 'string' ? img.localPath : null,
         url,
-        prompt,
+        prompt: ownPrompt,
         createdAt
       })
     })

@@ -260,7 +260,7 @@ plugins/<id>/
 
 - **插件边界**：`npm run check:boundary` 扫描插件对宿主的越界引用；ratchet 只准降不准升。
 - **样式门禁**：`check:style-tokens`（八项）+ `theme-contrast`（9 项）+ `ui.accept`（U46–U48）。
-- **验收**：138 套 = accept×132 + e2e×5 + smoke；另有 `node:test` 21 条（openclaw-config-writer）。断言打真源码，零 npm 依赖。
+- **验收**：140 套 = accept×134 + e2e×5 + smoke；另有 `node:test` 21 条（openclaw-config-writer）。断言打真源码，零 npm 依赖。
 - **类型**：`typecheck:node` / `typecheck:web` / `typecheck:vue` 三道；vue 用 ratchet 基线。
 - **生成物**：插件入口表由 `plugin:gen` 生成；`*.generated.ts` 禁止手改。
 

@@ -92,6 +92,10 @@ const ACCEPT = [
   ['content-revise', 'test/content-revise.accept.mjs'],
   // M3a（增量 3）：配图 —— 复用 seedream skill + L1/L3 两级降级（L0 关闭）+ Key/路径红线 + asset:read
   ['imagegen', 'test/imagegen.accept.mjs'],
+  // 2026-12-11：配图升级「一套图方案」—— 风格库/用途编排/先提案/提示词组装（纯函数）
+  ['image-plan', 'test/image-plan.accept.mjs'],
+  // 2026-12-11 P1：参考图学风格 + AI 方案建议 + 本地风格库（假网关/内存 KV）
+  ['image-assistant', 'test/image-assistant.accept.mjs'],
   // M3c-1：配图资产索引 + 内容中心体验项（行为锁）
   ['content-images', 'test/content-images.accept.mjs'],
   // M3c-1：版本逐行对比（纯函数）

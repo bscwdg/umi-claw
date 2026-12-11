@@ -23,6 +23,8 @@
 //      中风险→save、缺 PIN/非法草稿→block，风险闸与 PIN/校验闸解耦
 //   E10 编辑锁设置决策 decideLockAction：首次设 PIN 必须两次逐字一致（防手滑设错解不开）、
 //      格式 6-12 位字母数字、已锁改 PIN 要旧 PIN 且同样二次一致、新 PIN 留空 = 用当前 PIN 解除
+//   E11 忘记 PIN 恢复决策 decideRecoveryAction：恢复码/新 PIN 前置校验，恢复码对错不在 UI 判；
+//      页面恢复区入口、lockRecover 通道、preload 绑定、旧文案移除的静态契约
 //
 // 用法：node test/prompt-editor.accept.mjs（npm run accept:prompt-editor）
 
@@ -501,7 +503,7 @@ try {
   })
 
   // ── E8 接线契约：路由/导航/IPC 桥/纯逻辑/AI 优化接线齐全 ──
-  await r.check('E8', '路由导航注册、IPC 桥十方法、hostBridge 唯一入口、AI 优化 origin 与取消接线', async () => {
+  await r.check('E8', '路由导航注册、IPC 桥十一方法、hostBridge 唯一入口、AI 优化 origin 与取消接线', async () => {
     const renderer = read('plugins/marketing/renderer.ts')
     assert(renderer.includes("path: '/marketing/prompts'"), '路由注册 /marketing/prompts')
     assert(renderer.includes("to: '/marketing/prompts'"), '导航项注册')
@@ -514,8 +516,8 @@ try {
     assert(vueCode.includes("import { marketingApi } from '../../../shared/hostBridge'"), '只经 hostBridge 访问宿主')
     // 去注释后的真源码：防止「真调用被注释、关键字只留在注释里」的假绿（对抗审查发现的弱断言）
     // 注：vueCode 已在上面定义
-    // 十个 IPC 方法都被页面用到（list/get/save/rollback/reset/optimize/abort/lockStatus/lockSet/lockClear）
-    for (const method of ['list', 'get', 'save', 'rollback', 'reset', 'optimize', 'abort', 'lockStatus', 'lockSet', 'lockClear']) {
+    // 十一个 IPC 方法都被页面用到（list/get/save/rollback/reset/optimize/abort/lockStatus/lockSet/lockClear/lockRecover）
+    for (const method of ['list', 'get', 'save', 'rollback', 'reset', 'optimize', 'abort', 'lockStatus', 'lockSet', 'lockClear', 'lockRecover']) {
       assert(vueCode.includes(`prompt.${method}(`), `页面应真实调用 prompt.${method}（去注释后仍在）`)
     }
     // 2b AI 优化：草稿制 + origin 接线
@@ -551,6 +553,154 @@ try {
     assert(!/defaultBodyPlaceholder/.test(vueCode), '页面不得引用 specView 不返回的 defaultBodyPlaceholder')
     assert(/defaultBody:\s*detail\.defaultBody/.test(vueCode), '校验必须透传 IPC 返回的 defaultBody')
     return '路由/导航/IPC/纯逻辑接线齐全 ✓'
+  })
+
+  // ── E11 忘记 PIN：恢复区纯函数 + 页面/主进程/preload 静态契约 ──
+  await r.check('E11', 'decideRecoveryAction：恢复码/新 PIN 前置校验（恢复码对错不在 UI 判）；恢复入口/通道/preload 静态锁', async () => {
+    // 恢复码空（含纯空白）：必须要求填写，且先于「新 PIN 空」判断
+    assertEq(editor.decideRecoveryAction({}).reason, 'RECOVERY_REQUIRED', '全空时先要求恢复密码')
+    assertEq(editor.decideRecoveryAction({ recoveryCode: '   ' }).reason, 'RECOVERY_REQUIRED', '恢复码纯空白按未填')
+    // 恢复码有值、新 PIN 空/纯空白：要求新 PIN
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'https://github.com/bscwdg/umi-claw' }).reason,
+      'NEW_PIN_REQUIRED',
+      '恢复码填了但新 PIN 空，要求新 PIN'
+    )
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: '   ', confirmPin: '   ' }).reason,
+      'NEW_PIN_REQUIRED',
+      '新 PIN 纯空白按未填'
+    )
+    // 两次不一致（含漏填确认、尾随空格）：拦下且原因可区分
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: 'abc123', confirmPin: 'abc124' }).reason,
+      'PIN_MISMATCH',
+      '两次新 PIN 不一致必须拦下'
+    )
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: 'abc123' }).reason,
+      'PIN_MISMATCH',
+      '漏填确认按不一致处理'
+    )
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: 'abc123 ', confirmPin: 'abc123' }).reason,
+      'PIN_MISMATCH',
+      '尾随空格不能被 trim 成一致'
+    )
+    // 格式与主进程 PIN_RE 同口径（6-12 位字母/数字）
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: 'ab', confirmPin: 'ab' }).reason,
+      'PIN_FORMAT',
+      '过短拦截'
+    )
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: 'abcdefghijklm', confirmPin: 'abcdefghijklm' }).reason,
+      'PIN_FORMAT',
+      '过 12 位拦截'
+    )
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: 'abc 123', confirmPin: 'abc 123' }).reason,
+      'PIN_FORMAT',
+      '含空格拦截'
+    )
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: 'x', newPin: 'abc中文', confirmPin: 'abc中文' }).reason,
+      'PIN_FORMAT',
+      '中文拦截'
+    )
+    // 合法：产出 reset，恢复码原样透传（不做大小写/尾斜杠归一化——归一化只在主进程定义一次）
+    const url = '  HTTPS://GitHub.com/BSCWDG/UMI-CLAW//  '
+    const ok = editor.decideRecoveryAction({ recoveryCode: url, newPin: 'new456', confirmPin: 'new456' })
+    assertEq(ok.action, 'reset', '合法输入产出 reset')
+    assertEq(ok.recoveryCode, url, '恢复码原样交给主进程比对（UI 不归一化）')
+    assertEq(ok.pin, 'new456', '新 PIN 透传')
+    assertEq(
+      editor.decideRecoveryAction({ recoveryCode: '随便填的恢复码', newPin: 'abc123', confirmPin: 'abc123' }).action,
+      'reset',
+      'UI 不判恢复码对错：任何非空恢复码都放行到主进程'
+    )
+
+    // 页面接线：恢复入口 + 真调 IPC + 旧文案移除 + 恢复密码提示指向项目地址
+    const vueCode = stripComments(read('plugins/marketing/ui/pages/PromptCenter.vue'))
+    assert(/忘记 PIN/.test(vueCode), '编辑锁弹窗要有「忘记 PIN？」入口')
+    assert(!/没有自助找回入口/.test(vueCode), '旧文案「没有自助找回入口」必须改掉')
+    assert(/decideRecoveryAction\(/.test(vueCode), '恢复区提交必须经 decideRecoveryAction 纯逻辑')
+    assert(/prompt\.lockRecover\(/.test(vueCode), '恢复区必须真实调用 lockRecover 通道')
+    assert(/recoveryCode:\s*decision\.recoveryCode/.test(vueCode), '恢复码必须取自纯函数决策结果')
+    assert(/pin:\s*decision\.pin/.test(vueCode), '新 PIN 必须取自纯函数决策结果')
+    assert(/https:\/\/github\.com\/bscwdg\/umi-claw/.test(vueCode), '恢复密码提示必须指向项目地址')
+    assert(/v-model="lockDialog\.recoveryCode"/.test(vueCode), '恢复码是真输入框')
+    assert(/v-model="lockDialog\.recoverPin"/.test(vueCode), '新 PIN 是真输入框')
+    assert(/v-model="lockDialog\.recoverConfirmPin"/.test(vueCode), '新 PIN 有二次确认输入框')
+    assert(/prompt-recovery-mismatch/.test(vueCode), '恢复码错误按 reason 分支提示（不靠 message 文案）')
+    assert(!/window\.(confirm|alert)\s*\(/.test(vueCode), '恢复流程同样禁止 window.confirm/alert')
+
+    // 主进程静态锁：通道名、恢复码常量、timingSafeEqual 比对
+    const promptIpc = stripComments(read('plugins/marketing/main/ipc/prompt.ts'))
+    assert(
+      /lockRecover:\s*'marketing:prompt:lock:recover'/.test(promptIpc),
+      'prompt.ts 必须注册 marketing:prompt:lock:recover 通道'
+    )
+    assert(/resetPinWithRecovery\(/.test(promptIpc), '通道必须调 lock.resetPinWithRecovery')
+    // 去注释后再断言：注释里的 timingSafeEqual / reason 不能把变异实现（=== 或改 reason）放绿
+    const lockSrc = stripComments(read('plugins/marketing/main/ipc/promptLock.ts'))
+    assert(
+      /PROMPT_LOCK_RECOVERY_CODE\s*=\s*'https:\/\/github\.com\/bscwdg\/umi-claw'/.test(lockSrc),
+      '恢复码常量必须是项目地址'
+    )
+    assert(
+      /function recoveryCodeMatches\([\s\S]{0,400}?timingSafeEqual/.test(lockSrc),
+      '恢复码比对函数体必须用 timingSafeEqual（防注释/其它函数满足）'
+    )
+    assert(
+      /function resetPinWithRecovery\([\s\S]{0,1400}?prompt-recovery-mismatch/.test(lockSrc),
+      '重置函数体内必须定义错码 reason'
+    )
+    assert(
+      /if \(!\(await isLocked\(\)\)\)[\s\S]{0,200}?prompt-not-locked/.test(lockSrc),
+      '未上锁时必须拒绝恢复重置（不能静默上锁）'
+    )
+    // UI 契约：恢复入口/表单只在已锁时出现；成功分支先判失败再关窗并清明文
+    assert(
+      /v-if="lock\.locked"[\s\S]{0,160}?class="pc-recover-entry"/.test(vueCode),
+      '恢复入口只在已锁时渲染'
+    )
+    assert(
+      /v-if="lock\.locked && lockDialog\.recoverOpen"[\s\S]{0,160}?class="pc-recover-form"/.test(vueCode),
+      '恢复表单只在已锁且展开时渲染'
+    )
+    assert(
+      /function doRecoveryReset\([\s\S]{0,1600}?if \(!res\?\.ok\)[\s\S]{0,900}?return[\s\S]{0,400}?lockDialog\.open = false/.test(vueCode),
+      '失败分支必须先 return，不能被关窗逻辑绕过'
+    )
+    assert(
+      /lockDialog\.open = false[\s\S]{0,300}?lockDialog\.recoveryCode = ''/.test(vueCode),
+      '成功后要清掉明文恢复码'
+    )
+    assert(
+      /lockDialog\.recoverPin = ''/.test(vueCode) && /lockDialog\.recoverConfirmPin = ''/.test(vueCode),
+      '成功后要同时清掉明文新 PIN（不能只清恢复码）'
+    )
+    assert(
+      /lockDialog\.currentPin = ''/.test(vueCode) &&
+        /lockDialog\.newPin = ''/.test(vueCode) &&
+        /lockDialog\.confirmPin = ''/.test(vueCode),
+      '成功后常规 PIN 字段也要清空（切恢复区前可能填过）'
+    )
+    // 恢复区展开时必须隐藏常规改 PIN 表单（两个「新 PIN」同屏易填错）
+    assert(
+      /v-if="!lockDialog\.recoverOpen"[\s\S]{0,400}?v-model="lockDialog\.newPin"/.test(vueCode),
+      '恢复区展开时要隐藏常规新 PIN 表单'
+    )
+
+    // preload 桥（Lead 统一接线）：通道 + 入参形状（去注释后断言，注释不能假绿）
+    const preload = stripComments(read('electron/preload/index.ts'))
+    assert(/marketing:prompt:lock:recover/.test(preload), 'preload 注册 lock:recover 通道')
+    assert(
+      /lockRecover:\s*\(input: \{ recoveryCode: string; pin: string \}\)/.test(preload),
+      'preload lockRecover 入参含 recoveryCode/pin'
+    )
+    return '恢复决策各分支正确，页面/通道/preload 静态契约齐全 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

@@ -11,6 +11,8 @@
 //   I7 失败统一信封 { ok:false, error:{ code } }，渲染端按 code 分支；不泄露 PIN/堆栈
 //   I9 运行时闭包断链回归：IPC 写后 onPersist 刷新 Manager 持有的覆盖表（改词即生效）
 //   I10 入参形态校验：null/非对象/空 id/非法 mode 回 VALIDATION_ERROR，不被 wrap 兜成 DB_ERROR
+//   I14 忘记 PIN：恢复密码（归一化后 timingSafeEqual）重置成功、旧 PIN 失效且仍锁定；
+//       错码/格式错/无 secrets 分别拒绝（PLUGIN_PERMISSION_DENIED/SETUP_REQUIRED），信封不回显恢复码与明文 PIN
 //
 // 用法：node test/prompt-ipc.accept.mjs（npm run accept:prompt-ipc）
 
@@ -39,7 +41,7 @@ writeFileSync(
   [
     "export { registerPromptIpc, MARKETING_PROMPT_CHANNELS, abortAllPromptOptimizes, activePromptOptimizeCount, listActivePromptOptimizeIds } from '../../plugins/marketing/main/ipc/prompt'",
     "export { setChannelRegistrar } from '../../plugins/marketing/main/ipc/channelRegistrar'",
-    "export { createPromptLock } from '../../plugins/marketing/main/ipc/promptLock'",
+    "export { createPromptLock, PROMPT_LOCK_RECOVERY_CODE, normalizeRecoveryCode } from '../../plugins/marketing/main/ipc/promptLock'",
     "export { createPromptOverrideStore } from '../../plugins/marketing/domain/promptOverrides'",
     "export * as registryMod from '../../plugins/marketing/domain/promptRegistry'"
   ].join('\n')
@@ -106,12 +108,12 @@ function mount(deps) {
 
 try {
   // ── I1 通道全集 + 命名 ──
-  await r.check('I1', '通道全集：10 条 marketing:prompt:* 命名且全部注册', async () => {
+  await r.check('I1', '通道全集：11 条 marketing:prompt:* 命名且全部注册', async () => {
     const secrets = makeFakeSecrets()
     const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
     const { channels, call } = mount({ kv: makeFakeKv(), lock, now: () => 1 })
     const names = Object.values(channels)
-    assertEq(names.length, 10, '应有 10 条通道')
+    assertEq(names.length, 11, '应有 11 条通道')
     for (const name of names) {
       assert(name.startsWith('marketing:prompt:'), `通道名必须在 marketing:prompt 命名空间（实际 ${name}）`)
       assert(typeof call === 'function', 'handler 应可调用')
@@ -126,10 +128,11 @@ try {
       'marketing:prompt:abort',
       'marketing:prompt:lock:status',
       'marketing:prompt:lock:set',
-      'marketing:prompt:lock:clear'
+      'marketing:prompt:lock:clear',
+      'marketing:prompt:lock:recover'
     ]
     for (const name of expected) assert(names.includes(name), `缺通道 ${name}`)
-    return '10 条通道命名与注册齐全 ✓'
+    return '11 条通道命名与注册齐全 ✓'
   })
 
   // ── I2 只读不回 PIN、不要求解锁 ──
@@ -682,6 +685,202 @@ try {
     assertEq(idleAbort.data.aborted, false, '无在途 aborted=false')
     assertEq(idleAbort.data.count, 0, '计数 0')
     return 'optimize 取消句柄/signal 透传/abort 幂等/无 id UI 取消/退出全量中止全部正确 ✓'
+  })
+
+  // ── I14 忘记 PIN：恢复密码重置（正确码/归一化/错码/格式/无 secrets/畸形入参/不泄密）──
+  await r.check('I14', 'lockRecover：恢复码归一化比对、重置后新 PIN 生效旧 PIN 失效且仍锁定；错码/格式错/无 secrets 拒绝且不泄密', async () => {
+    // 常量与归一化：trim + 忽略大小写 + 去尾部斜杠（浏览器地址栏复制来的写法差异不误杀）
+    assertEq(
+      ipcMod.PROMPT_LOCK_RECOVERY_CODE,
+      'https://github.com/bscwdg/umi-claw',
+      '恢复码常量必须是项目地址'
+    )
+    assertEq(
+      ipcMod.normalizeRecoveryCode('  HTTPS://GitHub.com/BSCWDG/UMI-CLAW//  '),
+      'https://github.com/bscwdg/umi-claw',
+      '归一化：trim/忽略大小写/去尾部斜杠'
+    )
+    assertEq(
+      ipcMod.normalizeRecoveryCode('https://github.com/bscwdg/umi-claw'),
+      'https://github.com/bscwdg/umi-claw',
+      '规范写法保持不变'
+    )
+    // README 的 clone 地址带 .git：也应被当成同一个恢复码（只放宽书写差异，不放松内容）
+    assertEq(
+      ipcMod.normalizeRecoveryCode('https://github.com/bscwdg/umi-claw.git'),
+      'https://github.com/bscwdg/umi-claw',
+      'README 的 .git clone 地址可识别'
+    )
+    assertEq(ipcMod.normalizeRecoveryCode(''), '', '空串归一化后仍为空')
+    assertEq(ipcMod.normalizeRecoveryCode(42), '', '非字符串回空（走比对失败分支，不抛异常）')
+
+    const secrets = makeFakeSecrets()
+    const lock = ipcMod.createPromptLock({ secrets, secretKey: 'promptEditPin' })
+    const { channels, call } = mount({ kv: makeFakeKv(), lock })
+
+    // 未上锁时不能借恢复通道「静默上锁」（首设锁走 setPin）；IPC 层也要挡，不能只靠 UI 的 v-if
+    const unlocked = await call(channels.lockRecover, {
+      recoveryCode: ipcMod.PROMPT_LOCK_RECOVERY_CODE,
+      pin: 'new456'
+    })
+    assertEq(unlocked.ok, false, '未上锁时恢复重置应拒绝')
+    assertEq(unlocked.error.code, 'VALIDATION_ERROR', '未上锁走校验码')
+    assertEq(unlocked.error.details?.reason, 'prompt-not-locked', '未上锁 reason 可分支')
+    assertEq(await lock.isLocked(), false, '未上锁失败后不得凭空创建锁')
+    await lock.setPin({ pin: 'old123' })
+
+    // 正确恢复码（故意用大小写/首尾空白/尾斜杠的变体）：重置成功，仍锁定，新 PIN 生效、旧 PIN 失效
+    const okRes = await call(channels.lockRecover, {
+      recoveryCode: '  HTTPS://GitHub.com/BSCWDG/UMI-CLAW//  ',
+      pin: 'new456'
+    })
+    assertEq(okRes.ok, true, '正确恢复码（归一化后）应重置成功')
+    assertEq(okRes.data?.locked, true, '成功信封回 locked=true')
+    assertEq(Object.keys(okRes.data).length, 1, '成功信封只回 locked 一个键（不回 PIN/恢复码）')
+    assertEq(await lock.isLocked(), true, '重置 PIN 不解除锁')
+    assertEq(await lock.verifyPin('new456'), true, '新 PIN 立即生效')
+    assertEq(await lock.verifyPin('old123'), false, '旧 PIN 已失效')
+    // 用真实写通道验证：旧 PIN 写被拒、新 PIN 放行
+    const angleBody = '风格：直给。开头即卖点，三秒讲清好处。'
+    const oldPinSave = await call(channels.save, 'content.angle.direct', {
+      mode: 'full',
+      body: angleBody,
+      pin: 'old123'
+    })
+    assertEq(oldPinSave.ok, false, '旧 PIN 不能再保存')
+    assertEq(oldPinSave.error.code, 'PLUGIN_PERMISSION_DENIED', '旧 PIN 写被拒为权限码')
+    const newPinSave = await call(channels.save, 'content.angle.direct', {
+      mode: 'full',
+      body: angleBody,
+      pin: 'new456'
+    })
+    assertEq(newPinSave.ok, true, '新 PIN 可正常保存')
+    // 仍然只落 SHA-256：secrets 里的值必须等于独立重算的加盐哈希，且不含明文新 PIN
+    const { createHash } = await import('node:crypto')
+    const secretRow = secrets._dump().find(([k]) => k === 'promptEditPin')
+    assert(secretRow, '重置后 PIN 哈希仍应落在 secrets')
+    const expectedNewHash = createHash('sha256').update('marketing-prompt-lock:new456', 'utf8').digest('hex')
+    assertEq(secretRow[1], expectedNewHash, 'secrets 存值必须等于新 PIN 的加盐 SHA-256')
+    assert(!secretRow[1].includes('new456'), '哈希不得含明文新 PIN')
+
+    // 错误恢复码：权限拒绝、reason 可区分、不改 PIN，且失败信封不回显恢复码/明文 PIN
+    const wrongCode = 'https://github.com/bscwdg/umi-clawx'
+    const wrong = await call(channels.lockRecover, { recoveryCode: wrongCode, pin: 'hack789' })
+    assertEq(wrong.ok, false, '错误恢复码必须拒绝')
+    assertEq(wrong.error.code, 'PLUGIN_PERMISSION_DENIED', '错误恢复码走权限码')
+    assertEq(wrong.error.details?.reason, 'prompt-recovery-mismatch', '错误恢复码 reason 可区分')
+    assertEq(wrong.data, undefined, '失败信封不得带 data')
+    const wrongJson = JSON.stringify(wrong)
+    assert(!wrongJson.includes(wrongCode), '失败信封不得回显恢复码')
+    assert(!wrongJson.includes('hack789'), '失败信封不得回显明文 PIN')
+    assertEq(await lock.verifyPin('hack789'), false, '错误恢复码不得改 PIN')
+    assertEq(await lock.verifyPin('new456'), true, '错误恢复码失败后原 PIN 仍有效')
+    // 同长度错码：长度判断实现（或简单 === 变体）不能骗过这套断言（对抗审查 F-I14）
+    for (const sameLenWrong of [
+      'https://github.com/bscwdg/umi-claX',
+      'https://github.com/bscwdh/umi-claw',
+      'https://github.com/bscwdg/umi_clav'
+    ]) {
+      assertEq(ipcMod.normalizeRecoveryCode(sameLenWrong).length, 34, '用例确实是同长度错码')
+      const sameLen = await call(channels.lockRecover, { recoveryCode: sameLenWrong, pin: 'hack789' })
+      assertEq(sameLen.ok, false, `同长度错码必须拒绝：${sameLenWrong}`)
+      assertEq(sameLen.error.details?.reason, 'prompt-recovery-mismatch', '同长度错码 reason 可分支')
+      assertEq(await lock.verifyPin('new456'), true, '同长度错码不得改 PIN')
+    }
+    // 不泄密：secrets 里只允许有一个键（PIN 哈希），且任何值都不含明文 PIN / 公开恢复码
+    const dump = secrets._dump()
+    assertEq(dump.length, 1, 'secrets 里只应有一个键（PIN 哈希）')
+    assert(!dump.some(([, value]) => String(value).includes('new456')), 'secrets 不得含明文新 PIN')
+    assert(!dump.some(([, value]) => String(value).includes(ipcMod.PROMPT_LOCK_RECOVERY_CODE)), 'secrets 不得存恢复码')
+    assert(!wrongJson.includes(ipcMod.PROMPT_LOCK_RECOVERY_CODE), '错误信封不得包含正确恢复码')
+    // 大小写/尾斜杠不放松正文：多一个字母就是错码
+    const nearMiss = await call(channels.lockRecover, {
+      recoveryCode: 'https://github.com/bscwdg/umi-claw/extra',
+      pin: 'hack789'
+    })
+    assertEq(nearMiss.ok, false, '只放宽书写差异，不把任意子路径当恢复码')
+    assertEq(nearMiss.error.code, 'PLUGIN_PERMISSION_DENIED', '近义错码同样权限拒绝')
+    // 错码优先于新 PIN 形态：恢复码不正确时失败语义固定为权限拒绝，不因 PIN 写法不同而漂移
+    const wrongAndBadPin = await call(channels.lockRecover, { recoveryCode: 'wrong-code', pin: '123' })
+    assertEq(wrongAndBadPin.ok, false, '错码 + 坏 PIN 同样拒绝')
+    assertEq(wrongAndBadPin.error.code, 'PLUGIN_PERMISSION_DENIED', '错码优先回权限码（不落到格式校验分支）')
+    assertEq(wrongAndBadPin.error.details?.reason, 'prompt-recovery-mismatch', '错码优先时 reason 不变')
+
+    // 新 PIN 形态错：VALIDATION_ERROR，且不得改动原 PIN
+    for (const badPin of ['', '123', '12345', '1234567890123', '你好呀', '12 45']) {
+      const bad = await call(channels.lockRecover, {
+        recoveryCode: ipcMod.PROMPT_LOCK_RECOVERY_CODE,
+        pin: badPin
+      })
+      assertEq(bad.ok, false, `新 PIN ${JSON.stringify(badPin)} 应拒绝`)
+      assertEq(bad.error.code, 'VALIDATION_ERROR', `新 PIN ${JSON.stringify(badPin)} 走校验码`)
+      assertEq(await lock.verifyPin('new456'), true, '格式失败不得覆盖原 PIN')
+    }
+
+    // secrets 不可用：SETUP_REQUIRED（null 与 available=false 两条装配路径同口径）
+    const noSecretsMount = mount({
+      kv: makeFakeKv(),
+      lock: ipcMod.createPromptLock({ secrets: null, secretKey: 'k' })
+    })
+    const setupNull = await noSecretsMount.call(noSecretsMount.channels.lockRecover, {
+      recoveryCode: ipcMod.PROMPT_LOCK_RECOVERY_CODE,
+      pin: 'abc123'
+    })
+    assertEq(setupNull.ok, false, 'secrets=null 时重置失败')
+    assertEq(setupNull.error.code, 'SETUP_REQUIRED', 'secrets=null 回 SETUP_REQUIRED')
+    const unavailableMount = mount({
+      kv: makeFakeKv(),
+      lock: ipcMod.createPromptLock({
+        secrets: { available: () => false, get: async () => null, set: async () => {}, clear: async () => {} },
+        secretKey: 'k'
+      })
+    })
+    const setupUnavailable = await unavailableMount.call(unavailableMount.channels.lockRecover, {
+      recoveryCode: ipcMod.PROMPT_LOCK_RECOVERY_CODE,
+      pin: 'abc123'
+    })
+    assertEq(setupUnavailable.ok, false, 'secrets 不可用时重置失败')
+    assertEq(setupUnavailable.error.code, 'SETUP_REQUIRED', 'available=false 回 SETUP_REQUIRED')
+
+    // 畸形入参：VALIDATION_ERROR（与其它锁通道同口径），不被兜成 DB_ERROR
+    for (const badInput of [null, undefined, 'not-an-object', []]) {
+      const bad = await call(channels.lockRecover, badInput)
+      assertEq(bad.ok, false, `畸形入参 ${JSON.stringify(badInput)} 应失败`)
+      assertEq(bad.error.code, 'VALIDATION_ERROR', '畸形入参回 VALIDATION_ERROR')
+    }
+    // 对抗审查 P2-1：secrets 读失败不能当「未上锁」；读异常必须 fail-closed
+    const throwingSecrets = {
+      available: () => true,
+      get: async () => {
+        throw new Error('keychain read failed')
+      },
+      set: async () => {},
+      clear: async () => {}
+    }
+    const throwingLock = ipcMod.createPromptLock({ secrets: throwingSecrets, secretKey: 'k' })
+    let unlockThrew = false
+    try {
+      await throwingLock.requireUnlocked('abc123')
+    } catch {
+      unlockThrew = true
+    }
+    assert(unlockThrew, 'secrets 读失败时 requireUnlocked 必须抛错（不能直接放行）')
+    let isLockedThrew = false
+    try {
+      await throwingLock.isLocked()
+    } catch {
+      isLockedThrew = true
+    }
+    assert(isLockedThrew, 'secrets 读失败时 isLocked 必须抛错（不能当未锁）')
+    let setPinThrew = false
+    try {
+      await throwingLock.setPin({ pin: 'abc123' })
+    } catch {
+      setPinThrew = true
+    }
+    assert(setPinThrew, 'secrets 读失败时 setPin 不得跳过旧 PIN 校验')
+
+    return '恢复重置全路径正确，错码/格式/环境/入参拒绝且不泄密 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

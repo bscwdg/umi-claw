@@ -5527,3 +5527,121 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 全量 `npm run accept`：**138 套全绿（accept×132 + e2e×5 + smoke），0 失败**（TEMP=C:\Temp，UMI_ALLOW_PACKAGE_SKIP=1）。
 
 **审查范围**：base `af0800f`；scope = 46 改动 + 2 新增文件；审查期间 Lead 仍在修 S 级（scope drift 已承认，最终内容按 13:05 后版本复核并再次全量验收）。
+
+## 2026-12-11 · 内容中心配图 N≥2 修复 + 生图提示词确认 + 忘记 PIN 恢复
+
+**背景（用户反馈三件事）**
+1. 内容中心生成配图「选 1 张能生成，选 2 张及以上不能生成」。
+2. 不清楚生图是按描述还是内部组装；提示词不够好，希望生成前把提示词展示给用户确认，可修改/替换。
+3. 提示词编辑锁忘记 PIN 后无自助入口。
+
+**根因（配图 N≥2）**：安装的 `byted-ark-seedream-skill` v5.2.6 内置模型注册表只接受 `count=1`，`sequential/stream` 能力不支持；旧 `imageGen` 在 N≥2 时传 `--sequential true --count N`，skill 报 `Seedream 5.0 Flash 不支持 sequential` 并 exit 1 → 适配器降级 L3，UI 表现为「不能生成」。真实 dry-run 已复现（旧 argv 报错、新 argv 通过）。
+
+**修复**
+- 配图（`domain/imageGen.ts`）：N 张 = N 次单图调用（不传 sequential/count），逐张提示词；`--prompt=<text>` 单 token（防提示词以 `--` 开头被 skill 当 flag，实测旧写法 skill 实际发送 `"true"`）；`--optimize false` 使确认页提示词=实际请求；final 模式条数必须=张数；空/仅标点/超长（UTF-16 ≤3000，与 skill 一致）入口拒绝；部分成功保留成功图并回传 `failedCount/failedIndexes/promptIndex`；总预算 = 单张 300s × N 封顶 900s。
+- 提示词确认（`shared/promptText.ts` + `ContentCenter.vue`）：`composeSinglePrompt/composePromptList` 先剥历史追加句再追加（幂等），UI 与 domain 同源；「生成配图」先打开逐张确认页（可改/整条替换/恢复默认），确认后 `promptMode:'final'` 原样发送；L3 提示词卡逐张一条；L1 结果按 `promptIndex` 标「第几张」、`failedIndexes` 标「未生成」；L3 不再显示「实际发送」。
+- 历史配图（`contentImages.ts` + `main/ipc/image.ts`）：记录按图片 `promptIndex` 存各自提示词（部分失败时不会按成功顺序错位），上限 600 与确认页 textarea 一致。
+- 忘记 PIN（`promptLock.ts` / `prompt.ts` / `promptEditor.ts` / `PromptCenter.vue` / preload）：新增 `marketing:prompt:lock:recover`；恢复码为项目地址（trim/忽略大小写/去尾斜杠/`.git`，timingSafeEqual）；重置为新 PIN（不解除锁、旧 PIN 失效、只存 SHA-256）；未上锁拒绝（`prompt-not-locked`）；UI 编辑锁弹窗加「忘记 PIN？」恢复区，恢复码明文展示但文案明确「编辑锁只防误触、不防他人」，成功清空明文输入。
+
+**验收（实测，2026-12-11）**
+- `node test/imagegen.accept.mjs` 28/29（1 SKIP：软链 EPERM）。
+- `node test/content-images.accept.mjs` 16/16；`test/prompt-ipc.accept.mjs` 15/15；`test/prompt-editor.accept.mjs` 12/12；`test/style-tokens.accept.mjs` 11/11；`test/plugin.accept.mjs` 75/75；`test/host-ipc.accept.mjs` 34/34；`test/ui.accept.mjs` 47/47。
+- `typecheck:node` / `typecheck:web` 0 错；`typecheck:vue` 45 < 52 基线；`check:boundary` 0/0/0/0；`npm run build` 通过；`git diff --check` 干净。
+- 真 skill v5.2.6 dry-run：旧 argv `--sequential true --count 2` 报 `不支持 sequential`（根因）；新 argv `--prompt=<text>`（含以 `--ar 3:4` 开头的提示词）`request.prompt` 原样、`watermark=false`、无 sequential/count。
+
+**对抗审查处置**（两轮独立只读）
+- 第一轮配图 F1–F14：F1（`--` 开头提示词丢值/argv 出现 api-key 字样）、F2（历史按第一张词索引）、F4（失败时第 i 张错位）、F7（长度口径）、F8（仅标点空 prompt）、F9（L3 误显示实际发送）、F10（空条目静默少生成）、F11（注释与行为不符）、F12（compose 非幂等）、F13（final 条数不一致）、F14（预算不随张数）已修并补断言；F3 改为「保留草稿 + 如实提示会重新生成全部 N 张」；F5 已加 `await loadImageKeyStatus()` 后的 seq/editor 守卫。
+- F6（超时 kill 后已落盘但未打印 JSON 的图不回收）**接受为残留**：salvage 可能把下载中的半文件当成功图，风险高于收益；超时属边缘路径，文件仍在 `assets/<runId>` 可手动找回，本轮不实现。
+- 第一轮 PIN G1–G7：G1 保留 UI 恢复码展示但把锁定位（文件头/注释/UI 文案）统一降级为「防误触，不防他人」；G2 注释矛盾、G3（去注释后断言函数体）、G4（同长度错码）、G5（未锁拒绝）、G6（UI v-if/失败先 return/成功清明文）、G7（secrets 单键/信封不含正确恢复码）已修并补行为断言。
+- 第二轮增量复审（独立只读，base `d15a6ea`，scope 16 文件）：确认 F1/F2/F3/F4/F5/F7/F9/F10/F11/F12/F13 关掉；指出 F8 只修 raw、final（生产路径）纯标点仍会付费 spawn（M1），F2 的 IPC→store 接线与 F14 预算、结果返回后的三道 seq 守卫缺测试锁（M2/M3/M4），另有注释 stale、生成中张数可点、关闭在途生成不提示等低项。
+- 第二轮处置：M1 已修（`hasVisiblePromptText`，final 纯标点也 VALIDATION_ERROR，I25 加 final 用例，实测 `spawns=0`）；M2 已把 I21 假 result 改为 `composedPrompts`+`promptIndex` 并断言 `record.prompts`/`record.images.promptIndex`（删接线会红）；M3 新增 I26（`IMAGE_GEN_MAX_TIMEOUT_MS=900_000` + 注入时钟断言预算耗尽后不 spawn、剩余张记失败）；M4 在 content-images A13 断言 4 处 seq 守卫且三个赋值（lastUsed/imageDataUrls/imageResult）前都有守卫；注释 stale（prompt.ts / imagePrompt.ts / ContentCenter）已改；生成中禁用张数 tab 与确认页 textarea、确认页已打开再点生成给提示；生成中关闭改为二次确认并如实说明「已发出请求可能继续计费」；确认页/历史共用 `IMAGE_FINAL_PROMPT_MAX=600`；preload payload 补 `contentId`；prompt-editor 增加「恢复区展开隐藏常规表单/成功清两个新 PIN 字段/preload 去注释断言」。
+- 第三轮复审（独立只读；因前两轮期间仍在修，按 20:38 快照给结论，P1 scope drift 已记录；最终树在全部修补后重新跑过测试）：确认前两轮处置基本成立，另指出 ①单张预算 300s 与 `ARK_SEEDREAM_TIMEOUT_MS` 固定 120s 冲突；②contentImages 的 `filter(Boolean)` 会破坏 promptIndex 下标；③可见内容校验的固定标点黑名单漏 `——/…/·/～/纯 emoji`；④成功后常规 PIN 字段没清；⑤全部成功后 600 字确认词无法再次回用；⑥生成中关闭遮住了 dirty 提示；⑦少量注释/命名 stale。
+- 第三轮处置：①`ARK_SEEDREAM_TIMEOUT_MS` 改为按「本次单张预算」逐张下发（不再固定 120s），I2 增 env 断言；②promptList 保留位置不 filter、空串回落 run 级兜底，A1 增 `['', 'B']`+promptIndex=1 用例；③可见性改用 `/[\p{L}\p{N}]/u`，I25 增 `——/…/🎨` final 用例；④成功清空 currentPin/newPin/confirmPin；⑤新增 `lastConfirmedImagePrompts + lastConfirmedImageSnapshot`，内容/张数未变时重开确认页复用上次最终词（A13 有静态锁）；⑥生成中关闭文案合并 dirty 提示（A13 锁）；⑦注释（prepareParams/`--optimize false` 口径）、I21 标题、image.ts 长行与兜底变量整理。
+- 仍**接受为残留**：①F6 超时 kill 后已落盘未打印 JSON 的图不回收（salvage 有半文件风险）；②没有 abort/取消通道，IPC 已发出后关窗只能提示、不能停（最长到总预算）；③恢复码公开且 UI 展示，编辑锁定位只能是「防误触」，不防本机他人；④结果网格不设失败占位槽，失败张靠「未生成」标记 + 发送词列表识别。
+
+## 2026-12-11 · 图文文案连续失败（OPENCLAW_NOT_READY / OPENCLAW_TIMEOUT）与「失败草稿还能配图」流程修复
+
+**现象**：用户在内容中心连续两次图文生成失败（20:58 `OPENCLAW_NOT_READY`、21:02 `OPENCLAW_TIMEOUT`，第三次成功）；失败任务在内容列表留下空草稿，点进弹窗后仍能点「生成配图」。
+
+**根因（日志+DB 实证）**
+- OpenClaw 网关 20:52 启动、到 21:04:39 才 post-ready（`total≈742s`）：135.6MiB agent sqlite 完整性检查 149s+、221 个会话/3641 条 transcript 回填、31 workers、tool catalog 78、主线程多次 0.3–2s stall。启动窗口内 HTTP 未就绪/排队，导致 20:58 的 `OPENCLAW_NOT_READY`（5.2s）与 21:02 的 `OPENCLAW_TIMEOUT`（121.6s）；21:05 网关就绪后第三次 48s 成功。**不是内容生成代码的 bug**，是「网关启动/维护期间就发请求」。
+- 失败流程问题：`contentManager.generate` 草稿先行（三路共写一条），失败时占位草稿保留； UI 对所有 editor 都渲染配图块，空草稿也能配图。
+
+**修复**
+- 生成前先等就绪（`ui/store.ts: waitGatewayReady` → `marketing:gateway:ensureReady`，主进程单飞、10 分钟预算）：网关未就绪时页面显示「OpenClaw 正在启动/维护，就绪后自动开始生成」，可「停止等待」；不再在启动窗口白建草稿/白跑失败。
+- 失败收尾清理（`domain/contentManager.discardEmptyDraft` + `main/ipc/content.ts`）：run 收口且 failed（非 cancelled）后，删除「无正文、无标题、无版本、revision_count=0」的空占位草稿；取消仍保留草稿载体。UI 在失败流结束后补一次延迟刷新，让列表跟上清理。
+- 重试兼容（`GenerateContentSpec.allowMissingDraft`）：失败草稿被清理后 cursor 里的 contentId 成为死引用；仅「重试」允许回落新建，普通调用传错 id 仍 NOT_FOUND（C6 保持）。
+- 配图门禁（`ContentCenter.imageCopyReady`）：只有「正文非空 或 已有生成版本」才显示配图入口；空草稿显示「文案还没生成成功，暂时不能生成配图，请先重试/写正文」。`openImagePromptConfirm` 同样拦截。
+
+**验收（实测，TEMP=C:\Temp）**
+- `node test/content.accept.mjs` 19/19（新增 C6b：空占位清理/用户数据保护/重试回落）。
+- `node test/content-images.accept.mjs` 16/16（A13 增：网关等待可见/可停止、`imageCopyReady` 门禁、allowMissingDraft、失败补刷新）。
+- `imagegen` 28/29（1 SKIP）、`prompt-ipc` 15/15、`prompt-editor` 12/12、`style-tokens` 11/11。
+- `typecheck:node/web` 0 错、`typecheck:vue` 45<52、`check:boundary` 0/0/0/0、`npm run build` 通过、`git diff --check` 干净。
+
+**说明**：网关慢启动本身是运行时数据/维护成本问题（agent sqlite 135MB + 历史会话多）。本次只保证「启动期间不误报失败、不产生空草稿」；若希望缩短启动时间，需要单独做 OpenClaw 会话库清理/维护策略。
+
+## 2026-12-11 · 内容弹窗「配图 Key」默认折叠
+
+**需求**：用户反馈内容编辑弹窗里配图 Key 输入区占位，要求默认折叠（绝大多数情况复用模型配置的 Ark Key）。
+
+**改动**（[ContentCenter.vue](plugins/marketing/ui/pages/ContentCenter.vue)）：新增 `imageKeyExpanded = ref(false)`；折叠态只显示「配图 Key（括号小字状态）」+ 最右侧同一个 `^` 符号（CSS `rotate` 表示展开/收起，不是按钮、不切换字符），状态收敛为「已单独配置 / 复用模型 Key / 未配置 · 本机不可保存 / 未配置」；展开后才渲染 password 输入/保存/清除/口径说明（含「本机无法单独保存」的完整解释）。展开状态为本次页面会话级，不落配置。
+
+**验收**：`imagegen.accept.mjs` 28/29（1 SKIP）新增「默认折叠/括号状态/右侧 ^ 符号/输入区仅在展开时渲染」断言；`content-images` 16/16、`style-tokens` 11/11；`typecheck:web/vue` 通过；`npm run build` 通过。
+
+## 2026-12-11 · 配图升级「一套图方案」P0（先提案 + 用途编排 + 风格库 + 参考图）
+
+**决策（用户拍板）**：纯 AI 生图（不做 HTML 叠字）／风格要丰富／先出方案再生成／支持上传参考图学风格；另支持把上传图放进生成画面。
+
+**实现**
+- 新增 `plugins/marketing/ui/imagePlan.ts`（纯函数，可测）：12 个风格包（生活实拍/手绘笔记/深色大字/极简/纯色扁平/对比卡片/海报拼贴/信息图/暗金/探店/人物局部/插画3D）、8 种页面用途（封面/内容/步骤/细节/场景/对比/金句/结尾）、默认编排（1 封面、2 封面+内容、3 +细节、4 +结尾）、`buildImagePlanProposals`（本地 3 套方案，不烧 token）、`composePagePrompt`（画幅/用途/画面/文字/构图/风格/参考图/负面约束）、换风格/换用途重算。
+- [ContentCenter.vue](plugins/marketing/ui/pages/ContentCenter.vue)：点「生成配图」先展示 3 套方案卡片（风格 + 分页 + 理由）→ 选中进入逐页确认：整组风格下拉、逐页用途下拉、逐页提示词可改、逐页上传 1–3 张参考图（图生图）；成功后复用上次整套方案。
+- 参考图链路：渲染端 FileReader → data URL → `marketing:content:images:generate` 的 `references`（逐页对齐，png/jpeg/webp、≤8MB、每页≤3）→ [image.ts](plugins/marketing/main/ipc/image.ts) 校验 → [imageGen.ts](plugins/marketing/domain/imageGen.ts) 生成 `--reference_images`。大 base64 不占命令行：写临时配置 + `node -e <runner>` 用 `Module._load(skill,null,true)` 执行 skill（真 skill dry-run 已验证 `request.image` 出现、prompt 原样）。
+- 配图 Key 折叠符号按用户要求统一：只保留一个 `^`，靠 CSS `rotate(180deg)` 表示展开/收起。
+
+**验收（实测）**
+- 新增 `test/image-plan.accept.mjs` 6/6（风格库/用途库/默认编排/先提案/提示词结构/重算与参考图保留），并注册进 `run-all-accept`。
+- `imagegen` 29/30（1 SKIP；新增参考图 runner/非法参考图/IPC 透传断言）、`content-images` 16/16、`content` 19/19、`style-tokens` 11/11、`prompt-ipc` 15/15、`prompt-editor` 12/12。
+- `typecheck:node/web/vue` 0 错（vue 45<52）、`check:boundary` 0/0/0/0、`npm run build` 通过、`git diff --check` 干净。
+
+**下一期（P1）**：从参考图学风格（多模态提取配色/字体/构图 → style JSON 存入本地风格库）；AI 生成方案提案（当前 3 套为规则生成）；参考图人脸/主体一致性优化。
+
+## 2026-12-11 · 配图方案 P1：参考图学风格 + AI 方案建议 + 参考图一致性
+
+**目标（按约定计划做完）**：P1 三项全部落地并验收。
+
+**实现**
+- 新增 `domain/imageAssistant.ts`（纯 Node，可假网关测试）：
+  - `learnStyle`：1–5 张参考图 → 多模态消息（图片只走 data URI）→ 提取 `{name,tagline,prompt,palette,fonts,composition,decoration,mood}`，按平衡扫描解析围栏 JSON；坏 JSON/缺字段/prompt 太短/非法图片/网关未就绪全部显式报错，不造假风格。
+  - `suggestPlans`：把文案 + 可用风格/用途目录交给模型，解析 2–3 套方案；风格/用途白名单校验、页数按 count 对齐、坏 JSON 返回空数组（UI 回落本地 3 套）。
+- 新增 `domain/imageStyles.ts`：本地「学到的风格」KV 库（`image-styles:v1`），支持 list/save（同 id 覆盖）/remove、单条坏数据跳过、最多 30 条；kv 未注入时显式关闭。
+- 接线：`main.ts` 装配 `createImageAssistant` + `createImageStylesStore` 并注入 image IPC；新增 5 条通道（styles:list/save/remove/learn、plan:suggest），preload 暴露 `content.images.styles.*` 与 `planSuggest`，store 增加对应方法。
+- UI（[ContentCenter.vue](plugins/marketing/ui/pages/ContentCenter.vue)）：
+  - 方案页新增「AI 按文案再出方案」（失败提示并保留本地 3 套）；
+  - 确认页新增「从参考图学风格」面板：最多 5 张、学习→可改风格名/说明/提示词→保存到风格库；已学风格出现在「整组风格」下拉，可删除；
+  - 参考图一致性：每页参考图可「应用到全部页」；带参考图时提示词写清「参考图1保持外观/身份一致，融入场景，不要原样贴成拼贴」。
+
+**验收（实测）**
+- 新增 `test/image-assistant.accept.mjs` 4/4（学风格多模态消息/错误路径、AI 方案白名单与回落、风格库 KV/覆盖/上限），已注册进 `run-all-accept`。
+- `image-plan` 6/6、`imagegen` 29/30（1 SKIP）、`content-images` 16/16、`content` 19/19、`style-tokens` 11/11、`prompt-ipc` 15/15、`prompt-editor` 12/12。
+- `typecheck:node/web/vue` 0 错（vue 45<52）、`check:boundary` 0/0/0/0、`npm run build` 通过、`git diff --check` 干净。
+
+**P1 之外的后续（未约定，暂不做）**：同主题多封面 A/B、生成后自动质检评分、账号级风格锁定、批量导出发布包。
+
+## 2026-12-11 · 配图升级对抗审查记录（P0 + P1）
+
+- **review scope**：base `d15a6ea`；冻结方式：审查期间执行者不改 scope 内文件（只读子代理）；两路独立审查（配图链路 / 内容流程与 PIN）+ 一轮修复复核 + 一轮终验。
+- **属实并已修**：
+  - 主进程 DoS：`normalizeReferences` 先校验 count 1–4、循环上限 min(count, input.length)，补 count=Infinity 行为测试。
+  - 数据安全：`discardEmptyDraft` 版本查询 fail-closed（读失败抛错不删）；`contentManager.generate` 记录 `createdDraftId` 并在 setup 异常时清理本轮新建草稿；cleanup 只删本轮新建、并级联配图索引；跨 project + `allowMissingDraft` 仍 NOT_FOUND。
+  - 用户改词丢失：确认生成时把 drafts 回写 `page.prompt`，复用上次方案同时恢复 styleId；删除死状态 `lastConfirmedImagePrompts`/`imagePlanProposalKey`。
+  - 竞态/串台：`clearGenerate` 复位 gatewayWaiting；`retryRun` 自己置位/复位 genStarting；参考图 FileReader 校验 editor/pageToken + `imageRefPending`；学风格/AI 方案 await 后校验 editor/pid；resetImageState 清 styleLearn/planSuggest。
+  - 提示词：参考图按张数写 2/3 的用途；最终词上限统一 1600（确认页/组装/索引同口径）。
+  - 安全：promptLock 读失败 fail-closed；风格库 save/remove 读失败拒绝写入（不覆盖用户库）；风格库写队列串行；会话键 randomUUID；runner argv 去重 + 启动清理 tmp 配置。
+  - 文档：AGENTS/README/startup 断言计数同步 140 套/134 ACCEPT/135 个 accept。
+- **残留接受**（未改行为，登记为已知限制）：
+  - 历史配图「用此提示词」仍走 160 字描述通道：新格式长提示词只会截前 160 并作为整组补充，未改成「定位到对应页」；后续单独做交互升级。
+  - 部分 UI 断言仍是 presence/正则（如 imageCopyReady、方案卡片、gatewayWaiting），已补关键行为/负例，但未全量行为化。
+  - 清理后列表 1.5s 补刷是时间猜测；DB 极慢时可能晚一拍。
+  - 参考图总量无全局上限（每页 3×8MB，4 页最坏约 96MB 过 IPC）。
+- **结论**：两轮审查的 P1/F1/F2 与复核新增 3 项均已处置；残留项不影响本批提交，后续 P2 单独处理。
