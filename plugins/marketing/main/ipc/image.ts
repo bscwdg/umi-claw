@@ -18,6 +18,7 @@ import { isArkKey, type ImageApiKeySource, type ImageGenResult, type ImageGenSer
 import type { ContentImageRecord, ContentImagesStore } from '../../domain/contentImages'
 import type { ImageAssistantService, ImagePlanSuggestion, LearnedImageStyle, SuggestPlanInput } from '../../domain/imageAssistant'
 import type { ImageStylesStore } from '../../domain/imageStyles'
+import { exportPublishPackage, type ExportImageRef } from '../../domain/imageExport'
 
 export type ImageIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
 
@@ -33,7 +34,13 @@ export const MARKETING_IMAGE_CHANNELS = {
   stylesSave: 'marketing:content:images:styles:save',
   stylesRemove: 'marketing:content:images:styles:remove',
   stylesLearn: 'marketing:content:images:styles:learn',
-  planSuggest: 'marketing:content:images:plan:suggest'
+  stylesLockGet: 'marketing:content:images:styles:lock:get',
+  stylesLockSet: 'marketing:content:images:styles:lock:set',
+  planSuggest: 'marketing:content:images:plan:suggest',
+  // P2：生成后质检评分（advisory，不阻塞出图）
+  quality: 'marketing:content:images:quality',
+  // P2：批量导出发布包（图片 + 文案 + manifest）
+  export: 'marketing:content:images:export'
 } as const
 
 /**
@@ -50,6 +57,12 @@ export function setImageAssetsStore(store: ContentImagesStore | null): void {
 /** P1：AI 助手（学风格/出方案）与本地风格库，同样用 setter 注入，保持 registerImageIpc 形状不变 */
 let imageAssistant: ImageAssistantService | null = null
 let imageStyles: ImageStylesStore | null = null
+/** P2：导出数据根（<dataDir>）；由 main.ts 装配时注入，避免给 registerImageIpc 加参数 */
+let imageExportDataDir: string | null = null
+
+export function setImageExportDataDir(dir: string | null): void {
+  imageExportDataDir = dir
+}
 
 export function setImageAssistant(assistant: ImageAssistantService | null): void {
   imageAssistant = assistant
@@ -280,6 +293,78 @@ export function registerImageIpc(images: ImageGenService, keyStore?: ImageKeySto
         })
       }
       return imageStyles.remove(id)
+    })
+  )
+
+  // ── P2：生成后质检评分 ──
+  channelHandle(MARKETING_IMAGE_CHANNELS.quality, (projectId: string, input: { images: string[]; brief?: string | null }) =>
+    wrap(async () => {
+      const arg = requireObject(input, MARKETING_IMAGE_CHANNELS.quality)
+      if (!imageAssistant) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, 'AI 网关未就绪，无法质检图片', {
+          reason: 'image-assistant-no-gateway'
+        })
+      }
+      return imageAssistant.evaluateQuality({
+        projectId: String(projectId ?? ''),
+        images: Array.isArray(arg.images) ? (arg.images as string[]) : [],
+        brief: (arg.brief as string | null | undefined) ?? null
+      })
+    })
+  )
+
+  // ── P2：批量导出发布包 ──
+  channelHandle(
+    MARKETING_IMAGE_CHANNELS.export,
+    (
+      projectId: string,
+      input: {
+        contentId: string
+        runId: string
+        images: ExportImageRef[]
+        title?: string | null
+        content?: string | null
+        platform?: string | null
+        tags?: string | null
+      }
+    ) =>
+      wrap(async () => {
+        const arg = requireObject(input, MARKETING_IMAGE_CHANNELS.export)
+        if (!imageExportDataDir) {
+          throw new AppError(ERROR_CODES.SETUP_REQUIRED, '当前环境不支持导出发布包', {
+            reason: 'image-export-unavailable'
+          })
+        }
+        return exportPublishPackage({
+          dataDir: imageExportDataDir,
+          projectId: String(projectId ?? ''),
+          contentId: String(arg.contentId ?? ''),
+          runId: String(arg.runId ?? ''),
+          images: Array.isArray(arg.images) ? (arg.images as ExportImageRef[]) : [],
+          title: (arg.title as string | null | undefined) ?? null,
+          content: (arg.content as string | null | undefined) ?? null,
+          platform: (arg.platform as string | null | undefined) ?? null,
+          tags: (arg.tags as string | null | undefined) ?? null
+        })
+      })
+  )
+
+  // ── P2：账号级默认风格锁定（按 project） ──
+  channelHandle(MARKETING_IMAGE_CHANNELS.stylesLockGet, (projectId: string) =>
+    wrap<string | null>(async () => (imageStyles ? imageStyles.getProjectStyle(String(projectId ?? '')) : null))
+  )
+  channelHandle(MARKETING_IMAGE_CHANNELS.stylesLockSet, (projectId: string, input: { styleId: string | null }) =>
+    wrap<string | null>(async () => {
+      const arg = requireObject(input, MARKETING_IMAGE_CHANNELS.stylesLockSet)
+      if (!imageStyles) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, '当前环境不支持本地风格库', {
+          reason: 'plugin-kv-unavailable'
+        })
+      }
+      return imageStyles.setProjectStyle(
+        String(projectId ?? ''),
+        arg.styleId === null || arg.styleId === undefined ? null : String(arg.styleId)
+      )
     })
   )
 

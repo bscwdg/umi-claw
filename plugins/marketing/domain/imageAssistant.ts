@@ -57,6 +57,25 @@ export interface ImagePlanSuggestion {
   pages: Array<{ role: string; title: string; points: string[]; visual: string }>
 }
 
+/** P2：生成后质检评分（0–100；advisory，不阻塞结果展示） */
+export interface ImageQualityItem {
+  index: number
+  score: number
+  textAccuracy: number
+  composition: number
+  appeal: number
+  issues: string[]
+}
+
+export interface EvaluateImagesInput {
+  projectId: string
+  /** 生成图 data URL（最多 4 张） */
+  images: string[]
+  /** 本次提示词/文案摘要，用于判断文字准确性与相关性 */
+  brief?: string | null
+  signal?: AbortSignal
+}
+
 export interface SuggestPlanInput {
   projectId: string
   topic?: string | null
@@ -263,12 +282,14 @@ export function buildPlanSuggestMessages(input: SuggestPlanInput): GatewayChatMe
 export interface ImageAssistantService {
   learnStyle(input: { projectId: string; images: string[]; signal?: AbortSignal }): Promise<LearnedImageStyle>
   suggestPlans(input: SuggestPlanInput & { signal?: AbortSignal }): Promise<ImagePlanSuggestion[]>
+  evaluateQuality(input: EvaluateImagesInput): Promise<ImageQualityItem[]>
 }
 
 export function createImageAssistant(options: ImageAssistantOptions): ImageAssistantService {
   return {
     learnStyle: (input) => learnImageStyle(options, input),
-    suggestPlans: (input) => suggestImagePlans(options, input)
+    suggestPlans: (input) => suggestImagePlans(options, input),
+    evaluateQuality: (input) => evaluateImages(options, input)
   }
 }
 
@@ -331,4 +352,112 @@ export async function suggestImagePlans(
     throw new AppError(ERROR_CODES.OPENCLAW_TIMEOUT, '方案生成已中止', { reason: 'aborted' })
   }
   return parsePlanSuggestions(result?.text ?? '', input)
+}
+
+/** 质检消息：一次最多 4 张，要求逐张输出 0–100 分与可执行问题清单 */
+export function buildQualityMessages(images: string[], brief: string | null): GatewayChatMessage[] {
+  return [
+    {
+      role: 'system',
+      content:
+        '你是小红书配图质检员。对每张图按四个维度打分（0–100）：score=综合、textAccuracy=中文文字准确/无乱码、composition=构图与留白、appeal=信息流点击吸引力。' +
+        '只输出 JSON 数组，不要解释/围栏：' +
+        '[{"index":0,"score":85,"textAccuracy":90,"composition":80,"appeal":85,"issues":["标题字略小","底部留白不足"]}]。' +
+        'issues 最多 3 条、每条 ≤30 字，只写可执行的修改点；没有明显问题就给空数组。不要评价品牌/模特身份。'
+    },
+    {
+      role: 'user',
+      content: [
+        textPart(`请质检这些图（index 从 0 开始）。本次文案/提示词摘要：${clipText(brief, 500) || '（未提供）'}`),
+        ...images.map((image) => imageDataPart(image))
+      ]
+    }
+  ]
+}
+
+function clampScore(value: unknown, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+/** 解析质检数组：坏 JSON 返回 []（质检是 advisory，不阻塞出图）；字段做 clamp/裁剪 */
+export function parseImageQuality(raw: string, expectedCount: number): ImageQualityItem[] {
+  const block = extractJsonArray(raw)
+  if (!block) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(block)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(parsed)) return []
+  const out: ImageQualityItem[] = []
+  const seen = new Set<number>()
+  for (let i = 0; i < parsed.length && i < expectedCount; i += 1) {
+    const item = parsed[i]
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    // 非数字/缺 score 是模型坏输出：直接跳过，不能伪装成 0 分（对抗审查 F4）
+    const scoreValue = rec.score
+    const scoreNumber =
+      typeof scoreValue === 'number' || (typeof scoreValue === 'string' && scoreValue.trim() !== '')
+        ? Number(scoreValue)
+        : Number.NaN
+    if (!Number.isFinite(scoreNumber)) continue
+    const rawIndex = Number(rec.index)
+    const index = Number.isInteger(rawIndex) && rawIndex >= 0 && rawIndex < expectedCount ? rawIndex : i
+    if (seen.has(index)) continue
+    seen.add(index)
+    const issues = Array.isArray(rec.issues)
+      ? rec.issues
+          .map((issue) => clipText(issue, 30))
+          .filter(Boolean)
+          .slice(0, 3)
+      : []
+    const score = clampScore(scoreNumber, 0)
+    const dimension = (value: unknown): number => {
+      const valid =
+        typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')
+      const number = valid ? Number(value) : Number.NaN
+      return Number.isFinite(number) ? clampScore(number, score) : score
+    }
+    out.push({
+      index,
+      score,
+      textAccuracy: dimension(rec.textAccuracy),
+      composition: dimension(rec.composition),
+      appeal: dimension(rec.appeal),
+      issues
+    })
+  }
+  return out.sort((a, b) => a.index - b.index)
+}
+
+/** P2：生成后质检（多模态）；模型/解析失败返回 []，由 UI 静默隐藏，不影响出图结果 */
+export async function evaluateImages(
+  options: ImageAssistantOptions,
+  input: EvaluateImagesInput
+): Promise<ImageQualityItem[]> {
+  const projectId = requireProjectId(input?.projectId)
+  // 先截断到 4 张再校验/进消息：避免 5×11MB 的非法大包先被全量扫描（对抗审查 F20）
+  const rawImages = Array.isArray(input?.images) ? input.images.slice(0, 4) : input?.images
+  const images = validateImageDataUrls(rawImages)
+  const gateway = options.gateway
+  if (!gateway) {
+    throw new AppError(ERROR_CODES.SETUP_REQUIRED, 'AI 网关未就绪，无法质检图片', {
+      reason: 'image-assistant-no-gateway'
+    })
+  }
+  const result = await gateway.chat({
+    projectId,
+    conversationKey: `image-quality-${randomUUID()}`,
+    messages: buildQualityMessages(images, input.brief ?? null),
+    temperature: 0.2,
+    ...(input.signal ? { signal: input.signal } : {})
+  })
+  if (result?.aborted) return []
+  const quality = parseImageQuality(result?.text ?? '', images.length)
+  if (!quality.length) options.logger?.('[images] 质检未返回可用评分（已隐藏，不影响出图）')
+  return quality
 }

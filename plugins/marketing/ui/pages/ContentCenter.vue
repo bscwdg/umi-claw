@@ -378,6 +378,10 @@
             title="这里只写画面，不写营销文案；画面比例句由生成器追加，画质词可在确认页自行改"
           />
           <button class="btn" :disabled="imageBusy" @click="resetImagePrompt()">恢复默认</button>
+          <label class="text-sm text-muted image-quality-toggle" title="每次生成后多一次多模态调用（最多 4 张图）">
+            <input type="checkbox" v-model="imageQualityEnabled" />
+            生成后质检
+          </label>
         </div>
 
         <!-- 方案提案：先选风格 + 分页编排，再进逐页确认；避免生成完才后悔 -->
@@ -424,6 +428,21 @@
             <button class="btn" :disabled="styleLearnBusy" @click="toggleStyleLearn()">
               {{ styleLearnOpen ? '收起风格学习' : '从参考图学风格' }}
             </button>
+            <button class="btn" :disabled="styleLockBusy || imageBusy" @click="toggleImageStyleLock()">
+              {{ imageStyleLockId ? '取消账号锁定' : '锁定为账号默认' }}
+            </button>
+            <span v-if="imageStyleLockId" class="text-sm text-muted">已锁定</span>
+            <button
+              class="btn"
+              :disabled="imageBusy || !imagePlanPages.length"
+              title="会额外生成 3 张封面（不同风格），生成完选一版回填正稿"
+              @click="startCoverAb()"
+            >
+              {{ imageAbMode ? '取消封面 A/B' : '封面 A/B 试稿' }}
+            </button>
+          </div>
+          <div v-if="imageAbMode" class="text-sm text-muted">
+            A/B 模式：当前会生成 {{ imageAbMode.pages.length }} 张封面（不同风格，额外一次生成费用）；全部成功后选一版回填正稿。
           </div>
           <div class="text-sm text-muted">
             共 {{ imagePlanPages.length }} 页，按用途逐页生成；每页提示词可改，也可上传参考图（图生图）。
@@ -431,16 +450,22 @@
           <div v-for="(page, i) in imagePlanPages" :key="i" class="image-confirm-item">
             <div class="gen-row">
               <label class="text-sm">第 {{ i + 1 }} 页</label>
-              <select class="form-select" v-model="page.role" :disabled="imageBusy" @change="onImagePageRoleChange(i)">
+              <select
+                class="form-select"
+                v-model="page.role"
+                :disabled="imageBusy || Boolean(imageAbMode)"
+                title="A/B 试稿期间不能改用途；先取消 A/B 或选版回填"
+                @change="onImagePageRoleChange(i)"
+              >
                 <option v-for="r in IMAGE_ROLES" :key="r.id" :value="r.id">{{ r.name }}</option>
               </select>
-              <label class="btn btn-sm image-ref-upload" :class="{ disabled: imageBusy }">
+              <label class="btn btn-sm image-ref-upload" :class="{ disabled: imageBusy || Boolean(imageAbMode) }">
                 上传参考图
                 <input
                   type="file"
                   accept=".png,.jpg,.jpeg,.webp"
                   class="image-ref-input"
-                  :disabled="imageBusy"
+                  :disabled="imageBusy || Boolean(imageAbMode)"
                   @change="onPageReferenceChange(i, $event)"
                 />
               </label>
@@ -448,7 +473,7 @@
               <button
                 v-if="page.references.length"
                 class="btn btn-sm"
-                :disabled="imageBusy"
+                :disabled="imageBusy || Boolean(imageAbMode)"
                 @click="applyReferencesToAllPages(i)"
               >
                 应用到全部页
@@ -607,6 +632,15 @@
             <span v-if="(imageResult.failedCount ?? 0) > 0" class="text-sm image-failed-note">
               · {{ imageResult.failedCount }} 张未生成（可修改提示词后重新生成）
             </span>
+            <span v-if="qualityBusy" class="text-sm text-muted">· 质检中…</span>
+            <button
+              v-if="exportableImageCount > 0"
+              class="btn btn-sm image-export-btn"
+              :disabled="exportBusy"
+              @click="exportCurrentImages()"
+            >
+              {{ exportBusy ? '导出中…' : '导出发布包' }}
+            </button>
           </template>
         </div>
         <div v-if="imageResult && imageResult.level === 'L1'" class="gen-slots">
@@ -626,6 +660,27 @@
             <div v-if="img.localPath" class="text-sm image-local-path">
               {{ img.localPath }}
             </div>
+            <div
+              v-if="imageQualityByIndex[img.promptIndex ?? i]"
+              class="image-quality-badge"
+              :title="imageQualityByIndex[img.promptIndex ?? i].issues.join('；') || '没有明显问题'"
+            >
+              <span>质检 {{ imageQualityByIndex[img.promptIndex ?? i].score }} 分</span>
+              <span
+                v-if="imageQualityByIndex[img.promptIndex ?? i].issues.length"
+                class="text-sm text-muted"
+              >
+                · {{ imageQualityByIndex[img.promptIndex ?? i].issues[0] }}
+              </span>
+            </div>
+            <button
+              v-if="imageAbReady && imageAbMode"
+              class="btn btn-sm image-ab-pick"
+              :disabled="imageBusy"
+              @click="applyAbVariant(img.promptIndex ?? i)"
+            >
+              用第 {{ (img.promptIndex ?? i) + 1 }} 版当封面
+            </button>
             <div v-if="imageReadError" class="alert alert-danger err">{{ imageReadError }}</div>
             <div v-if="!img.downloadOk && img.url" class="text-sm">{{ img.url }}</div>
           </div>
@@ -1851,6 +1906,24 @@ const imageBusy = ref(false)
 const imageError = ref('')
 const imageResult = ref<ImageGenResultView | null>(null)
 const imageDataUrls = ref<Record<string, string>>({})
+/** P2：生成后质检（按 promptIndex 索引；失败/空数组时静默隐藏） */
+const imageQuality = ref<Array<{ index: number; score: number; textAccuracy: number; composition: number; appeal: number; issues: string[] }>>([])
+const qualityBusy = ref(false)
+/** P2：生成后自动质检开关（默认开；每次会多一次多模态调用，用户可关） */
+const imageQualityEnabled = ref(true)
+let imageQualitySeq = 0
+const exportBusy = ref(false)
+const imageQualityByIndex = computed<Record<number, (typeof imageQuality.value)[number]>>(() => {
+  const map: Record<number, (typeof imageQuality.value)[number]> = {}
+  for (const item of imageQuality.value) map[item.index] = item
+  return map
+})
+/** P2：可导出的落盘图片数（全失败/未落盘时隐藏导出按钮，避免点了才报错） */
+const exportableImageCount = computed(() => {
+  const res = imageResult.value
+  if (!res || res.level !== 'L1') return 0
+  return res.images.filter((img) => Boolean(img.assetRel)).length
+})
 const imageReadError = ref('')
 // M3c-1：历史配图（主进程按内容索引；刷新/重开内容后回显）
 const imageHistory = ref<ContentImageItem[]>([])
@@ -2003,7 +2076,6 @@ function resetImageState() {
   imagePlanProposals.value = []
   // 上次确认方案也属于当前内容：换内容后不能再复用
   lastConfirmedImagePlan.value = []
-  lastConfirmedImagePlan.value = []
   lastConfirmedImageStyleId.value = null
   lastConfirmedImageSnapshot.value = null
   // 学风格/AI 方案是在途请求，也必须随内容身份作废（对抗审查 P2-12）
@@ -2013,6 +2085,10 @@ function resetImageState() {
   styleLearnBusy.value = false
   planSuggestBusy.value = false
   imageRefPending.value = 0
+  clearAbMode(false)
+  imageQuality.value = []
+  qualityBusy.value = false
+  exportBusy.value = false
   // 关窗/切内容后本次 run 已不存在：不清掉它，历史区会把刚生成的图当成「本次」过滤掉，
   // 表现就是「关掉再打开历史配图不反显」
   lastImageRunId.value = null
@@ -2056,6 +2132,9 @@ const lastConfirmedImagePlan = ref<ImagePagePlan[]>([])
 const lastConfirmedImageStyleId = ref<string | null>(null)
 // ── P1：本地学到的风格 + 从参考图学风格 + AI 方案建议 ──
 const learnedImageStyles = ref<LearnedImageStyleView[]>([])
+/** P2：账号级默认风格锁定（按 projectId；null=未锁） */
+const imageStyleLockId = ref<string | null>(null)
+const styleLockBusy = ref(false)
 /** 内置 12 个风格 + 用户从参考图学到的风格（整组风格下拉都用这一份） */
 const allImageStyles = computed<ImageStyle[]>(() => [
   ...IMAGE_STYLES,
@@ -2072,6 +2151,22 @@ const styleLearnRefs = ref<string[]>([])
 const styleLearnBusy = ref(false)
 const styleLearnDraft = ref<LearnedImageStyleView | null>(null)
 const planSuggestBusy = ref(false)
+/** P2：封面 A/B 试稿（3 种风格各出一张封面；生成后选一版回填正稿） */
+const imageAbMode = ref<{ pages: ImagePagePlan[]; original: ImagePagePlan[]; styleIds: string[] } | null>(null)
+const imageAbReady = ref(false)
+
+/** A/B 状态失效：任何换风格/换用途/改张数/重新提案/参考图变化都要清，
+ * 否则旧 A/B 页会回填到新正稿（对抗审查 F1/F3）。
+ * restore=true 时先恢复进入 A/B 前的正稿（换风格/换用途等操作应作用在正稿上，F2-3）。 */
+function clearAbMode(restore = true): void {
+  const ab = imageAbMode.value
+  if (restore && ab) {
+    imagePlanPages.value = clonePages(ab.original)
+    imagePromptConfirmDrafts.value = imagePlanPages.value.map((page) => page.prompt)
+  }
+  imageAbMode.value = null
+  imageAbReady.value = false
+}
 /** 参考图 FileReader 在途计数：读取完成前不允许确认生成（防止 refs 与 prompts 不同步） */
 const imageRefPending = ref(0)
 
@@ -2105,6 +2200,9 @@ function openImagePromptConfirm() {
     showToast('方案页已打开：可直接改，或先「取消」再重新生成', 'warning')
     return
   }
+  // 真正开始新一次方案/确认：A/B 试稿状态不能残留到新方案上（对抗审查 P2-1）。
+  // 放在早退守卫之后：早退时不能把 A/B 恢复点丢掉，否则 3 张封面会被当成正稿。
+  clearAbMode(false)
   const count = Math.max(1, Math.min(4, Math.floor(Number(imageCount.value) || 1)))
   // 内容没变、张数一致、描述没手改：复用上次确认的整套方案
   if (
@@ -2119,7 +2217,11 @@ function openImagePromptConfirm() {
     imageError.value = ''
     return
   }
-  const proposals = buildImagePlanProposals({ topic: c.topic, title: c.title, content: c.content }, count)
+  const proposals = buildImagePlanProposals(
+    { topic: c.topic, title: c.title, content: c.content },
+    count,
+    { preferredStyleId: imageStyleLockId.value, styles: allImageStyles.value }
+  )
   // 用户手改过「描述」：当成整组补充要求，追加进每页画面描述
   const extra = imagePromptEdited.value ? imagePromptDraft.value.trim() : ''
   imagePlanProposals.value = extra
@@ -2149,6 +2251,7 @@ function openImagePromptConfirm() {
 
 /** 选中一套方案：进入逐页确认页（可改用途/提示词/加参考图） */
 function applyImageProposal(proposal: ImagePlanProposal) {
+  clearAbMode(false)
   imagePlanStyleId.value = proposal.styleId
   imagePlanPages.value = clonePages(proposal.pages)
   syncImagePromptDrafts()
@@ -2161,8 +2264,13 @@ function applyImageProposal(proposal: ImagePlanProposal) {
 function reopenImageProposals() {
   const c = editor.value
   if (!c) return
+  clearAbMode()
   const count = Math.max(1, Math.min(4, Math.floor(Number(imageCount.value) || 1)))
-  imagePlanProposals.value = buildImagePlanProposals({ topic: c.topic, title: c.title, content: c.content }, count)
+  imagePlanProposals.value = buildImagePlanProposals(
+    { topic: c.topic, title: c.title, content: c.content },
+    count,
+    { preferredStyleId: imageStyleLockId.value, styles: allImageStyles.value }
+  )
   imageProposalOpen.value = true
   imageConfirmOpen.value = false
 }
@@ -2170,6 +2278,7 @@ function reopenImageProposals() {
 /** 整组换风格：重算所有页提示词（会覆盖手改，先提示） */
 function onImagePlanStyleChange() {
   if (!imagePlanPages.value.length) return
+  clearAbMode()
   imagePlanPages.value = rebuildPlanPrompts(imagePlanPages.value, imagePlanStyleId.value, allImageStyles.value)
   syncImagePromptDrafts()
   showToast('已按新风格重算提示词（逐页手改会覆盖）', 'success')
@@ -2177,6 +2286,8 @@ function onImagePlanStyleChange() {
 
 /** 单页换用途：只重算这一页提示词，保留标题/要点/画面描述 */
 function onImagePageRoleChange(index: number) {
+  // 先失效 A/B（会恢复正稿），再从恢复后的数组取页；反过来会把 A/B 封面写回正稿（P2-3）
+  clearAbMode()
   const page = imagePlanPages.value[index]
   if (!page) return
   imagePlanPages.value[index] = rebuildPagePrompt(page, imagePlanStyleId.value, allImageStyles.value)
@@ -2198,8 +2309,13 @@ function onPageReferenceChange(index: number, event: Event) {
     showToast('参考图不能超过 8MB，请压缩后再传', 'warning')
     return
   }
+  // A/B 页不是正稿：上传前先退出 A/B（恢复原方案），否则参考图会被静默丢进孤儿页（P2-3 低）
+  if (imageAbMode.value) cancelCoverAb()
   const page = imagePlanPages.value[index]
-  if (!page) return
+  if (!page) {
+    showToast('已退出 A/B，原方案没有这一页，参考图未添加', 'warning')
+    return
+  }
   if (page.references.length >= 3) {
     showToast('单页最多 3 张参考图', 'warning')
     return
@@ -2216,6 +2332,7 @@ function onPageReferenceChange(index: number, event: Event) {
     if (pageToken.references.length >= 3) return
     const dataUrl = typeof reader.result === 'string' ? reader.result : ''
     if (!dataUrl.startsWith('data:image/')) return
+    clearAbMode()
     pageToken.references.push(dataUrl)
     const pageIndex = imagePlanPages.value.indexOf(pageToken)
     if (pageIndex < 0) return
@@ -2229,6 +2346,8 @@ function onPageReferenceChange(index: number, event: Event) {
 }
 
 function removePageReference(index: number, refIndex: number) {
+  // 同 role：先恢复正稿，再从新数组取页，否则会把 A/B 封面写回正稿（P2-3）
+  clearAbMode()
   const page = imagePlanPages.value[index]
   if (!page) return
   page.references.splice(refIndex, 1)
@@ -2238,6 +2357,7 @@ function removePageReference(index: number, refIndex: number) {
 
 /** 把某页参考图应用到全部页（同一人物/产品保持一致，免得逐页重传） */
 function applyReferencesToAllPages(index: number) {
+  clearAbMode()
   const source = imagePlanPages.value[index]
   if (!source?.references.length) return
   imagePlanPages.value = imagePlanPages.value.map((page, pageIndex) => {
@@ -2257,6 +2377,41 @@ async function loadLearnedImageStyles() {
   } catch {
     // 风格库是增强能力：读失败不影响内置 12 个风格
     learnedImageStyles.value = []
+  }
+}
+
+/** P2：读当前商家的默认风格锁定 */
+async function loadImageStyleLock() {
+  const pid = marketing.currentProjectId
+  if (!pid) {
+    imageStyleLockId.value = null
+    return
+  }
+  try {
+    const lock = await marketing.getImageStyleLock(pid)
+    // 在途期间切了商家：A 的锁不能覆盖 B（对抗审查 F14）
+    if (marketing.currentProjectId !== pid) return
+    imageStyleLockId.value = lock
+  } catch {
+    if (marketing.currentProjectId === pid) imageStyleLockId.value = null
+  }
+}
+
+/** P2：锁定/取消锁定当前整组风格（按商家记忆） */
+async function toggleImageStyleLock() {
+  const pid = marketing.currentProjectId
+  if (!pid || styleLockBusy.value) return
+  const next = imageStyleLockId.value ? null : imagePlanStyleId.value
+  styleLockBusy.value = true
+  try {
+    const saved = await marketing.setImageStyleLock(pid, next)
+    if (marketing.currentProjectId !== pid) return
+    imageStyleLockId.value = saved
+    showToast(next ? '已锁定为账号默认风格' : '已取消账号默认风格', 'success')
+  } catch (e) {
+    showToast(e instanceof MarketingIpcError ? humanize(e) : '保存账号风格锁定失败', 'error')
+  } finally {
+    styleLockBusy.value = false
   }
 }
 
@@ -2347,6 +2502,19 @@ function deleteLearnedStyle(style: LearnedImageStyleView) {
       try {
         learnedImageStyles.value = await marketing.removeLearnedImageStyle(style.id)
         if (imagePlanStyleId.value === style.id) imagePlanStyleId.value = IMAGE_STYLES[0].id
+        // 对抗审查 F5：锁定的风格被删后要清掉账号锁，否则「已锁定」与实际不符
+        if (imageStyleLockId.value === style.id) {
+          const pid = marketing.currentProjectId
+          imageStyleLockId.value = null
+          if (pid) {
+            try {
+              await marketing.setImageStyleLock(pid, null)
+            } catch {
+              // 删除已成功；清锁失败单独提示，不能把「删除」报成失败
+              showToast('风格已删除，但账号默认锁定清除失败，请重试', 'warning')
+            }
+          }
+        }
         showToast('风格已删除', 'success')
       } catch (e) {
         showToast(e instanceof MarketingIpcError ? humanize(e) : '删除风格失败', 'error')
@@ -2417,9 +2585,96 @@ async function suggestPlansByAI() {
   }
 }
 
+// ── P2：封面 A/B 试稿 ───────────────────────────────────────────────────────
+
+/** 用当前封面内容 + 3 种风格生成 3 张封面变体；确认后只生成封面，选一版回填正稿 */
+function startCoverAb() {
+  if (imageBusy.value || !imagePlanPages.value.length) return
+  if (imageAbMode.value) {
+    cancelCoverAb()
+    return
+  }
+  // 对抗审查 F2：用户真正编辑的是 drafts，进入 A/B 前先回写到 pages，否则取消/回填时手改丢失
+  imagePlanPages.value = imagePlanPages.value.map((page, index) => ({
+    ...page,
+    prompt: imagePromptConfirmDrafts.value[index] ?? page.prompt
+  }))
+  const cover = imagePlanPages.value[0]
+  const styles = allImageStyles.value
+  const currentIndex = styles.findIndex((style) => style.id === imagePlanStyleId.value)
+  const picked: ImageStyle[] = []
+  for (let offset = 0; offset < styles.length && picked.length < 3; offset += 1) {
+    const style = styles[(Math.max(0, currentIndex) + offset) % styles.length]
+    if (style && !picked.some((item) => item.id === style.id)) picked.push(style)
+  }
+  if (picked.length < 2) {
+    showToast('内置风格不足，无法生成 A/B 封面', 'warning')
+    return
+  }
+  const pages: ImagePagePlan[] = picked.map((style) => ({
+    role: 'cover',
+    title: cover.title,
+    points: [...cover.points],
+    visual: cover.visual,
+    references: [...cover.references],
+    prompt: composePagePrompt({
+      style,
+      role: findImageRole('cover'),
+      title: cover.title,
+      points: cover.points,
+      visual: cover.visual,
+      referenceCount: cover.references.length
+    })
+  }))
+  imageAbMode.value = { pages, original: clonePages(imagePlanPages.value), styleIds: picked.map((style) => style.id) }
+  imageAbReady.value = false
+  imagePlanPages.value = clonePages(pages)
+  syncImagePromptDrafts()
+  imageProposalOpen.value = false
+  imageConfirmOpen.value = true
+  showToast(`A/B 模式：将生成 ${pages.length} 张封面，生成完选一版回填正稿`, 'success')
+}
+
+function cancelCoverAb() {
+  if (!imageAbMode.value || imageBusy.value) return
+  imagePlanPages.value = clonePages(imageAbMode.value.original)
+  imageAbMode.value = null
+  imageAbReady.value = false
+  syncImagePromptDrafts()
+  showToast('已退出封面 A/B，恢复正稿', 'success')
+}
+
+/** A/B 生成全部成功后：把选中的封面版本写回正稿第 1 页 */
+function applyAbVariant(index: number) {
+  const ab = imageAbMode.value
+  if (!ab) return
+  const variant = ab.pages[index]
+  if (!variant) return
+  const original = clonePages(ab.original)
+  const cover = original[0]
+  if (!cover) return
+  // A/B 页里用户改过 textarea：execute 已把最终发送词写回 imagePlanPages[index].prompt，
+  // 选版必须用它；不能用 ab.pages 的初始词（P2-2）
+  const selectedPrompt = imagePlanPages.value[index]?.prompt ?? variant.prompt
+  original[0] = {
+    ...cover,
+    role: 'cover',
+    prompt: selectedPrompt,
+    references: [...variant.references]
+  }
+  imagePlanPages.value = original
+  imagePlanStyleId.value = ab.styleIds[index] ?? imagePlanStyleId.value
+  imageAbMode.value = null
+  imageAbReady.value = false
+  syncImagePromptDrafts()
+  imageConfirmOpen.value = true
+  showToast(`已用第 ${index + 1} 版当封面，回填后可继续生成正稿（会重新生成全部页）`, 'success')
+}
+
 /** 确认页「恢复默认」：按当前风格重算整套提示词（丢弃逐页手改） */
 function resetImageConfirmDrafts() {
   if (!imagePlanPages.value.length) return
+  clearAbMode()
   imagePlanPages.value = rebuildPlanPrompts(imagePlanPages.value, imagePlanStyleId.value, allImageStyles.value)
   syncImagePromptDrafts()
 }
@@ -2431,11 +2686,14 @@ function cancelImagePromptConfirm() {
   imagePromptConfirmDrafts.value = []
   imagePlanPages.value = []
   imagePlanProposals.value = []
+  imageAbMode.value = null
+  imageAbReady.value = false
 }
 
 /** 张数变了：方案页的逐页编排已不匹配，收起等用户重新点生成 */
 function setImageCount(n: number) {
   if (imageBusy.value) return
+  clearAbMode()
   imageCount.value = n
   imageConfirmOpen.value = false
   imageProposalOpen.value = false
@@ -2475,6 +2733,11 @@ async function executeImageGeneration(finalPrompts: string[]) {
   imageError.value = ''
   imageResult.value = null
   imageDataUrls.value = {}
+  imageQuality.value = []
+  imageAbReady.value = false
+  qualityBusy.value = false
+  // 新一轮开始：旧质检响应当场作废
+  imageQualitySeq += 1
   imageReadError.value = ''
   // 新一轮开始：上一轮的 runId 不再代表「本次」，清掉（否则历史区继续隐藏它）
   lastImageRunId.value = null
@@ -2487,13 +2750,16 @@ async function executeImageGeneration(finalPrompts: string[]) {
     const runId = `img-${c.id.slice(0, 8)}-${Date.now().toString(36)}`
     // 记录本次确认词 + 整套方案 + 内容快照：全部成功清掉确认草稿后，重开确认页仍能复用。
     // 对抗审查 F1：drafts 是真正发送源，必须回写到 plan.prompt；否则复用会把用户逐页改的词丢回旧值。
+    // A/B 是试稿，不能写进「上次正稿」，否则 count 相同时会复用 3 张封面页（F16）。
     imagePlanPages.value = imagePlanPages.value.map((page, index) => ({
       ...page,
       prompt: finalPrompts[index] ?? page.prompt
     }))
-    lastConfirmedImagePlan.value = clonePages(imagePlanPages.value)
-    lastConfirmedImageStyleId.value = imagePlanStyleId.value
-    lastConfirmedImageSnapshot.value = snapshotOf(c)
+    if (!imageAbMode.value) {
+      lastConfirmedImagePlan.value = clonePages(imagePlanPages.value)
+      lastConfirmedImageStyleId.value = imagePlanStyleId.value
+      lastConfirmedImageSnapshot.value = snapshotOf(c)
+    }
     const res = await marketing.generateImages(pid, {
       runId,
       prompts: finalPrompts,
@@ -2526,6 +2792,12 @@ async function executeImageGeneration(finalPrompts: string[]) {
     if (seq !== imageSeq || editor.value?.id !== contentId) return
     imageDataUrls.value = urls
     imageResult.value = res
+    // P2：L1 成功后自动质检（可关闭；失败静默，不阻塞结果展示）
+    if (res.level === 'L1' && res.images.length) {
+      if (imageQualityEnabled.value) void runImageQuality(res, urls, finalPrompts, c.id)
+      // 封面 A/B：全部成功才允许选一版回填正稿（部分失败先让用户重试）
+      if (imageAbMode.value && (res.failedCount ?? 0) === 0) imageAbReady.value = true
+    }
     if (res.level === 'L1') {
       lastImageRunId.value = runId
       const failed = res.failedCount ?? 0
@@ -2567,6 +2839,82 @@ async function copyImagePrompt(text: string) {
   }
 }
 
+/**
+ * P2：生成后自动质检（advisory）。只取前 4 张，一次多模态调用；
+ * 失败/空结果静默隐藏，不阻塞结果展示，也不弹错误打断用户。
+ */
+async function runImageQuality(
+  res: ImageGenResultView,
+  urls: Record<string, string>,
+  prompts: string[],
+  contentId: string
+): Promise<void> {
+  const pid = marketing.currentProjectId
+  if (!pid || res.level !== 'L1') return
+  const seq = ++imageQualitySeq
+  const entries = res.images
+    .map((img, i) => ({
+      promptIndex: img.promptIndex ?? i,
+      dataUrl: img.assetRel ? urls[img.assetRel] : ''
+    }))
+    .filter((entry) => Boolean(entry.dataUrl))
+    .slice(0, 4)
+  if (!entries.length) return
+  qualityBusy.value = true
+  imageQuality.value = []
+  try {
+    const scores = await marketing.evaluateImageQuality(pid, {
+      images: entries.map((entry) => entry.dataUrl),
+      brief: prompts.join('\n\n').slice(0, 500)
+    })
+    if (seq !== imageQualitySeq) return
+    if (editor.value?.id !== contentId || marketing.currentProjectId !== pid) return
+    imageQuality.value = scores.map((item) => ({
+      ...item,
+      index: entries[item.index]?.promptIndex ?? item.index
+    }))
+  } catch {
+    // 质检是增强能力：失败就隐藏，不出 toast 打断
+    if (seq === imageQualitySeq && editor.value?.id === contentId) imageQuality.value = []
+  } finally {
+    if (seq === imageQualitySeq && editor.value?.id === contentId) qualityBusy.value = false
+  }
+}
+
+/** P2：把本次 L1 结果导出成发布包（图片 + 文案 + manifest） */
+async function exportCurrentImages(): Promise<void> {
+  const pid = marketing.currentProjectId
+  const c = editor.value
+  const res = imageResult.value
+  const runId = lastImageRunId.value
+  if (!pid || !c || !res || res.level !== 'L1' || !runId) return
+  const images: Array<{ assetRel: string; promptIndex?: number }> = []
+  for (const img of res.images) {
+    if (img.assetRel) images.push({ assetRel: img.assetRel, promptIndex: img.promptIndex })
+  }
+  if (!images.length) {
+    showToast('没有可导出的落盘图片', 'warning')
+    return
+  }
+  exportBusy.value = true
+  try {
+    const out = await marketing.exportImagePackage(pid, {
+      contentId: c.id,
+      runId,
+      images,
+      title: c.title,
+      content: c.content,
+      platform: c.platform,
+      tags: null
+    })
+    showToast(`已导出 ${out.imageCount} 张到 ${out.dir}`, 'success')
+  } catch (e) {
+    showToast(e instanceof MarketingIpcError ? humanize(e) : '导出发布包失败', 'error')
+  } finally {
+    exportBusy.value = false
+  }
+}
+
 // 列表变短（删除/筛选）后页码可能越界：夹紧到最后一页
 watch(
   () => marketing.contents.length,
@@ -2582,6 +2930,14 @@ onMounted(async () => {
   void loadImageKeyStatus()
   // P1：本地学到的风格（全局风格库，进页面读一次）
   void loadLearnedImageStyles()
+  // P2：账号级默认风格（跟随商家切换）
+  void loadImageStyleLock()
+  watch(
+    () => marketing.currentProjectId,
+    () => {
+      void loadImageStyleLock()
+    }
+  )
   // 业务线是 computed（自动跟随 currentProject.industry），这里不需要预选赋值
   // 热点 payload 一次性消费（11 未上线前不会有真值；路径先行）
   const p = consumeContentPrefill()
@@ -2739,6 +3095,9 @@ onBeforeUnmount(() => {
   background: var(--bg-elevated);
 }
 .image-confirm-item { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.image-quality-badge { margin-top: 4px; display: flex; gap: 4px; align-items: center; font-size: var(--text-sm); }
+.image-export-btn { margin-left: var(--space-2); }
+.image-quality-toggle { display: inline-flex; align-items: center; gap: var(--space-1); }
 .image-copy-blocked { margin-top: 4px; }
 .image-proposal-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .image-plan-roles { margin: 4px 0 6px; }

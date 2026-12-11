@@ -5645,3 +5645,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
   - 清理后列表 1.5s 补刷是时间猜测；DB 极慢时可能晚一拍。
   - 参考图总量无全局上限（每页 3×8MB，4 页最坏约 96MB 过 IPC）。
 - **结论**：两轮审查的 P1/F1/F2 与复核新增 3 项均已处置；残留项不影响本批提交，后续 P2 单独处理。
+
+## 2026-12-12 · 配图 P2：账号风格锁定 + 封面 A/B + 质检评分 + 发布包
+
+**目标**：把「一套图方案」从一次性出图升级为可复用、可比较、可交付的生产链路。
+
+**实现**
+- **账号级默认风格锁定**：`imageStyles.ts` 新增 `image-style-lock:v1`（projectId → styleId），有白名单/上限/损坏写路径 fail-closed；新增 `styles:lock:get/set` 通道；UI 确认页可「锁定为账号默认 / 取消锁定」，锁定的风格作为提案第一套（`buildImagePlanProposals({preferredStyleId,styles})`）并随商家切换加载。
+- **同主题封面 A/B**：确认页「封面 A/B 试稿」按当前封面内容 × 3 种风格生成 3 张封面（沿用参考图）；全部成功后逐张显示「用第 N 版当封面」，回填正稿第 1 页并恢复其余页；取消/切内容/关闭清理。
+- **生成后质检评分**：`imageAssistant.evaluateImages`（多模态、最多 4 张）→ 0–100 综合/文字准确/构图/吸引力 + issues；坏 JSON 返回空、不阻塞出图；UI 自动调用（静默失败），逐张显示「质检 N 分 + 首条问题」。
+- **批量导出发布包**：`imageExport.ts` 把本次 L1 图片复制到 `images/`、写 `文案.md` + `manifest.json` 到 `<dataDir>/exports/<projectId>/<contentId>-<时间>/`；assetRel/runId/contentId 全白名单 + 解析后前缀校验，防路径穿越；结果区「导出发布包」。
+
+**验收（实测）**
+- 新增 `test/image-export.accept.mjs` 4/4（结构/路径安全/去重唯一/删内容级联）并注册；`image-assistant` 6/6（新增 Q5 锁定、Q6 质检 clamp/坏 JSON/无网关）；`image-plan` 6/6（锁定风格排第一套）。
+- `imagegen` 29/30（1 SKIP）、`content-images` 16/16、`content` 19/19、`prompt-ipc` 15/15、`prompt-editor` 12/12、`style-tokens` 11/11、startup 5/5+4/4+7/7。
+- `typecheck:node/web/vue` 0 错（vue 45<52）、`check:boundary` 0/0/0/0、`npm run build` 通过、`git diff --check` 干净。
+- 文档计数同步：141 套 / ACCEPT 135 / 136 个 `.accept.mjs`（AGENTS、README、ARCHITECTURE、startup 断言）。
+
+**P2 对抗审查修复**（reviewer 判定不可提交项）：A/B 在重新提案/换风格/换用途/恢复默认/改张数/参考图变化时统一 `clearAbMode(true)`（失效时先还原进入 A/B 前的正稿，不把 3 张封面留成正稿）；打开新方案/应用提案/新生成也清 A/B；进入 A/B 先把 drafts 回写 pages，选版以用户最终 drafts 为准（不丢逐页手改）；新生成复位 `imageAbReady`、A/B 不写「上次正稿」、回填同时补 role=cover；质检跳过非对象/缺 score/空字符串输出（不再假 0 分），并加 runId/seq 防串台；质检开关/费用提示；删学到的风格时清账号锁（清锁失败不误报删除失败）；导出先全量校验再建目录、失败 `rm` 半成品、目录加随机后缀、软链 realpath 守卫、promptIndex 白名单、总量 60MB 上限；导出随删内容级联；锁 `'.'/'..'` 拒绝、更新重排、损坏时可清除恢复、切 project 竞态守卫；补 A/B 失效/通道注册/dataDir/失败不落盘断言。
+
+**已知限制**：A/B 会额外生成 3 张封面（按钮 title/说明已写费用，未做二次确认弹窗）；质检默认开、可在描述行关闭（每次多一次多模态调用，最多 4 图）；导出为文件夹不是 zip；删内容会级联清 exports，但删商家（marketing 项目级删除）未逐一清 exports，需后续随项目删除链路补。
+
+**P2 审查结论**：独立审查（base `502d5ec`）+ 三轮复核。首轮 F1–F7/F19 阻断项、复核新增 A/B 三缺陷（状态残留/选版丢手改/失效不还原）均已修；末轮复核（runId `08ed3101`）判定「可提交」，并补 A/B 下用途/参考图控件禁用（避免静默退出）；剩余仅极低风险（sliceFn 结构锁偏脆、A/B 下标页 removeRef 静默 return），已登记不阻塞。

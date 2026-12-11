@@ -680,6 +680,74 @@ try {
       /createImageStylesStore/.test(mainSrc) && /setImageStylesStore/.test(mainSrc),
       'main.ts 要装配本地风格库（插件 KV）'
     )
+    // P2：账号风格锁定 / 封面 A/B / 质检 / 发布包
+    assert(/getImageStyleLock/.test(storeCode) && /setImageStyleLock/.test(storeCode), 'store 要暴露账号风格锁定')
+    assert(/锁定为账号默认/.test(pageSrc) && /toggleImageStyleLock/.test(pageSrc), '确认页要能锁定账号默认风格')
+    assert(/封面 A\/B 试稿/.test(pageSrc) && /applyAbVariant/.test(pageSrc), '确认页要支持封面 A/B 试稿并回填')
+    assert(/evaluateImageQuality/.test(storeCode) && /runImageQuality/.test(pageSrc), '生成后要自动质检评分')
+    assert(/exportImagePackage/.test(storeCode) && /exportCurrentImages/.test(pageSrc), '结果区要能导出发布包')
+    // A/B 状态失效必须覆盖换风格/换用途/重新提案/恢复默认/改张数（对抗审查 F1）
+    for (const fn of [
+      'reopenImageProposals',
+      'onImagePlanStyleChange',
+      'onImagePageRoleChange',
+      'resetImageConfirmDrafts',
+      'setImageCount'
+    ]) {
+      assert(
+        /clearAbMode\(/.test(stripComments(sliceFn(pageSrc, fn))),
+        `${fn} 必须清 A/B 状态（否则旧 A/B 页回填新方案）`
+      )
+    }
+    const executeBody = stripComments(sliceFn(pageSrc, 'executeImageGeneration'))
+    assert(/imageAbReady\.value = false/.test(executeBody), '新生成开始要复位 A/B ready（F3）')
+    assert(/imageQualitySeq \+= 1/.test(executeBody), '新生成要作废旧质检响应（F9）')
+    const abBody = stripComments(sliceFn(pageSrc, 'applyAbVariant'))
+    assert(/role: 'cover'/.test(abBody), 'A/B 回填必须同时补 role=cover（F16）')
+    assert(
+      /const selectedPrompt = imagePlanPages\.value\[index\]\?\.prompt/.test(abBody) &&
+        /prompt: selectedPrompt/.test(abBody),
+      'A/B 选版要真正使用用户改后的词（只读 drafts 不用会假绿）'
+    )
+    // 顺序锁：必须先 clearAbMode 再取页，否则会把 A/B 封面写回正稿
+    for (const fn of ['onImagePageRoleChange', 'removePageReference']) {
+      const body = stripComments(sliceFn(pageSrc, fn))
+      const clearIdx = body.indexOf('clearAbMode(')
+      const readIdx = body.indexOf('imagePlanPages.value[index]')
+      assert(clearIdx >= 0 && readIdx > clearIdx, `${fn} 必须先清 A/B 再取页（P2-3）`)
+    }
+    // 早退守卫之后才清 A/B：否则早退会丢恢复点
+    const openBody = stripComments(sliceFn(pageSrc, 'openImagePromptConfirm'))
+    assert(
+      openBody.indexOf('clearAbMode(false)') > openBody.indexOf('方案页已打开'),
+      'openImagePromptConfirm 的 A/B 清理必须在早退守卫之后（P2-1）'
+    )
+    assert(/setImageStyleLock\(pid, null\)/.test(stripComments(sliceFn(pageSrc, 'deleteLearnedStyle'))), '删除学到的风格要清账号锁（F5）')
+    assert(/cancelCoverAb\(\)/.test(stripComments(sliceFn(pageSrc, 'onPageReferenceChange'))), 'A/B 中上传参考图要先退出 A/B（不静默丢图）')
+    {
+      const body = stripComments(sliceFn(pageSrc, 'onPageReferenceChange'))
+      const cancelIdx = body.indexOf('cancelCoverAb()')
+      const readIdx = body.indexOf('imagePlanPages.value[index]')
+      assert(cancelIdx >= 0 && readIdx > cancelIdx, 'onPageReferenceChange 必须先退出 A/B 再取页（否则丢图）')
+    }
+    for (const fn of ['onPageReferenceChange', 'removePageReference', 'applyReferencesToAllPages', 'applyImageProposal']) {
+      assert(/clearAbMode\(/.test(stripComments(sliceFn(pageSrc, fn))), `${fn} 必须清 A/B 状态`)
+    }
+    assert(
+      /if \(!imageAbMode\.value\) \{[\s\S]{0,160}lastConfirmedImagePlan/.test(code),
+      'A/B 试稿不能写进上次正稿（F16）'
+    )
+    const imageSrc = read('plugins/marketing/main/ipc/image.ts')
+    for (const channel of ['styles:lock:get', 'styles:lock:set', 'images:quality', 'images:export']) {
+      assert(imageSrc.includes(channel), `image IPC 要有 ${channel} 常量`)
+    }
+    for (const handler of ['quality', 'export', 'stylesLockGet', 'stylesLockSet']) {
+      assert(
+        new RegExp(`channelHandle\\(\\s*MARKETING_IMAGE_CHANNELS\\.${handler}`).test(imageSrc),
+        `MARKETING_IMAGE_CHANNELS.${handler} 必须真的注册 handler`
+      )
+    }
+    assert(/setImageExportDataDir/.test(mainSrc), 'main.ts 要注入导出 dataDir')
     // 对抗审查修复：状态/竞态的行为锁（防「字符串还在但逻辑被改坏」）
     assert(
       /String\(c\.title \?\? ''\)\.trim\(\)/.test(code),
@@ -712,6 +780,10 @@ try {
       'marketing:content:images:styles:save',
       'marketing:content:images:styles:remove',
       'marketing:content:images:styles:learn',
+      'marketing:content:images:styles:lock:get',
+      'marketing:content:images:styles:lock:set',
+      'marketing:content:images:quality',
+      'marketing:content:images:export',
       'marketing:content:images:plan:suggest'
     ]) {
       assert(preloadSrc.includes(channel), `preload 要暴露 ${channel}`)

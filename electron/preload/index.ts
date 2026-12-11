@@ -675,7 +675,12 @@ const api = {
           save: (style: unknown) => ipcRenderer.invoke('marketing:content:images:styles:save', { style }),
           remove: (id: string) => ipcRenderer.invoke('marketing:content:images:styles:remove', id),
           learn: (projectId: string, images: string[]) =>
-            ipcRenderer.invoke('marketing:content:images:styles:learn', projectId, { images })
+            ipcRenderer.invoke('marketing:content:images:styles:learn', projectId, { images }),
+          // P2：账号级默认风格锁定（按 project）
+          getLock: (projectId: string) =>
+            ipcRenderer.invoke('marketing:content:images:styles:lock:get', projectId),
+          setLock: (projectId: string, styleId: string | null) =>
+            ipcRenderer.invoke('marketing:content:images:styles:lock:set', projectId, { styleId })
         },
         // P1：AI 按文案出方案（失败时渲染端回落本地 3 套）
         planSuggest: (
@@ -688,7 +693,23 @@ const api = {
             styles: Array<{ id: string; name: string; tagline: string }>
             roles: Array<{ id: string; name: string; hint: string }>
           }
-        ) => ipcRenderer.invoke('marketing:content:images:plan:suggest', projectId, input)
+        ) => ipcRenderer.invoke('marketing:content:images:plan:suggest', projectId, input),
+        // P2：生成后质检评分（advisory）
+        quality: (projectId: string, input: { images: string[]; brief?: string | null }) =>
+          ipcRenderer.invoke('marketing:content:images:quality', projectId, input),
+        // P2：批量导出发布包（图片 + 文案 + manifest）
+        exportPackage: (
+          projectId: string,
+          input: {
+            contentId: string
+            runId: string
+            images: Array<{ assetRel: string; promptIndex?: number }>
+            title?: string | null
+            content?: string | null
+            platform?: string | null
+            tags?: string | null
+          }
+        ) => ipcRenderer.invoke('marketing:content:images:export', projectId, input)
       }
     },
     // Commit 11：热点雷达。list 打开页看时间差决定是否立即采集（force 强制）；

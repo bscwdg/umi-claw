@@ -44,6 +44,7 @@ import type {
 import type { ContentRunManager } from '../../domain/contentRun'
 // M3c-1：配图资产索引（可选注入；删内容时级联清索引与文件）
 import type { ContentImagesStore } from '../../domain/contentImages'
+import { removeContentExports } from '../../domain/imageExport'
 import { deriveGenerationOutcome } from '../../domain/runOutcome'
 
 export type ContentIpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorEnvelope }
@@ -97,6 +98,12 @@ export function setContentRunManager(runs: ContentRunManager | null): void {
  * 否则「删内容不删图」会让目录越积越多。同样用 setter，不动注册形状断言。
  */
 let registeredImages: ContentImagesStore | null = null
+/** P2：导出发布包数据根；删除内容时级联清 exports/<projectId>/<contentId>-* */
+let exportDataDir: string | null = null
+
+export function setContentExportDataDir(dir: string | null): void {
+  exportDataDir = dir
+}
 
 export function setContentImagesStore(store: ContentImagesStore | null): void {
   registeredImages = store
@@ -141,6 +148,14 @@ export function registerContentIpc(manager: ContentManager): void {
           await registeredImages?.removeForContent(projectId, id)
         } catch (e) {
           console.warn('[content] 配图资产级联清理失败：', (e as Error)?.message ?? e)
+        }
+        // P2：导出发布包也随内容删除（含文案/图片副本，不能留孤儿）
+        if (exportDataDir) {
+          try {
+            await removeContentExports({ dataDir: exportDataDir, projectId, contentId: id })
+          } catch (e) {
+            console.warn('[content] 发布包级联清理失败：', (e as Error)?.message ?? e)
+          }
         }
       }
       return result

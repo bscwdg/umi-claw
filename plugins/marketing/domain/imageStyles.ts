@@ -12,7 +12,12 @@ import type { LearnedImageStyle } from './imageAssistant'
 
 export const IMAGE_STYLES_KEY = 'image-styles:v1'
 export const IMAGE_STYLES_MAX = 30
+/** P2：账号级默认风格锁定（按 projectId → styleId）；空对象/缺键表示未锁 */
+export const IMAGE_STYLE_LOCK_KEY = 'image-style-lock:v1'
+export const IMAGE_STYLE_LOCK_MAX = 100
 const STYLE_ID_RE = /^custom-[a-z0-9-]{1,40}$/
+const LOCK_STYLE_ID_RE = /^[a-z][a-z0-9-]{1,59}$/
+const PROJECT_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
 const BEST_FOR_MAX = 4
 
 export interface ImageStylesKvLike {
@@ -75,6 +80,10 @@ export interface ImageStylesStore {
   /** 新增/覆盖（同 id 覆盖）；返回最新列表 */
   save(input: unknown): Promise<LearnedImageStyle[]>
   remove(id: string): Promise<LearnedImageStyle[]>
+  /** P2：账号默认风格（未锁返回 null；读失败/坏数据按未锁） */
+  getProjectStyle(projectId: string): Promise<string | null>
+  /** P2：设/清账号默认风格；null=清除锁定 */
+  setProjectStyle(projectId: string, styleId: string | null): Promise<string | null>
 }
 
 export function createImageStylesStore(options: ImageStylesOptions): ImageStylesStore {
@@ -180,5 +189,104 @@ export function createImageStylesStore(options: ImageStylesOptions): ImageStyles
     })
   }
 
-  return { isEnabled: () => kv !== null, list, save, remove }
+  async function readLockMap(strict: boolean): Promise<Record<string, string>> {
+    if (!kv) {
+      if (strict) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, '当前环境不支持本地风格库', {
+          reason: 'plugin-kv-unavailable'
+        })
+      }
+      return {}
+    }
+    let raw: string | null
+    try {
+      raw = await kv.get(IMAGE_STYLE_LOCK_KEY)
+    } catch {
+      if (strict) {
+        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '读取账号风格锁定失败，已拒绝修改', {
+          reason: 'image-style-lock-read-failed'
+        })
+      }
+      return {}
+    }
+    if (!raw) return {}
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      if (strict) {
+        throw new AppError(ERROR_CODES.FILE_PARSE_ERROR, '账号风格锁定数据损坏，已拒绝修改', {
+          reason: 'image-style-lock-corrupt'
+        })
+      }
+      return {}
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (strict) {
+        throw new AppError(ERROR_CODES.FILE_PARSE_ERROR, '账号风格锁定数据损坏，已拒绝修改', {
+          reason: 'image-style-lock-corrupt'
+        })
+      }
+      return {}
+    }
+    const out: Record<string, string> = {}
+    for (const [projectId, styleId] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!PROJECT_ID_RE.test(projectId)) continue
+      if (typeof styleId !== 'string' || !LOCK_STYLE_ID_RE.test(styleId)) continue
+      out[projectId] = styleId
+    }
+    return out
+  }
+
+  async function getProjectStyle(projectId: string): Promise<string | null> {
+    const pid = String(projectId ?? '').trim()
+    if (!PROJECT_ID_RE.test(pid) || pid === '.' || pid === '..') return null
+    const map = await readLockMap(false)
+    return map[pid] ?? null
+  }
+
+  async function setProjectStyle(projectId: string, styleId: string | null): Promise<string | null> {
+    const pid = String(projectId ?? '').trim()
+    if (!PROJECT_ID_RE.test(pid) || pid === '.' || pid === '..') {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'projectId 非法', { field: 'projectId' })
+    }
+    const target = styleId === null || styleId === undefined ? null : String(styleId).trim()
+    if (target !== null && !LOCK_STYLE_ID_RE.test(target)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '风格 id 非法', { field: 'styleId' })
+    }
+    return serialize(async () => {
+      let map: Record<string, string>
+      try {
+        map = await readLockMap(true)
+      } catch (error) {
+        // 数据损坏时给「清除锁定」留一条恢复路径（否则用户永远解不开）；写路径其余情况仍 fail-closed
+        if (target === null && (error as { code?: string })?.code === ERROR_CODES.FILE_PARSE_ERROR) {
+          map = {}
+        } else {
+          throw error
+        }
+      }
+      if (target === null) delete map[pid]
+      else {
+        // 重新插入到末尾：上限裁剪按「最近写入」而不是最初写入序（对抗审查 F13）
+        delete map[pid]
+        map[pid] = target
+      }
+      // 上限保护：超过时丢最久未写入的 project
+      const entries = Object.entries(map)
+      if (entries.length > IMAGE_STYLE_LOCK_MAX) {
+        for (const [key] of entries.slice(0, entries.length - IMAGE_STYLE_LOCK_MAX)) delete map[key]
+      }
+      if (!kv) {
+        throw new AppError(ERROR_CODES.SETUP_REQUIRED, '当前环境不支持本地风格库', {
+          reason: 'plugin-kv-unavailable'
+        })
+      }
+      await kv.set(IMAGE_STYLE_LOCK_KEY, JSON.stringify(map))
+      logger?.(`[images] 账号默认风格 ${pid} → ${target ?? '（清除）'}`)
+      return target
+    })
+  }
+
+  return { isEnabled: () => kv !== null, list, save, remove, getProjectStyle, setProjectStyle }
 }

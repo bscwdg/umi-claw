@@ -12,12 +12,12 @@ import { registerAdvisorIpc } from './main/ipc/advisor'
 import { registerScanIpc } from './main/ipc/scan'
 import { registerContentIpc } from './main/ipc/content'
 import { registerContentRunIpc } from './main/ipc/contentRun'
-import { registerImageIpc, setImageAssetsStore, setImageAssistant, setImageStylesStore } from './main/ipc/image'
+import { registerImageIpc, setImageAssetsStore, setImageAssistant, setImageExportDataDir, setImageStylesStore } from './main/ipc/image'
 import { createContentImagesStore } from './domain/contentImages'
 import { createImageAssistant } from './domain/imageAssistant'
 import { createImageStylesStore } from './domain/imageStyles'
 import { pickImageApiKey } from './domain/imageGen'
-import { setContentImagesStore, setContentRunManager } from './main/ipc/content'
+import { setContentImagesStore, setContentRunManager, setContentExportDataDir } from './main/ipc/content'
 import { setKnowledgeAnalysis } from './main/ipc/marketing'
 import { createKnowledgeAnalysisStore } from './domain/knowledgeAnalysis'
 import { createKnowledgeAnalyzer } from './domain/knowledgeAnalyzer'
@@ -305,6 +305,9 @@ export default definePlugin({
         })
       )
       setImageStylesStore(imageStyleStore)
+      // P2：导出发布包落到 <dataDir>/exports/<projectId>/...
+      setImageExportDataDir(ctx.host.dataDir)
+      setContentExportDataDir(ctx.host.dataDir)
       // M3c-1：生成成功后把资产索引到内容下（刷新/重开后还能看到历史配图）
       setImageAssetsStore(contentImages)
       registerHotIpc(marketing.hot, marketing.hotScore, { config: ctx.services.config ?? null })

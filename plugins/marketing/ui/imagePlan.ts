@@ -333,18 +333,35 @@ function pageContentForRole(
 /**
  * 生成 2–3 套方案（纯本地、不调模型）：
  * 风格 × 默认用途编排。用户选一套后再逐页改词，避免「生成完才后悔」。
+ * P2：账号锁定的默认风格优先作为第一套（options.preferredStyleId）。
  */
-export function buildImagePlanProposals(input: ImagePlanInput, count: number): ImagePlanProposal[] {
+export function buildImagePlanProposals(
+  input: ImagePlanInput,
+  count: number,
+  options?: { preferredStyleId?: string | null; styles?: ImageStyle[] }
+): ImagePlanProposal[] {
   const total = Math.max(1, Math.min(4, Math.floor(Number(count) || 1)))
   const roles = defaultRolesForCount(total)
   const sentences = extractSentences(input.content, 6)
-  const candidates: Array<{ styleId: string; reason: string }> = [
+  const styles = options?.styles?.length ? options.styles : IMAGE_STYLES
+  const styleIds = new Set(styles.map((style) => style.id))
+  const candidates: Array<{ styleId: string; reason: string }> = []
+  const preferred = String(options?.preferredStyleId ?? '').trim()
+  if (preferred && styleIds.has(preferred)) {
+    candidates.push({ styleId: preferred, reason: '账号默认风格：整组沿用你锁定的风格' })
+  }
+  for (const candidate of [
     { styleId: 'lifestyle-real', reason: '商家内容最稳：像真实使用现场，不像广告' },
     { styleId: 'hand-note', reason: '干货/教程最讨喜：纸张手写感，收藏率高' },
     { styleId: 'dark-bigtext', reason: '观点/揭秘型封面：大字强冲击，信息流里更抢眼' }
-  ]
-  return candidates.map((candidate, proposalIndex) => {
-    const style = findImageStyle(candidate.styleId)
+  ]) {
+    if (!styleIds.has(candidate.styleId)) continue
+    if (candidates.some((item) => item.styleId === candidate.styleId)) continue
+    candidates.push(candidate)
+    if (candidates.length >= 3) break
+  }
+  return candidates.slice(0, 3).map((candidate, proposalIndex) => {
+    const style = findImageStyle(candidate.styleId, styles)
     const pages = roles.map((roleId) => {
       const role = findImageRole(roleId)
       const pageContent = pageContentForRole(roleId, input, sentences)

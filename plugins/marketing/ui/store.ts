@@ -2019,10 +2019,57 @@ export const useMarketingStore = defineStore('marketing', () => {
     return Array.isArray(res.data) ? res.data : []
   }
 
+  /** P2：账号级默认风格（null=未锁） */
+  async function getImageStyleLock(projectId: string): Promise<string | null> {
+    const res = (await marketingApi().content.images.styles.getLock(projectId)) as IpcEnvelope<string | null>
+    if (!res?.ok) throw envelopeToError(res, '读取账号风格锁定失败')
+    return typeof res.data === 'string' && res.data ? res.data : null
+  }
+
+  async function setImageStyleLock(projectId: string, styleId: string | null): Promise<string | null> {
+    const res = (await marketingApi().content.images.styles.setLock(projectId, styleId)) as IpcEnvelope<string | null>
+    if (!res?.ok) throw envelopeToError(res, '保存账号风格锁定失败')
+    return typeof res.data === 'string' && res.data ? res.data : null
+  }
+
   /** 从参考图学风格（多模态模型；失败由 UI 提示，不影响内置风格） */
   async function learnImageStyle(projectId: string, images: string[]): Promise<LearnedImageStyleView> {
     const res = (await marketingApi().content.images.styles.learn(projectId, images)) as IpcEnvelope<LearnedImageStyleView>
     if (!res?.ok) throw envelopeToError(res, '从参考图学风格失败')
+    return res.data
+  }
+
+  /** P2：生成后质检（返回逐张评分；失败由 UI 静默隐藏，不阻塞出图） */
+  async function evaluateImageQuality(
+    projectId: string,
+    input: { images: string[]; brief?: string | null }
+  ): Promise<Array<{ index: number; score: number; textAccuracy: number; composition: number; appeal: number; issues: string[] }>> {
+    const res = (await marketingApi().content.images.quality(projectId, input)) as IpcEnvelope<
+      Array<{ index: number; score: number; textAccuracy: number; composition: number; appeal: number; issues: string[] }>
+    >
+    if (!res?.ok) throw envelopeToError(res, '图片质检失败')
+    return Array.isArray(res.data) ? res.data : []
+  }
+
+  /** P2：批量导出发布包（返回导出目录 + 文件清单） */
+  async function exportImagePackage(
+    projectId: string,
+    input: {
+      contentId: string
+      runId: string
+      images: Array<{ assetRel: string; promptIndex?: number }>
+      title?: string | null
+      content?: string | null
+      platform?: string | null
+      tags?: string | null
+    }
+  ): Promise<{ dir: string; files: string[]; imageCount: number }> {
+    const res = (await marketingApi().content.images.exportPackage(projectId, input)) as IpcEnvelope<{
+      dir: string
+      files: string[]
+      imageCount: number
+    }>
+    if (!res?.ok) throw envelopeToError(res, '导出发布包失败')
     return res.data
   }
 
@@ -2594,8 +2641,12 @@ export const useMarketingStore = defineStore('marketing', () => {
     listLearnedImageStyles,
     saveLearnedImageStyle,
     removeLearnedImageStyle,
+    getImageStyleLock,
+    setImageStyleLock,
     learnImageStyle,
     suggestImagePlans,
+    evaluateImageQuality,
+    exportImagePackage,
     // M3a：配图 Key 设置入口（状态只回来源）
     getImageKeyStatus,
     setImageKey,

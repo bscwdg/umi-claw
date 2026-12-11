@@ -96,6 +96,8 @@ const ACCEPT = [
   ['image-plan', 'test/image-plan.accept.mjs'],
   // 2026-12-11 P1：参考图学风格 + AI 方案建议 + 本地风格库（假网关/内存 KV）
   ['image-assistant', 'test/image-assistant.accept.mjs'],
+  // 2026-12-12 P2：批量导出发布包（图片/文案/manifest/路径安全）
+  ['image-export', 'test/image-export.accept.mjs'],
   // M3c-1：配图资产索引 + 内容中心体验项（行为锁）
   ['content-images', 'test/content-images.accept.mjs'],
   // M3c-1：版本逐行对比（纯函数）

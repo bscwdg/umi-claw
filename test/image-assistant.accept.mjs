@@ -188,6 +188,101 @@ try {
     return '方案解析/校验正确'
   })
 
+  await r.check('Q5', '账号级风格锁定：按 project 读/写/清、非法 id 拒绝、锁定数据损坏时写路径 fail-closed', async () => {
+    const kv = memKv()
+    const store = stylesMod.createImageStylesStore({ kv })
+    assertEq(await store.getProjectStyle('p1'), null, '初始未锁')
+    assertEq(await store.setProjectStyle('p1', 'lifestyle-real'), 'lifestyle-real', '可锁定内置风格')
+    assertEq(await store.getProjectStyle('p1'), 'lifestyle-real', '读取锁定')
+    assertEq(await store.setProjectStyle('p2', 'custom-cream-abc'), 'custom-cream-abc', '可锁定学到的风格')
+    assertEq(await store.setProjectStyle('p1', null), null, '可取消锁定')
+    assertEq(await store.getProjectStyle('p1'), null, '取消后为未锁')
+    assertEq(await store.getProjectStyle('p2'), 'custom-cream-abc', '别的 project 不受影响')
+    for (const [pid, sid] of [
+      ['../p', 'lifestyle-real'],
+      ['.', 'lifestyle-real'],
+      ['..', 'lifestyle-real'],
+      ['p1', '../x'],
+      ['p1', 'UPPER'],
+      ['p1', 'a b']
+    ]) {
+      let code = null
+      try {
+        await store.setProjectStyle(pid, sid)
+      } catch (e) {
+        code = e?.code ?? null
+      }
+      assertEq(code, 'VALIDATION_ERROR', `非法锁定入参必须拒绝：${pid} / ${sid}`)
+    }
+    // 上限裁剪按「最近写入」：更新过的 p0 不能被后来的 p100 挤掉
+    for (let i = 0; i < stylesMod.IMAGE_STYLE_LOCK_MAX; i += 1) {
+      await store.setProjectStyle(`p${i}`, 'lifestyle-real')
+    }
+    await store.setProjectStyle('p0', 'dark-gold')
+    await store.setProjectStyle(`p${stylesMod.IMAGE_STYLE_LOCK_MAX}`, 'hand-note')
+    assertEq(await store.getProjectStyle('p0'), 'dark-gold', '最近更新的锁定不能被裁掉')
+    // 锁定数据损坏：get 按未锁，set 拒绝；但「清除锁定」必须留恢复路径
+    const corruptKv = memKv()
+    await corruptKv.set(stylesMod.IMAGE_STYLE_LOCK_KEY, '{bad')
+    const corruptStore = stylesMod.createImageStylesStore({ kv: corruptKv })
+    assertEq(await corruptStore.getProjectStyle('p1'), null, '损坏锁定数据 get 按未锁')
+    let corruptCode = null
+    try {
+      await corruptStore.setProjectStyle('p1', 'lifestyle-real')
+    } catch (e) {
+      corruptCode = e?.code ?? null
+    }
+    assertEq(corruptCode, 'FILE_PARSE_ERROR', '损坏锁定数据写路径拒绝')
+    assertEq(await corruptStore.setProjectStyle('p1', null), null, '损坏时允许「清除锁定」恢复')
+    assertEq(await corruptKv.get(stylesMod.IMAGE_STYLE_LOCK_KEY), '{}', '清除后写回空映射')
+    return '账号风格锁定正确'
+  })
+
+  await r.check('Q6', '生成后质检：多模态消息、分数 clamp、issues 裁剪、坏 JSON 返回空、无网关拒绝', async () => {
+    const gateway = fakeGateway(() =>
+      okResult(
+        JSON.stringify([
+          { index: 0, score: 120, textAccuracy: -5, composition: 80, appeal: 95, issues: ['标题字略小', 'x'.repeat(50)] }
+        ])
+      )
+    )
+    const items = await assistant.evaluateImages(
+      { gateway },
+      { projectId: 'p1', images: [image(1), image(2)], brief: '封面标题「没人点」' }
+    )
+    assertEq(items.length, 1, '解析出 1 条评分')
+    assertEq(items[0].score, 100, '分数上限 clamp 到 100')
+    assertEq(items[0].textAccuracy, 0, '分数下限 clamp 到 0')
+    assertEq(items[0].issues.length, 2, '两条非空 issue 都保留（最多 3 条）')
+    assertEq(Array.from(items[0].issues[1]).length, 30, 'issues 单条裁剪到 30 字')
+    const messages = gateway.calls[0].messages
+    const user = messages.find((m) => m.role === 'user')
+    assertEq(user.content.filter((part) => part.type === 'image_url').length, 2, '两张图都进多模态消息')
+    assert(
+      user.content.some((part) => part.type === 'text' && part.text.includes('没人点')),
+      '质检消息要带本次文案摘要'
+    )
+    assert(/^image-quality-/.test(gateway.calls[0].conversationKey), '质检用独立会话键')
+    // 非对象/缺 score：跳过，不能显示成 0 分
+    assertDeepEq(assistant.parseImageQuality('[1,null,{"score":90},{"score":"abc"}]', 4).map((i) => i.score), [90], '坏条目跳过（只留合法 90 分）')
+    assertDeepEq(assistant.parseImageQuality('[{"score":null},{"score":""},{"score":false}]', 3), [], 'null/空串/false 都跳过')
+    // 坏 JSON / 空对象 → []，不阻塞出图
+    const badGateway = fakeGateway(() => okResult('没有 JSON'))
+    assertDeepEq(
+      await assistant.evaluateImages({ gateway: badGateway }, { projectId: 'p1', images: [image(1)] }),
+      [],
+      '坏 JSON 返回空数组'
+    )
+    let setupCode = null
+    try {
+      await assistant.evaluateImages({ gateway: null }, { projectId: 'p1', images: [image(1)] })
+    } catch (e) {
+      setupCode = e?.code ?? null
+    }
+    assertEq(setupCode, 'SETUP_REQUIRED', '无网关回 SETUP_REQUIRED')
+    return '质检解析/降级正确'
+  })
+
   await r.check('Q4', '本地风格库：KV 读写/同 id 覆盖/坏数据跳过/删除/非法 id 拒绝', async () => {
     const kv = memKv()
     const store = stylesMod.createImageStylesStore({ kv })

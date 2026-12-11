@@ -90,6 +90,10 @@ try {
     }
     // 不同方案风格要不同，否则「提案」没意义
     assert(new Set(proposals.map((p) => p.styleId)).size === proposals.length, '方案之间的风格必须不同')
+    // P2：账号锁定风格要作为第一套（并去重）
+    const locked = buildImagePlanProposals(input, 3, { preferredStyleId: 'dark-gold' })
+    assertEq(locked[0].styleId, 'dark-gold', '锁定风格要排第一套')
+    assertEq(new Set(locked.map((p) => p.styleId)).size, locked.length, '锁定后仍不重复')
     return `${proposals.length} 套方案`
   })
 
