@@ -39,7 +39,9 @@ import type { MarketingDatabase } from './database'
 import { PLATFORMS, renderContextPackText, type ContextEngine, type ContextPack, type Platform } from './contextEngine'
 import { renderPackRuleSection } from './platformRules'
 import {
+  CONTENT_CONTACT_RULE,
   PROMPT_SPECS,
+  SHOOTING_CONTACT_RULE,
   buildPromptVersionTag,
   promptVersionLabel,
   resolveContentAngle,
@@ -48,6 +50,10 @@ import {
   type PromptId,
   type PromptOverrideMap
 } from './promptRegistry'
+import { redactContactInfo } from '../shared/contactInfo'
+
+// 联系方式红线文本真源在 promptRegistry，这里 re-export 方便验收/调用方引用同一份
+export { CONTENT_CONTACT_RULE, SHOOTING_CONTACT_RULE } from './promptRegistry'
 import {
   parseShootingScript,
   serializeShootingScript,
@@ -151,7 +157,6 @@ export const SCRIPT_ANGLE: GenerationAngle = {
 // 护栏正文搬到 promptRegistry（唯一真源，可被 append 覆盖）；这里保留导出名给既有验收/UI。
 /** 内容生成护栏（§一「不硬编」+ 硬规则 10；与 08 同源但面向「成稿」） */
 export const CONTENT_GUARDRAILS = PROMPT_SPECS['content.security'].defaultBody()
-
 /** 分镜脚本护栏（shooting_script 专用；单路 JSON 契约，产出的是脚本文案不是视频） */
 export const SHOOTING_SCRIPT_GUARDRAILS = PROMPT_SPECS['shooting.security'].defaultBody()
 
@@ -658,6 +663,8 @@ export class ContentManager {
       // 内容生成：分块检索 + 知识预算（只取与选题相关的片段；AI 顾问仍全量）
       knowledgeTokenCap: CONTENT_KNOWLEDGE_TOKEN_CAP,
       chunkRetrieval: true,
+      // 内容生成不把商家电话/地址拼进上下文：模型看到就会往正文里抄，平台也限流
+      includeContact: false,
       // 与本次快照标签同源：pack.platformRule 也用这份，避免生成期间改表导致头标与正文规则错位
       promptOverridesSnapshot: overrides
     })
@@ -1030,9 +1037,16 @@ export function buildGenerationMessages(
   ]
     .filter(Boolean)
     .join('\n')
+  // 默认护栏已含第 5 条；老板整段覆盖护栏时运行时追加，保证这条红线删不掉。
+  // 用完整规则文本而不是短子串判断：覆盖正文里写「不要写电话号码，可以写门店地址」不能算已覆盖。
+  const guardrails = resolveGuardrails('content', promptOverrides)
+  const systemContent = guardrails.includes(CONTENT_CONTACT_RULE)
+    ? guardrails
+    : `${guardrails}\n${CONTENT_CONTACT_RULE}`
   return [
-    { role: 'system', content: resolveGuardrails('content', promptOverrides) },
-    { role: 'user', content: [textPart(instruction)] }
+    { role: 'system', content: systemContent },
+    // 知识库/上一版正文可能含联系方式：发请求前做确定性脱敏（护栏是软约束，脱敏是硬兜底）
+    { role: 'user', content: [textPart(redactContactInfo(instruction))] }
   ]
 }
 
@@ -1060,9 +1074,14 @@ export function buildShootingScriptMessages(
   ]
     .filter(Boolean)
     .join('\n')
+  // 分镜同样有联系方式风险（知识库/上一版正文）；默认护栏 + 运行时追加 + 确定性脱敏三层
+  const shootingGuardrails = resolveGuardrails('shooting', promptOverrides)
+  const shootingSystem = shootingGuardrails.includes(SHOOTING_CONTACT_RULE)
+    ? shootingGuardrails
+    : `${shootingGuardrails}\n${SHOOTING_CONTACT_RULE}`
   return [
-    { role: 'system', content: resolveGuardrails('shooting', promptOverrides) },
-    { role: 'user', content: [textPart(instruction)] }
+    { role: 'system', content: shootingSystem },
+    { role: 'user', content: [textPart(redactContactInfo(instruction))] }
   ]
 }
 
@@ -1109,7 +1128,8 @@ export function buildPromptSnapshot(
   return [
     ...head,
     '',
-    renderContextPackText(pack),
+    // 快照也要和真正发出的请求同口径：知识库里的联系方式在展示/落库时同样隐藏
+    redactContactInfo(renderContextPackText(pack)),
     '',
     renderPackRuleSection(platform, pack.platformRule)
   ].join('\n')

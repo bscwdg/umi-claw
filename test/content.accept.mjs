@@ -283,11 +283,11 @@ try {
   const manager = createContentManager({ database, contextEngine, gateway, logger })
 
   const project = await projects.createProject({ name: '09 拾光摄影', industry: '摄影' })
-  await business.upsertBusiness(project.id, { name: '拾光摄影', city: '杭州', positioning: '轻奢外景' })
+  await business.upsertBusiness(project.id, { name: '拾光摄影', city: '杭州', positioning: '轻奢外景', address: '西湖区北山街 88 号', phone: '13800138000' })
   await knowledge.createKnowledge(project.id, {
     title: '套系价目表',
     type: 'text',
-    content: '婚纱套系 5999 元，含 30 张精修；亲子套系 1999 元。'
+    content: '婚纱套系 5999 元，含 30 张精修；亲子套系 1999 元。联系电话 13700137000，地址：拱墅区湖墅南路 66 号。'
   })
 
   // ── C1 契约与纯函数 ──
@@ -312,6 +312,7 @@ try {
     assertDeepEq(CONTENT_GENERATION_ANGLES.map((a) => a.key), ['direct', 'story', 'objection'], '角度键稳定（preload/accept 依赖）')
     assert(CONTENT_GUARDRAILS.includes('只能引用'), '护栏：事实只能引资料')
     assert(CONTENT_GUARDRAILS.includes('不许编一个数字'), '护栏：不硬编价格')
+    assert(CONTENT_GUARDRAILS.includes('不要写电话'), '护栏：联系方式不进成稿')
     assertEq(normalizeRecognizedBody('```md\n正文\n```'), '正文', '剥围栏')
     assertEq(normalizeRecognizedBody('a\n\n\n\nb'), 'a\n\nb', '压多余空行')
     assertDeepEq([...CONTENT_STATUSES], ['draft', 'review', 'approved', 'published', 'archived'], '§四 状态机全集')
@@ -346,6 +347,11 @@ try {
       assert(b.user !== sticky, '绝不进商家 Advisor 的 sticky 会话')
       assert(/^conv:[^:]+:content-content-\d+-[a-z0-9]+-a\d$/.test(b.user), `会话键形状: ${b.user}`)
       assertEq(b.system.includes('只能引用'), true, 'system 带内容护栏')
+      assert(b.system.includes('不要写电话'), 'system 带联系方式硬护栏（覆盖护栏也删不掉）')
+      assert(!b.instruction.includes('13800138000'), '内容上下文不得出现商家电话（否则模型会抄进正文）')
+      assert(!b.instruction.includes('西湖区北山街'), '内容上下文不得出现商家地址')
+      assert(!b.instruction.includes('13700137000'), '知识库手机号必须脱敏')
+      assert(!b.instruction.includes('湖墅南路'), '知识库地址必须脱敏')
       assert(b.instruction.includes('5999'), 'user 含 Context Pack 正文（价格）')
       assert(b.instruction.includes('秋季外景预约'), 'user 带选题')
       assert(b.instruction.includes('发布平台：xiaohongshu'), 'user 带平台')
@@ -372,6 +378,10 @@ try {
       assert(row.prompt.includes('【任务】content-draft'), '快照带任务')
       assert(row.prompt.includes('xiaohongshu'), '快照带平台')
       assert(row.prompt.includes('5999'), '快照带 Context Pack（资料正文）')
+      // 快照与真正发出的请求同口径：知识库联系方式也脱敏（对抗复核 N4）
+      assert(!row.prompt.includes('13700137000') && !row.prompt.includes('湖墅南路'), '快照不得含知识库联系方式')
+      assert(row.prompt.includes('[手机号已隐藏]'), '快照走同一脱敏口径')
+      assert(!row.prompt.includes('13800138000'), '快照不得含商家电话（内容上下文已排除）')
       assert(CONTENT_GENERATION_ANGLES.some((a) => row.prompt.includes(`【本版角度】${a.label}`)), '快照带本版角度')
     }
     // done 文本 = 版本正文（渲染端以 done 展示、以版本为采纳源，两者必须同源）

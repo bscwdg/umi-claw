@@ -19,13 +19,17 @@ const contentPath = bundleEntry('plugins/marketing/domain/contentManager.ts', 'r
   externals: ['mammoth', 'exceljs']
 })
 const mod = await import(pathToFileURL(contentPath).href)
+const contactPath = bundleEntry('plugins/marketing/shared/contactInfo.ts', 'revise-contact-info.mjs')
+const { redactContactInfo } = await import(pathToFileURL(contactPath).href)
 const {
   buildGenerationMessages,
   buildShootingScriptMessages,
   resolveRevision,
   CONTENT_MAX_REVISIONS,
   CONTENT_REVISION_DRAFT_MAX,
-  CONTENT_REVISION_FEEDBACK_MAX
+  CONTENT_REVISION_FEEDBACK_MAX,
+  CONTENT_CONTACT_RULE,
+  SHOOTING_CONTACT_RULE
 } = mod
 
 /** 最小可用 ContextPack：只填 renderContextPackText / renderPackRuleSection 真正读到的字段 */
@@ -170,7 +174,112 @@ try {
     )
     assert(!noOverrideSystem.includes('覆盖表标记'), '不传 overrides 时 system 用内置默认（不得出现覆盖正文）')
     assert(withOverrideSystem.includes('覆盖表标记'), '传 overrides 后 system 必须换成覆盖正文（否则提示词覆盖不生效）')
-    return '服务端记账 + 渲染端只读；overrides 行为生效'
+    // 联系方式红线：覆盖正文不含完整规则时必须追加；含完整规则时不重复（对抗审查 F5）
+    // 覆盖正文只写「不要写电话」（但允许门店地址）也算未覆盖：必须精确匹配整条规则
+    const overrideNoRule = {
+      'content.security': {
+        active: 1,
+        revisions: [
+          {
+            v: 1,
+            mode: 'full',
+            body: `${marker}\n6) 不要写电话号码，可以写门店地址`,
+            at: 1,
+            origin: 'user'
+          }
+        ]
+      }
+    }
+    const systemNoRule = sysText(
+      buildGenerationMessages(basePack, 'xiaohongshu', 'AI 写真', ANGLE, 'snapshot', null, overrideNoRule)
+    )
+    assert(systemNoRule.includes(CONTENT_CONTACT_RULE), '覆盖护栏只写短句时也必须追完整联系方式规则')
+    const overrideExact = {
+      'content.security': {
+        active: 1,
+        revisions: [{ v: 1, mode: 'full', body: `${marker}\n${CONTENT_CONTACT_RULE}`, at: 1, origin: 'user' }]
+      }
+    }
+    const systemExact = sysText(
+      buildGenerationMessages(basePack, 'xiaohongshu', 'AI 写真', ANGLE, 'snapshot', null, overrideExact)
+    )
+    assertEq(
+      systemExact.split(CONTENT_CONTACT_RULE).length - 1,
+      1,
+      '覆盖正文已含完整规则时不得重复追加'
+    )
+    // 知识库/上一版正文含联系方式：确定性脱敏（不依赖模型是否听话）
+    const contactPack = makePack({
+      knowledge: [{ title: '门店介绍', type: 'text', content: '电话 13600136000，地址：余杭区未来路 1 号' }]
+    })
+    const contactMessages = buildGenerationMessages(contactPack, 'xiaohongshu', '门店', ANGLE, 'snapshot')
+    const contactUser = textOf(contactMessages.find((m) => m.role === 'user'))
+    assert(!contactUser.includes('13600136000'), '知识库手机号必须脱敏')
+    assert(!contactUser.includes('未来路'), '知识库地址必须脱敏')
+    assert(contactUser.includes('[手机号已隐藏]'), '脱敏占位符可核对')
+    const revised = buildGenerationMessages(contactPack, 'xiaohongshu', '门店', ANGLE, 'snapshot', {
+      revision: 1,
+      previousDraft: '上一版口播：电话 13500135000，地址：滨江区江南大道 8 号',
+      feedback: '改短'
+    })
+    const revisedUser = textOf(revised.find((m) => m.role === 'user'))
+    assert(!revisedUser.includes('13500135000') && !revisedUser.includes('江南大道'), '上一版正文里的联系方式也要脱敏')
+    // 分镜路径同样有红线 + 脱敏
+    const shootingMessages = buildShootingScriptMessages(contactPack, 'xiaohongshu', '门店', null, null)
+    const shootingUser = textOf(shootingMessages.find((m) => m.role === 'user'))
+    const shootingSystem = sysText(shootingMessages)
+    assert(!shootingUser.includes('13600136000'), '分镜 user 也要脱敏')
+    assert(shootingSystem.includes('口播稿与画面建议不写电话'), '分镜 system 要有联系方式红线')
+    // 分镜护栏被覆盖且不含规则时，运行时同样要追加（否则删掉追加逻辑测试仍绿）
+    const shootingOverride = {
+      'shooting.security': {
+        active: 1,
+        revisions: [
+          {
+            v: 1,
+            mode: 'full',
+            // 必须含 shooting.security 的三条 requiredFragments，否则 resolvePrompt 会降级回落默认正文，
+            // 「追加」断言就恒真（对抗复核 N3）
+            body: '自定义分镜护栏：只能引用下面商家资料里出现过的信息；不是视频本身；只输出一个 JSON 对象。',
+            at: 1,
+            origin: 'user'
+          }
+        ]
+      }
+    }
+    const shootingOverridden = buildShootingScriptMessages(
+      contactPack,
+      'xiaohongshu',
+      '门店',
+      null,
+      null,
+      shootingOverride
+    )
+    assert(
+      sysText(shootingOverridden).includes(SHOOTING_CONTACT_RULE),
+      '分镜覆盖护栏缺规则时必须追加'
+    )    // 脱敏正则边界：分段手机/400 要隐藏；营业时间不陪葬；URL/价格/VXLAN 不误伤
+    const edge = [
+      '联系 138-0013-8000 或 138 0013 8000',
+      '热线 400-820-8820',
+      '门店地址：西湖区北山街 88 号；营业时间 9:00-21:00',
+      '链接 https://example.com/13912345678 与套餐 5999 元',
+      '型号 VXLAN2024',
+      '加微信号：abc_123，QQ号：123456',
+      '电话 13800138000、地址：拱墅区湖墅南路 66 号',
+      '  - 地址：滨江区江南大道 8 号',
+      '地址：西湖区北山街 88 号，营业时间 9:00-21:00'
+    ].join('\n')
+    const redacted = redactContactInfo(edge)
+    assert(redacted.includes('[手机号已隐藏]'), '分段手机号要隐藏')
+    assert(redacted.includes('[电话已隐藏]'), '400 热线要隐藏')
+    assert(redacted.includes('营业时间 9:00-21:00'), '地址行不能吞掉营业时间（分号/逗号两种分隔都要保留）')
+    assert(redacted.includes('https://example.com/13912345678'), 'URL 里的数字段不替换（不破坏链接）')
+    assert(redacted.includes('5999 元'), '价格不误伤')
+    assert(redacted.includes('VXLAN2024'), '普通单词里的 vx 不误伤')
+    assert(redacted.includes('微信号：[已隐藏]') && redacted.includes('QQ号：[已隐藏]'), '微信号/QQ号变体要隐藏')
+    assert(!redacted.includes('湖墅南路') && !redacted.includes('江南大道'), '「、地址：」和缩进列表里的地址也要隐藏')
+    return '服务端记账 + 渲染端只读；overrides 行为生效；联系方式红线/脱敏生效'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

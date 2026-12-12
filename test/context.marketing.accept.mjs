@@ -325,6 +325,27 @@ try {
     return `percent=50% missing=${pack.businessCompleteness.missing.join('/')}`
   })
 
+  // ── C7b 联系方式不进内容生成上下文（电话/地址只给顾问类任务） ──
+  await r.check('C7b', '内容生成上下文排除商家电话/地址；默认摘要仍保留（顾问要回答在哪/怎么联系）', async () => {
+    const p3 = await projects.createProject({ name: '联系方式隔离', industry: '摄影' })
+    await business.upsertBusiness(p3.id, {
+      name: '湖畔摄影',
+      city: '杭州',
+      address: '西湖区北山街 88 号',
+      phone: '13800138000'
+    })
+    const withContact = await engine.buildContextPack(p3.id)
+    assert(withContact.businessSummary.includes('地址：西湖区北山街 88 号'), '默认摘要应含地址（顾问用）')
+    assert(withContact.businessSummary.includes('电话：13800138000'), '默认摘要应含电话（顾问用）')
+    const contentPack = await engine.buildContextPack(p3.id, { includeContact: false })
+    assert(contentPack.businessSummary.includes('名称：湖畔摄影'), '内容上下文仍保留商家名')
+    assert(!contentPack.businessSummary.includes('电话：'), '内容上下文不得出现电话')
+    assert(!contentPack.businessSummary.includes('地址：'), '内容上下文不得出现地址')
+    const contentText = renderContextPackText(contentPack)
+    assert(!contentText.includes('13800138000') && !contentText.includes('北山街'), '渲染文本也不得泄露联系方式')
+    return '内容上下文排除联系方式 ✓'
+  })
+
   // ── C8 超预算 → 降级裁剪，且不静默丢 ──
   await r.check('C8', '超预算退化为裁剪：条目数守恒（included+dropped=total），未注入原因可查', async () => {
     // P2：5 条中等（各 ~600 汉字）+ 1 条超大

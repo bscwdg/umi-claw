@@ -5667,3 +5667,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **已知限制**：A/B 会额外生成 3 张封面（按钮 title/说明已写费用，未做二次确认弹窗）；质检默认开、可在描述行关闭（每次多一次多模态调用，最多 4 图）；导出为文件夹不是 zip；删内容会级联清 exports，但删商家（marketing 项目级删除）未逐一清 exports，需后续随项目删除链路补。
 
 **P2 审查结论**：独立审查（base `502d5ec`）+ 三轮复核。首轮 F1–F7/F19 阻断项、复核新增 A/B 三缺陷（状态残留/选版丢手改/失效不还原）均已修；末轮复核（runId `08ed3101`）判定「可提交」，并补 A/B 下用途/参考图控件禁用（避免静默退出）；剩余仅极低风险（sliceFn 结构锁偏脆、A/B 下标页 removeRef 静默 return），已登记不阻塞。
+
+## 2026-12-12 · 内容成稿不再带商家电话/地址
+
+**现象**：用户反馈「每次生成出来的文案都会有电话地址」。
+
+**根因**：`contextEngine.summarizeBusiness()` 把 `business.address` / `business.phone` 一并拼进 `businessSummary`，而内容生成每次都会 `renderContextPackText(pack)` 把它注入 prompt；模型看到联系方式就写进正文。知识库如果也含联系方式，同样会被模型照抄。
+
+**修复**
+- `summarizeBusiness(business, { includeContact })`；`BuildContextPackOptions` 增加 `includeContact`；`contentManager.generate` 传 `includeContact: false` → 内容生成上下文不再出现商家地址/电话。
+- 顾问/热点等任务保持默认 `includeContact: true`（要回答「在哪/怎么联系」），行为不变。
+- 硬护栏兜底：`CONTENT_CONTACT_RULE` / `SHOOTING_CONTACT_RULE` 文本真源在 `promptRegistry`，`buildGenerationMessages` / `buildShootingScriptMessages` 运行时**精确匹配**追加（老板整段覆盖护栏也删不掉；覆盖正文只写「不要写电话号码」不算已覆盖）；默认正文同步加第 5 条，Prompt Center 可见。
+- 确定性脱敏：新增 `shared/contactInfo.ts`，对「知识库正文 + 上一版正文（修订区块）+ 选题/客户」等最终 user 文本做手机号（含 138-0013-8000 分段写法）/400 热线/座机/微信/QQ/地址行替换；地址只吃到句号/分号，保留「；营业时间…」；URL/价格/普通单词不误伤。落库 prompt 快照也走同一脱敏（展示/归因一致）。
+- 分镜脚本（shooting_script）同口径：默认护栏 + 运行时追加 + 脱敏。
+- 规则第 5 条去掉「选题明确要求才写」的例外（当前实现无条件脱敏，保留例外等于承诺不可达；若后续要支持联系方式，需要显式 opt-in）。
+
+**验收**：新增 `context.marketing` C7b（默认摘要含联系方式、内容上下文排除）；`content` C1/C2 断言 system 含完整联系方式规则、三次请求的 instruction 不含商家/知识库电话与地址、C3 断言落库快照同样脱敏；`content-revise` M1-R5 断言「短句覆盖→仍追加完整规则、含完整规则→不重复」、知识库/上一版正文/分镜 user 均脱敏、分镜合法覆盖缺规则也追加，并锁分段手机/400/微信号/QQ号/地址不吞营业时间/URL 与价格不误伤。实测 prompt-registry 18/18、prompt-snapshot 5/5、context 31/31、content 19/19、content-revise 5/5、platform 7/7、prompt-ipc 15/15、prompt-editor 12/12、advisor 11/11、hotscore 22/22、hot 18/18、imagegen 29/30（1 SKIP）、content-images 16/16；prompt-snapshot 已重新生成（19 条，overall `7e15ce820154`）；typecheck/边界/build 见提交记录。
+
+**已知限制**：分段座机（`0571 8888 6666` / `(0571) 88886666`）与 URL 查询串里的号码（`?phone=139…`）未做脱敏；地址内部含逗号时只隐藏逗号前的第一段（为避免吞掉「，营业时间…」的取舍）。

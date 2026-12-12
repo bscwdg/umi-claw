@@ -88,6 +88,15 @@ const ADVISOR_SECURITY_BODY = [
   '5) 如果上面的资料缺口列表非空，请在回答末尾用一行「建议补充：…」列出来。'
 ].join('\n')
 
+/**
+ * 联系方式红线（内容/分镜共用语义）：唯一文本真源。
+ * 运行时还会被 contentManager 精确追加，确保老板覆盖整段护栏后也删不掉。
+ */
+export const CONTENT_CONTACT_RULE =
+  '5) 不要写电话、地址、微信/二维码等联系方式（即使商家资料或知识库里有）；平台会限流，文案也不该像广告。'
+export const SHOOTING_CONTACT_RULE =
+  '5) 口播稿与画面建议不写电话、地址、微信/二维码等联系方式（即使资料里有）。'
+
 /** 内容生成护栏（原 contentManager.CONTENT_GUARDRAILS） */
 const CONTENT_SECURITY_BODY = [
   '你是这位老板的文案撰稿人。任务：为指定平台写一篇可直接使用的营销内容。',
@@ -97,7 +106,8 @@ const CONTENT_SECURITY_BODY = [
   '   资料里没有的，宁可写「具体价格到店咨询」这类诚实表述，也不许编一个数字或承诺。',
   '2) 不虚构客户、不虚构效果、不虚构资质；不确定就模糊处理并留一行「（此处资料缺失，建议补充）」。',
   '3) 成稿即成品：严格按「发布平台规则」规定的结构产出（小红书图文 / 抖音口播三件套），拿掉指令性文字，不要输出「以下是文案」这类前言。',
-  '4) 只输出文案成品本身，不要解释、不要代码块围栏、不要多个版本混排。'
+  '4) 只输出文案成品本身，不要解释、不要代码块围栏、不要多个版本混排。',
+  CONTENT_CONTACT_RULE
 ].join('\n')
 
 /** 分镜脚本护栏（原 contentManager.SHOOTING_SCRIPT_GUARDRAILS） */
@@ -110,7 +120,8 @@ const SHOOTING_SECURITY_BODY = [
   '2) 不虚构客户、效果、资质；你产出的是**脚本文案**（画面建议 + 口播稿），不是视频本身，',
   '   也不代表账号做任何发布动作；发布由老板人工完成。',
   '3) 严格按约定的 JSON 契约输出：只输出一个 JSON 对象，不要 markdown 围栏、不要解释、不要多个对象。',
-  '4) 分镜数量与时长守契约上限（shots ≤ 30、durationSec 1-300 秒）；口播短句口语化，念着不绕口。'
+  '4) 分镜数量与时长守契约上限（shots ≤ 30、durationSec 1-300 秒）；口播短句口语化，念着不绕口。',
+  SHOOTING_CONTACT_RULE
 ].join('\n')
 
 /** 三条内容角度（原 contentManager.CONTENT_GENERATION_ANGLES 的 instruction；label 留在 contentManager） */

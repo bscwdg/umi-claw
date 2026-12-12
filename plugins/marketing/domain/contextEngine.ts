@@ -204,6 +204,8 @@ export interface BuildContextPackOptions {
   query?: string | null
   /** phase 3：开启分块检索（内容生成用；顾问/其它任务保持整篇/全量） */
   chunkRetrieval?: boolean
+  /** 是否把商家地址/电话拼进 businessSummary（内容生成传 false；默认 true） */
+  includeContact?: boolean
   /** 所选模型的上下文窗口（token）；不传用 DEFAULT_CONTEXT_WINDOW_TOKENS */
   contextWindowTokens?: number | null
   /**
@@ -253,9 +255,17 @@ export interface ContextEngineOptions {
 
 // ── 确定性文本化（无 AI、无平台规则模板——模板归 Commit 10） ──────────────────
 
-/** business → 文本摘要；一个字段都没有 → `null`（08 据此「主动追问缺口」，§一） */
-export function summarizeBusiness(business: BusinessRow | null): string | null {
+/**
+ * business → 文本摘要；一个字段都没有 → `null`（08 据此「主动追问缺口」，§一）。
+ * includeContact=false：内容生成上下文用——电话/地址属于联系方式，模型看到就会往正文里抄，
+ * 平台也会限流（顾问/热点等任务仍默认带，方便回答「在哪/怎么联系」）。
+ */
+export function summarizeBusiness(
+  business: BusinessRow | null,
+  options: { includeContact?: boolean } = {}
+): string | null {
   if (!business) return null
+  const includeContact = options?.includeContact !== false
   const lines: string[] = []
   const push = (label: string, value: string | null): void => {
     const text = typeof value === 'string' ? value.trim() : ''
@@ -267,8 +277,10 @@ export function summarizeBusiness(business: BusinessRow | null): string | null {
   push('定位', business.positioning)
   push('目标客群', business.target_customer)
   push('语气', business.tone)
-  push('地址', business.address)
-  push('电话', business.phone)
+  if (includeContact) {
+    push('地址', business.address)
+    push('电话', business.phone)
+  }
   return lines.length ? lines.join('\n') : null
 }
 
@@ -475,7 +487,7 @@ export class ContextEngine {
     }
 
     // ── 5. 预算与取舍 ──
-    const businessSummary = summarizeBusiness(business)
+    const businessSummary = summarizeBusiness(business, { includeContact: options?.includeContact !== false })
     const completeness = computeBusinessCompleteness(business)
 
     // 先算「非知识部分」的固定开销：两个区块头 + business 摘要 + 关注词 + 语境
