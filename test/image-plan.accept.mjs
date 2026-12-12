@@ -25,7 +25,8 @@ const {
   rebuildPagePrompt,
   rebuildPlanPrompts,
   findImageStyle,
-  findImageRole
+  findImageRole,
+  pageContentForRole
 } = plan
 
 const r = new Recorder('image-plan（小红书一套图方案：风格/用途/提案/提示词）')
@@ -86,7 +87,33 @@ try {
         assert(page.prompt.includes(findImageStyle(proposal.styleId).name) || page.prompt.includes('【风格】'), '每页提示词要含风格段')
         assert(page.prompt.includes('【不要】'), '每页提示词要有负面约束')
         assert(page.prompt.length <= 3000, '单页提示词不能超过 skill 的 3000 上限')
+        // 方案卡片展示完整摘要：封面标题不被 7 字裁剪、内容页显示要点（用户反馈「内容被裁剪」）
+        assert(page.summary, '每页要有方案卡摘要（不受 prompt 字数裁剪）')
       }
+    }
+    assert(
+      proposals[0].pages[0].summary.includes('10 分钟做出一张封面'),
+      '封面摘要要显示完整标题，而不是只有 7 字'
+    )
+    assert(
+      !proposals[0].pages[0].summary.startsWith('封面：'),
+      '摘要不要重复角色名（模板已渲染「封面：」）'
+    )
+    // 长标题：方案卡展示到 40 字（图上标题仍 7 字），不能只留 14 字
+    const longCover = pageContentForRole('cover', { title: '这是一个特别特别长的封面标题超过十四字还要继续写' }, [])
+    assert(longCover.summary.includes('超过十四字'), '方案卡要显示超过 14 字的完整标题')
+    assertEq(longCover.title.length, 7, '进 prompt 的标题仍压到 7 字')
+    assert(
+      proposals[0].pages[1].summary.includes('先说结论'),
+      '内容页摘要要显示第一个要点，而不是只有「这篇讲什么」'
+    )
+    // 8 种用途的摘要都可直接测（卡片展示完整文字，不受 prompt 字数裁剪）
+    const roleInput = { topic: '夏日饮品', title: '三分钟做一杯', content: '第一句。第二句。第三句。' }
+    const sentences = extractSentences(roleInput.content, 3)
+    for (const role of IMAGE_ROLES) {
+      const content = pageContentForRole(role.id, roleInput, sentences)
+      assert(content.summary.length > 0, `${role.id} 摘要不能为空`)
+      assert(!content.summary.startsWith(`${role.name}：`), `${role.id} 摘要不要重复角色名`)
     }
     // 不同方案风格要不同，否则「提案」没意义
     assert(new Set(proposals.map((p) => p.styleId)).size === proposals.length, '方案之间的风格必须不同')

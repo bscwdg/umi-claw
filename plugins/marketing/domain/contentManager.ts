@@ -455,7 +455,13 @@ export class ContentManager {
           { field: 'content', reason: 'publish-without-content' }
         )
       }
-      if (!has(data, 'published_at') && !existing.published_at) data.published_at = Date.now()
+      // 重新发布（approved/draft → published）要刷新发布时间；published→published 保持原值
+      if (
+        !has(data, 'published_at') &&
+        (existing.status !== 'published' || !existing.published_at)
+      ) {
+        data.published_at = Date.now()
+      }
     }
     // 从 published 改回其它状态：published_at 保留为「最近一次发布时间」（不制造两个真相）
     const changed = Object.keys(data).length > 0

@@ -126,6 +126,20 @@ export function nextContentAction(status: string | null | undefined): ContentNex
   }
 }
 
+/** 状态 → 上一步动作（编辑弹窗「上一步」；draft/archived 没有上一步） */
+export function previousContentAction(status: string | null | undefined): ContentNextAction | null {
+  switch (String(status ?? '')) {
+    case 'review':
+      return { key: 'restore', label: '上一步：退回草稿', hint: '退回草稿后可继续改正文，再重新提交审核' }
+    case 'approved':
+      return { key: 'submit-review', label: '上一步：退回审核', hint: '退回审核后可重新调整正文/配图' }
+    case 'published':
+      return { key: 'approve', label: '上一步：退回已通过', hint: '只有发错/需要重发时才退回；发布记录会保留' }
+    default:
+      return null
+  }
+}
+
 /** 内容状态流水线（给编辑弹窗顶部的进度条用；不包含 archived） */
 export const CONTENT_WORKFLOW_STAGES = [
   { key: 'draft', label: '草稿' },

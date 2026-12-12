@@ -687,6 +687,13 @@ try {
     assert(Number(published.published_at) > 0, 'published_at 自动补（v1.13 唯一真相来源）')
     const back = await manager.updateContent(project.id, run.contentId, { status: 'draft' })
     assertEq(back.published_at, published.published_at, '退回 draft 保留最近发布时刻（不造第二个真相）')
+    // 重新发布：approved/draft → published 要刷新发布时间（否则永远显示第一次发布时间）
+    await sleep(5)
+    const republished = await manager.updateContent(project.id, run.contentId, { status: 'published' })
+    assert(
+      Number(republished.published_at) > Number(back.published_at),
+      '重新发布要刷新 published_at'
+    )
     // 非法状态
     const bad2 = await outcome(manager.updateContent(project.id, run.contentId, { status: 'sent' }))
     assertEq(bad2.code, 'VALIDATION_ERROR', '状态白名单')

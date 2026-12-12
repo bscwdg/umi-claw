@@ -5685,3 +5685,22 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **验收**：新增 `context.marketing` C7b（默认摘要含联系方式、内容上下文排除）；`content` C1/C2 断言 system 含完整联系方式规则、三次请求的 instruction 不含商家/知识库电话与地址、C3 断言落库快照同样脱敏；`content-revise` M1-R5 断言「短句覆盖→仍追加完整规则、含完整规则→不重复」、知识库/上一版正文/分镜 user 均脱敏、分镜合法覆盖缺规则也追加，并锁分段手机/400/微信号/QQ号/地址不吞营业时间/URL 与价格不误伤。实测 prompt-registry 18/18、prompt-snapshot 5/5、context 31/31、content 19/19、content-revise 5/5、platform 7/7、prompt-ipc 15/15、prompt-editor 12/12、advisor 11/11、hotscore 22/22、hot 18/18、imagegen 29/30（1 SKIP）、content-images 16/16；prompt-snapshot 已重新生成（19 条，overall `7e15ce820154`）；typecheck/边界/build 见提交记录。
 
 **已知限制**：分段座机（`0571 8888 6666` / `(0571) 88886666`）与 URL 查询串里的号码（`?phone=139…`）未做脱敏；地址内部含逗号时只隐藏逗号前的第一段（为避免吞掉「，营业时间…」的取舍）。
+
+## 2026-12-12 · 内容中心交互修正（采纳入口 / 方案文字 / 上一步 / 方案未选门禁）
+
+**用户反馈**
+1. 生成 3 个文案后点「采纳为正文」，应该直接出现「打开编辑」按钮。
+2. 生图方案卡片上，封面/内容页文字被裁剪（只看到 7 字标题 / 「这篇讲什么」）。
+3. 编辑弹窗右上角有「下一步」，进入审核后没有「上一步」。
+4. 配图方案都没选，仍能点右上角「下一步」。
+
+**修复**
+- 采纳后：每个已采纳的 slot 头部直接给「打开编辑」；底部 next-step-bar 原有的「打开编辑」保留；采纳一个 slot 时清掉其它 slot 的「已采用」（同一篇正文只有一处入口）。
+- 方案卡片：`ImagePagePlan` 增加 `summary`（不受 prompt 字数裁剪），封面显示完整标题、内容页显示全部要点、步骤/细节/场景/对比/金句/结尾各有摘要；卡片不再只显示被裁剪的 `title`。
+- 编辑弹窗：`generationSteps` 新增 `previousContentAction()`（审核中→草稿、已通过→审核中、已发布→已通过；草稿/归档不显示），右上角「下一步」左侧渲染「上一步」。
+- 方案未选门禁：`imagePlanBlocking`（提案页打开，或确认页无方案页）→ 右上角「下一步」禁用 + 黄色提示「配图方案还没选：先选一套方案或取消」；`runEditorNext()` 也有兜底 toast。
+- A/B 期间禁用用途/参考图控件（上一轮复核的静默退出问题）保留。
+
+**验收**：`content-images` A10 增 `previousContentAction` 五状态断言（draft/review/approved/published/archived）；A11 增真断言——「上一步」按钮渲染、`runEditorPrevious` 消费 action key、`imagePlanBlocking` 依赖 `editorNext.key`（submit-review/approve/publish）与提案/确认页、顶部 workflow-bar 与底部 edit-actions 分别受门禁、黄色提示块（剥注释后）真实渲染、卡片用 `pg.summary`、采纳后 per-slot「打开编辑」按钮；A13 原「workflow 主按钮用 .btn」断言因新增门禁多一个 disabled 条件，改为前缀匹配并注明理由。`content` C5 增「退回草稿后重新发布要刷新 published_at」。`image-plan` P4 增 `summary` 断言：封面完整标题（展示 40 字，图上仍 7 字）、角色前缀不重复、内容页首要点、8 种用途摘要非空。实测 image-plan 6/6、content-images 16/16、content 19/19；typecheck:web/vue、build、boundary、diff-check 见提交记录。
+
+**审查修正**：方案卡摘要去掉角色前缀（模板已渲染用途名）；门禁只在 submit-review/approve/publish 生效（归档恢复/已完成不受影响），顶部与底部按钮同锁；删除无效的 `genCollapsed=false`；重新发布（approved/draft→published）刷新 `published_at`，列表只在 status=published 时显示发布时间；采纳一个 slot 时清掉其它 slot 的「已采用」（同一篇正文只有一处入口）；AI 方案摘要与本地摘要格式统一。

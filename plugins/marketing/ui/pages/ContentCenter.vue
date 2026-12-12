@@ -167,6 +167,9 @@
                 复制原文
               </button>
               <span v-if="adopted[slot.streamId] === true" class="text-sm" style="color: var(--green)">已采用 ✓</span>
+              <button v-if="adopted[slot.streamId] === true" class="btn btn-sm" @click="openAdoptedEditor()">
+                打开编辑
+              </button>
             </div>
             <pre class="slot-body">{{ slot.text || '…' }}</pre>
           </div>
@@ -268,7 +271,7 @@
             </span>
             <span class="badge badge-plain">{{ PLATFORM_LABELS[c.platform || ''] || '未选平台' }}</span>
             <span class="item-title">{{ c.title || c.topic || '（无标题草稿）' }}</span>
-            <span v-if="c.published_at" class="text-sm text-muted">发布于 {{ formatTime(c.published_at) }}</span>
+            <span v-if="c.status === 'published' && c.published_at" class="text-sm text-muted">发布于 {{ formatTime(c.published_at) }}</span>
             <span class="item-time text-sm text-muted">{{ formatTime(c.updated_at) }}</span>
             <button class="btn btn-sm btn-danger" @click.stop="askRemoveItem(c)">删除</button>
           </div>
@@ -303,9 +306,19 @@
           <span v-else class="wf-stage current">已归档</span>
           <span style="flex: 1"></span>
           <button
+            v-if="editorPrevious"
+            class="btn"
+            :disabled="saving"
+            :title="editorPrevious.hint"
+            @click="runEditorPrevious()"
+          >
+            {{ editorPrevious.label }}
+          </button>
+          <button
             v-if="editorNext && editorNext.key !== 'done' && editorNext.key !== 'unknown'"
             class="btn btn-primary"
-            :disabled="saving"
+            :disabled="saving || imagePlanBlocking"
+            :title="imagePlanBlocking ? '先选一套配图方案，或取消配图流程' : editorNext.hint"
             @click="runEditorNext()"
           >
             {{ editorNext.label }}
@@ -318,6 +331,9 @@
           style="margin-top: 2px"
         >
           {{ editorNext.hint }}
+        </div>
+        <div v-if="imagePlanBlocking" class="alert alert-warning image-plan-blocking">
+          配图方案还没选：先在下方选一套方案（或点「取消」退出配图流程），再点「{{ editorNext?.label || '下一步' }}」。
         </div>
 
         <!-- 已通过/已发布：直接给发布要用的复制动作（正文 + 配图） -->
@@ -400,7 +416,7 @@
               </div>
               <div class="text-sm text-muted image-plan-pages">
                 <div v-for="(pg, pi) in p.pages" :key="pi">
-                  {{ pi + 1 }}. {{ roleName(pg.role) }}：{{ pg.title || pg.points.join('、') || pg.visual }}
+                  {{ pi + 1 }}. {{ roleName(pg.role) }}：{{ pg.summary || pg.title || pg.points.join('、') || pg.visual }}
                 </div>
               </div>
               <div class="gen-row">
@@ -788,9 +804,9 @@
 
         <div class="edit-actions">
           <button class="btn btn-primary" :disabled="saving" @click="saveDraftEdit()">保存修改</button>
-          <button v-if="editor.status === 'draft'" class="btn" :disabled="saving" @click="setStatus('review')">提交审核</button>
-          <button v-if="editor.status === 'review'" class="btn" :disabled="saving" @click="setStatus('approved')">审核通过</button>
-          <button v-if="editor.status === 'approved' || editor.status === 'draft'" class="btn" :disabled="saving" @click="markPublished()">标记已发布</button>
+          <button v-if="editor.status === 'draft'" class="btn" :disabled="saving || imagePlanBlocking" @click="setStatus('review')">提交审核</button>
+          <button v-if="editor.status === 'review'" class="btn" :disabled="saving || imagePlanBlocking" @click="setStatus('approved')">审核通过</button>
+          <button v-if="editor.status === 'approved' || editor.status === 'draft'" class="btn" :disabled="saving || imagePlanBlocking" @click="markPublished()">标记已发布</button>
           <button v-if="editor.status !== 'archived'" class="btn" :disabled="saving" @click="setStatus('archived')">归档</button>
           <button v-else class="btn" :disabled="saving" @click="setStatus('draft')">恢复为草稿</button>
           <button class="btn" @click="regenOnEditor()" :disabled="marketing.contentGenStreaming || genStarting">
@@ -899,7 +915,8 @@ import {
   CONTENT_WORKFLOW_STAGES,
   contentWorkflowIndex,
   deriveGenerationSteps,
-  nextContentAction
+  nextContentAction,
+  previousContentAction
 } from '../generationSteps'
 import {
   useMarketingStore,
@@ -1025,6 +1042,15 @@ const truncationReasonText = computed(() => {
 /** 编辑弹窗里的当前状态在流水线的位置 / 下一步动作 */
 const workflowIndex = computed(() => contentWorkflowIndex(editor.value?.status))
 const editorNext = computed(() => (editor.value ? nextContentAction(editor.value.status) : null))
+/** 上一步：review/approved/published 才给；draft/archived 不显示 */
+const editorPrevious = computed(() => (editor.value ? previousContentAction(editor.value.status) : null))
+/** 配图方案还没选完时，编辑弹窗的「下一步」必须挡住（否则没选方案就提交审核）。
+ * 只挡真正推进流程的 next（提交审核/审核通过/标记发布）；归档恢复、已完成不受影响。 */
+const imagePlanBlocking = computed(() => {
+  const key = editorNext.value?.key
+  if (key !== 'submit-review' && key !== 'approve' && key !== 'publish') return false
+  return imageProposalOpen.value || (imageConfirmOpen.value && imagePlanPages.value.length === 0)
+})
 /** 三路面板是否收起（收起后结果仍保留，可重新打开；区别于「丢弃」） */
 const genCollapsed = ref(false)
 /**
@@ -1252,11 +1278,24 @@ async function openAdoptedEditor() {
 
 /** 编辑弹窗右上角的「下一步」= 当前状态对应的动作（与底部按钮同一套 handler） */
 function runEditorNext() {
+  if (imagePlanBlocking.value) {
+    showToast('配图方案还没选完：先选一套方案，或点「取消」退出配图流程', 'warning')
+    return
+  }
   const key = editorNext.value?.key
   if (key === 'submit-review') return setStatus('review')
   if (key === 'approve') return setStatus('approved')
   if (key === 'publish') return markPublished()
   if (key === 'restore') return setStatus('draft')
+}
+
+/** 编辑弹窗右上角「上一步」：审核中→草稿、已通过→审核中、已发布→已通过 */
+function runEditorPrevious() {
+  const action = editorPrevious.value
+  if (!action) return
+  if (action.key === 'restore') return setStatus('draft')
+  if (action.key === 'submit-review') return setStatus('review')
+  if (action.key === 'approve') return setStatus('approved')
 }
 
 /** 弹窗关闭：未保存确认框开着时，ESC/遮罩只取消确认框（否则会重新 openConfirm 卡死） */
@@ -1297,7 +1336,9 @@ async function adoptSlot(slot: ContentAngleSlot) {
     const body = gen.contentType === 'shooting_script' ? slot.deliverable || slot.text : slot.text
     await marketing.updateContent(pid, gen.contentId, { content: body })
     adopted[slot.streamId] = true
-    showToast('已采用为正文（草稿），可继续编辑与审核', 'success')
+    // 采纳只覆盖同一篇正文：清掉其它 slot 的「已采用」标记，避免两处按钮都指向同一篇
+    for (const key of Object.keys(adopted)) if (key !== slot.streamId) delete adopted[key]
+    showToast('已采用为正文（草稿），可直接点「打开编辑」继续', 'success')
     await reload()
     if (editor.value?.id === gen.contentId) await refreshEditorFromDb(gen.contentId)
   } catch (e) {
@@ -2537,6 +2578,14 @@ function suggestionToProposal(
       title: page.title,
       points: page.points,
       visual: page.visual,
+      summary: (() => {
+        const base = page.title
+          ? `${page.title}${page.points.length ? ` / ${page.points.join(' / ')}` : ''}`
+          : page.points.length
+            ? page.points.join(' / ')
+            : page.visual
+        return role.id === 'cover' && page.title ? `${base}（图上标题会压到 7 字以内）` : base
+      })(),
       references: [],
       prompt: composePagePrompt({
         style,
@@ -3102,6 +3151,7 @@ onBeforeUnmount(() => {
 .image-proposal-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .image-plan-roles { margin: 4px 0 6px; }
 .image-plan-pages { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.image-plan-blocking { margin-top: var(--space-2); }
 .image-ref-upload { cursor: pointer; }
 .image-ref-upload.disabled { cursor: not-allowed; opacity: 0.6; }
 .image-ref-input { display: none; }

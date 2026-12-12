@@ -293,7 +293,7 @@ try {
   await r.check('A10', '生成步骤推导：资料包 → 生成 → 落库 → 采用（含流式/部分/失败/已采用）', async () => {
     const modPath = bundleEntry('plugins/marketing/ui/generationSteps.ts', 'generation-steps.mjs')
     const mod = await import(pathToFileURL(modPath).href)
-    const { deriveGenerationSteps, nextContentAction, CONTENT_WORKFLOW_STAGES, contentWorkflowIndex } = mod
+    const { deriveGenerationSteps, nextContentAction, previousContentAction, CONTENT_WORKFLOW_STAGES, contentWorkflowIndex } = mod
 
     const angle = (over = {}) => ({ streaming: false, done: false, aborted: false, errorCode: null, text: '', ...over })
     const base = { knowledgeIncluded: 3, knowledgeTotal: 5, packReady: true, adoptedCount: 0, streaming: false }
@@ -388,6 +388,23 @@ try {
       assert(action.hint.length > 0, '每个动作都要有 hint')
     }
     assertEq(CONTENT_WORKFLOW_STAGES.length, 4, '流水线 4 段')
+    // 上一步：review/approved/published 有，draft/archived 没有
+    const prevCases = {
+      draft: null,
+      review: 'restore',
+      approved: 'submit-review',
+      published: 'approve',
+      archived: null
+    }
+    for (const [status, expectedKey] of Object.entries(prevCases)) {
+      const action = previousContentAction(status)
+      if (expectedKey === null) {
+        assertEq(action, null, `status=${status} 不应有上一步`)
+      } else {
+        assertEq(action?.key, expectedKey, `status=${status} 的上一步 key`)
+        assert(action?.label.includes('上一步'), '上一步按钮文案要明确')
+      }
+    }
     assertEq(contentWorkflowIndex('draft'), 0, 'draft 在第 1 段')
     assertEq(contentWorkflowIndex('published'), 3, 'published 在第 4 段')
     assertEq(contentWorkflowIndex('archived'), -1, 'archived 不在流水线')
@@ -412,6 +429,56 @@ try {
     // 编辑弹窗工作流
     assert(/class="workflow-bar"/.test(code) && /CONTENT_WORKFLOW_STAGES/.test(code), '编辑弹窗要有状态流水线')
     assert(/runEditorNext\(/.test(code) && /nextContentAction\(/.test(code), '下一步按钮走统一动作映射')
+    assert(
+      /v-if="editorPrevious"/.test(code) && /@click="runEditorPrevious\(\)"/.test(code),
+      '上一步按钮必须真的渲染（不只查函数名）'
+    )
+    const blockingComputed = code.match(/const imagePlanBlocking = computed\(\(\) => \{([\s\S]*?)\n\}\)/)
+    assert(Boolean(blockingComputed), '找到 imagePlanBlocking computed')
+    assert(
+      /editorNext\.value\?\.key/.test(blockingComputed[1]) &&
+        /submit-review/.test(blockingComputed[1]) &&
+        /approve/.test(blockingComputed[1]) &&
+        /publish/.test(blockingComputed[1]) &&
+        /imageProposalOpen/.test(blockingComputed[1]) &&
+        /imageConfirmOpen/.test(blockingComputed[1]),
+      '门禁要依赖 editorNext key（提交/通过/发布）与提案/确认页状态'
+    )
+    // 顶部 workflow-bar 与底部 edit-actions 必须分别受门禁约束（分开截，防止底部命中冒充顶部）
+    const workflowBody = pageSrc.slice(
+      pageSrc.indexOf('class="workflow-bar"'),
+      pageSrc.indexOf('class="workflow-bar"') + 1600
+    )
+    assert(
+      /class="btn btn-primary"[\s\S]{0,240}?:disabled="saving \|\| imagePlanBlocking"/.test(workflowBody),
+      '顶部「下一步」必须受门禁约束'
+    )
+    const editActionsBody = pageSrc.slice(
+      pageSrc.indexOf('class="edit-actions"'),
+      pageSrc.indexOf('class="edit-actions"') + 1600
+    )
+    assert(
+      (editActionsBody.match(/:disabled="saving \|\| imagePlanBlocking"/g) ?? []).length >= 3,
+      '底部提交/审核/发布按钮都要受门禁约束'
+    )
+    const codeNoComments = stripComments(pageSrc)
+    assert(
+      /v-if="imagePlanBlocking"[^>]*class="alert alert-warning/.test(codeNoComments) &&
+        /配图方案还没选/.test(codeNoComments),
+      '黄色提示必须真的渲染（不能靠注释通过）'
+    )
+    assert(/\{\{\s*pg\.summary \|\|/.test(code), '方案卡要真的用 summary 展示完整文字')
+    const prevBody = stripComments(sliceFn(pageSrc, 'runEditorPrevious'))
+    assert(
+      /editorPrevious\.value/.test(prevBody) && /action\.key/.test(prevBody),
+      '上一步动作必须消费 previousContentAction 的 key（不能手写死映射）'
+    )
+    // 采纳后直接给「打开编辑」按钮（不用去别处找）
+    assert(
+      /adopted\[slot\.streamId\] === true"[\s\S]{0,220}打开编辑/.test(pageSrc) &&
+        /@click="openAdoptedEditor\(\)"/.test(pageSrc),
+      '采纳后要出现直接打开编辑的按钮'
+    )
     // 生成记录自动刷新（DB 已 done，UI 必须刷新）——锁「watch 块体里真的调了 loadRuns」
     assert(/scheduleRunsPoll/.test(code), '要有生成记录轮询（否则一直显示生成中）')
     assert(
@@ -532,7 +599,9 @@ try {
     assert(confirmWatch > confirmDecl, 'confirmDialog 的 watch 必须写在声明之后')
 
     // 按钮高度：workflow 主按钮与 Key 行不得再用 btn-sm（只保留紧凑区的 btn-sm）
-    assert(/class="btn btn-primary"\s*\n\s*:disabled="saving"/.test(pageSrc), 'workflow 主按钮要用 .btn（不得 btn-sm）')
+    // 2026-12-12：主按钮新增「配图方案未选」门禁，disabled 变成 saving || imagePlanBlocking；
+    // 断言改为前缀匹配，仍锁「class 是 .btn.btn-primary + disabled 以 saving 开头」，防止退化成 btn-sm。
+    assert(/class="btn btn-primary"\s*\n\s*:disabled="saving/.test(pageSrc), 'workflow 主按钮要用 .btn（不得 btn-sm）')
     const keyRow = pageSrc.slice(pageSrc.indexOf('@click="saveImageKey()"') - 300, pageSrc.indexOf('@click="saveImageKey()"'))
     assert(!/btn-sm/.test(keyRow), '配图 Key 行按钮不得用 btn-sm（与输入框同高）')
     // 生图方案：先提案（风格 + 分页 + 每页文字）→ 逐页确认（用途/提示词/参考图）

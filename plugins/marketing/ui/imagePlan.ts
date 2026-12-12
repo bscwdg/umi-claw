@@ -224,12 +224,14 @@ export function defaultRolesForCount(count: number): ImageRoleId[] {
 
 export interface ImagePagePlan {
   role: ImageRoleId
-  /** 页面主标题（封面/金句/结尾用） */
+  /** 页面主标题（封面/金句/结尾用；进 prompt 时按字数裁剪） */
   title: string
   /** 页面副标题/要点（内容页/步骤页用） */
   points: string[]
   /** 画面描述（用户可改） */
   visual: string
+  /** 方案卡展示用的完整摘要（不受 prompt 字数裁剪影响，避免「内容被裁剪」误解） */
+  summary?: string
   /** 最终提示词（确认页展示/可编辑；生成时原样发送） */
   prompt: string
   /** 参考图（data URL；图生图时作为参考，最多 3 张） */
@@ -275,58 +277,76 @@ export function extractSentences(content: string | null | undefined, max = 8): s
 }
 
 /** 方案里每页的标题/要点：第一页用标题，内容页用正文句子，末页给行动语 */
-function pageContentForRole(
+export function pageContentForRole(
   role: ImageRoleId,
   input: ImagePlanInput,
   sentences: string[]
-): { title: string; points: string[]; visual: string } {
+): { title: string; points: string[]; visual: string; summary: string } {
   const subject = clip(String(input.topic ?? '').trim() || String(input.title ?? '').trim() || '商家主推卖点', 18)
-  const articleTitle = clip(String(input.title ?? '').trim() || String(input.topic ?? '').trim() || subject, 14)
+  const rawTitle = String(input.title ?? '').trim() || String(input.topic ?? '').trim() || subject
+  const articleTitle = clip(rawTitle, 14)
+  // 方案卡展示用：最多 40 字（远大于图上标题的 7 字限制），避免「内容被裁剪」的误解
+  const displayTitle = clip(rawTitle, 40)
   switch (role) {
     case 'cover':
       return {
         title: clip(articleTitle, 7),
         points: [clip(`${subject}`, 15)],
-        visual: `${subject}作为画面主体，突出其最有记忆点的特征，背景/道具围绕它展开`
+        visual: `${subject}作为画面主体，突出其最有记忆点的特征，背景/道具围绕它展开`,
+        summary: `${displayTitle}（图上标题会压到 7 字以内）`
       }
     case 'content': {
       const points = (sentences.length ? sentences : [subject]).slice(0, 3)
-      return { title: clip('这篇讲什么', 10), points, visual: `${subject}相关的内容卡片/信息图，把「${points.join('、')}」视觉化` }
+      return {
+        title: clip('这篇讲什么', 10),
+        points,
+        visual: `${subject}相关的内容卡片/信息图，把「${points.join('、')}」视觉化`,
+        summary: points.join(' / ')
+      }
     }
     case 'steps': {
       const points = (sentences.length ? sentences : [subject]).slice(0, 3)
-      return { title: clip('按步骤来', 8), points, visual: `把「${points.join('、')}」拆成 1/2/3 三步的画面` }
+      return {
+        title: clip('按步骤来', 8),
+        points,
+        visual: `把「${points.join('、')}」拆成 1/2/3 三步的画面`,
+        summary: points.map((point, index) => `${index + 1}. ${point}`).join(' / ')
+      }
     }
     case 'detail':
       return {
         title: '',
         points: [],
-        visual: `${subject}的局部特写：材质/纹理/使用动作，浅景深，突出细节品质`
+        visual: `${subject}的局部特写：材质/纹理/使用动作，浅景深，突出细节品质`,
+        summary: `${subject}的材质/使用动作特写`
       }
     case 'scene':
       return {
         title: '',
         points: [],
-        visual: `${subject}的使用场景/环境：真实空间、自然光、有人使用痕迹`
+        visual: `${subject}的使用场景/环境：真实空间、自然光、有人使用痕迹`,
+        summary: `${subject}的真实使用环境`
       }
     case 'compare':
       return {
         title: '',
         points: [clip('普通', 6), clip('高点击', 6)],
-        visual: `左右对比「普通做法」与「更好的做法」，用两张卡片/两个状态呈现${subject}的差异`
+        visual: `左右对比「普通做法」与「更好的做法」，用两张卡片/两个状态呈现${subject}的差异`,
+        summary: `普通做法 vs 高点击做法（${subject}）`
       }
     case 'quote': {
       const quote = clip(sentences[0] ?? subject, 18)
-      return { title: quote, points: [], visual: `把「${quote}」做成大字金句图，背景简洁` }
+      return { title: quote, points: [], visual: `把「${quote}」做成大字金句图，背景简洁`, summary: quote }
     }
     case 'ending':
       return {
         title: clip('先收藏', 7),
         points: [clip('下次直接用', 8)],
-        visual: `延续整组风格的收尾页，画面简洁，留出行动语位置`
+        visual: `延续整组风格的收尾页，画面简洁，留出行动语位置`,
+        summary: '先收藏 / 下次直接用'
       }
     default:
-      return { title: clip(subject, 7), points: [], visual: subject }
+      return { title: clip(subject, 7), points: [], visual: subject, summary: subject }
   }
 }
 
@@ -378,6 +398,7 @@ export function buildImagePlanProposals(
         title: pageContent.title,
         points: pageContent.points,
         visual: pageContent.visual,
+        summary: pageContent.summary,
         prompt,
         references: []
       }
