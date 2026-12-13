@@ -34,7 +34,12 @@ import {
   resolveNodePath,
   domainSrc
 } from './_lib.mjs'
-import { extractServiceRefs, findUndeclaredServiceRefs } from '../scripts/plugin-service-scan.mjs'
+import {
+  extractServiceRefs,
+  findUndeclaredServiceRefs,
+  maskCommentsAndStrings,
+  maskCommentsKeepStrings
+} from '../scripts/plugin-service-scan.mjs'
 
 const r = new Recorder('Phase 0 · 插件内核（manifest / registry / lifecycle / UI registry）')
 
@@ -599,27 +604,60 @@ await r.check('P32', '渲染端边界：插件 UI 只准经 hostBridge 触达 wi
     /globalThis[\s\S]{0,20}?window[\s\S]{0,20}?\.api/.test(src)
   let bridgeSeen = false
   for (const file of files) {
-    // 去掉注释再扫：注释里解释「不要用 window.api」不该被当成违规
-    const src = readFileSync(file, 'utf-8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\/\/.*$/, ''))
-      .join('\n')
+    const rawSrc = readFileSync(file, 'utf-8')
+    // 为什么用词法掩码而不是逐行删注释：`imageGen.ts` 的 `SKILL_RUNNER_CODE` 是一段
+    // 交给 `node -e` 的**字符串**（里面有 require('fs')），它不是插件运行时在 require；
+    // 只删注释会把字符串里的 require( 当违规（对，2026-12-12 起 P32 一直假红）。
+    // 掩码保留换行，便于按行号定位；已知边界（正则字面量不识别、模板 ${} 内表达式整体被掩掉）
+    // 与 boundary.accept 同档。
+    const codeSrc = maskCommentsAndStrings(rawSrc)
+    // import 检查要保留普通字符串内容（'electron' 是字符串字面量，掩掉就检不出）
+    const stringSrc = maskCommentsKeepStrings(rawSrc)
+    // 方括号写法 window['api'] 的 'api' 是字符串字面量：必须在保留字符串的掩码上扫。
+    // 只扫 codeSrc 会让这条旧防线静默失效（2026-12-13 对抗审查 B1 实测漏检）。
+    const hostApiBracket = /window\s*\[\s*['"]api['"]\s*\]/.test(stringSrc)
     const name = file.replace(repoRoot, '')
-    assert(!/window\.electron/.test(src), `${name} 不应使用 window.electron`)
-    assert(!/from ['"]electron['"]/.test(src), `${name} 不应 import electron`)
-    assert(!/require\(/.test(src), `${name} 不应 require`)
+    assert(!/window\.electron/.test(codeSrc), `${name} 不应使用 window.electron`)
+    assert(!/from\s*['"]electron['"]/.test(stringSrc), `${name} 不应 import electron`)
+    assert(!/require\(/.test(codeSrc), `${name} 不应 require`)
     // 纯 UI 插件不需要调 IPC；一旦调了，必须走宿主注入的 host.invoke（而不是 window.api）
-    if (/\.invoke\(/.test(src)) {
-      assert(/host\.invoke/.test(src), `${name} 调 IPC 时必须走 host.invoke`)
+    if (/\.invoke\(/.test(codeSrc)) {
+      assert(/host\.invoke/.test(codeSrc), `${name} 调 IPC 时必须走 host.invoke`)
     }
     // window.api 只允许出现在桥接层（Phase 4 把 80+ 处直连收敛到一处，后续换 host.invoke 只改一个文件）
     // 覆盖点号、可选链、方括号、解构与「先赋给变量再取」等常见绕过写法
-    if (touchesHostApi(src)) {
+    if (touchesHostApi(codeSrc) || hostApiBracket) {
       assertEq(file, bridge, `${name} 直接用了 window.api——请改走 plugins/shared/hostBridge`)
       bridgeSeen = true
     }
   }
+  // 合成探针：锁住「掩码不能把真违规也掩掉」——字符串/模板里的是文案，代码里的必须命中
+  assertEq(
+    /require\(/.test(maskCommentsAndStrings('const runner = "const fs=require(\'fs\')"')),
+    false,
+    '字符串文案里的 require( 不应计为违规（否则 node -e runner 会假红）'
+  )
+  assertEq(
+    /require\(/.test(maskCommentsAndStrings('const runner = `require("fs")`')),
+    false,
+    '模板字符串里的 require( 不应计为违规'
+  )
+  assertEq(/require\(/.test(maskCommentsAndStrings('const fs = require("fs")')), true, '真实代码里的 require( 必须命中')
+  assertEq(
+    /from\s*['"]electron['"]/.test(maskCommentsKeepStrings("import { app } from 'electron'")),
+    true,
+    '真实 import electron 必须命中（保留字符串内容）'
+  )
+  assertEq(
+    /window\s*\[\s*['"]api['"]\s*\]/.test(maskCommentsKeepStrings("const api = window['api']")),
+    true,
+    '方括号 window[\'api\'] 必须命中（保留字符串的掩码）'
+  )
+  assertEq(
+    /window\s*\[\s*['"]api['"]\s*\]/.test(maskCommentsAndStrings("const api = window['api']")),
+    false,
+    '前置说明：全掩码会漏方括号写法 → 必须用 stringSrc 单独扫'
+  )
   // 合成探针：锁住旧版漏检的三类写法（解构 / 变量中转 / globalThis）
   for (const sample of [
     'const { api } = window',

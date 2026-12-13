@@ -318,6 +318,7 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 | `.completeness-nudge`（TodayPage） | 完整度提示的文本链接式按钮 | 行内文本，不占按钮档 |
 | `.hint-link`、`.link-btn`、`.btn-link`、`.title-link` | 行内文本链接按钮（插件管理「设置页」、热点「来源」等） | 文本行内，不占按钮档；不得用于主/次操作 |
 | `.mini`（PetWindow） | 桌宠裸页面小钮 | 22×22，桌宠透明窗文档化例外 |
+| `.image-ref-remove`（ContentCenter 参考图缩略图）、`.cover-ref-remove`（CoverStudio 封面参考图缩略图） | 缩略图角标移除钮（非动作按钮） | 固定 16×16 / 18×18，浮在缩略图右上角，不参与按钮比较 |
 | `.tab`（PluginDetailDialog） | 插件详情页签 | 与 VoicePage/ContentCenter 等 `.tab` 同口径，组内同高；**新增**在 §3.12 统一登记 |
 | `.work-notice-overlay/.work-notice-card`（WorkNoticeGate） | 工作须知全屏阻断门禁 | 保留本地结构（首启阻断语义特殊），但必须有 `role="dialog"`/`aria-modal`；遮罩/卡片外观照 §3.6 |
 | `.hint`（CharacterPage / CharacterSettings） | 角色页卡片内说明文字 | 等价 `.form-hint` + 顶部 12px 间距；角色页历史命名保留，新代码用 `.form-hint` |
