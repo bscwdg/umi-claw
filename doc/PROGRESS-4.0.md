@@ -5704,3 +5704,35 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **验收**：`content-images` A10 增 `previousContentAction` 五状态断言（draft/review/approved/published/archived）；A11 增真断言——「上一步」按钮渲染、`runEditorPrevious` 消费 action key、`imagePlanBlocking` 依赖 `editorNext.key`（submit-review/approve/publish）与提案/确认页、顶部 workflow-bar 与底部 edit-actions 分别受门禁、黄色提示块（剥注释后）真实渲染、卡片用 `pg.summary`、采纳后 per-slot「打开编辑」按钮；A13 原「workflow 主按钮用 .btn」断言因新增门禁多一个 disabled 条件，改为前缀匹配并注明理由。`content` C5 增「退回草稿后重新发布要刷新 published_at」。`image-plan` P4 增 `summary` 断言：封面完整标题（展示 40 字，图上仍 7 字）、角色前缀不重复、内容页首要点、8 种用途摘要非空。实测 image-plan 6/6、content-images 16/16、content 19/19；typecheck:web/vue、build、boundary、diff-check 见提交记录。
 
 **审查修正**：方案卡摘要去掉角色前缀（模板已渲染用途名）；门禁只在 submit-review/approve/publish 生效（归档恢复/已完成不受影响），顶部与底部按钮同锁；删除无效的 `genCollapsed=false`；重新发布（approved/draft→published）刷新 `published_at`，列表只在 status=published 时显示发布时间；采纳一个 slot 时清掉其它 slot 的「已采用」（同一篇正文只有一处入口）；AI 方案摘要与本地摘要格式统一。
+
+## 2026-12-13 · 模型用量卡片重构：逐调用口径 + 小时分桶 + 30 分钟缓存（PLAN-5.0-AI §3.4 Phase 2.6）
+
+**用户反馈**
+1. 控制台「模型用量」每次点进来都在加载，切维度/范围也一直刷新，希望缓存半小时或可自设；
+2. 一天的数据只有一根柱太单调，应按时间段展示；
+3. 用户贴出的「今天 12-13 00:00–18:10 共 80 次调用 / 518.8 万 token」和控制台数字对不上，要求核查。
+
+**核查结论（独立只读审计 + 对抗审查补全，固定 END=2026-12-13 18:11:42）**
+- 报告不成立，但要分开说两层错误：① **窗口起点错**——报告数字（80 次 / 5,187,836 = 518.8 万）只在起点 `1797062400000`（= 12-12 16:00 本地，比今天 0 点早 8 小时）时精确成立；② **漏读压缩转录**——报告脚本只读 `event_json` 明文，漏了 `event_zstd`（zstd 压缩）行里的真实调用（今天约 17%、30 天约 13% token），所以它连自己窗口的真值都低估。
+- 补全压缩行后的真值：今天（12-13 00:00–18:11:42）= **70 次 / 4,788,880 token（478.9 万）**；按报告截止点 18:11:20 = 67 次 / 4,690,983（469.1 万）。报告窗口 [12-12 16:00, 18:11:20] 真值 = 98 次 / 6,112,727（611.3 万）。因此报告 518.8 万 **比自称的今天窗口高 10.6%**，但**比它实际窗口的真值低 15.1%**（漏掉 92.5 万压缩行 token）；它把 12-12 16:00–24:00 的约 142 万（AI抖音文案 14 次/58.5 万、每日汇总 7 次/23.2 万、心跳/feiyu 等）算了进去，只是被漏读部分抵消了一部分。
+- 根因：报告脚本算 0 点时 `[DateTimeOffset](Get-Date).Date.ToUnixTimeMilliseconds()` 成员绑定失败，兜底写成「本地 0 点先转 UTC 再减 UTC epoch」= 0 点 − 8h；且读转录时只取 `event_json`，未解 `event_zstd`。
+- 旧卡片口径同样对不上：`sessions list` 的 `totalTokens` 实际是「最后一次调用的 context 快照」（心跳 main:main 122,455 恰等于 18:07 单次 ctx，而当天 25 次累计 2,623,565），且后台会话 `updatedAt` 陈旧（心跳停 12-12 18:34、cron 停 12-02）；旧卡片 1 天口径 18:21 实测只显示 **56.5 万**，同刻（18:21:24）逐调用真实 **89 次 / 559.5 万（少计 89.9%）**，还混入 11 个今天零调用会话的 33.3 万陈旧快照。
+
+**实现（Phase 2.6）**
+- `services/sessionUsage.ts` 重写：只读本地 agent 库（`<configDir>/agents/*/agent/openclaw-agent.sqlite`，`DatabaseSync({readOnly:true})`，独立便携 Node 子进程 + 参数数组不走 shell），按窗口取 `transcript_events` 里含 `message.usage` 的事件；**同一行可能是 `event_json` 明文或仅存 `event_zstd` 压缩**，两种都读（`zlib.zstdDecompressSync`），只读明文会漏今天约 17%/30 天约 13% token；逐调用真实模型取 `message.model`（缺失才回落 `session_windows.model`，避免会话切模型后 token 归错模型——旧实现按明文口径 30 天约 31.6%、补全 zstd 后全量口径 28.9% 归错）；usage 三字段全 0 的注入型消息（delivery-mirror 等）跳过，不计调用数。`totalTokens = input + cacheRead + output` 逐调用累加，不读 `contextUsage.promptTokens`；窗口级缓存（键由 IPC 传：days 路径 `days:n:start日`、自定义 `startMs:endMs`；默认 30 分钟，`maxAgeMs` 夹紧 [0,24h]，`refresh` 强制）+ 单飞 + 失败 stale 回落（有缓存不再重试）；`scanned` 只算成功完成查询的库（打开成功但查询失败不算）：全失败→READ_FAILED、一个都没有→NO_AGENT_DB；纯函数 `classifySessionKey/localDateKey/localHourKey/buildBucketKeys/normalizeUsageRow/parseReadOutput/aggregateSessionUsage`（day/hour 连续桶、model/plugin 双维度、callCount/sessionCount 去重）。
+- `ipc/host/sessionUsage.ts`：通道不变；`{days|startMs/endMs, bucket, model, maxAgeMs, refresh}`；≤30 天、未来点/单边拒绝回 `VALIDATION_ERROR`；同日 hour / 跨日 day；days 路径传稳定的 cacheKey（否则 endMs=now 会让缓存永不命中、stale 不可达）；`READ_TIMEOUT→OPENCLAW_TIMEOUT`、其余→`OPENCLAW_NOT_READY`。
+- `startup/sessionUsage.ts`：去 port/prewarm，只注入 dataDir/nodePath；`preload` 的 `SessionUsageSummaryView` 换新形状并加参数。
+- `SessionUsageCard.vue` 重写：挂载即读（不再依赖网关 ready）；一次响应含双维度，切换「按模型/按插件」/模型下拉纯本地 0 IPC；模块级 `SUMMARY_CACHE`（上限 8）跨重挂载存活，默认 30 分钟 + 下拉 5/15/30/60（`localStorage: umi.sessionUsage.cacheMinutes`），过期才后台静默刷新（旧数据保留 + 「更新中…」），刷新传 `refresh:true`；单日固定 24 根小时柱（每 3 小时刻度）、跨日按天柱；图表刻度按柱内堆叠总和取 max（避免多段时溢出 viewBox）；摘要行给调用数/合计/缓存读占比/新输入/输出/会话/更新时刻/stale，plugin 维度显式提示「按插件汇总全部模型」，error 文案改「本地用量库…」；`Dashboard.vue` 去掉 `:gateway-ready`。
+
+**验收（实测）**
+- `node test/session-usage.accept.mjs`：**31/31**（重写 25 + 修复轮 6：Z1 真 SQLite fixture 覆盖 event_json/event_zstd/message.model/零用量/坏 JSON/缺 session_windows；Z2 坏库语义（能打开但查询失败 → scanned=0/failures=1 → READ_FAILED 而非空数据）；C9 days 风格 cacheKey 命中/过期/stale；C10 有缓存不重试、无缓存重试；C11 scanned 三态；C12 cacheState 形状；另 C1 锁脚本即导出常量、I1 锁 kind、I3 锁 IPC cacheKey、W1 锁 zstd/message.model 断言）。
+- `node test/ui.accept.mjs`：**48/48**（U44 静态口径/缓存下拉/24 柱/样式门禁；U45 真挂载：首挂 1 次 IPC `{days:7,bucket:'day',maxAgeMs:1800000}`、同窗口二次挂载 0 IPC、切维度/换模型 0 IPC、1 天窗口 24 rect、空态/失败重试）。
+- `npm run typecheck:node` 0 错；`typecheck:web` 0 错；`typecheck:vue` 45<52 通过；`check:boundary` 0/0/0/0；`check:style-tokens` 老文件冻结/新文件零违规；`npm run build` 通过（renderer 产物含新的 Dashboard chunk）。
+- 真机只读冒烟（便携 Node 读本机 agent 库，含 zstd 压缩行）：今天 18:11:42 窗口 **70 次 / 4,788,880 token**，与独立审计脚本逐 token 一致；读取耗时 1 天 234ms / 7 天 312ms / 30 天 637ms（4,144 条记录），缓存二次调用 0ms。旧卡片 18:21:24 口径 56.5 万 vs 同刻真实 89 次 / 559.5 万 → 少计约 89.9%。
+
+**审查**
+- 首轮独立对抗审查（base `2728995`、13 个文件）判「不可提交」：P0 漏读 `event_zstd`（30 天 13.3% / 今天约 17% token）、P1 模型维度用会话模型（旧实现明文口径 30 天 31.6% 归错；补全 zstd 后全量口径 28.9%）、P1 days 路径缓存键含 now 永不命中且 stale 不可达、P1 数据源零测试覆盖；另登记 14 条 P2。
+- 处置：P0 / P1-2 / P1-3 已修（见上）；P1-4 补 Z1 真库 fixture + days 缓存/降级/重试用例；P2 已修 scanned 语义、零用量计数、重试语义、堆叠刻度、错误文案、渲染端缓存上限与文档数字；接受登记（不阻塞）：部分库失败只日志（P2-6）、DST 日固定 24 柱（P2-10）、模型筛选下 sessionCount 按桶相加（P2-13，已加 title 说明）、plugin 维度不做 model 交叉筛选（P2-18，已加可见说明）、失败码坍缩到 OPENCLAW_*（P2-14 已改文案）。
+- 第二轮复核（同一审查者）：P0/P1 全部「属实已修」，用「独立复算 + 生产路径探针 + 5 个变异」验证（独立脚本得到 18:11:20 67/4,690,983、18:11:42 70/4,788,880、报告窗口 98/6,112,727、18:21:24 89/5,595,241，逐 token 一致；98 vs 首轮 99 的差来自新增零用量过滤；变异关 zstd/改回会话模型/output 恒 0/去零用量过滤/去 days cacheKey 均变红），结论「可提交」，无新 P0/P1。
+- 复核后按建议再修 3 条 P2：① `scanned` 改为「成功完成查询的库数」，打开成功但查询全失败不再假成功空数据（全失败→READ_FAILED）；② `parseReadOutput` 注释同步；③ 本文旧卡片数字统一为 559.5 万/89.9%，31.6% 补注明分母，审查段 P2 编号对齐。另登记接受：自定义区间结束日=今天时缓存键含 now（重复应用同区间重读一次，200–500ms）、Z1 依赖 Node ≥22.15 的 node:zlib zstd（CI node 22 最新版满足）。
+- 最终门禁（修复后重跑）：`session-usage` **31/31**（含 Z2 锁「全库查询失败不再假成功」）、`ui.accept` **48/48**、typecheck:node/web 0 错、typecheck:vue 45<52、check:boundary 0/0/0/0、check:style-tokens 零违规、`git diff --check` 0、`npm run build` 通过。

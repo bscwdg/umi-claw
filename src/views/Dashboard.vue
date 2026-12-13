@@ -114,8 +114,9 @@
       </div>
     </div>
 
-    <!-- Phase 2.5：模型用量（按会话累计）卡片，置于「最新日志」上方；ready 门禁由 clawStore 驱动，未就绪不发 CLI -->
-    <SessionUsageCard :gateway-ready="clawStore.ready" />
+    <!-- Phase 2.6：模型用量（按调用累计）卡片，置于「最新日志」上方；卡片挂载即读本地用量库，
+         不再依赖 clawStore.ready（判断口径来自逐调用 usage，与网关就绪无关） -->
+    <SessionUsageCard />
 
     <!-- Recent Logs Preview -->
     <div class="card">

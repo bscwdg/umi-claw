@@ -227,62 +227,69 @@ node test/prompt-snapshot.accept.mjs   # 5 check
 node test/eval.accept.mjs              # 12 check
 ```
 
-### 3.4 Phase 2.5：会话用量观测（2.5a / 2.5b）— ✅ 已收口 2026-12-03（见 PROGRESS 增量 81）
+### 3.4 模型用量观测（Phase 2.5 → Phase 2.6）— 2.5 已收口 2026-12-03；2.6 重构 2026-12-13
 
-**实现落地一览（实测）**
-- 后端：`services/sessionUsage.ts`（CLI 取数 + 5 分钟缓存 + 单飞 + 失败降级 + 纯函数分类/聚合）、`ipc/host/sessionUsage.ts`（`usage:sessions:summary`，≤30 天）、`startup/sessionUsage.ts`（薄接线）。
-- UI：`src/views/components/SessionUsageCard.vue`（模型下拉 / 1·7·30 天 / 自定义 / 堆叠 SVG / tooltip / 按模型按插件 / unknown 与空 tokens 可见），挂在 Dashboard「最新日志」上方。
-- 冷启动修复：**ready 门禁（未就绪不发 CLI）+ 单次 CLI 超时 30s→60s + 无缓存首调失败重试 1 次 + prewarm 预热**（`5bee5f7`），解决应用冷启动时报 `CLI_TIMEOUT` 的问题。
-- 验收：`test/session-usage.accept.mjs` 23 check（缓存/单飞/降级/聚合口径/真实 243 样本分类零丢失）；真机首调 18.8s、二调命中缓存。
-- 计数：新增该套件后 133→134（后续 P2-0 再加 `prompt-snapshot` → 135）。
+**为什么在 2.6 重做（2026-12-13 用户反馈 + 本机实数据）**
+- 2.5 用 `openclaw sessions list` 的会话累计 `totalTokens` 按 `updatedAt` 归日：后台会话（心跳/定时任务）的 `updatedAt` 与 `transcript_updated_at` 不同步，当天的消耗仍挂在昨天，控制台「今天」漏掉大头；且会话累计不能拆到小时，单日只能画一根柱。
+- 2.5 的 `sessions list` 的 `totalTokens` 实测是「最后一次调用的 context 快照」而非会话累计（心跳 122,455 = 18:07 单次 ctx，而当天 25 次累计 2,623,565），旧卡片 1 天口径只显示 56.5 万、同刻真实 500 万+。
+- 2.6 改为只读本地 agent 库 `transcript_events.message.usage` 的**逐调用**用量，按窗口分桶（同日 hour / 跨日 day），一次取数同时产出 model/plugin 两维度；缓存默认 30 分钟且用户可选 5/15/30/60 分钟。
+- 两个已踩的存储坑： transcript 同一行可能是 `event_json` 明文或仅存 `event_zstd`（zstd 压缩），**两种都要读**（只读明文漏今天约 17%、30 天约 13% token）；逐调用真实模型在 `message.model`，不能用会话级 `session_windows.model` 代替（同一会话会切模型：旧实现按明文口径 30 天约 31.6% token 归错，补全 zstd 后全量口径约 28.9%）。
+
+**2.5 历史实现（已不再使用，保留供回溯）**
+- 后端 `sessions list` CLI + 5 分钟缓存 + 单飞 + 失败降级；UI 按天堆叠柱；冷启动修复 `5bee5f7`（ready 门禁/60s 超时/重试 1 次/prewarm）；验收 `test/session-usage.accept.mjs` 23 check，真机首调 18.8s、二调命中缓存；计数 133→134。
 
 
-> 定位：把原 Phase 3 的「会话对账研究」中**只读、可观测**的部分前置，先让用户在控制台看到 OpenClaw 侧的会话累计用量；**不做阈值告警、不做账单、不写第二套表**。数据权威仍是 OpenClaw sessions（P1），Umi 只做只读映射、按天聚合与展示。
+> 定位（2.5 原文，2.6 已改为逐调用口径）：把原 Phase 3 的「会话对账研究」中**只读、可观测**的部分前置；**不做阈值告警、不做账单、不写第二套表**。2.6 起数据权威改为本地 agent 库的逐调用 usage，Umi 只做只读映射、分桶聚合与展示。
 > 触发依据（2026-12-03 本机真实样本，`openclaw sessions list --json --all-agents --limit all`，OpenClaw 2026.11.13，端口 3213）：243 个会话；冷查询 **13.89s**（热查询另计）；顶层为 `{ sessions, totalCount, hasMore, ... }`；12 条会话 `totalTokens` 为 `null`（`inputTokens` 字段缺失）；真实模型 3 个（`deepseek-v4.1-flash-economy`×207、`ark-code-latest`×35、`deepseek-v4.1-flash`×1）。
 
-#### 3.4.1 统计口径（硬约束，必须在 UI 文案与本文件中写清）
+#### 3.4.1 统计口径（硬约束，必须在 UI 文案与本节写清）
 
-1. **会话累计，不是单次调用**：每条 session 的 `totalTokens` 是该会话从创建到当前的**累计值**，含系统提示、工具定义、记忆检索、缓存读入（`cached_tokens`）与历史上下文，**不等于一次 chat completion 的用量**；与 Phase 1 的 `AiUsage`（`scope:'single-model-turn'`、`complete:false`）口径不同，两者不可直接相加或对账出「整轮成本」。
-2. **按 `updatedAt` 归日**：以 session 的 `updatedAt`（毫秒时间戳）落到本地时区的自然日；一个会话只计入其最后更新日，不按天拆历史（CLI 不提供逐日序列）。
-3. **`totalTokens` 含缓存/上下文**：直接采用 CLI 的 `totalTokens`，不自行用 `inputTokens + outputTokens` 重算（实测 `totalTokens=17269` 而 `input+output=885`，差额即上下文/缓存）。`inputTokens`/`outputTokens` 仅在 tooltip 中作辅助展示，缺失（`undefined`/`null`）时显示 `--`。
-4. **不做 Images**：本阶段只统计 token 文本用量；OpenClaw sessions JSON 无图像维度，UI 与聚合都不出现图片张数/图像成本。
-5. **空 tokens 单列**：`totalTokens` 为 `null`/`undefined`/非有限数的会话不计入任何模型的 token 合计，单独归入「空 tokens」桶（计数可见，token 记 0 并标注缺失），避免被当成 0 用量稀释均值，也不伪造为 0。
-6. **范围上限 30 天**：IPC 入参天数夹紧到 `1..30`；自定义区间长度 >30 天一律拒绝（`VALIDATION_ERROR`）。
+1. **逐调用累加，不是会话累计**：`totalTokens = input + cacheRead + output`，来自每次模型返回的 usage；不读 `contextUsage.promptTokens`（逐调用口径下它与 `input+cacheRead` 等价，统一用三字段，不依赖上游永远保持这个等价关系），也不用 sessions list 的会话累计值。
+2. **两种转录存储都要读**：`transcript_events` 的同一行可能是 `event_json` 明文，也可能仅存 `event_zstd`（zstd 压缩）；只读明文会漏今天约 17%、30 天约 13% 的真实调用。
+3. **逐调用模型**：按模型维度用 `message.model`；只有它缺失时才回落 `session_windows.model`，禁止直接用会话当前模型（同一会话会切模型）。
+4. **按消息落库时刻分桶**：day 用本地自然日 `YYYY-MM-DD`；hour 用本地时段 `YYYY-MM-DDTHH`。同一自然日窗口用 hour（最多 24 根柱），跨日窗口用 day。
+5. **窗口**：`days` 与自定义区间二选一，统一 ≤30 天；`days=N` = 含今天的最近 N 个本地自然日（起点为今天-(N-1) 的 0 点，终点 now）。
+6. **不做 Images / 不做成本账单**：只统计 token 文本用量；套餐成本显示 $0 不代表零消耗。
+7. **空 usage 行**：没有 `message.usage.input` 的事件不算调用（跳过），不伪造 0；非有限/负数 token 按 0 防御；usage 三字段全 0 的注入型消息（delivery-mirror 等）不是模型调用，不计 `callCount`。
+8. **只读**：只读 agent SQLite（WAL，`readOnly: true`，独立子进程），不写 OpenClaw、不建表、不写业务库。
 
-#### 3.4.2 Phase 2.5a：取数、缓存、聚合、IPC、卡片
+#### 3.4.2 Phase 2.6：取数、缓存、聚合、IPC、卡片
 
-**取数服务 `electron/main/services/sessionUsage.ts`（新增）：**
+**取数服务 `electron/main/services/sessionUsage.ts`（只读本地 agent 库）：**
 
-- 调 `openclaw sessions list --json --all-agents --limit all`，spawn 口径与 `approvalClient` 同构：**参数数组、不走 shell**；可执行文件走随包便携 Node（`configManager.getNodePath()`），入口 `<dataDir>/openclaw/node_modules/openclaw/openclaw.mjs`；环境用 `buildOpenClawEnv(dataDir, nodePath)`（已含 HOME/USERPROFILE/OPENCLAW_CONFIG_DIR/OPENCLAW_DATA_DIR 与 PATH 隔离），并显式传 `OPENCLAW_GATEWAY_PORT`（App 网关 3213，CLI 默认探 18789，同审批面 P0 坑）。
-- **5 分钟缓存 + 单飞 + 失败降级**（冷查询 13.89s，页面不能每次重拉）：
-  - 进程内缓存存活 `CACHE_TTL_MS = 5*60*1000`，命中且未过期直接返回，不 spawn；
-  - 单飞（in-flight Promise 复用）：并发请求合并为同一个 CLI 调用，禁止 N 个面板触发 N 个 13s 子进程；
-  - 失败降级：CLI 超时/无法启动/JSON 解析失败/网关不可达，返回结构化失败（可读 `code`，不抛到宿主）；**有未过期旧缓存时失败回落旧缓存并标注 `stale:true`**，无缓存则返回失败信封让卡片显示「暂不可用」，不白屏。
+- 用 `execFile` 起随包便携 Node（`configManager.getNodePath()`）跑只读脚本（`-e` + 参数数组，不走 shell）：脚本枚举 `<configDir>/agents/<agent>/agent/openclaw-agent.sqlite`，`new DatabaseSync(path, { readOnly: true })` 打开，按 `created_at` 窗口参数化查询 `transcript_events`；含 usage 的行可能存 `event_json` 明文，也可能只存 `event_zstd`（zstd 压缩），两种都读（`zlib.zstdDecompressSync`）；`LEFT JOIN session_windows` 取 `session_key/display_name`，模型优先 `message.model`、缺失回落 `w.model`；只回传白名单小字段（at/agentId/sessionId/sessionKey/displayName/model/input/output/cacheRead）。usage 三字段全 0 的注入型消息跳过。
+- `scanned` 只统计**成功打开**的库：全部打开失败 → `READ_FAILED`；一个库都没有 → `NO_AGENT_DB`；单个库失败只记 `failures` 不拖垮其它 agent，部分失败仍有数据时按成功返回（当前只写日志，不阻塞）。子进程超时 30s（本地库正常 <1s），stdout 上限 16MB。
+- **缓存按窗口隔离 + 单飞 + 失败降级**：缓存键由 IPC 传——days 路径 `days:<n>:<start日>`（`endMs=now` 直接做键会永不命中、stale 不可达）、自定义区间 `startMs:endMs`；默认 TTL 30 分钟，单次请求可用 `maxAgeMs` 覆盖（夹紧到 [0,24h]），`refresh:true` 强制重读；同窗口并发合并为一次子进程；失败时同窗口有旧缓存回 `stale:true`（有缓存不再重试），无缓存回失败信封。
 - **纯函数（不 import electron、不 spawn、可被 accept 直接 bundle 测）**：
-  - `classifySessionKey(key): SessionKeyKind`（2.5b 细化，2.5a 先返回基础桶）；
-  - `aggregateSessionUsage(sessions, { nowMs, days, model?, groupBy? })`：过滤（按 `updatedAt` 落在最近 N 天本地日）、归日、按模型/插件维度聚合，产出按天序列 + 每个 key 的 `inputTokens/outputTokens/totalTokens/sessionCount` + 空 tokens 计数。纯函数对时间注入 `nowMs`，测试不依赖系统时钟。
-- 时间/数值防御：`updatedAt` 非法的会话归「未知日期」桶不丢弃；token 字段用 `Number.isFinite` 判定，非法按缺失处理。
+  - `classifySessionKey(key)`（2.5b 的 5 桶 + `plugin:<id>`，不变）；
+  - `normalizeUsageRow` / `parseReadOutput`（白名单、非法行丢弃、失败 code）；
+  - `buildBucketKeys(startMs, endMs, bucket)`（连续桶，含无数据时段；用本地年月日时分构造下一天/小时，DST 安全）；
+  - `aggregateSessionUsage(records, { startMs, endMs, bucket, model? })`：窗口过滤 → 时段分桶 → model/plugin 双维度分段；`totalTokens=input+cacheRead+output`，`callCount` 计调用数、`sessionCount` 按 sessionId 去重。
+- 时间/数值防御：非有限/负数 token 按 0；非法 `at/sessionId` 行丢弃；窗口外记录过滤。
 
-**IPC `usage:sessions:summary`（新增宿主通道，信封 `{ok,data}` / `{ok,error}`）：**
+**IPC `usage:sessions:summary`（宿主通道，信封 `{ok,data}` / `{ok,error}`）：**
 
-- 通道名遵循 `<domain>:<entity>:<method>`；入参 `{ days?: number; startMs?: number; endMs?: number; model?: string; groupBy?: 'model'|'plugin' }`；
-- `days` 与自定义区间二选一，统一夹紧到 **最大 30 天**；非法/越界回 `VALIDATION_ERROR`（code 来自 `services/errors.ts`，渲染端只按 code 分支）；
-- preload 增加 `window.api.usage.sessionsSummary(...)`，走统一 `call()` 解信封。
+- 入参 `{ days?: number; startMs?: number; endMs?: number; bucket?: 'hour'|'day'; model?: string; maxAgeMs?: number; refresh?: boolean }`；
+- `days`（1..30）与自定义区间二选一，自定义 >30 天 / 起止非法 / 未来点回 `VALIDATION_ERROR`；
+- `bucket` 缺省按窗口是否同一自然日推导（同日 hour、跨日 day）；显式 hour 但跨日时回落 day；
+- preload `window.api.usage.sessionsSummary(...)` 走统一 `call()` 解信封；失败码映射：`READ_TIMEOUT → OPENCLAW_TIMEOUT`，其余 `→ OPENCLAW_NOT_READY`。
 
-**Dashboard 卡片「模型用量（按会话累计）」（`src/views/Dashboard.vue`，置于「最新日志」卡片**上方**）：**
+**Dashboard 卡片「模型用量（按调用累计）」（`src/views/components/SessionUsageCard.vue`）：**
 
-- 模型下拉（选项来自返回数据里出现过的真实模型，含「全部模型」）；
-- 范围：快捷 1/7/30 天 + 自定义起止（自定义区间 >30 天客户端即拦截并提示）；
-- **按天堆叠 SVG 柱状图**：一根柱 = 一天，段 = 该维度（模型或插件桶）的 `totalTokens`；纯手写 SVG（不引图表库、不增 npm 依赖，符合零依赖取向与打包约束）；
-- tooltip（鼠标悬停柱/段）展示该桶当天 `input / output / total / 会话数`；空 tokens 桶的会话数可见；
-- 卡片显著位置标注口径：「会话累计 · 按更新时间归日 · 含缓存/上下文 · 非单次调用成本」，并注明数据来自 OpenClaw sessions、刷新受 5 分钟缓存约束；失败/加载/空数据三态都有可读 UI，不用 `window.confirm/alert`。
+- 挂载即读本地库（**不再依赖网关 ready**）；一次响应含 model/plugin 两维度，切换「按模型/按插件」与模型下拉**纯本地**、不发 IPC；
+- 范围：快捷 1/7/30 天 + 自定义起止（≤30 天客户端先拦截）；单日窗口按小时画 24 根柱（x 轴每 3 小时标一次），跨日按天堆叠柱；
+- 缓存：默认 30 分钟；卡片提供「缓存 5/15/30/60 分钟」下拉（`localStorage: umi.sessionUsage.cacheMinutes`）；模块级内存缓存跨组件重挂载存活，重新进入先渲染缓存、过期才后台静默刷新（旧数据保留 + 「更新中…」）；「刷新」传 `refresh:true` 强制取数；
+- 摘要行展示：调用次数、合计、缓存读（占比）、新输入、输出、会话数、更新时刻、stale 提示；tooltip 展示时段/调用数/缓存读/新输入/输出/合计/会话数；
+- 零依赖手写 SVG，不引图表库；口径文案显式写「按调用累计 · 含缓存 · 非会话累计/非账单」；失败/加载/空三态可读，不用 `window.confirm/alert`。
 
-**验收 `test/session-usage.accept.mjs`（新增，零 npm 依赖、bundle 真源码、不连网关）：**
+**验收 `test/session-usage.accept.mjs`（重写，零 npm 依赖、bundle 真源码、不连网关、不读本机真实库）：**
 
-- 用注入的 fake `run`（不 spawn）覆盖：缓存命中不重复 spawn、TTL 过期重拉、单飞合并（并发 N 次只 1 次 CLI）、失败且无缓存回失败信封、失败但有旧缓存回落 `stale:true`、网关端口/环境变量透传、`--all-agents --limit all` 参数；
-- 纯函数：`aggregateSessionUsage` 的归日（本地时区边界）、30 天夹紧、`totalTokens` 含缓存不重算、空 tokens 单列、未知日期桶、模型过滤、groupBy；
-- IPC：注册通道名、信封形状、`days` 越界/自定义 >30 天回 `VALIDATION_ERROR`；
-- 注册进 `scripts/run-all-accept.mjs` 的 `ACCEPT`（**133→134，ACCEPT 128→129，accept 文件 129→130**），同步 AGENTS.md / README.md / startup-* 计数断言。
+- 用注入的 fake `run`（返回 `{code,stdout,stderr}`）覆盖：窗口参数透传、缓存命中不重复读、`maxAgeMs` 覆盖、`refresh` 强制读、单飞（并发 1 次）、失败无缓存回失败信封、失败有旧缓存回落 `stale:true`、`scanned=0` 两种语义（全失败 `READ_FAILED` / 无库 `NO_AGENT_DB`）、部分 agent 失败仍成功；
+- **Z1 真 SQLite fixture**（对抗审查 P1-4 后补）：现造 `transcript_events`（event_json 明文 usage / 仅 event_zstd 压缩 usage / 无 usage / 坏 JSON / 全零注入消息）+ `session_windows`，真跑 `SESSION_USAGE_READ_SCRIPT`，断言压缩行被读到、`message.model` 优先、零用量过滤、缺 join 归 unknown；
+- **days 路径缓存用例**（P1-3 后补）：同一 cacheKey、endMs 推进 60s 仍只读 1 次；越过 TTL 重读；失败回 stale；有缓存失败不重试、无缓存失败才重试；
+- 纯函数：真实 key 分类、`buildBucketKeys` 的 day/hour 连续键与跨 0 点、本地时区（子进程 TZ=Asia/Shanghai 锁）、`totalTokens=input+cacheRead+output`（脏 `contextUsage.promptTokens` 不影响）、双维度、model 过滤、callCount/sessionCount 去重、窗口外过滤、NaN/负数防御；
+- IPC：通道名、信封、`days` 越界/自定义 >30 天/未来点回 `VALIDATION_ERROR`、`maxAgeMs/refresh` 透传、失败码映射；
+- 注册进 `scripts/run-all-accept.mjs` 的 `ACCEPT`（套件总数不变），同步 AGENTS.md / README.md 的计数断言（如有）。
 
 #### 3.4.3 Phase 2.5b：会话 key 分类与「按模型/按插件」切换
 
@@ -301,12 +308,14 @@ node test/eval.accept.mjs              # 12 check
 - **UI 切换「按模型 / 按插件」**：按模型 = 段为真实模型名；按插件 = 段为上表 6 行分类（5 个具名桶 work/marketing/character/host/unknown + `plugin:<id>` 动态族，后者展开到具体插件 id）。**未知桶始终显示**（含会话数与 token），不藏进「其它」。
 - 验收用**真实 key 做分类断言**：从 2026-12-03 样本摘出的真实键（feiyu openai/openai-user/qqbot、main dashboard/cron/openai-user:conv:work/hot-cluster/UUID project、e2e-* 等）逐一定性；`plugin:<id>` 与若干未知形态用构造键补足；并断言「243 真实样本分类后无丢失（各桶会话数之和 = 输入条数，含 unknown 与空 tokens）」。
 
-#### 3.4.4 Phase 2.5 门槛与边界
+#### 3.4.4 Phase 2.6 门槛与边界
 
-- G1 三项 typecheck 0 错；新增 `session-usage` 套件全绿；`check:boundary` 只准降不准升；`npm run build` 通过；批次收口跑全量 accept（**134 套**）。
-- 只读：不写 OpenClaw、不写业务库、不新增状态表（P2：能不建就不建）；缓存只在主进程内存，重启即失。
-- 不做：阈值/告警、成本账单、配额重算、Images、逐日历史回填、与 Phase 1 `AiUsage` 的自动对账（口径不同，对账仍留 Phase 3 研究）。
-- 审查：按 AGENTS §12.5 冻结 scope 送独立对抗审查；取数/spawn/缓存属运行时改动，走完整对抗审查（含变异），文档与纯断言走轻量核对。
+- G1 三项 typecheck 0 错；`session-usage` 套件（重写后）全绿；`check:boundary` 只准降不准升；`npm run build` 通过；批次收口跑全量 accept（套件数不变）。
+- 口径门槛：`totalTokens = input + cacheRead + output`（逐调用），`contextUsage.promptTokens` 不参与；`event_json` / `event_zstd` 两种存储都要读；模型维度用逐调用 `message.model`；单日 hour 分桶、跨日 day 分桶；同一会话多次调用 `sessionCount` 只算 1。
+- 体验门槛：默认缓存 30 分钟、用户可选 5/15/30/60；切换维度/模型不发 IPC；重新进入有缓存时不闪 loading。
+- 只读：不写 OpenClaw、不写业务库、不新增状态表；缓存只在主进程内存（另加渲染端模块缓存），重启即失。
+- 不做：阈值/告警、成本账单、配额重算、Images、与 Phase 1 `AiUsage` 的自动对账（口径不同，对账仍留 Phase 3 研究）。
+- 审查：按 AGENTS §12.5 冻结 scope 送独立对抗审查；取数（只读库/缓存/spawn 子进程）属运行时改动，走完整对抗审查（含变异），文档与纯断言走轻量核对。
 
 ### 3.5 Phase 3：可维护（按需，不承诺版本）
 
@@ -331,7 +340,7 @@ node test/eval.accept.mjs              # 12 check
 | G7 | 评测门槛会红 | 改坏一条提示词后 `npm run eval -- --fail-under <基线>`（`--` 必须加，否则 npm 吞参数）退出码 1 | 2 |
 | G8 | 回退不越界 | 非 400 / 超时 / 断连 / 已出 token 均不得触发降级重试 | 1 |
 | G9 | 缺失有原因 | 上游无 usage 时结果/日志带 `source:'unknown'` 或缺失原因，不得静默 null | 1 |
-| G10 | 会话观测只读且降级 | `session-usage` 套件：5 分钟缓存 + 单飞（并发 1 次 CLI）+ 失败降级（无缓存失败信封 / 有旧缓存 `stale:true`）；范围 ≤30 天越界回 `VALIDATION_ERROR`；空 tokens 单列、分类无丢失 | 2.5 |
+| G10 | 用量观测只读且降级 | `session-usage` 套件：默认 30 分钟窗口级缓存（days 路径稳定 key）+ `maxAgeMs`/`refresh` + 单飞（并发 1 次读取）+ 失败降级（无缓存失败信封 / 有旧缓存 `stale:true`）；范围 ≤30 天越界回 `VALIDATION_ERROR`；`totalTokens=input+cacheRead+output`、`event_zstd` 压缩行与 `message.model` 有真库 fixture 覆盖、双维度、sessionCount 去重 | 2.6 |
 
 ---
 
@@ -355,7 +364,7 @@ node test/eval.accept.mjs              # 12 check
 
 - `prompt_tokens` 包含 agent 系统提示、工具定义与记忆检索，**不是用户输入长度**；只能当「这次调用花了多少」。
 - 工具型任务会跑多轮模型调用，但 chat completions 的 usage 帧只反映**末轮**（非流式样例 completion=2；工具任务终稿仅 34 字，说明模型跑了工具但 usage 只覆盖末轮）。因此记录必须标 `source: 'stream-final-turn'`、`scope: 'single-model-turn'`、`complete: false`，**不得对外称「整轮成本」**。
-- 整轮成本只能用 `openclaw sessions list --json` 的 `totalTokens` 前后差值做对账，属 Phase 3，不进交互链路（早期单次探针 CLI 冷启约 26s；2026-12-03 在同机用 `sessions list --json --all-agents --limit all` 实测冷查询 **13.89s**，差异来自命令、版本与机器负载，具体以 §3.4 / 附录 A 的当次实测为准；正因为秒级冷查询，Phase 2.5 强制 5 分钟缓存 + 单飞）。
+- 逐调用成本以本地 agent 库 `transcript_events.message.usage` 的 `input/cacheRead/output` 逐次累加为准（Phase 2.6 起，控制台卡片同口径）；`sessions list` 的会话累计 `totalTokens` 只代表会话最后一次的上下文/累计快照，不能当「今天花了多少」。两者对账属 Phase 3，不进交互链路。
 - 非流式响应同样只代表单次模型调用，标 `source: 'non-stream-response'`。
 
 ### 6.2 模型标识
@@ -416,7 +425,8 @@ node test/eval.accept.mjs              # 12 check
 | 隔离流 result 元数据断言 | `test/plugin-openclaw-stream.accept.mjs:56`（S1 起点 :49） |
 | 评测工具已存在 | `tools/eval/run.py`、`tools/eval/golden/golden-v1.jsonl`（60 条）、`package.json` 的 `eval` script |
 | 新增文件（Phase 1，已落地） | `scripts/probe-gateway-usage.mjs`、`electron/main/services/aiUsage.ts`、`test/ai-usage.accept.mjs` |
-| 新增文件（Phase 2.5，计划） | `electron/main/services/sessionUsage.ts`、`electron/main/ipc/host/sessionUsage.ts`、`test/session-usage.accept.mjs`；另改 `electron/preload/index.ts`、`electron/main/index.ts`、`src/views/Dashboard.vue` 与计数文档 |
+| 新增文件（Phase 2.5，已落地） | `electron/main/services/sessionUsage.ts`、`electron/main/ipc/host/sessionUsage.ts`、`test/session-usage.accept.mjs`；另改 `electron/preload/index.ts`、`electron/main/index.ts`、`src/views/Dashboard.vue` 与计数文档 |
+| Phase 2.6 改动（2026-12-13） | 重写 `electron/main/services/sessionUsage.ts`（只读 agent 库逐调用 usage、窗口级缓存/单飞/降级、hour/day 双维度聚合）、`electron/main/ipc/host/sessionUsage.ts`（`bucket/maxAgeMs/refresh`）、`electron/main/startup/sessionUsage.ts`（去 port/prewarm）、`electron/preload/index.ts`（`SessionUsageSummaryView` 新形状）、`src/views/components/SessionUsageCard.vue`（按调用累计、小时/天柱、缓存下拉、本地维度切换）、`src/views/Dashboard.vue`（去 ready prop）；重写 `test/session-usage.accept.mjs`、更新 `test/ui.accept.mjs` U44/U45 |
 
 ## 九、附录 C：术语
 
@@ -433,6 +443,6 @@ node test/eval.accept.mjs              # 12 check
 | trace | 运行与会话的对应关系；靠 conversationKey 映射，不新建表 |
 | golden 集 | 固定输入 + 期望规则的评测用例集合 |
 | Smoke / Regression | Smoke 验证链路；Regression 支撑模型/提示词决策，规模 ≥10–20 条/流 |
-| 会话累计用量 | OpenClaw session 的 `totalTokens`，含缓存/上下文的会话级累计，按 `updatedAt` 归日，非单次调用成本 |
+| 会话累计用量 | OpenClaw session 的 `totalTokens`（会话级累计快照，按 `updatedAt` 归日）；2.6 起只作对账参考，不再用于控制台「今天用了多少」 |
 | 空 tokens 桶 | `totalTokens` 缺失（null/非有限数）的会话单列，不计入 token 合计但保留会话数 |
 | SessionKeyKind | `classifySessionKey` 的归类：`work`/`marketing`/`character`/`plugin:<id>`/`host`/`unknown` |

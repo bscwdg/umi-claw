@@ -2997,8 +2997,8 @@ await r.check('U41', '按钮行间距：.btn-row 统一 gap、按钮行与正文
   return '按钮行 gap/上下间距走 token；内联间距 0 ✓'
 })
 
-// ── U44 Phase 2.5 会话用量卡片：静态结构/口径/样式门禁（不挂载） ──
-await r.check('U44', '会话用量卡片：口径文案/控件/堆叠 SVG/未知桶可见/零全局样式冲突', async () => {
+// ── U44 Phase 2.6 模型用量卡片：静态结构/口径/分桶/控件/样式门禁（不挂载） ──
+await r.check('U44', '模型用量卡片：按调用累计口径/小时天分桶/缓存下拉/未知段可见/零全局样式冲突', async () => {
   const card = readFileSync(join(repoRoot, 'src/views/components/SessionUsageCard.vue'), 'utf8')
   const dash = readFileSync(join(repoRoot, 'src/views/Dashboard.vue'), 'utf8')
 
@@ -3010,47 +3010,95 @@ await r.check('U44', '会话用量卡片：口径文案/控件/堆叠 SVG/未知
   const logHeadingPos = tpl.indexOf('<h3>最新日志</h3>')
   assert(cardPos > 0, '模板必须包含 SessionUsageCard 标签')
   assert(logHeadingPos > cardPos, '用量卡片必须在最新日志卡片上方')
+  assert(/<SessionUsageCard\s*\/>/.test(tpl), '卡片无 props 挂载（取数与网关就绪无关）')
   assert(/import SessionUsageCard from '@\/views\/components\/SessionUsageCard\.vue'/.test(dash), 'Dashboard 显式 import 卡片')
-  // ready 门禁：Dashboard 把 clawStore.ready 作为 prop 传入，卡片未就绪不发 CLI
-  assert(/<SessionUsageCard[^>]*:gateway-ready="clawStore\.ready"/.test(tpl), 'Dashboard 通过 gateway-ready prop 驱动 ready 门禁')
-  assert(/defineProps<\{\s*gatewayReady: boolean\s*\}>/.test(card), '卡片声明 gatewayReady prop')
-  assert(card.includes('if (!props.gatewayReady) return'), 'load 在未就绪时直接返回（不发 CLI）')
-  assert(card.includes('网关启动中，就绪后自动加载'), '未就绪有明确提示态')
+  // Phase 2.6：数据源是本地 agent 库，与网关 ready 无关 → 旧的 gateway-ready 门禁必须删干净
+  assert(!tpl.includes('gateway-ready') && !dash.includes('gatewayReady'), 'Dashboard 不再传 gateway-ready/gatewayReady')
+  assert(!card.includes('gatewayReady') && !card.includes('defineProps'), '卡片不再声明 gatewayReady prop')
+  assert(!card.includes('网关启动中'), '删掉「网关启动中」未就绪提示态')
 
-  // 口径文案必须显式（PLAN §3.4.1）
-  assert(card.includes('会话累计'), '标注会话累计口径')
-  assert(card.includes('按更新时间归日'), '标注按 updatedAt 归日')
-  assert(card.includes('含缓存/上下文'), '标注含缓存/上下文')
-  assert(card.includes('非单次调用成本'), '标注非单次调用成本')
+  // 口径文案必须显式（PLAN §3.4.1 / Phase 2.6）
+  assert(card.includes('模型用量（按调用累计）'), '标题标注按调用累计')
+  for (const phrase of ['按调用累加', '单日按小时 / 跨日按天', '合计 = 新输入 + 缓存读 + 输出', '不是账单']) {
+    assert(card.includes(phrase), `口径文案缺「${phrase}」`)
+  }
+  // 旧口径残渣不得回潮（逐调用口径没有「空 tokens 会话/未知日期会话」概念）
+  assert(!card.includes('emptyTokenSessions'), '不再有空 tokens 会话单独计数')
+  assert(!card.includes('unknownDateSessions'), '不再有未知日期会话计数')
 
-  // 控件：模型下拉、1/7/30 天、自定义、按模型/按插件切换
+  // 控件：维度切换、模型下拉、1/7/30 天、自定义、缓存时长、刷新
   assert(/quickRanges\s*=\s*\[1,\s*7,\s*30\]/.test(card), '快捷范围 1/7/30 天')
   assert(card.includes('type="date"'), '自定义起止日期控件')
-  assert(card.includes("'model'") && card.includes("'plugin'"), '按模型/按插件两种 groupBy')
+  assert(card.includes("'model'") && card.includes("'plugin'"), '按模型/按插件两种维度')
   assert(/MAX_DAYS\s*=\s*30/.test(card), '范围上限 30 天常量')
   assert(card.includes('spanDays > MAX_DAYS'), '客户端拦截自定义区间 >30 天')
-  // 控制流断言（不只看字符串存在）：超界分支必须在任何 IPC 调用之前 return，
-  // applyCustom 内不允许出现 sessionsSummary 调用（它只做校验 + 落 customRange，真正发请求在 load）
+  // 控制流断言（不只看字符串存在）：超界分支必须在任何 IPC 调用之前 return
   const applyBlock = card.slice(card.indexOf('function applyCustom()'), card.indexOf('function applyCustom()') + 600)
   assert(applyBlock.includes('spanDays > MAX_DAYS') && /return/.test(applyBlock), '超界分支含 return 中断')
-  assert(!applyBlock.includes('sessionsSummary'), 'applyCustom 不直接发 IPC（拦截先于请求；行为兜底见后端 I1 的 VALIDATION_ERROR）')
+  assert(!applyBlock.includes('sessionsSummary'), 'applyCustom 不直接发 IPC（校验先于请求）')
+  assert(/cacheMinutesOptions\s*=\s*\[5,\s*15,\s*30,\s*60\]/.test(card), '缓存下拉 5/15/30/60 分钟')
+  assert(card.includes('umi.sessionUsage.cacheMinutes'), '缓存时长 localStorage key')
+  assert(card.includes('refresh: true'), '刷新/重试按钮强制取数（refresh:true）')
 
-  // 堆叠 SVG + tooltip（title 元素）+ 图例，零图表库依赖
+  // 插件维度可见说明 + 会话数口径 title（对抗审查修复：不只靠 hover title，触屏也能看到）
+  assert(card.includes('（按插件汇总全部模型）'), '插件维度给可见说明「（按插件汇总全部模型）」')
+  assert(/v-if="groupBy === 'plugin'"/.test(card), '说明只在插件维度显示')
+  assert(card.includes('sessionCountHint'), '会话数有口径提示（title）')
+  assert(card.includes('窗口内出现过的不同会话数'), '会话数 title 说明全量口径（跨时段去重）')
+  assert(card.includes('同一会话跨时段可能重复计数'), '按模型筛选时提示会话数可能重复')
+  // 错误文案指向「本地用量库」（Phase 2.6 数据源已不是 OpenClaw 网关）
+  assert(card.includes('本地用量库尚未就绪或读取失败'), 'OPENCLAW_NOT_READY 文案指向本地用量库')
+  assert(card.includes('读取本地用量库超时'), 'OPENCLAW_TIMEOUT 文案指向本地用量库')
+  // 渲染端缓存上限 8、写入走 rememberSummary（与主进程 LRU 对齐，自定义区间不会无限累积）
+  assert(/SUMMARY_CACHE_MAX\s*=\s*8/.test(card), '渲染端缓存上限 8')
+  assert(card.includes('rememberSummary('), '缓存写入走 rememberSummary（超限淘汰）')
+  // 图表刻度按「柱内堆叠总和」取 max：按单段取会让同一时段多段时柱顶超出 viewBox 被裁
+  assert(
+    /stackTotals/.test(card) && /Math\.max\(1,\s*\.\.\.stackTotals\.values\(\)\)/.test(card),
+    '图表刻度按柱内堆叠总和取 max'
+  )
+
+  // 分桶：单日固定 24 根小时柱（含无数据整点），跨日按主进程返回的自然日
+  assert(/HOURS_PER_DAY\s*=\s*24/.test(card), 'hour 固定 24 根柱常量')
+  assert(card.includes('hourKeysOfDay'), 'hour 桶键由 hourKeysOfDay 铺满一天')
+  assert(/Array\.from\(\{\s*length:\s*HOURS_PER_DAY/.test(card), 'hourKeysOfDay 按 HOURS_PER_DAY 生成')
+  assert(/view\.bucket !== 'hour'[\s\S]{0,120}view\.bucketKeys/.test(card), 'day 桶直接用主进程返回的连续自然日')
+  assert(card.includes('sameLocalDay'), '自定义区间同一天 → hour 推导')
+
+  // 堆叠 SVG + tooltip（逐调用口径字段齐全）
   assert(/<svg[\s\S]*?v-for="bar in chart\.bars"/.test(card), '手写 SVG 堆叠柱状图')
-  assert(/<title>\{\{ tooltip\(/.test(card), '每段带 title tooltip（input/output/total/会话数）')
-  assert(card.includes('inputTokens') && card.includes('outputTokens') && card.includes('totalTokens'), 'tooltip 含 input/output/total')
-  assert(card.includes('emptyTokenSessions'), '空 tokens 会话数可见')
+  assert(/<title>\{\{ tooltip\(/.test(card), '每段带 title tooltip')
+  const tooltipBlock = card.slice(card.indexOf('function tooltip'), card.indexOf('function tooltip') + 700)
+  for (const field of ['cacheReadTokens', 'inputTokens', 'outputTokens', 'totalTokens', 'callCount', 'sessionCount']) {
+    assert(tooltipBlock.includes(field), `tooltip 缺字段 ${field}`)
+  }
+  for (const label of ['调用数：', '缓存读：', '新输入：', '输出：', '合计：', '会话数：']) {
+    assert(tooltipBlock.includes(label), `tooltip 缺标签 ${label}`)
+  }
 
-  // unknown / 未知模型始终可见（不藏进其它）
-  assert(/FIXED_COLORS[\s\S]*unknown/.test(card), 'unknown 桶有固定语义色')
-  assert(card.includes('__no_model__'), '未知模型占位段参与图例')
+  // unknown / __no_model__ 始终可见（不藏进「其它」）
+  assert(/FIXED_COLORS[\s\S]*unknown/.test(card) && /FIXED_COLORS[\s\S]*__no_model__/.test(card), 'unknown/未知模型有固定语义色')
+  assert(card.includes('segmentsByModel') && card.includes('segmentsByPlugin'), '图例吃两个维度的段列表')
+  assert(card.includes('__no_model__') && card.includes('未知模型'), '未知模型占位段参与图例')
 
-  // 三态
-  assert(card.includes('loading') && card.includes('errorMsg'), '加载/失败状态')
-  assert(card.includes('暂无会话用量数据'), '空数据态')
+  // 三态 + 错误按 code 分支（渲染端禁止 message.includes）
+  assert(card.includes('所选范围内暂无调用用量数据'), '空数据态文案')
+  assert(card.includes('模型用量暂不可用'), '首帧失败态文案')
+  assert(card.includes('正在读取本地用量库'), '无缓存首次加载态')
+  for (const code of ['OPENCLAW_NOT_READY', 'OPENCLAW_TIMEOUT', 'VALIDATION_ERROR', 'DB_ERROR']) {
+    assert(card.includes(code), `错误码 ${code} 有可读文案（按 code 分支）`)
+  }
+  assert(card.includes("|| 'UNKNOWN'"), '取 error.code，未知码兜底 UNKNOWN')
+  assert(!card.includes('message.includes('), '渲染端禁止 message.includes 判错')
   assert(!/window\.(confirm|alert)\(/.test(card), '禁止 window.confirm/alert')
 
-  // 样式块不得出现裸 hex（颜色只在脚本常量），不得重定义全局保留类
+  // 模块级缓存必须在 <script setup> 之外（否则每次挂载都重建，跨挂载缓存失效）
+  const cacheAt = card.indexOf('const SUMMARY_CACHE')
+  const setupTagAt = card.lastIndexOf('<script setup')
+  assert(cacheAt > 0 && setupTagAt > cacheAt, 'SUMMARY_CACHE 在模块作用域（普通 <script>），挂载不重建')
+  assert(/SUMMARY_CACHE\.get\(/.test(card) && /SUMMARY_CACHE\.set\(/.test(card), '缓存有读有写')
+
+  // 样式块不得出现裸 hex（颜色只在脚本常量）、不得 rem、不得重定义全局保留类
   const styleBlocks = [...card.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1])
   const styleCss = styleBlocks.join('\n')
   assert(!/#[0-9a-fA-F]{3,8}\b/.test(styleCss), '样式块无裸 hex 颜色')
@@ -3059,96 +3107,265 @@ await r.check('U44', '会话用量卡片：口径文案/控件/堆叠 SVG/未知
     const re = new RegExp(`(?:^|\\})\\s*${cls.replace('.', '\\.')}(?![\\w-])[^{]*\\{`, 'm')
     assert(!re.test(styleCss), `不得在 scoped 重定义全局类 ${cls}`)
   }
-  return '卡片结构/口径/样式门禁 ✓'
+  return '卡片结构/口径/分桶/缓存/样式门禁 ✓'
 })
 
-// ── U45 Phase 2.5 会话用量卡片：真挂载，IPC 通道 + 三态渲染（用顶层 compile/mount，不依赖 try 内 mount） ──
-await r.check('U45', '会话用量卡片挂载：调 usage:sessions:summary，渲染柱/图例/空态/失败态', async () => {
-  const summaryPayload = {
-    days: 7,
-    groupBy: 'model',
-    modelFilter: null,
-    dates: ['2026-12-02', '2026-12-03'],
-    segments: ['model-a', 'model-b', '__no_model__'],
-    buckets: [
-      { segment: 'model-a', date: '2026-12-03', inputTokens: 100, outputTokens: 20, totalTokens: 500, sessionCount: 2, emptyTokenSessions: 0 },
-      { segment: 'model-b', date: '2026-12-03', inputTokens: 10, outputTokens: 5, totalTokens: 80, sessionCount: 1, emptyTokenSessions: 0 },
-      { segment: '__no_model__', date: '2026-12-03', inputTokens: 0, outputTokens: 0, totalTokens: 0, sessionCount: 1, emptyTokenSessions: 1 }
-    ],
-    totals: { inputTokens: 110, outputTokens: 25, totalTokens: 580, sessionCount: 4, emptyTokenSessions: 1, unknownDateSessions: 0 },
-    models: ['model-a', 'model-b'],
-    fetchedAt: Date.now(),
-    stale: false,
-    window: { days: 7, anchorMs: Date.now(), maxDays: 30 }
+// ── U45 Phase 2.6 模型用量卡片：真挂载（新契约 payload + 模块级缓存 + 本地切维度 + 三态） ──
+await r.check('U45', '模型用量卡片挂载：新契约参数/同窗口缓存 0 IPC/本地切维/24 小时柱/空态/失败重试', async () => {
+  const CH = 'usage:sessions:summary'
+  const DAY_MS = 86_400_000
+  const usageCalls = () => calls().filter((c) => c.channel === CH)
+  const flush = async (n = 8) => {
+    for (let i = 0; i < n; i++) await new Promise((s) => setTimeout(s, 0))
+  }
+  function* walk(node) {
+    if (!node) return
+    yield node
+    for (const c of node.children ?? []) yield* walk(c)
+  }
+  const textOf = (n) => (n.children ?? []).map((c) => c.text ?? '').join('')
+  const findButton = (root, text) => {
+    for (const n of walk(root)) if (n.tag === 'button' && textOf(n).includes(text)) return n
+    return null
+  }
+  const optionText = (n) => textOf(n).trim()
+  const findSelect = (root, pred) => {
+    for (const n of walk(root)) if (n.tag === 'select' && pred(n)) return n
+    return null
+  }
+  const countTag = (root, tag) => [...walk(root)].filter((n) => n.tag === tag).length
+  /** 模拟 v-model 下拉：selected 标记 + change 监听（宿主对象树不实现 DOM 的 selected 联动） */
+  function fireSelect(select, label) {
+    const options = (select.children ?? []).filter((c) => c.tag === 'option')
+    const target = options.find((o) => optionText(o) === label)
+    assert(target, `下拉缺选项「${label}」`)
+    for (const o of options) o.selected = false
+    target.selected = true
+    const handler = select.listeners?.change?.[0] ?? select.props.onChange
+    assert(typeof handler === 'function', '下拉绑定 change 处理器')
+    handler({ target: select })
   }
 
-  async function mountCard(outName, ipcMap, props = { gatewayReady: true }) {
+  // 新契约：model/plugin 双维度的逐调用聚合（totalTokens = input + cacheRead + output）
+  const pad2 = (n) => String(n).padStart(2, '0')
+  const dateKeyOf = (ms) => {
+    const d = new Date(ms)
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+  }
+  const now = Date.now()
+  const today = dateKeyOf(now)
+  const yesterday = dateKeyOf(now - DAY_MS)
+  const makeBucket = (dim, bucketKey, segment, inputTokens, outputTokens, cacheReadTokens, callCount, sessionCount) => ({
+    dim,
+    bucketKey,
+    segment,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    totalTokens: inputTokens + outputTokens + cacheReadTokens,
+    callCount,
+    sessionCount
+  })
+  const modelBucket = (...args) => makeBucket('model', ...args)
+  const pluginBucket = (...args) => makeBucket('plugin', ...args)
+  const daySummary = {
+    window: { startMs: now - 6 * DAY_MS, endMs: now, days: 7, maxDays: 30 },
+    bucket: 'day',
+    bucketKeys: [yesterday, today],
+    segmentsByModel: ['model-a', 'model-b', '__no_model__'],
+    segmentsByPlugin: ['host', 'work'],
+    buckets: [
+      modelBucket(yesterday, 'model-a', 100, 20, 80, 2, 1),
+      modelBucket(today, 'model-a', 150, 30, 120, 3, 2),
+      modelBucket(today, 'model-b', 50, 10, 10, 1, 1),
+      modelBucket(yesterday, '__no_model__', 0, 0, 0, 0, 0),
+      pluginBucket(yesterday, 'host', 150, 30, 100, 3, 1),
+      pluginBucket(today, 'work', 150, 30, 110, 3, 3)
+    ],
+    totals: { inputTokens: 300, outputTokens: 60, cacheReadTokens: 210, totalTokens: 570, callCount: 6, sessionCount: 4 },
+    models: ['model-a', 'model-b'],
+    fetchedAt: now,
+    stale: false
+  }
+  const refreshedDaySummary = {
+    ...daySummary,
+    totals: { inputTokens: 350, outputTokens: 60, cacheReadTokens: 220, totalTokens: 630, callCount: 7, sessionCount: 5 },
+    fetchedAt: Date.now()
+  }
+  const emptySummary = {
+    window: { startMs: now - 29 * DAY_MS, endMs: now, days: 30, maxDays: 30 },
+    bucket: 'day',
+    bucketKeys: [],
+    segmentsByModel: [],
+    segmentsByPlugin: [],
+    buckets: [],
+    totals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, callCount: 0, sessionCount: 0 },
+    models: [],
+    fetchedAt: Date.now(),
+    stale: false
+  }
+  const todayStart = (() => {
+    const d = new Date(now)
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  })()
+  const hourKeys = Array.from({ length: 24 }, (_, h) => `${today}T${pad2(h)}`)
+  const hourSummary = {
+    window: { startMs: todayStart, endMs: now, days: 1, maxDays: 30 },
+    bucket: 'hour',
+    bucketKeys: hourKeys,
+    segmentsByModel: ['model-a'],
+    segmentsByPlugin: ['host'],
+    buckets: hourKeys.map((key) => modelBucket(key, 'model-a', 10, 0, 0, 1, 1)),
+    totals: { inputTokens: 240, outputTokens: 0, cacheReadTokens: 0, totalTokens: 240, callCount: 24, sessionCount: 24 },
+    models: ['model-a'],
+    fetchedAt: Date.now(),
+    stale: false
+  }
+
+  // 卡片模块编译一次：模块级 SUMMARY_CACHE 在同一 test 进程里跨挂载存活（生产行为）
+  delete globalThis.localStorage // 存储不可用也不能抛（readCacheMinutes try/catch → 默认 30 分钟）
+  const cardBundle = compileVuePage('src/views/components/SessionUsageCard.vue', 'ui-session-usage', {
+    routerStub: stubs.routerStub
+  })
+  const cardMod = await import(pathToFileURL(cardBundle).href)
+  async function mountCard(mod, ipcMap) {
     setIpc(ipcMap)
-    const bundle = compileVuePage('src/views/components/SessionUsageCard.vue', outName, {
-      routerStub: stubs.routerStub
-    })
-    const mod = await import(pathToFileURL(bundle).href)
-    const mounted = await mountPage(mod.default, { api, props })
+    const mounted = await mountPage(mod.default, { api })
     if (mounted.mountError) throw new Error('用量卡片挂载异常: ' + mounted.mountError.message)
+    await flush()
     return mounted
   }
 
-  // ready 门禁：gatewayReady=false 时不发任何 summary 请求，只显示启动中
-  const notReady = await mountCard('ui-session-usage-not-ready', { 'usage:sessions:summary': summaryPayload }, { gatewayReady: false })
-  assert(notReady.html.includes('网关启动中'), '未就绪显示启动中提示')
-  assert(!calls().some((c) => c.channel === 'usage:sessions:summary'), '网关未就绪不得发 summary 请求')
+  // 1) 首次挂载：1 次 IPC，参数 = 默认 7 天 / day / 30 分钟缓存，且不带 model/refresh
+  const first = await mountCard(cardMod, { [CH]: daySummary })
+  assertEq(first.warnings.filter((w) => w.includes('[Vue warn]')).length, 0, '挂载无 Vue 警告')
+  const firstCalls = usageCalls()
+  assertEq(firstCalls.length, 1, '首次挂载只发 1 次 usage:sessions:summary')
+  assertDeepEq(
+    firstCalls[0].args[0],
+    { days: 7, bucket: 'day', maxAgeMs: 30 * 60 * 1000 },
+    '首挂参数：days=7 / bucket=day / maxAgeMs=1800000（默认 30 分钟）'
+  )
+  assert(
+    !('model' in firstCalls[0].args[0]) && !('refresh' in firstCalls[0].args[0]),
+    '首挂不带 model/refresh（模型筛选、刷新都由本地状态表达）'
+  )
+  assert(first.html.includes('模型用量（按调用累计）'), '渲染卡片标题')
+  assert(first.html.includes('调用 6 次') && first.html.includes('合计 570'), '摘要行渲染调用数/合计')
+  assert(first.html.includes('缓存读 210（36.8%）'), '摘要行渲染缓存读占比（210/570）')
+  assert(first.html.includes('model-a') && first.html.includes('model-b') && first.html.includes('未知模型'), '图例含两个模型 + 未知模型')
+  assert(first.html.includes('5 分钟') && first.html.includes('60 分钟'), '缓存下拉四档渲染')
+  assert(countTag(first.root, 'rect') >= 3, '渲染堆叠 rect')
+  assert(/<svg/.test(first.html), '渲染 SVG 图表')
 
-  // 运行时门禁（不只是字符串断言）：未就绪时手动点「刷新」仍被 load 守卫拦住，不发任何请求。
-  // 覆盖「删掉 load 内 ready 守卫」这类无法被静态断言单独守住的回归。
-  const collectButtons = (node) => {
-    const out = []
-    const walk = (n) => {
-      if (n.tag === 'button') out.push(n)
-      for (const c of n.children ?? []) walk(c)
-    }
-    walk(node)
-    return out
+  // 2) 同窗口二次挂载：命中模块级缓存 → 0 IPC，且首帧直接有数据（不闪空态）
+  const second = await mountCard(cardMod, { [CH]: daySummary })
+  assertEq(usageCalls().length, 0, '同窗口二次挂载命中模块级缓存 → 0 IPC')
+  assert(second.html.includes('合计 570'), '二次挂载直接渲染缓存数据')
+
+  // 3) 维度/模型/缓存时长都是纯本地状态：切换不新增 IPC
+  const storage = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k)
   }
-  const buttonText = (n) =>
-    n.children.map((c) => (c.tag === '#text' ? c.text ?? '' : '')).join('').trim()
-  const refreshBtn = collectButtons(notReady.root).find((b) => buttonText(b) === '刷新')
-  assert(refreshBtn && typeof refreshBtn.props.onClick === 'function', '未就绪态仍渲染可用的刷新按钮（就绪后可点）')
-  await refreshBtn.props.onClick()
-  for (let i = 0; i < 6; i++) await new Promise((s) => setTimeout(s, 0))
-  assert(!calls().some((c) => c.channel === 'usage:sessions:summary'), '未就绪时手动刷新也不得发 summary 请求（load 运行时守卫）')
+  const live = () => serialize(second.root)
+  findButton(second.root, '按插件').props.onClick()
+  await flush()
+  assertEq(usageCalls().length, 0, '切「按插件」纯本地重算，0 IPC')
+  assert(live().includes('宿主（host）') && live().includes('工作（work）'), '插件维度图例渲染')
+  assert(live().includes('（按插件汇总全部模型）'), '插件维度渲染可见说明「（按插件汇总全部模型）」')
+  const sessionSpan = [...walk(second.root)].find(
+    (n) => n.tag === 'span' && textOf(n).includes('会话') && String(n.props?.title ?? '').includes('窗口内')
+  )
+  assert(sessionSpan, '会话数带口径 title（窗口内出现过的不同会话数）')
+  const modelSelect = findSelect(second.root, (n) =>
+    (n.children ?? []).some((c) => c.tag === 'option' && optionText(c) === '全部模型')
+  )
+  assert(modelSelect, '模型下拉存在')
+  assertEq(modelSelect.props.disabled, true, '插件维度禁用模型下拉')
+  findButton(second.root, '按模型').props.onClick()
+  await flush()
+  assertEq(usageCalls().length, 0, '切回「按模型」仍 0 IPC')
 
-  const res = await mountCard('ui-session-usage', { 'usage:sessions:summary': summaryPayload })
-  const invoked = calls().map((c) => c.channel)
-  assert(invoked.includes('usage:sessions:summary'), `应调 usage:sessions:summary（实际 ${invoked.join(',')}）`)
-  // onMounted 只触发一次请求（竞态防护 loadSeq 之外，确认无重复拉取）
-  const summaryCalls = calls().filter((c) => c.channel === 'usage:sessions:summary')
-  assertEq(summaryCalls.length, 1, '就绪后挂载只发 1 次 summary 请求')
-  const reqArgs = summaryCalls[0]?.args
-  assert(reqArgs && reqArgs[0] && reqArgs[0].groupBy === 'model', '默认 groupBy=model')
-  assert(res.html.includes('模型用量（按会话累计）'), '渲染卡片标题')
-  assert(res.html.includes('model-a') && res.html.includes('model-b'), '图例含两个模型段')
-  assert(res.html.includes('未知模型'), '__no_model__ 显示为未知模型')
-  assert(res.html.includes('空 tokens 1'), '空 tokens 会话数可见')
-  assert(/<svg/.test(res.html) && /<rect/.test(res.html), '渲染 SVG 柱（rect）')
-  assert(res.html.includes('580'), '渲染累计 totalTokens')
+  fireSelect(modelSelect, 'model-a')
+  await flush()
+  assertEq(usageCalls().length, 0, '改模型下拉 0 IPC（本地筛选）')
+  assert(live().includes('合计 500') && live().includes('调用 5 次'), '按模型本地汇总 model-a（500 / 5 次）')
+  fireSelect(modelSelect, '全部模型')
+  await flush()
+  assert(live().includes('合计 570'), '切回全部模型恢复总合计')
 
-  // 空数据态
-  const empty = await mountCard('ui-session-usage-empty', {
-    'usage:sessions:summary': { ...summaryPayload, totals: { ...summaryPayload.totals, sessionCount: 0 }, buckets: [] }
+  const cacheSelect = findSelect(second.root, (n) =>
+    (n.children ?? []).some((c) => c.tag === 'option' && optionText(c) === '5 分钟')
+  )
+  assert(cacheSelect, '缓存时长下拉存在')
+  fireSelect(cacheSelect, '5 分钟')
+  await flush()
+  assertEq(usageCalls().length, 0, '改缓存时长不触发取数')
+  assertEq(storage.get('umi.sessionUsage.cacheMinutes'), '5', '缓存时长持久化到 localStorage')
+
+  // 4) 刷新：refresh:true 强制取数；maxAgeMs 跟随所选缓存时长（5 分钟）
+  setIpc({ [CH]: refreshedDaySummary })
+  findButton(second.root, '刷新').props.onClick()
+  await flush()
+  const refreshCalls = usageCalls()
+  assertEq(refreshCalls.length, 1, '刷新发 1 次请求')
+  assertEq(refreshCalls[0].args[0].refresh, true, '刷新带 refresh:true 强制取数')
+  assertEq(refreshCalls[0].args[0].maxAgeMs, 5 * 60 * 1000, '所选缓存 5 分钟 → maxAgeMs=300000')
+  assert(live().includes('合计 630'), '刷新后渲染新数据')
+
+  // 5) 空态：callCount=0 渲染明确空态文案（30 天窗口与已有缓存 key 不同 → 真取数）
+  setIpc({ [CH]: emptySummary })
+  findButton(second.root, '30 天').props.onClick()
+  await flush()
+  const emptyCalls = usageCalls()
+  assertEq(emptyCalls.length, 1, '切 30 天发 1 次请求')
+  assertEq(emptyCalls[0].args[0].days, 30, '请求 days=30')
+  assertEq(emptyCalls[0].args[0].bucket, 'day', '跨日窗口按天分桶')
+  assert(live().includes('所选范围内暂无调用用量数据'), 'callCount=0 渲染空态文案')
+
+  // 6) 单日窗口：bucket=hour + 固定 24 根小时柱（每根 1 段）
+  setIpc({ [CH]: hourSummary })
+  findButton(second.root, '1 天').props.onClick()
+  await flush()
+  const hourCalls = usageCalls()
+  assertEq(hourCalls.length, 1, '切 1 天发 1 次请求')
+  assertEq(hourCalls[0].args[0].days, 1, '请求 days=1')
+  assertEq(hourCalls[0].args[0].bucket, 'hour', '单日窗口按小时分桶')
+  assertEq(countTag(second.root, 'rect'), 24, '1 天窗口渲染 24 根小时柱')
+  assertEq(countTag(second.root, 'g'), 24, '24 个时段分组（含无数据整点）')
+  assert(live().includes('00:00') && live().includes('21:00'), '小时轴标签（每 3 小时）')
+  assert(live().includes('调用 24 次') && live().includes('合计 240'), '小时汇总渲染')
+
+  // 7) 首帧失败态：全新模块（缓存独立）→ 只按 code 分支渲染 + 重试可恢复
+  delete globalThis.localStorage
+  const failBundle = compileVuePage('src/views/components/SessionUsageCard.vue', 'ui-session-usage-fail', {
+    routerStub: stubs.routerStub
   })
-  assert(empty.html.includes('暂无会话用量数据'), '零会话渲染空态')
-
-  // 失败态：IPC 抛带 code 的错误（模拟 preload call() 解信封失败）
-  const fail = await mountCard('ui-session-usage-fail', {
-    'usage:sessions:summary': () => {
-      const e = new Error('bad')
+  const failMod = await import(pathToFileURL(failBundle).href)
+  const failed = await mountCard(failMod, {
+    [CH]: () => {
+      const e = new Error('boom')
       e.code = 'OPENCLAW_NOT_READY'
       throw e
     }
   })
-  assert(fail.html.includes('会话用量暂不可用'), '失败态可读文案')
-  assert(fail.html.includes('OPENCLAW_NOT_READY'), '失败态展示 code（渲染端按 code 分支）')
-  return '挂载 + ready 门禁 + 通道 + 三态 ✓'
+  assertEq(usageCalls().length, 1, '失败挂载仍只发 1 次请求')
+  assert(failed.html.includes('模型用量暂不可用'), '无缓存首帧失败渲染可读错误态')
+  assert(failed.html.includes('OPENCLAW_NOT_READY'), '失败态展示 error.code（按 code 分支）')
+  assert(findButton(failed.root, '重试') !== null, '失败态有重试按钮')
+  const failedLive = () => serialize(failed.root)
+  setIpc({ [CH]: { ...daySummary, fetchedAt: Date.now() } })
+  findButton(failed.root, '重试').props.onClick()
+  await flush()
+  const retryCalls = usageCalls()
+  assertEq(retryCalls.length, 1, '重试发 1 次请求')
+  assertEq(retryCalls[0].args[0].refresh, true, '重试带 refresh:true')
+  assert(failedLive().includes('合计 570'), '重试成功后渲染数据')
+  assert(!failedLive().includes('模型用量暂不可用'), '成功后错误态消失')
+  return '挂载参数/模块缓存/本地切换/24 小时柱/空态/失败重试 ✓'
 })
 
 // ── U46~U48 组件使用门禁（2026-12 样式规范收口）────────────────────────────

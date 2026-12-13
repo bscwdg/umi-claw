@@ -1188,7 +1188,7 @@ function registerIpcHandlers(): void {
     route: approvalRoute,
     setGate: async (enabled) => applyApprovalGateConfig(approvalGateTarget(configManager.getDataDir(), resourcesRoot()), enabled)
   })
-  registerSessionUsage(ipcMain, configManager) // Phase 2.5 会话用量（薄接线，逻辑在 services/sessionUsage.ts）
+  registerSessionUsage(ipcMain, configManager) // Phase 2.6 模型用量（薄接线，逻辑在 services/sessionUsage.ts）
   // OpenClaw 进程管理（4.1 WP5-a 第四批拆到 ipc/host/claw.ts）
   registerClawIpc(ipcMain, {
     isEnvUpdateInFlight: () => envUpdateInFlight,

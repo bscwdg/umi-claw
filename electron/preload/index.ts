@@ -61,36 +61,44 @@ import type {
 } from '../main/character/packBundle'
 
 /**
- * 会话用量观测视图（PLAN-5.0 Phase 2.5）。与主进程 services/sessionUsage 的 summary 同形，
+ * 模型用量观测视图（PLAN-5.0 Phase 2.6）。与主进程 services/sessionUsage 的 summary 同形，
  * 在 preload 侧独立声明（type-only），避免渲染端经 contextBridge 产生跨边界值依赖。
+ *
+ * 口径：按调用累加（input + cacheRead + output），不是会话累计、不是账单。
+ * 分桶：同日窗口按小时（本地时段），跨日窗口按自然日；一次返回 model/plugin 两个维度，
+ * 渲染端切换维度/模型不再发 IPC（只有换时间窗或刷新才取数）。
  */
 export interface SessionUsageSummaryView {
-  days: number
-  groupBy: 'model' | 'plugin'
-  modelFilter: string | null
-  dates: string[]
-  segments: string[]
+  /** 实际窗口（本地毫秒）；startMs 含、endMs 含 */
+  window: { startMs: number; endMs: number; days: number; maxDays: number }
+  /** 分桶粒度：同一自然日内 hour，跨日 day */
+  bucket: 'hour' | 'day'
+  /** 连续桶键（升序）：day 为 YYYY-MM-DD；hour 为 YYYY-MM-DDTHH（本地时段，便于 key 排序） */
+  bucketKeys: string[]
+  segmentsByModel: string[]
+  segmentsByPlugin: string[]
   buckets: Array<{
+    dim: 'model' | 'plugin'
+    bucketKey: string
     segment: string
-    date: string
     inputTokens: number
     outputTokens: number
+    cacheReadTokens: number
     totalTokens: number
+    callCount: number
     sessionCount: number
-    emptyTokenSessions: number
   }>
   totals: {
     inputTokens: number
     outputTokens: number
+    cacheReadTokens: number
     totalTokens: number
+    callCount: number
     sessionCount: number
-    emptyTokenSessions: number
-    unknownDateSessions: number
   }
   models: string[]
   fetchedAt: number
   stale: boolean
-  window: { days: number; anchorMs: number; maxDays: number }
 }
 console.log('✅ preload loaded')
 
@@ -268,14 +276,20 @@ const api = {
       return () => ipcRenderer.off('approvals:open', handler)
     }
   },
-  // 会话用量观测（PLAN-5.0 Phase 2.5；只读，5 分钟缓存/单飞/失败降级在主进程）
+  // 模型用量观测（PLAN-5.0 Phase 2.6；只读本地 agent 库，缓存/单飞/降级在主进程）
   usage: {
     sessionsSummary: (params?: {
       days?: number
       startMs?: number
       endMs?: number
+      /** 分桶粒度；缺省由主进程按窗口是否同一天推导 */
+      bucket?: 'hour' | 'day'
+      /** 仅统计该真实模型（留空 = 全部） */
       model?: string
-      groupBy?: 'model' | 'plugin'
+      /** 可接受的主进程缓存年龄（毫秒，缺省 30 分钟） */
+      maxAgeMs?: number
+      /** true = 强制重新取数（忽略缓存） */
+      refresh?: boolean
     }) => call<SessionUsageSummaryView>('usage:sessions:summary', params ?? {})
   },
 

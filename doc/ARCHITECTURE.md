@@ -132,7 +132,7 @@ main process
 ### 3.5 Usage、可观测与评测
 
 - **Usage 链路**：Gateway `usage` / `model` → `gatewayClient` 解析 → `openclawService` 透传 → 插件适配器 → `AiUsage`（`source / scope / complete`）。缺 usage 必须标 `source:'unknown'` 并写缺失原因，禁止静默 `null`；chat completions 的 usage 只反映末轮模型调用，`complete:false` 是诚实口径。
-- **可观测**：控制台「模型用量（按会话累计）」按模型 / 插件、1/7/30 天聚合；`sessionUsage` 提供会话用量；本地埋点 6 事件，不上传。
+- **可观测**：控制台「模型用量（按调用累计）」按模型 / 插件、1/7/30 天聚合；单日按小时分桶、跨日按天；数据源是本地 agent 库逐调用 `usage`（`totalTokens=input+cacheRead+output`，`event_json` 与 `event_zstd` 两种存储都读，模型取逐调用 `message.model`），默认缓存 30 分钟、可设 5/15/30/60；本地埋点 6 事件，不上传。
 - **评测**：`tools/eval` 66 条 golden（工作问答 15 / 日报周报 15 / 知识库 20 / 拒答 10 / 内容生成 + 营销顾问 6），mock 门禁 + live 档、Wilson 95% CI、分层门槛 + 基线对比、prompt sha256 快照、env 快照；`tools/rag-ab` 做 RAG A/B；`services/lab` 是评测服务样例。live eval 不进 `npm run accept`，CI 只跑 mock 自检。
 - **安全 / 审批**：`umi-approval` 常驻 WS 审批 + 待审批页（默认关闭，规则是摩擦层，不是沙箱）；`feiyu-guard` 对 QQ 群聊策略与 feiyu 语音野链路做硬拦截；营销不自动发布、工作记录确认后才成为事实。
 
