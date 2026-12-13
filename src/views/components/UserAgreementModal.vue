@@ -1,6 +1,6 @@
 <template>
   <transition name="fade">
-    <div v-if="visible" class="modal-overlay agreement-overlay" @click.self="onOverlayClick">
+    <div v-if="visible" class="modal-overlay agreement-overlay">
       <div class="modal-card modal-md agreement-card" role="dialog" aria-modal="true" aria-label="用户协议">
         <div class="agreement-head">
           <div>
@@ -106,11 +106,6 @@ watch(
 function onToggle(v: boolean): void {
   checked.value = v
   error.value = ''
-}
-
-function onOverlayClick(): void {
-  // 阻断模式点遮罩不关；复核模式允许关闭
-  if (!props.blocking) close()
 }
 
 function close(): void {

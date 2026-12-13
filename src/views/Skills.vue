@@ -150,13 +150,12 @@
       <div
         v-if="availableSkills.length"
         class="modal-overlay"
-        @click.self="cancelInstall"
       >
         <div class="modal-card modal-md">
           <div class="modal-header skills-modal-head">
             <span class="modal-icon">☁️</span>
             <h4>选择要导入的云端技能</h4>
-            <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" @click="cancelInstall">✕</button>
+            <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" :disabled="installing" @click="cancelInstall">✕</button>
           </div>
           <div class="modal-body">
             <div class="skill-header">

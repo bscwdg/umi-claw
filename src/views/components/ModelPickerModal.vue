@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="modal-overlay" @click.self="requestClose">
+  <div v-if="visible" class="modal-overlay">
     <div class="modal-card modal-md" role="dialog" aria-modal="true" :aria-label="`${provider?.name ?? ''} 模型管理`">
       <div class="modal-header picker-head">
         <div class="title-group">

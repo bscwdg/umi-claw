@@ -249,7 +249,6 @@
     <div
       v-if="confirmOpen"
       class="modal-overlay"
-      @click.self="closeConfirmDialog()"
     >
       <div class="modal-card modal-lg" role="dialog" aria-modal="true" aria-label="确认识别结果">
         <div class="modal-header">

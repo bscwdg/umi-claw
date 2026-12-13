@@ -47,7 +47,7 @@
     </section>
 
     <!-- 详情/编辑弹层 -->
-    <div v-if="editing" class="modal-overlay" @click.self="closeEditor">
+    <div v-if="editing" class="modal-overlay">
       <div class="modal-card modal-lg" role="dialog" aria-modal="true" aria-labelledby="knowledge-editor-title">
         <div class="modal-header">
           <h4 id="knowledge-editor-title" class="modal-title">{{ editorTitle }}</h4>

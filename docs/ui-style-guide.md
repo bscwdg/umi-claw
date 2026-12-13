@@ -269,6 +269,8 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 - 插件自建弹窗的头部关闭若是文字按钮（如「关闭」`btn btn-sm`），要改成右上角图标 ✕ 口径，不能「文字按钮 28 + 底部按钮 34」混档。
 - 弹窗底部/表单行内与输入框并排的按钮一律默认 md（`btn-sm` 会矮 6px）。
 
+**遮罩点击不关闭（2026-12 收口，防误触）**：所有 `.modal-overlay` 一律**不得**绑定 `@click.self` / `@mousedown.self` 关闭——点遮罩会丢未保存表单、让用户误以为「返回了」。关闭入口只保留：右上角 ✕（`btn btn-icon btn-sm`）、弹窗内明确的取消/关闭按钮、以及组件自己支持的 Esc；`ConfirmDialog` 这类二次确认用底部「取消」。`accept:ui` U49 静态扫全仓 `.modal-overlay` 拦截（多行属性写法也算）。
+
 ### 3.7 Toast 与页面内提示
 
 **Toast 是全局单例（2026-12 重构，重要）**：
@@ -462,10 +464,11 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 
 **按钮专项门禁（2026-11 补充）**：按钮的尺寸档 / 同行同高 / 危险语义 / 内联尺寸 / scoped CSS 尺寸覆盖由 `test/ui.accept.mjs` 的 U38~U41 静态扫描守住（全仓 `.vue` 模板与 `<style>`，含挂在 `router-link` 上的 `.btn`；§3.9 的 Dashboard 响应式降档是唯一 scoped 豁免），不另开脚本、不进 style-token 基线；违规会直接让 `npm run accept:ui` 变红。口径见 §2.6 / §3.1 / §3.6 / §3.9。
 
-**组件使用门禁（2026-12 新增，`accept:ui` U46~U48）**：
+**组件使用门禁（2026-12 新增，`accept:ui` U46~U49）**：
 - U46：`useToast` 的 toast 必须是模块级单例，App.vue 必须挂 `<ToastHost>`，页面不得自建 `.toast-container`/裸 `.toast`；
 - U47：页面根节点必须 `.page-container`、页头必须 `.page-head`，全仓禁止 `.page-header`，scoped 不得裸定义 `.page-head/.page-sub`（TerminalPage 为登记例外）；
 - U48：禁止自建 `.modal-mask`/`.plugin-detail-overlay`（必须 `.modal-overlay/.modal-card`）；`<select>`/`<textarea>` 不得挂 `.form-input`；全局 `.table/.popover/.menu-item/.spinner` 入口必须存在。
+- U49（2026-12 新增）：`.modal-overlay` 不得绑定 `@click.self`/`@mousedown.self` 关闭（防误触），关闭只走右上角 ✕ / 明确按钮 / Esc。
 
 **落地基线（2026-12 收口：两组前七项全部归零；inlineStyle 按逐文件棘轮）**：
 

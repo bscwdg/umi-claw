@@ -3,7 +3,6 @@
     class="modal-overlay ms-mask"
     role="presentation"
     :style="{ zIndex: zIndex ?? 2000 }"
-    @click.self="emit('close')"
   >
     <div
       ref="panelRef"
@@ -36,7 +35,7 @@
 // 为什么要有它：内容中心原先自己写 `.modal-mask/.modal`，散落的问题有三个——
 //   ① 关闭按钮在头部但面板整体滚动，滚下去就看不到关闭；
 //   ② a11y 属性（role/aria-modal/label/ESC/焦点归还）靠页面各写一份，容易漏；
-//   ③ 背景点击、层级、焦点归还各页各写。
+//   ③ 层级、焦点归还各页各写；遮罩点击**不关闭**（防误触，关闭只走右上角 ✕ / ESC / 调用方按钮）。
 // 规范上 AGENTS 只强制「二次确认统一用 ConfirmDialog」，没有通用 Modal 组件条款；
 // 但插件 UI 不能 import 宿主组件（pluginUiHostImport ratchet），所以在插件内收一个壳。
 //

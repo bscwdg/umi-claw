@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible && item" class="modal-overlay" @click.self="emit('close')">
+  <div v-if="visible && item" class="modal-overlay">
     <div class="modal-card modal-lg plugin-detail-dialog" role="dialog" aria-modal="true" aria-label="插件详情">
       <header class="modal-header plugin-detail-head">
         <div class="plugin-detail-title">

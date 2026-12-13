@@ -800,7 +800,6 @@
         role="dialog"
         aria-modal="true"
         aria-label="新建克隆音色"
-        @click.self="closeCloneWizard"
       >
         <div class="modal-card modal-lg clone-modal">
           <div class="modal-header clone-head">

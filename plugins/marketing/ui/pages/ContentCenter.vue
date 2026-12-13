@@ -951,7 +951,6 @@
     <div
       v-if="confirmDialog.open"
       class="modal-overlay"
-      @click.self="cancelConfirm()"
     >
       <div class="modal-card modal-sm" role="dialog" aria-modal="true" :aria-label="confirmDialog.title">
         <div class="modal-header">

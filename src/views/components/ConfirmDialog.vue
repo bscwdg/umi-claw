@@ -1,6 +1,6 @@
 <template>
   <transition name="fade">
-    <div v-if="visible" class="modal-overlay" @click.self="onCancel">
+    <div v-if="visible" class="modal-overlay">
       <div class="modal-card" :class="`modal-${size}`" role="dialog" aria-modal="true" :aria-label="title">
         <div class="modal-header">
           <span class="modal-icon">{{ icon }}</span>

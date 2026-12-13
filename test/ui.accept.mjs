@@ -3266,6 +3266,43 @@ await r.check('U48', '组件化：弹窗用全局 modal-*、select/textarea 用 
   return '弹窗/表单/表格/菜单/加载圈组件入口与使用口径 ✓'
 })
 
+// ── U49 弹窗遮罩点击不关闭（2026-12 收口，防误触）──────────────────────────
+// 为什么要有：点遮罩=误触关闭，会丢未保存表单，用户还会以为「点了返回」。关闭入口只
+// 保留右上角 ✕ / 弹窗内明确按钮 / 组件自己的 Esc；这里静态扫全仓 .vue（含跨行属性）。
+await r.check('U49', '弹窗遮罩不得绑定点击关闭（防误触：只走右上角 ✕/明确按钮/Esc）', async () => {
+  const offenders = []
+  for (const file of allVueFiles()) {
+    const rel = relPath(file)
+    const src = readFileSync(file, 'utf8')
+    // 只看模板段（<script>/注释里的同字面量不算），class 支持单双引号
+    const tplStart = src.indexOf('<template')
+    const tplEnd = src.lastIndexOf('</template>')
+    if (tplStart < 0 || tplEnd <= tplStart) continue
+    const template = src.slice(tplStart, tplEnd)
+    for (const tag of template.matchAll(/<[a-zA-Z][^>]*class=(?:"[^"]*\bmodal-overlay\b[^"]*"|'[^']*\bmodal-overlay\b[^']*')[^>]*>/g)) {
+      // 任意 click 家族的修饰符链里出现 .self（含 .self.stop / .stop.self、v-on: 写法）都算关闭入口
+      const selfClose = Array.from(
+        tag[0].matchAll(/(?:@|v-on:)(?:click|mousedown|mouseup|pointerdown|pointerup|touchstart|touchend)((?:\.[\w-]+)*)/g)
+      ).some((m) => /(?:^|\.)self(?:\.|$)/.test(m[1]))
+      if (selfClose) offenders.push(rel)
+    }
+  }
+  assertEq(offenders.length, 0, '以下弹窗遮罩仍会点击关闭（删掉 @click.self，保留 ✕/取消/ESC）：' + offenders.join('; '))
+
+  // 关键弹窗的关闭入口仍在：ModalShell ✕、PromptCenter 详情抽屉 ✕（原先只靠遮罩关）
+  const shell = readFileSync(join(repoRoot, 'plugins/marketing/ui/components/ModalShell.vue'), 'utf8')
+  assert(/class="[^"]*\bms-close\b/.test(shell), 'ModalShell 右上角 ✕ 关闭钮在位')
+  const promptCenter = readFileSync(join(repoRoot, 'plugins/marketing/ui/pages/PromptCenter.vue'), 'utf8')
+  const pcHeadAt = promptCenter.indexOf('class="modal-header pc-detail-head"')
+  const pcHead = pcHeadAt >= 0 ? promptCenter.slice(pcHeadAt, pcHeadAt + 500) : ''
+  assert(
+    pcHead.includes('aria-label="关闭"') && /@click="closeDetail\(\)"/.test(pcHead),
+    'PromptCenter 详情抽屉的 ✕ 必须在 .modal-header 里且直连 closeDetail（遮罩不再关闭）'
+  )
+  assert(/\.pc-detail-head h4\s*\{[^}]*flex:\s*1/s.test(promptCenter), 'PromptCenter 头部标题要 flex:1（✕ 才能真正贴右）')
+  return '遮罩点击关闭已清零，关键 ✕ 入口在位 ✓'
+})
+
 function reAddDir(dir) {
   if (!existsSync(dir)) return []
   return readdirSync(dir).filter((n) => n.endsWith('.vue')).map((n) => join(dir, n))

@@ -46,11 +46,13 @@
     </div>
 
     <!-- 详情 / 编辑抽屉 -->
-    <div v-if="detail.spec" class="modal-overlay" @click.self="closeDetail()">
+    <div v-if="detail.spec" class="modal-overlay">
       <div class="modal-card modal-lg pc-detail" role="dialog" aria-modal="true" :aria-label="detail.spec.title">
-        <div class="modal-header">
+        <div class="modal-header pc-detail-head">
           <span class="modal-icon">📝</span>
           <h4>{{ detail.spec.title }}</h4>
+          <!-- 右上角 ✕ 是唯一「随手关」入口：遮罩点击已禁用（防误触），底部「关闭」保留给表单操作区 -->
+          <button class="btn btn-icon btn-sm" title="关闭" aria-label="关闭" @click="closeDetail()">✕</button>
         </div>
         <div class="modal-body pc-detail-body">
           <!-- 锁定提示 -->
@@ -856,6 +858,13 @@ onMounted(loadAll)
   max-height: 90vh;
   display: flex;
   flex-direction: column;
+}
+/* 详情抽屉头部：图标/标题在左、✕ 在右（全局 .modal-header 不带 space-between） */
+.pc-detail-head {
+  justify-content: space-between;
+}
+.pc-detail-head h4 {
+  flex: 1;
 }
 .pc-detail-body {
   overflow-y: auto;

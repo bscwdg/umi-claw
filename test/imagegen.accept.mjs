@@ -967,7 +967,9 @@ try {
     assert(/event\.isComposing/.test(a11ySrc), 'ESC 要跳过输入法组合键（modalA11y）')
     assert(/focusBefore/.test(a11ySrc), '关闭弹窗要归还焦点（modalA11y）')
     assert(/removeKeydown/.test(a11ySrc) && /restoreFocus/.test(a11ySrc), '关闭要摘监听 + 归还焦点')
-    assert(/@click\.self="emit\('close'\)"/.test(modalSrc), '遮罩点击要 emit close（不直接动手）')
+    // 2026-12 收口：遮罩点击不关闭（点遮罩误触会丢未保存内容），关闭只走右上角 ✕ / ESC / 调用方按钮
+    assert(!/@click\.self/.test(modalSrc), '遮罩点击不得绑定关闭（防误触）')
+    assert(/class="[^"]*\bms-close\b/.test(modalSrc) && /@click="emit\('close'\)"/.test(modalSrc), '右上角 ✕ 关闭钮必须在位')
     assert(/<ModalShell v-if="editor"/.test(pageSrc) && /@close="onModalClose\(\)"/.test(pageSrc), '内容中心用 v-if 挂载 ModalShell，关闭先过确认框')
     // #6 分页：渲染端切片 + 页码条
     assert(/pagedContents/.test(pageSrc) && /PAGE_SIZE/.test(pageSrc), '列表要按页切片')
