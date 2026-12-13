@@ -12,8 +12,9 @@ import { registerAdvisorIpc } from './main/ipc/advisor'
 import { registerScanIpc } from './main/ipc/scan'
 import { registerContentIpc } from './main/ipc/content'
 import { registerContentRunIpc } from './main/ipc/contentRun'
-import { registerImageIpc, setImageAssetsStore, setImageAssistant, setImageExportDataDir, setImageStylesStore } from './main/ipc/image'
+import { registerImageIpc, setCoverImagesStore, setImageAssetsStore, setImageAssistant, setImageExportDataDir, setImageStylesStore } from './main/ipc/image'
 import { createContentImagesStore } from './domain/contentImages'
+import { createCoverImagesStore } from './domain/coverImages'
 import { createImageAssistant } from './domain/imageAssistant'
 import { createImageStylesStore } from './domain/imageStyles'
 import { pickImageApiKey } from './domain/imageGen'
@@ -185,6 +186,13 @@ export default definePlugin({
       assetsRoot: join(ctx.host.dataDir, 'plugins', 'marketing', 'assets'),
       logger: (m) => ctx.logger.info(m)
     })
+    // 只出封面：封面不建内容记录 → 没有 contentId 索引，单独记「封面记录」+ 保留策略，
+    // 并在激活时清扫崩溃/旧版本留下的悬空 `assets/cover-*`（内容配图的 img-* 不碰）。
+    const coverImages = createCoverImagesStore({
+      kv: ctx.services.kv ?? null,
+      assetsRoot: join(ctx.host.dataDir, 'plugins', 'marketing', 'assets'),
+      logger: (m) => ctx.logger.info(m)
+    })
     // P1：本地「学到的风格」库（插件 KV；未注入时自动关闭，内置 12 个风格仍可用）
     const imageStyleStore = createImageStylesStore({
       kv: ctx.services.kv ?? null,
@@ -310,6 +318,11 @@ export default definePlugin({
       setContentExportDataDir(ctx.host.dataDir)
       // M3c-1：生成成功后把资产索引到内容下（刷新/重开后还能看到历史配图）
       setImageAssetsStore(contentImages)
+      // 只出封面：生成成功后写封面记录（保留策略/启动清扫靠它）；同时启动时扫一遍悬空目录
+      setCoverImagesStore(coverImages)
+      void coverImages
+        .sweepOrphans()
+        .catch((e) => ctx.logger.warn('封面资产清扫失败（不影响激活）', e))
       registerHotIpc(marketing.hot, marketing.hotScore, { config: ctx.services.config ?? null })
       // 资料分析：列表/单篇/批量（分析与导入解耦，导入成功由 UI 触发）
       setKnowledgeAnalysis(analysisStore, knowledgeAnalyzer)

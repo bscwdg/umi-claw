@@ -31,6 +31,16 @@ export const MIGRATION_STEPS: MigrationStep[] = [
     version: 2,
     name: 'contents: add content_type (post/shooting_script)',
     statements: [`ALTER TABLE contents ADD COLUMN content_type TEXT NOT NULL DEFAULT 'post'`]
+  },
+  {
+    // 场景（口吻）二期：与 plugins/marketing/migrations/005_scene.sql 逐字同形。
+    // 两处都要：生产走插件迁移文件，验收/旧库路径走本文件（内置 marketing schema）。
+    version: 3,
+    name: 'contents: add scene + materials',
+    statements: [
+      `ALTER TABLE contents ADD COLUMN scene TEXT NOT NULL DEFAULT 'marketing'`,
+      `ALTER TABLE contents ADD COLUMN materials TEXT`
+    ]
   }
 ]
 

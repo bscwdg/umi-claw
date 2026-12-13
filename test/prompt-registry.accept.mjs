@@ -55,6 +55,8 @@ const scriptPath = bundleEntry(mkSrc('shootingScript.ts'), 'prompt-registry-scri
 })
 // 白名单切段是纯函数无依赖；审查建议 B：不能只用源码 includes 自证，要打真模块做行为断言
 const sectionsPath = bundleEntry('plugins/marketing/ui/promptSections.ts', 'prompt-registry-sections.mjs')
+// 场景（口吻）常量是真源：单独 bundle 打真模块，避免用注册表里的副本自证
+const scenesPath = bundleEntry('plugins/marketing/shared/scenes.ts', 'prompt-registry-scenes.mjs')
 
 const reg = await import(pathToFileURL(regPath).href)
 const storeMod = await import(pathToFileURL(overridesPath).href)
@@ -63,6 +65,7 @@ const contentMod = await import(pathToFileURL(contentPath).href)
 const platformMod = await import(pathToFileURL(platformPath).href)
 const scriptMod = await import(pathToFileURL(scriptPath).href)
 const sectionsMod = await import(pathToFileURL(sectionsPath).href)
+const scenesMod = await import(pathToFileURL(scenesPath).href)
 
 const repoRoot = join(__dirname, '..')
 const readRel = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
@@ -793,6 +796,163 @@ try {
     // 平台规则区块的存在已被上面的全文金标逐字覆盖，不再重复断言。
     assert(!scriptSnapshot.includes('content.angle.'), '分镜快照不得标内容角度（角度各属一路，防假归因）')
     return 'post / shooting_script 两路快照全文结构逐字正确 ✓'
+  })
+
+  // ── P16 场景（口吻）二期：新 PromptId 在册 / 场景 helper / 中性平台规则 / 常量归一 ──
+  await r.check('P16', '场景二期：14 个新提示词在册 + 场景 helper + 中性平台规则 + shared/scenes 常量与零回退', async () => {
+    // 1) 14 个新 id 全部在册（3 场景护栏 + 9 场景角度 + 2 中性平台规则）
+    const sceneGuardrailIds = ['scene.share.security', 'scene.announcement.security', 'scene.knowledge.security']
+    const sceneAngleIds = [
+      'scene.share.angle.experience',
+      'scene.share.angle.list',
+      'scene.share.angle.opinion',
+      'scene.announcement.angle.notice',
+      'scene.announcement.angle.highlight',
+      'scene.announcement.angle.guide',
+      'scene.knowledge.angle.explain',
+      'scene.knowledge.angle.list',
+      'scene.knowledge.angle.qa'
+    ]
+    const neutralPlatformIds = ['platform.xiaohongshu.neutral', 'platform.douyin.neutral']
+    const newIds = [...sceneGuardrailIds, ...sceneAngleIds, ...neutralPlatformIds]
+    assertEq(newIds.length, 14, '契约要求新增 14 个提示词（3 护栏 + 9 角度 + 2 中性平台规则）')
+    for (const id of newIds) {
+      assert(reg.PROMPT_IDS.includes(id), `新提示词应在 PROMPT_IDS 里：${id}`)
+      assert(reg.PROMPT_SPECS[id], `新提示词应有 spec：${id}`)
+    }
+
+    // 2) 场景护栏：可整段改写、2000 字上限、红线片段与契约逐字一致、默认正文含「不自动发布」
+    const guardrails = {
+      'scene.share.security': ['只能引用用户提供的素材', '不编造', '只输出文案成品本身'],
+      'scene.announcement.security': ['只能引用用户提供的活动信息', '不编造', '只输出文案成品本身'],
+      'scene.knowledge.security': ['只能引用用户提供的素材或公认常识', '不编造', '只输出文案成品本身']
+    }
+    for (const [id, fragments] of Object.entries(guardrails)) {
+      const spec = reg.PROMPT_SPECS[id]
+      assertEq(spec.edit, 'full', `${id} 可整段改写（红线靠保存校验兜底）`)
+      assertEq(spec.maxChars, 2_000, `${id} 上限 2000 字`)
+      assertEq(spec.requiredFragments.join('|'), fragments.join('|'), `${id} 红线片段必须与契约逐字一致`)
+      const body = reg.resolvePrompt(id).text
+      for (const fragment of fragments) {
+        assert(body.includes(fragment), `${id} 默认正文必须含红线片段：${fragment}`)
+      }
+      assert(body.includes('不自动发布'), `${id} 正文要写死不自动发布`)
+      // 保存校验方向：删掉任一条红线必须被拒（与既有护栏同一条机械保障）
+      assertEq(reg.validateOverride(id, 'full', '随便写，想怎么编就怎么编。').ok, false, `${id} 缺红线应被保存校验拒绝`)
+    }
+    // 分享/知识场景写死「不写营销促销话术」（契约红线）；分享还必须只引用用户素材
+    assert(reg.resolvePrompt('scene.share.security').text.includes('不写营销促销话术'), '分享护栏要写死不写促销话术')
+    assert(
+      reg.resolvePrompt('scene.knowledge.security').text.includes('不写营销促销话术'),
+      '科普护栏要写死不写促销话术'
+    )
+
+    // 3) 场景角度：9 条、400 字上限、可整段改写；SCENE_ANGLES 的短键/promptId 与注册表一一对应
+    const expectedAngles = {
+      share: [
+        ['experience', 'scene.share.angle.experience'],
+        ['list', 'scene.share.angle.list'],
+        ['opinion', 'scene.share.angle.opinion']
+      ],
+      announcement: [
+        ['notice', 'scene.announcement.angle.notice'],
+        ['highlight', 'scene.announcement.angle.highlight'],
+        ['guide', 'scene.announcement.angle.guide']
+      ],
+      knowledge: [
+        ['explain', 'scene.knowledge.angle.explain'],
+        ['list', 'scene.knowledge.angle.list'],
+        ['qa', 'scene.knowledge.angle.qa']
+      ]
+    }
+    for (const [scene, pairs] of Object.entries(expectedAngles)) {
+      const defs = scenesMod.SCENE_ANGLES[scene]
+      assertEq(defs.length, 3, `${scene} 场景应有 3 个角度`)
+      pairs.forEach(([key, promptId], index) => {
+        assertEq(defs[index].key, key, `${scene} 第 ${index + 1} 个角度短键应为 ${key}`)
+        assertEq(defs[index].promptId, promptId, `${scene}/${key} 的 promptId 应为 ${promptId}`)
+        const spec = reg.PROMPT_SPECS[promptId]
+        assertEq(spec.edit, 'full', `${promptId} 可整段改写`)
+        assertEq(spec.maxChars, 400, `${promptId} 上限 400 字`)
+        assertEq(reg.resolveSceneAngle(scene, key), spec.defaultBody(), `${promptId} 走注册表默认值`)
+      })
+    }
+    // 场景角度 helper 吃覆盖 + 未知短键拒绝（不静默回落某一路，否则快照角度归因会错位）
+    const sceneAngleOverride = {
+      'scene.share.angle.list': {
+        active: 1,
+        revisions: [{ v: 1, mode: 'full', body: '风格：改成极简清单体。', at: 1, origin: 'user' }]
+      }
+    }
+    assertEq(reg.resolveSceneAngle('share', 'list', sceneAngleOverride), '风格：改成极简清单体。', '场景角度 helper 应吃覆盖')
+    let unknownAngleCode = null
+    try {
+      reg.resolveSceneAngle('share', 'no-such-angle')
+    } catch (e) {
+      unknownAngleCode = e?.code
+    }
+    assertEq(unknownAngleCode, 'VALIDATION_ERROR', '未知场景角度应抛 VALIDATION_ERROR')
+
+    // 4) 中性平台规则：结构沿用（合规红线/发布方式两段必须保留），口吻中性、不引用商家资料
+    for (const id of neutralPlatformIds) {
+      const spec = reg.PROMPT_SPECS[id]
+      assertEq(spec.edit, 'append', `${id} 只允许追加补充`)
+      assertEq(spec.maxChars, 10_000, `${id} 上限 10000 字`)
+      assertEq(spec.requiredFragments.join('|'), '合规红线|发布方式', `${id} 必须保留合规红线/发布方式两段`)
+      const body = reg.resolvePrompt(id).text
+      assert(body.includes('合规红线') && body.includes('发布方式'), `${id} 正文要有两段标题`)
+      assert(body.includes('话题标签'), `${id} 保留话题标签口径`)
+      assert(/不写[^。]*促销|不写报价，不喊优惠/.test(body), `${id} 要写死不写促销/推销`)
+    }
+    const neutralXhs = reg.resolvePlatformRule('xiaohongshu', null, 'share')
+    assert(neutralXhs.includes('图文笔记'), '中性小红书规则：保留图文笔记形态')
+    assert(!neutralXhs.includes('只写商家资料里出现过'), '中性小红书写规则不得沿用营销「只写商家资料」口径')
+    const neutralDy = reg.resolvePlatformRule('douyin', null, 'knowledge')
+    assert(neutralDy.includes('口播脚本') && neutralDy.includes('不做视频'), '中性抖音规则：口播脚本 + 不做视频')
+    assertEq(
+      reg.resolvePlatformRule('douyin', null, 'share'),
+      reg.resolvePrompt('platform.douyin.neutral').text,
+      '场景 helper 应选中性抖音规则'
+    )
+
+    // 5) 零回退：不传 scene（或传 marketing）时，平台规则/护栏/角度与旧 helper 逐字一致
+    for (const platform of ['xiaohongshu', 'douyin']) {
+      assertEq(
+        reg.resolvePlatformRule(platform),
+        reg.resolvePrompt(`platform.${platform}`).text,
+        `${platform} 不传 scene 应逐字等于旧营销规则`
+      )
+      assertEq(
+        reg.resolvePlatformRule(platform, null, 'marketing'),
+        reg.resolvePlatformRule(platform),
+        `${platform} marketing 场景应逐字等于旧营销规则`
+      )
+    }
+    assertEq(reg.resolveSceneGuardrails(), reg.resolveGuardrails('content'), '不传场景的护栏 = 旧 content 护栏')
+    assertEq(reg.resolveSceneGuardrails('marketing'), reg.resolveGuardrails('content'), 'marketing 护栏 = 旧 content 护栏')
+    assertEq(reg.resolveSceneAngle('marketing', 'story'), reg.resolveContentAngle('story'), 'marketing 角度 = 旧三角度')
+    assertEq(reg.resolveSceneAngle(undefined, 'direct'), reg.resolveContentAngle('direct'), 'undefined 场景 = 营销三角度')
+
+    // 6) shared/scenes 常量与归一边界（空值 → 默认营销；非法 → null；类型守卫）
+    assertEq(scenesMod.CONTENT_SCENES.join(','), 'marketing,share,announcement,knowledge', '场景顺序即 UI 顺序')
+    assertEq(scenesMod.DEFAULT_CONTENT_SCENE, 'marketing', '默认场景必须是营销推广')
+    assertEq(scenesMod.CONTENT_SCENE_LABELS.marketing, '营销推广', '营销标签')
+    assertEq(scenesMod.CONTENT_SCENE_LABELS.share, '个人分享', '分享标签')
+    assertEq(scenesMod.CONTENT_SCENE_LABELS.announcement, '活动公告', '公告标签')
+    assertEq(scenesMod.CONTENT_SCENE_LABELS.knowledge, '知识科普', '科普标签')
+    for (const scene of scenesMod.CONTENT_SCENES) {
+      assert(typeof scenesMod.CONTENT_SCENE_HINTS[scene] === 'string' && scenesMod.CONTENT_SCENE_HINTS[scene].length > 0, `${scene} 应有 UI 一句话说明`)
+    }
+    for (const value of [undefined, null, '', '   ']) {
+      assertEq(scenesMod.normalizeContentScene(value), 'marketing', `空值（${JSON.stringify(value)}）应回落营销场景`)
+    }
+    assertEq(scenesMod.normalizeContentScene(' share '), 'share', '合法值 trim 后原样返回')
+    for (const value of ['bogus', 'Share', 1, {}, []]) {
+      assertEq(scenesMod.normalizeContentScene(value), null, `非法值（${JSON.stringify(value)}）应返回 null，不静默当营销`)
+    }
+    assertEq(scenesMod.isContentScene('knowledge'), true, 'isContentScene 接受合法场景')
+    assertEq(scenesMod.isContentScene('bogus'), false, 'isContentScene 拒绝非法值')
+    return '14 个新提示词在册；场景 helper / 中性规则 / 常量归一 / 零回退 全绿 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

@@ -134,9 +134,10 @@ try {
     assert(/revision_count/.test(managerSrc), '主进程必须读写 revision_count')
     assert(/resolveRevision\(storedRevision, feedback\)/.test(managerSrc), '序号由 resolveRevision 计算')
     // 第 7 参数 promptOverrides 由 3fee439（提示词管理一期）引入：生成时把覆盖表带下去，append/full 才生效。
-    // 断言同步到完整签名，避免「参数演进后契约测试假红」。
+    // 断言同步到完整签名，避免「参数演进后契约测试假红」（场景化后又追加了 scene/materials，
+    // 故用「调用 → 关键参数都在」的区间断言，不锁死参数个数）。
     assert(
-      /buildGenerationMessages\(pack, platform, topic, angle, promptSnapshot, revisionCtx, overrides\)/.test(managerSrc),
+      /buildGenerationMessages\([\s\S]{0,400}?revisionCtx,[\s\S]{0,120}?overrides/.test(managerSrc),
       'post 路径要传 revisionCtx（+ 覆盖表 overrides）'
     )
     assert(
@@ -156,6 +157,12 @@ try {
     assert(/ALTER TABLE contents ADD COLUMN revision_count/.test(migration), '迁移 004 加列')
     const copy = read('resources/plugins/marketing/migrations/004_revision.sql')
     assertEq(copy.trim(), migration.trim(), 'plugin:gen 副本与源一致')
+    // 005（场景二期）同样要求「源 + resources 副本」逐字一致：运行时插件库靠这份迁移建列
+    const migration005 = read('plugins/marketing/migrations/005_scene.sql')
+    assert(/ALTER TABLE contents ADD COLUMN scene/.test(migration005), '迁移 005 加 scene 列')
+    assert(/ALTER TABLE contents ADD COLUMN materials/.test(migration005), '迁移 005 加 materials 列')
+    const copy005 = read('resources/plugins/marketing/migrations/005_scene.sql')
+    assertEq(copy005.trim(), migration005.trim(), 'plugin:gen 副本 005 与源一致')
 
     // 行为断言（不只查「参数传了」）：overrides 真的改变 system 正文。
     // 否则把第 7 参改成 `const overrides = null` 这类「文本还在、行为已丢」的退化仍会绿。

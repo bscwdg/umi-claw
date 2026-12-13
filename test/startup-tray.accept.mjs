@@ -202,9 +202,9 @@ await r.check('T6', 'index 接线：单次调用、旧实现移出、行数继�
   assert(/第七刀/.test(plan) && /startup\/tray\.ts/.test(plan), 'PLAN 记录第七刀 + 模块名')
   const agents = read('AGENTS.md')
   assert(agents.includes('1,943 行'), 'AGENTS 行数 1,918')
-  assert(agents.includes('141 套验收（ACCEPT 135') && agents.includes('136 个 `.accept.mjs`、run-all `ACCEPT` 135 项'), 'AGENTS 计数 141/135/136')
+  assert(agents.includes('142 套验收（ACCEPT 136') && agents.includes('137 个 `.accept.mjs`、run-all `ACCEPT` 136 项'), 'AGENTS 计数 142/136/137')
   const readme = read('README.md')
-  assert(readme.includes('141 个 run-all 单元（accept×135'), 'README 计数 141/135')
+  assert(readme.includes('142 个 run-all 单元（accept×136'), 'README 计数 142/136')
   const lines = index.replace(/\n$/, '').split('\n').length
   // A 方案新增 umi-plugin 协议接线，index 1943→1943（仍 < 2000）
   assert(lines <= 1943, `index 不超过 A 方案基线（${lines} <= 1943）`)

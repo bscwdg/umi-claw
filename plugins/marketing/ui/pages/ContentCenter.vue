@@ -12,6 +12,8 @@
         </p>
       </div>
       <div class="flex gap-2" v-if="marketing.currentProjectId">
+        <!-- 「只出封面」是独立入口：不走文案生成，直接进封面工作室（省一次文案生成的钱） -->
+        <button class="btn" @click="coverOpen = true">只出封面</button>
         <button class="btn" :disabled="listLoading" @click="reload()">
           {{ listLoading ? '刷新中…' : '刷新' }}
         </button>
@@ -48,13 +50,37 @@
         </div>
 
         <div class="gen-form">
+          <!-- 口吻/场景：默认营销推广（注入商家资料）。其余场景不注入商家资料、只用下面手填的素材，
+               所以选中后要隐藏营销专用的「分镜脚本」和「补充」字段，避免填了却不生效。 -->
+          <div class="gen-row">
+            <span class="gen-label">口吻/场景</span>
+            <div class="tabs" role="tablist" aria-label="口吻/场景">
+              <!-- tab 文案真源在 shared/scenes.ts 的 CONTENT_SCENE_LABELS：
+                   营销推广 / 个人分享 / 活动公告 / 知识科普（这里只按 CONTENT_SCENES 顺序渲染，不硬编） -->
+              <button
+                v-for="s in CONTENT_SCENES"
+                :key="s"
+                class="tab"
+                role="tab"
+                :aria-selected="contentScene === s"
+                :class="{ on: contentScene === s }"
+                :title="CONTENT_SCENE_HINTS[s]"
+                @click="setScene(s)"
+              >
+                {{ CONTENT_SCENE_LABELS[s] }}
+              </button>
+            </div>
+            <span class="text-sm text-muted scene-hint">{{ CONTENT_SCENE_HINTS[contentScene] }}</span>
+          </div>
           <div class="gen-row">
             <span class="gen-label">产物类型</span>
             <div class="tabs">
               <button class="tab" :class="{ on: contentType === 'post' }" @click="setContentType('post')">
                 图文文案
               </button>
+              <!-- 分镜脚本是营销口播场景的产物：场景模式没有商家资料可拆镜头，直接不提供 -->
               <button
+                v-if="contentScene === 'marketing'"
                 class="tab"
                 :class="{ on: contentType === 'shooting_script' }"
                 @click="setContentType('shooting_script')"
@@ -89,13 +115,30 @@
             <input
               class="form-input"
               style="flex: 1"
-              placeholder="想写什么？（留空 = AI 从资料里挑最能打的点）"
+              :placeholder="
+                contentScene === 'marketing'
+                  ? '想写什么？（留空 = AI 从资料里挑最能打的点）'
+                  : '这次想做什么内容？'
+              "
               v-model="topic"
             />
           </div>
-          <div class="gen-row">
+          <!-- 营销场景才有「面向哪个客户」这层补充；场景模式的事实来源是下面的素材，不混两套输入 -->
+          <div v-if="contentScene === 'marketing'" class="gen-row">
             <span class="gen-label">补充</span>
             <input class="form-input" style="flex: 1" placeholder="面向的具体客户/场景（可选）" v-model="customer" />
+          </div>
+          <!-- 非营销场景不注入商家资料：用户手填的素材是唯一事实来源，故必须显式给输入框 -->
+          <div v-if="contentScene !== 'marketing'" class="gen-row">
+            <span class="gen-label">素材/要点</span>
+            <textarea
+              class="form-textarea scene-materials"
+              style="flex: 1"
+              rows="4"
+              :maxlength="20000"
+              v-model="sceneMaterials"
+              placeholder="把你的要点贴进来：时间/地点/亮点/引用…（≤2 万字；AI 只用这里的事实，不会编）"
+            ></textarea>
           </div>
           <div class="gen-footer">
             <button
@@ -123,14 +166,20 @@
              收起 ≠ 丢弃：点「收起面板（结果保留）」只折叠，结果还在，可从下方入口重新打开 -->
         <div v-if="marketing.contentGen && !genCollapsed" class="gen-slots">
           <div class="pack-hint text-sm text-muted">
-            AI 看见了：商家资料 {{ marketing.contentGen.pack?.knowledgeIncluded ?? 0 }}/{{ marketing.contentGen.pack?.knowledgeTotal ?? 0 }} 条注入（{{ marketing.contentGen.pack?.mode === 'truncated' ? truncationReasonText : '全量' }}）
-            <template v-if="marketing.contentGen.pack?.mode === 'truncated'">
-              · 上下文预算 {{ marketing.contentGen.pack?.budgetTokens }} tokens<template
-                v-if="marketing.contentGen.pack?.knowledgeCap"
-              >（知识预算上限 {{ marketing.contentGen.pack.knowledgeCap }}）</template>
+            <!-- 场景模式不注入商家资料：继续显示「注入 N/M 条 / 缺口」会让人误以为资料没生效 -->
+            <template v-if="marketing.contentGen.scene !== 'marketing'">
+              场景模式：本次不注入商家资料（只用你填的素材）
             </template>
-            <template v-if="marketing.contentGen.pack?.businessCompleteness.missing.length">
-              · 缺口：{{ marketing.contentGen.pack.businessCompleteness.missing.map((f: string) => BUSINESS_FIELD_LABELS[f] || f).join('、') }}
+            <template v-else>
+              AI 看见了：商家资料 {{ marketing.contentGen.pack?.knowledgeIncluded ?? 0 }}/{{ marketing.contentGen.pack?.knowledgeTotal ?? 0 }} 条注入（{{ marketing.contentGen.pack?.mode === 'truncated' ? truncationReasonText : '全量' }}）
+              <template v-if="marketing.contentGen.pack?.mode === 'truncated'">
+                · 上下文预算 {{ marketing.contentGen.pack?.budgetTokens }} tokens<template
+                  v-if="marketing.contentGen.pack?.knowledgeCap"
+                >（知识预算上限 {{ marketing.contentGen.pack.knowledgeCap }}）</template>
+              </template>
+              <template v-if="marketing.contentGen.pack?.businessCompleteness.missing.length">
+                · 缺口：{{ marketing.contentGen.pack.businessCompleteness.missing.map((f: string) => BUSINESS_FIELD_LABELS[f] || f).join('、') }}
+              </template>
             </template>
           </div>
           <!-- 步骤条：资料包 → 生成 → 落库 → 采用（纯函数推导，见 generationSteps.ts） -->
@@ -269,6 +318,10 @@
             <span class="badge" :class="c.content_type === 'shooting_script' ? 'badge-ai' : 'badge-plain'">
               {{ c.content_type === 'shooting_script' ? '分镜脚本' : '图文' }}
             </span>
+            <!-- 场景徽标：营销是默认口径不占位置，其余场景要能一眼看出「这条不是商家广告」 -->
+            <span v-if="c.scene && c.scene !== 'marketing'" class="badge badge-plain">
+              {{ sceneLabelOf(c.scene) }}
+            </span>
             <span class="badge badge-plain">{{ PLATFORM_LABELS[c.platform || ''] || '未选平台' }}</span>
             <span class="item-title">{{ c.title || c.topic || '（无标题草稿）' }}</span>
             <span v-if="c.status === 'published' && c.published_at" class="text-sm text-muted">发布于 {{ formatTime(c.published_at) }}</span>
@@ -289,6 +342,8 @@
     <!-- 编辑弹窗：用插件内 ModalShell（固定头部 / 右上角关闭 / ESC / 焦点归还） -->
     <ModalShell v-if="editor" title="编辑内容" width="780px" @close="onModalClose()">
       <template #header-extra>
+        <!-- 编辑器顶部先标场景：同一份正文在「营销推广」和「个人分享」下的事实来源不同，不能看混 -->
+        <span class="badge badge-plain">场景：{{ sceneLabelOf(editor.scene) }}</span>
         <span class="badge">{{ CONTENT_STATUS_LABELS[editor.status] || editor.status }}</span>
       </template>
         <!-- 内容工作流：草稿 → 审核中 → 已通过 → 已发布；主按钮 = 当前状态的下一步 -->
@@ -509,6 +564,15 @@
               :disabled="imageBusy"
               placeholder="这一页的最终提示词（可改）"
             />
+            <!-- 图上实际文字：直接解析上方最终提示词（与真正发送的内容同源），
+                 比只显示方案页标题更可信；被按用途压缩时明确提示用户可改提示词。 -->
+            <div v-if="imagePageTextHints[i]" class="text-sm image-text-hint">
+              <span class="text-muted">图上文字：{{ imagePageTextHints[i]?.preview }}</span>
+              <span v-if="imagePageTextHints[i]?.clipped" class="image-text-clipped">
+                （与方案原标题/要点不完全一致：按用途压缩，或你改过提示词；可直接改上方提示词调整）
+              </span>
+            </div>
+            <div v-else class="text-sm text-muted image-text-hint">这一页不出文字（纯画面）</div>
           </div>
           <div class="gen-row image-confirm-actions">
             <button class="btn btn-primary" :disabled="imageBusy || imageRefPending > 0" @click="confirmGenerateImages()">
@@ -880,6 +944,9 @@
         </div>
     </ModalShell>
 
+    <!-- 只出封面：独立工作室（自己渲染 ModalShell，页面只负责开关） -->
+    <CoverStudio v-if="coverOpen" @close="coverOpen = false" />
+
     <!-- 通用二次确认（插件内联实现：不 import 宿主组件，避免 pluginUiHostImport ratchet +1） -->
     <div
       v-if="confirmDialog.open"
@@ -935,6 +1002,7 @@ import {
   type LearnedImageStyleView
 } from '../store'
 import ModalShell from '../components/ModalShell.vue'
+import CoverStudio from '../components/CoverStudio.vue'
 import { IMAGE_PROMPT_MAX, deriveImagePrompt, normalizeImagePrompt } from '../imagePrompt'
 import { stripComposedPrompt, IMAGE_FINAL_PROMPT_MAX } from '../../shared/promptText'
 import {
@@ -944,6 +1012,7 @@ import {
   composePagePrompt,
   findImageRole,
   findImageStyle,
+  parsePromptTextSection,
   rebuildPagePrompt,
   rebuildPlanPrompts,
   type ImagePagePlan,
@@ -951,6 +1020,14 @@ import {
   type ImageStyle
 } from '../imagePlan'
 import { BUSINESS_LINE_LABELS, deriveBusinessLine, type BusinessLine } from '../../shared/businessLine'
+import {
+  CONTENT_SCENES,
+  CONTENT_SCENE_HINTS,
+  CONTENT_SCENE_LABELS,
+  DEFAULT_CONTENT_SCENE,
+  isContentScene,
+  type ContentScene
+} from '../../shared/scenes'
 import { initialPromptExpanded, splitPromptSections } from '../promptSections'
 import { priceConflictPrompt } from '../../domain/priceConflict'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
@@ -1007,6 +1084,26 @@ function setContentType(type: 'post' | 'shooting_script'): void {
   if (type === 'shooting_script' && platform.value !== 'douyin') platform.value = 'douyin'
 }
 
+// ── 口吻/场景（营销推广=默认，其余场景不注入商家资料、只用素材/要点） ──
+/** 本次生成的口吻/场景；默认营销推广（与主进程 DEFAULT_CONTENT_SCENE 同源） */
+const contentScene = ref<ContentScene>(DEFAULT_CONTENT_SCENE)
+/** 非营销场景的「素材/要点」：唯一事实来源，随生成/重试/修订一起下发 */
+const sceneMaterials = ref('')
+/** 「只出封面」工作室开关（CoverStudio 自己渲染弹窗，页面只负责开关） */
+const coverOpen = ref(false)
+
+function sceneLabelOf(scene: string): string {
+  return CONTENT_SCENE_LABELS[scene] ?? scene
+}
+
+function setScene(scene: ContentScene): void {
+  if (!isContentScene(scene)) return
+  contentScene.value = scene
+  // 分镜脚本是营销口播产物，场景模式没有商家资料可拆镜头：切走时强制回图文，
+  // 否则表单隐藏了脚本 tab、却仍带着 shooting_script 去生成（用户看不到已失效的选项）。
+  if (scene !== 'marketing') contentType.value = 'post'
+}
+
 const genError = ref('')
 const adopted = reactive<Record<string, boolean>>({})
 /** 已采用的版数（步骤条第 4 步用） */
@@ -1020,6 +1117,8 @@ const genSteps = computed(() =>
         knowledgeTotal: marketing.contentGen.pack?.knowledgeTotal ?? 0,
         // 资料包没就绪（生成失败/还在建）时步骤条不能显示「已完成」
         packReady: Boolean(marketing.contentGen.pack),
+        // 场景模式不注入商家资料：步骤条要换素材口径（否则会说「商家资料库暂无资料」）
+        scene: marketing.contentGen.scene,
         adoptedCount: adoptedCount.value,
         streaming: marketing.contentGenStreaming
       })
@@ -1078,6 +1177,10 @@ interface EditorState {
   published_at: number | null
   /** M1：累计驳回重写次数（主进程记账，UI 只读；用于预判上限与文案） */
   revision_count: number | null
+  /** 口吻/场景：顶部徽标展示 + 重新生成时沿用（不显式映射就会退回默认营销口吻） */
+  scene: ContentScene
+  /** 非营销场景的素材/要点；重新生成/驳回重写时一并下发 */
+  materials: string | null
 }
 const editor = ref<EditorState | null>(null)
 const editorSnapshot = ref('')
@@ -1150,12 +1253,18 @@ async function doGenerate() {
   genCollapsed.value = false
   genStarting.value = true
   try {
+    // 场景模式：内容类型只能是图文（分镜脚本已隐藏），且素材是唯一事实来源
+    const isMarketingScene = contentScene.value === 'marketing'
+    const contentTypeToUse = isMarketingScene ? contentType.value : 'post'
     const res = await marketing.generateContent(pid, {
       platform: platform.value,
-      contentType: contentType.value,
-      businessLine: contentType.value === 'shooting_script' ? businessLine.value || null : null,
+      contentType: contentTypeToUse,
+      businessLine: contentTypeToUse === 'shooting_script' ? businessLine.value || null : null,
       topic: topic.value.trim() || null,
-      customer: customer.value.trim() || null,
+      customer: isMarketingScene ? customer.value.trim() || null : null,
+      // 场景/素材一起下发：主进程按场景决定是否注入商家资料（非营销只吃素材）
+      scene: contentScene.value,
+      materials: isMarketingScene ? null : sceneMaterials.value.trim() || null,
       // 热点 payload 只跟第一次生成（新建草稿）绑定
       sourceTopicId: prefill.value?.topicId ?? null
     })
@@ -1164,7 +1273,7 @@ async function doGenerate() {
       // 新一代已替换 contentGen：这时才清 adopted（旧 slot 已不存在，避免误采纳）
       for (const k of Object.keys(adopted)) delete adopted[k]
       showToast(
-        contentType.value === 'shooting_script' ? '分镜脚本生成中，完成后可采用' : '3 个版本生成中，完成一个可用一个',
+        contentTypeToUse === 'shooting_script' ? '分镜脚本生成中，完成后可采用' : '3 个版本生成中，完成一个可用一个',
         'success'
       )
       // F1：生成已落库，刷新记录（关窗/退出后再回来能看到这条）
@@ -1370,7 +1479,10 @@ async function openEditor(c: ContentItem) {
     status: c.status,
     effect_note: c.effect_note ?? '',
     published_at: c.published_at,
-    revision_count: c.revision_count ?? 0
+    revision_count: c.revision_count ?? 0,
+    // 同 revision_count：必须显式映射，否则重新生成时场景/素材丢失，退回营销口吻
+    scene: isContentScene(c.scene) ? c.scene : DEFAULT_CONTENT_SCENE,
+    materials: c.materials
   }
   editorSnapshot.value = snapshotOf(editor.value)
   editError.value = ''
@@ -1457,6 +1569,8 @@ async function refreshEditorFromDb(id: string) {
     editor.value.content = row.content ?? ''
     editor.value.status = row.status
     editor.value.revision_count = row.revision_count ?? editor.value.revision_count
+    editor.value.scene = isContentScene(row.scene) ? row.scene : editor.value.scene
+    editor.value.materials = row.materials ?? null
     editorSnapshot.value = snapshotOf(editor.value)
     await loadVersionsFor(id)
   }
@@ -1473,6 +1587,9 @@ async function persistEditor(patch: Record<string, unknown>, okMsg: string, opts
     e.status = item.status
     e.published_at = item.published_at
     e.revision_count = item.revision_count ?? e.revision_count
+    // 服务端回包才是真值：场景/素材以库为准（旧库缺列时保持编辑器现值）
+    e.scene = isContentScene(item.scene) ? item.scene : e.scene
+    e.materials = item.materials ?? null
     if (!opts?.keepSnapshot) editorSnapshot.value = snapshotOf(e)
     showToast(okMsg, 'success')
     await loadVersionsFor(e.id)
@@ -1491,7 +1608,10 @@ function draftPatch(e: EditorState) {
     title: e.title.trim() || null,
     topic: e.topic.trim() || null,
     platform: e.platform || null,
-    content: e.content
+    content: e.content,
+    // 场景/素材随正文一起落库：否则重新打开不同场景的草稿会被营销口径覆盖
+    scene: e.scene,
+    materials: e.materials
   }
 }
 
@@ -1683,7 +1803,8 @@ async function regenOnEditor() {
     for (const k of Object.keys(adopted)) delete adopted[k]
     // 类型取编辑器自己带着的 content_type —— 不去列表里反查：列表受 filterStatus 过滤，
     // 草稿一旦被过滤掉（如刚「标记已发布」）反查就会落空、退化成 'post'，对脚本草稿发起三路图文。
-    const type = e.content_type === 'shooting_script' ? 'shooting_script' : 'post'
+    // 场景模式没有分镜脚本产物：强制按图文重生成（编辑器里的 scene 为准）。
+    const type = e.scene !== 'marketing' ? 'post' : e.content_type === 'shooting_script' ? 'shooting_script' : 'post'
     contentType.value = type
     const started = await marketing.generateContent(pid, {
       contentId: e.id,
@@ -1691,7 +1812,10 @@ async function regenOnEditor() {
       businessLine: type === 'shooting_script' ? businessLine.value || null : null,
       platform: e.platform || platform.value,
       topic: e.topic.trim() || null,
-      customer: null
+      customer: null,
+      // 重生成沿用草稿自己的场景/素材：否则「个人分享」重生成会变成商家广告
+      scene: e.scene,
+      materials: e.materials
     })
     // 等待网关期间被取消/被新一轮抢走：不能弹「生成中」假成功
     if (!started) {
@@ -1871,7 +1995,11 @@ async function retryRun(run: ContentRunRowView) {
       // 带上原 contentId：重跑落在同一条草稿上，不新建内容（对抗审查 R5）。
       // 但失败空草稿会被主进程清理：allowMissingDraft 让「重试」在草稿已删时回落新建，不报 NOT_FOUND。
       contentId: typeof cursor.contentId === 'string' ? cursor.contentId : null,
-      allowMissingDraft: true
+      allowMissingDraft: true,
+      // 场景/素材只在游标里确有值时下发：缺字段要「省略 key」而不是传 null——
+      // 主进程把显式 null 当「用户清空素材」，会把草稿行上已存的场景素材擦掉。
+      ...(typeof cursor.scene === 'string' ? { scene: cursor.scene } : {}),
+      ...(typeof cursor.materials === 'string' ? { materials: cursor.materials } : {})
     })
     if (!started) {
       showToast('已取消等待，未发起重试', 'warning')
@@ -1924,10 +2052,14 @@ async function rejectAndRewrite() {
     await marketing.generateContent(pid, {
       contentId: c.id,
       platform: c.platform || platform.value,
-      contentType: c.content_type,
+      // 场景模式下没有分镜脚本产物；否则沿用原类型
+      contentType: c.scene !== 'marketing' ? 'post' : c.content_type,
       businessLine: null,
       topic: c.topic ?? null,
       previousDraft,
+      // 修订也要带场景/素材：否则「个人分享」被驳回后重写会变成商家广告
+      scene: c.scene,
+      materials: c.materials,
       // 修订序号不传：主进程按 contents.revision_count 记账（传了也会被忽略，见 contentManager.ts:259）
       feedback: note
     })
@@ -2022,6 +2154,33 @@ const imageSentPrompts = computed(() => {
   if (Array.isArray(list) && list.length) return list
   return lastUsedImagePrompt.value ? [lastUsedImagePrompt.value] : []
 })
+
+/**
+ * 逐页「图上实际文字」预览：从**最终提示词**里解析【文字】段，和真正发给模型的字同源。
+ * 为什么不在模板里直接显示 page.title：用户可能已经手改提示词；显示草稿解析结果才不撒谎。
+ * clipped=true 表示与方案原标题/要点不同（按用途压缩，或用户改过提示词），UI 给出可操作提示。
+ */
+const imagePageTextHints = computed<Array<{ preview: string; clipped: boolean } | null>>(() =>
+  imagePlanPages.value.map((page, index) => {
+    const parsed = parsePromptTextSection(imagePromptConfirmDrafts.value[index] ?? '')
+    if (!parsed) return null
+    const parts: string[] = []
+    if (parsed.title) parts.push(`${parsed.titleLabel}「${parsed.title}」`)
+    if (parsed.points.length) {
+      parts.push(`${parsed.pointsLabel}：${parsed.points.map((point) => `「${point}」`).join('、')}`)
+    }
+    if (!parts.length) return null
+    const sourceTitle = String(page.title ?? '').trim()
+    const sourcePoints = (page.points ?? []).map((point) => String(point).trim()).filter(Boolean)
+    const titleChanged = Boolean(sourceTitle && parsed.title && sourceTitle !== parsed.title)
+    const pointsChanged =
+      sourcePoints.length > 0 &&
+      (sourcePoints.length !== parsed.points.length ||
+        sourcePoints.some((point, i) => point !== parsed.points[i]))
+    return { preview: parts.join(' / '), clipped: titleChanged || pointsChanged }
+  })
+)
+
 const imageKeyDraft = ref('')
 /** 配图 Key 输入区默认折叠：复用模型配置是常态，避免弹窗一打开就被 Key 输入框占位 */
 const imageKeyExpanded = ref(false)
@@ -2865,7 +3024,10 @@ async function executeImageGeneration(finalPrompts: string[]) {
     }
   } catch (e) {
     if (seq === imageSeq && editor.value?.id === contentId) {
-      imageError.value = e instanceof MarketingIpcError ? humanize(e) : '生成配图失败'
+      // 非 IPC 错误（如渲染端序列化/TypeError）也要把真实原因显示出来：
+      // 以前一律兜底成「生成配图失败」，用户和日志都定位不到。
+      const detail = e instanceof Error ? e.message : String(e)
+      imageError.value = e instanceof MarketingIpcError ? humanize(e) : `生成配图失败：${detail || '未知错误'}`
       // 失败没有「本次发送」可言：清掉，别显示上一次的提示词
       lastUsedImagePrompt.value = ''
     }
@@ -3021,6 +3183,10 @@ watch(
     filterStatus.value = ''
     page.value = 1
     contentType.value = 'post'
+    // 场景/素材按商家隔离：沿用上一家的场景（尤其非营销口吻）会把内容写到错误的事实来源上
+    contentScene.value = DEFAULT_CONTENT_SCENE
+    sceneMaterials.value = ''
+    coverOpen.value = false
     reload()
     // 生成记录按 project 隔离：不重载会显示上一个商家的记录
     void loadRuns()
@@ -3125,6 +3291,10 @@ onBeforeUnmount(() => {
 /* 生成表单 */
 .gen-row { display: flex; align-items: center; gap: 10px; margin-bottom: var(--space-2); flex-wrap: wrap; }
 .gen-label { font-size: var(--text-sm); color: var(--text-muted); width: 56px; flex-shrink: 0; }
+/* 场景说明跟在四个 tab 后面，窄屏会换行；不占 .gen-label 固定宽度 */
+.scene-hint { flex: 1; min-width: 180px; }
+/* 素材/要点是多行文本：与其它单行 input 对齐时按顶对齐，避免标签飘在中间 */
+.scene-materials { min-height: 76px; resize: vertical; }
 .gen-footer { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-3); flex-wrap: wrap; }
 .tabs { display: flex; gap: 6px; }
 .tab {
@@ -3200,6 +3370,9 @@ onBeforeUnmount(() => {
 .image-failed-note { color: var(--warning); }
 .image-sent-list { margin-top: 6px; word-break: break-all; }
 .image-sent-item { margin-top: 2px; }
+/* 逐页「图上文字」提示：与提示词同源解析；被压缩时用告警色，避免用户以为标题随便被吞 */
+.image-text-hint { margin-top: var(--space-1); line-height: 1.6; }
+.image-text-clipped { color: var(--yellow); }
 .image-slot-title { padding: 6px 10px 0; }
 .image-result-thumb { width: 100%; max-height: 220px; object-fit: contain; border-radius: var(--radius-sm); }
 .image-local-path { padding: 0 10px 8px; word-break: break-all; }

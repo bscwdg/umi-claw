@@ -348,6 +348,10 @@ export interface ContentItem {
   status: string
   published_at: number | null
   effect_note: string | null
+  /** 口吻/场景：marketing（默认）/ share / announcement / knowledge；缺省按 marketing 兜底 */
+  scene: string
+  /** 非营销场景的「素材/要点」（唯一事实来源）；营销场景恒 null */
+  materials: string | null
   /** M1：累计驳回重写次数（主进程记账；UI 只读） */
   revision_count: number | null
   created_at: number
@@ -378,6 +382,10 @@ export interface CreateContentPayload {
   platform?: string | null
   topic?: string | null
   content?: string | null
+  /** 口吻/场景（缺省=营销推广）；非营销场景不注入商家资料 */
+  scene?: string | null
+  /** 非营销场景的「素材/要点」（唯一事实来源）；营销场景忽略 */
+  materials?: string | null
   /** 热点雷达 payload 溯源（hot_topics.id；11 上线前只有测试路径会带） */
   sourceTopicId?: string | null
 }
@@ -390,6 +398,10 @@ export interface UpdateContentPayload {
   status?: string
   published_at?: number | null
   effect_note?: string | null
+  /** 口吻/场景（首次生成前可调整） */
+  scene?: string
+  /** 非营销场景的素材/要点 */
+  materials?: string | null
 }
 
 /** M3a：配图入参（与主进程 ImageGeneratePayload 对齐） */
@@ -404,6 +416,32 @@ export interface ImageGeneratePayload {
   references?: string[][]
   /** 归属内容：生成成功后主进程会把资产索引到这条内容下 */
   contentId?: string | null
+}
+
+/**
+ * 把生图入参深拷成 **structured clone 安全**的 plain 数据。
+ *
+ * 为什么需要：Electron IPC 用 structured clone 序列化参数，而 Vue 的 reactive Proxy
+ * **不能被序列化**（V8 直接抛 DataCloneError）。配图确认页的 `references` 来自
+ * `imagePlanPages`（reactive）里的嵌套数组，直接 invoke 会在渲染端抛
+ * 「could not be cloned」——页面只显示兜底的「生成配图失败」，主进程一条日志都没有
+ * （2026-12-13 实测根因）。这里逐字段转成 string/number/普通数组，不丢任何数据
+ * （data URL 本身是字符串，不做 JSON 深拷贝，避免把几十 MB 的 base64 再复制一份）。
+ */
+export function toIpcPlainImagePayload(payload: ImageGeneratePayload): ImageGeneratePayload {
+  const prompts = Array.isArray(payload?.prompts) ? payload.prompts.map((item) => String(item ?? '')) : []
+  const references = Array.isArray(payload?.references)
+    ? payload.references.map((page) => (Array.isArray(page) ? page.map((ref) => String(ref ?? '')) : []))
+    : undefined
+  return {
+    runId: String(payload?.runId ?? ''),
+    prompts,
+    count: Number(payload?.count),
+    ...(payload?.size === '2K' || payload?.size === '3K' ? { size: payload.size } : {}),
+    ...(payload?.promptMode === 'raw' || payload?.promptMode === 'final' ? { promptMode: payload.promptMode } : {}),
+    ...(references !== undefined ? { references } : {}),
+    ...(typeof payload?.contentId === 'string' && payload.contentId ? { contentId: payload.contentId } : {})
+  }
 }
 
 /** M3c-1：一条内容的历史配图记录（与主进程 ContentImageRecord 对齐） */
@@ -486,6 +524,10 @@ export interface ContentGenerateSpec {
   topic?: string | null
   title?: string | null
   customer?: string | null
+  /** 口吻/场景：不传=沿用草稿行上的场景（没有则 marketing）；非营销场景不注入商家资料 */
+  scene?: string | null
+  /** 非营销场景的「素材/要点」（唯一事实来源）；不传=沿用草稿行上的素材 */
+  materials?: string | null
   sourceTopicId?: string | null
   query?: string | null
   /** M1：上一版正文（定点修改依据）；序号由主进程记账，客户端不传 */
@@ -517,6 +559,8 @@ export interface ContentGenState {
   businessLine: string | null
   platform: string
   topic: string | null
+  /** 本次口吻/场景：marketing=商家口吻；其它=中性场景（生成面板据此换「场景模式」摘要） */
+  scene: string
   pack: AdvisorPackSummary | null
   angles: ContentAngleSlot[]
 }
@@ -526,6 +570,8 @@ export interface ContentGenerateResult {
   contentId: string
   angles: Array<{ streamId: string; key: string; label: string }>
   pack: AdvisorPackSummary | null
+  /** 本次生成生效的场景（主进程回传；面板按它决定显示商家资料摘要还是场景模式说明） */
+  scene: string
 }
 
 function toContentItem(row: any): ContentItem {
@@ -541,6 +587,9 @@ function toContentItem(row: any): ContentItem {
     status: String(row?.status ?? 'draft'),
     published_at: row?.published_at === null || row?.published_at === undefined ? null : Number(row.published_at),
     effect_note: row?.effect_note ?? null,
+    // 场景缺省按营销兜底：旧库行/旧主进程没有这两列时，UI 不能把「营销」显示成空或未知场景
+    scene: typeof row?.scene === 'string' && row.scene ? row.scene : 'marketing',
+    materials: row?.materials ?? null,
     // M1：修订次数由主进程记账；不映射这条，UI 侧永远 undefined（预判恒 1、toast 永远「第 1 次」）
     revision_count:
       row?.revision_count === null || row?.revision_count === undefined ? null : Number(row.revision_count),
@@ -1973,12 +2022,16 @@ export const useMarketingStore = defineStore('marketing', () => {
   /**
    * M3a：生成配图（1–4 张）。
    * 主进程可能降级到 L3（提示词卡）——这不是错误，调用方按 `level`/`reason` 展示即可。
+   *
+   * 注意：payload 必须先经 toIpcPlainImagePayload 转 plain（Vue reactive Proxy 不能过
+   * structured clone；否则渲染端只报兜底错，主进程无日志）。
    */
   async function generateImages(
     projectId: string,
     payload: ImageGeneratePayload
   ): Promise<ImageGenResultView> {
-    const res = (await marketingApi().content.images.generate(projectId, payload)) as IpcEnvelope<ImageGenResultView>
+    const safe = toIpcPlainImagePayload(payload)
+    const res = (await marketingApi().content.images.generate(projectId, safe)) as IpcEnvelope<ImageGenResultView>
     if (!res?.ok) throw envelopeToError(res, '生成配图失败')
     return res.data
   }
@@ -2008,7 +2061,9 @@ export const useMarketingStore = defineStore('marketing', () => {
   }
 
   async function saveLearnedImageStyle(style: LearnedImageStyleView): Promise<LearnedImageStyleView[]> {
-    const res = (await marketingApi().content.images.styles.save(style)) as IpcEnvelope<LearnedImageStyleView[]>
+    // 风格对象来自弹窗 draft（可能是 reactive Proxy）：IPC 前必须转 plain（同 generateImages）
+    const plainStyle = JSON.parse(JSON.stringify(style)) as LearnedImageStyleView
+    const res = (await marketingApi().content.images.styles.save(plainStyle)) as IpcEnvelope<LearnedImageStyleView[]>
     if (!res?.ok) throw envelopeToError(res, '保存风格失败')
     return Array.isArray(res.data) ? res.data : []
   }
@@ -2034,7 +2089,9 @@ export const useMarketingStore = defineStore('marketing', () => {
 
   /** 从参考图学风格（多模态模型；失败由 UI 提示，不影响内置风格） */
   async function learnImageStyle(projectId: string, images: string[]): Promise<LearnedImageStyleView> {
-    const res = (await marketingApi().content.images.styles.learn(projectId, images)) as IpcEnvelope<LearnedImageStyleView>
+    // images 可能来自 ref<string[]>（reactive Proxy）：IPC 前转 plain（同 generateImages）
+    const plainImages = Array.isArray(images) ? images.map((item) => String(item ?? '')) : []
+    const res = (await marketingApi().content.images.styles.learn(projectId, plainImages)) as IpcEnvelope<LearnedImageStyleView>
     if (!res?.ok) throw envelopeToError(res, '从参考图学风格失败')
     return res.data
   }
@@ -2044,7 +2101,11 @@ export const useMarketingStore = defineStore('marketing', () => {
     projectId: string,
     input: { images: string[]; brief?: string | null }
   ): Promise<Array<{ index: number; score: number; textAccuracy: number; composition: number; appeal: number; issues: string[] }>> {
-    const res = (await marketingApi().content.images.quality(projectId, input)) as IpcEnvelope<
+    const plainInput = {
+      images: Array.isArray(input?.images) ? input.images.map((item) => String(item ?? '')) : [],
+      brief: typeof input?.brief === 'string' ? input.brief : null
+    }
+    const res = (await marketingApi().content.images.quality(projectId, plainInput)) as IpcEnvelope<
       Array<{ index: number; score: number; textAccuracy: number; composition: number; appeal: number; issues: string[] }>
     >
     if (!res?.ok) throw envelopeToError(res, '图片质检失败')
@@ -2064,7 +2125,21 @@ export const useMarketingStore = defineStore('marketing', () => {
       tags?: string | null
     }
   ): Promise<{ dir: string; files: string[]; imageCount: number }> {
-    const res = (await marketingApi().content.images.exportPackage(projectId, input)) as IpcEnvelope<{
+    const plainInput = {
+      contentId: String(input?.contentId ?? ''),
+      runId: String(input?.runId ?? ''),
+      images: Array.isArray(input?.images)
+        ? input.images.map((item) => ({
+            assetRel: String(item?.assetRel ?? ''),
+            ...(Number.isInteger(item?.promptIndex) ? { promptIndex: item.promptIndex } : {})
+          }))
+        : [],
+      title: typeof input?.title === 'string' ? input.title : null,
+      content: typeof input?.content === 'string' ? input.content : null,
+      platform: typeof input?.platform === 'string' ? input.platform : null,
+      tags: typeof input?.tags === 'string' ? input.tags : null
+    }
+    const res = (await marketingApi().content.images.exportPackage(projectId, plainInput)) as IpcEnvelope<{
       dir: string
       files: string[]
       imageCount: number
@@ -2216,6 +2291,8 @@ export const useMarketingStore = defineStore('marketing', () => {
         businessLine: res.data?.businessLine ?? null,
         platform: String(res.data?.platform ?? ''),
         topic: res.data?.topic ?? null,
+        // 生成面板按生效场景切换摘要（非营销不显示商家资料/缺口）
+        scene: String(res.data?.scene ?? 'marketing'),
         pack: (res.data?.pack ?? null) as AdvisorPackSummary | null,
         angles: anglesRaw.map((a: any) => ({
           streamId: String(a?.streamId ?? ''),
@@ -2234,7 +2311,8 @@ export const useMarketingStore = defineStore('marketing', () => {
         genTaskId: contentGen.value.genTaskId,
         contentId: contentGen.value.contentId,
         angles: contentGen.value.angles.map((a) => ({ streamId: a.streamId, key: a.angleKey, label: a.label })),
-        pack: contentGen.value.pack
+        pack: contentGen.value.pack,
+        scene: contentGen.value.scene
       }
     } catch (e) {
       if (seq !== contentCallSeq) return null

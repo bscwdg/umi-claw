@@ -9,7 +9,9 @@
 
 /** Schema 版本号（PRAGMA user_version） */
 // v2：contents 增 content_type（post/shooting_script）；DDL 见 migration.ts（CREATE TABLE 保持 v1 形状）
-export const SCHEMA_VERSION = 2
+// v3：contents 增 scene（口吻/场景，默认 marketing）+ materials（非营销场景的素材/要点）；
+//     DDL 见 migration.ts 的 version 3 步骤与 plugins/marketing/migrations/005_scene.sql（两处必须同形）
+export const SCHEMA_VERSION = 3
 
 /** 表清单（与 schema.ts 的 DDL、db-worker.mjs 的 TABLES 白名单一一对应） */
 export const SCHEMA_TABLES = [

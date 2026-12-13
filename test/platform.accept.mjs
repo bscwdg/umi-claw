@@ -46,6 +46,10 @@ mkdirSync(runDir, { recursive: true })
 const EXTERNALS = ['mammoth', 'exceljs']
 
 const rulesPath = bundleEntry(mkSrc('platformRules.ts'), 'platform-rules.mjs')
+// 中性平台规则住在提示词注册表（plat-mkt 真源）：bundle 真模块，断言「非营销场景不套营销规则」
+const registryPath = bundleEntry(mkSrc('promptRegistry.ts'), 'platform-prompt-registry.mjs', {
+  externals: EXTERNALS
+})
 const contentPath = bundleEntry(mkSrc('contentManager.ts'), 'platform-content-manager.mjs', {
   externals: EXTERNALS
 })
@@ -66,6 +70,7 @@ const projectPath = bundleEntry(mkSrc('projectManager.ts'), 'platform-project-ma
 const databasePath = bundleEntry('electron/main/database/database.ts', 'platform-database.mjs')
 
 const rulesMod = await import(pathToFileURL(rulesPath).href)
+const registryMod = await import(pathToFileURL(registryPath).href)
 const contentMod = await import(pathToFileURL(contentPath).href)
 const ctxMod = await import(pathToFileURL(contextPath).href)
 const advMod = await import(pathToFileURL(advisorPath).href)
@@ -380,6 +385,53 @@ try {
       assert(vue.includes(marker), 'UI 平台提示含：' + marker)
     }
     return '规则纯主进程内部数据 + worker 零改动 + UI 提示齐备 ✓'
+  })
+
+  // ── P8 场景中性平台规则：非营销场景结构沿用、口吻中性；marketing 场景零回退 ──
+  await r.check('P8', '中性平台规则：分享/公告/科普场景结构沿用但无商家资料口径；marketing 场景仍逐字走原规则', async () => {
+    const markers = {
+      xiaohongshu: ['图文笔记', '话题标签', '合规红线', '发布方式'],
+      douyin: ['口播脚本', '不做视频', '话题标签', '合规红线', '发布方式']
+    }
+    for (const platform of PLATFORMS) {
+      const neutral = registryMod.resolvePlatformRule(platform, null, 'share')
+      for (const marker of markers[platform]) {
+        assert(neutral.includes(marker), `中性 ${platform} 规则应含：${marker}`)
+      }
+      assert(!neutral.includes('只写商家资料里出现过'), `中性 ${platform} 规则不得沿用营销「只写商家资料」口径`)
+      assert(!neutral.includes('只允许引用商家资料里有的信息'), `中性 ${platform} 规则不得写「只引用商家资料」`)
+      assert(/不写[^。]*促销|不写报价/.test(neutral), `中性 ${platform} 规则要明确不写促销/报价`)
+      // 不传 scene / 传 marketing：与旧营销规则（及 platformRules 模块）逐字一致，零回退
+      assertEq(
+        registryMod.resolvePlatformRule(platform),
+        getPlatformRule(platform),
+        `${platform} 不传 scene 必须与 platformRules 模块逐字同源`
+      )
+      assertEq(
+        registryMod.resolvePlatformRule(platform, null, 'marketing'),
+        getPlatformRule(platform),
+        `${platform} marketing 场景必须逐字等于旧营销规则`
+      )
+      // 非营销三个场景都选中性规则（不是只对 share 生效）
+      for (const scene of ['share', 'announcement', 'knowledge']) {
+        assertEq(
+          registryMod.resolvePlatformRule(platform, null, scene),
+          registryMod.resolvePrompt(`platform.${platform}.neutral`).text,
+          `${platform}/${scene} 应选中性规则`
+        )
+      }
+    }
+    // 注册表侧的机械保障：中性规则删掉合规红线/发布方式必须被保存校验拒绝
+    for (const id of ['platform.xiaohongshu.neutral', 'platform.douyin.neutral']) {
+      assertEq(
+        registryMod.PROMPT_SPECS[id].requiredFragments.join('|'),
+        '合规红线|发布方式',
+        `${id} 必须保留合规红线/发布方式两段`
+      )
+      assertEq(registryMod.validateOverride(id, 'append', '补充要求：多给具体例子。').ok, true, `${id} 允许追加补充`)
+      assertEq(registryMod.validateOverride(id, 'full', '写一段话').ok, false, `${id} 不允许整段改写`)
+    }
+    return '中性规则结构/口吻 + 三个非营销场景 + marketing 零回退 ✓'
   })
 } catch (e) {
   console.error('验收脚本自身异常:', e)

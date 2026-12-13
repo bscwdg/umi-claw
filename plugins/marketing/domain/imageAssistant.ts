@@ -236,7 +236,7 @@ export function buildStyleLearnMessages(images: string[]): GatewayChatMessage[] 
     {
       role: 'system',
       content:
-        '你是小红书封面/配图的视觉分析师。用户会给你 1–5 张参考图，请提取可复用的视觉风格。' +
+        '你是封面/配图的视觉分析师。用户会给你 1–5 张参考图，请提取可复用的视觉风格。' +
         '只输出一个 JSON 对象，不要解释、不要 markdown 围栏。字段：' +
         '{"name":"风格名(≤20字)","tagline":"一句话说明(≤40字)","prompt":"可直接放进生图提示词的视觉语言(40–800字，写颜色/光线/构图/字体质感/装饰/氛围，不要写具体文案)","palette":"配色","fonts":"字体感","composition":"构图","decoration":"装饰元素","mood":"氛围关键词"}。' +
         '不要输出参考图里的人名、品牌名或原文案；不要编造参考图里没有的元素。'
@@ -263,10 +263,10 @@ export function buildPlanSuggestMessages(input: SuggestPlanInput): GatewayChatMe
     {
       role: 'system',
       content:
-        '你是小红书图文视觉策划。根据用户文案，从给定的风格与用途里选配，输出 2–3 套方案。' +
+        '你是图文视觉策划。根据用户提供的主题/标题与补充信息，从给定的风格与用途里选配，输出 2–3 套方案。' +
         '只输出 JSON 数组，不要解释、不要 markdown 围栏。每套格式：' +
         '{"styleId":"必须是给定风格 id","reason":"推荐理由(≤60字)","pages":[{"role":"必须是给定用途 id","title":"该页主标题(≤7字，可空)","points":["要点/副标题，最多5条，每条≤20字"],"visual":"画面描述：主体/场景/光线/构图(≤160字)"}]}。' +
-        '约束：pages 数量必须等于用户要求的张数；第 1 页通常 cover；不要编造商家没有的信息；不要写具体品牌 logo 或促销标签。'
+        '约束：pages 数量必须等于用户要求的张数；第 1 页通常 cover；不要编造用户没有提供的信息；不要写具体品牌 logo 或促销标签。'
     },
     {
       role: 'user',
@@ -360,7 +360,7 @@ export function buildQualityMessages(images: string[], brief: string | null): Ga
     {
       role: 'system',
       content:
-        '你是小红书配图质检员。对每张图按四个维度打分（0–100）：score=综合、textAccuracy=中文文字准确/无乱码、composition=构图与留白、appeal=信息流点击吸引力。' +
+        '你是封面/配图质检员。对每张图按四个维度打分（0–100）：score=综合、textAccuracy=中文文字准确/无乱码、composition=构图与留白、appeal=信息流点击吸引力。' +
         '只输出 JSON 数组，不要解释/围栏：' +
         '[{"index":0,"score":85,"textAccuracy":90,"composition":80,"appeal":85,"issues":["标题字略小","底部留白不足"]}]。' +
         'issues 最多 3 条、每条 ≤30 字，只写可执行的修改点；没有明显问题就给空数组。不要评价品牌/模特身份。'

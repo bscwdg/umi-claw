@@ -145,7 +145,14 @@ try {
     assertEq(listRes.ok, true, 'list 应成功')
     const listJson = JSON.stringify(listRes.data)
     assert(!/123456/.test(listJson), 'list 不得回显 PIN')
-    assert(!/pin/i.test(listJson), 'list 载荷不应出现 pin 字段')
+    // 精确找「pin 键」而不是 /pin/i 子串：场景二期新增的合法角度 id 含 "opinion"（o-pin-ion），
+    // 子串匹配会把合法载荷误判成泄露。原意是「不回锁本体」，所以按 key 判定。
+    const hasPinKey = (value) => {
+      if (!value || typeof value !== 'object') return false
+      if (Array.isArray(value)) return value.some(hasPinKey)
+      return Object.keys(value).some((key) => key.toLowerCase() === 'pin' || hasPinKey(value[key]))
+    }
+    assert(!hasPinKey(listRes.data), 'list 载荷不应出现 pin 字段')
     const spec = listRes.data.specs.find((s) => s.id === 'advisor.security')
     assertEq(spec.edit, 'append', 'list 应带 spec 元信息（edit 级别）')
     assertEq(spec.requiredFragments.includes('不得编造'), true, 'list 应带红线片段供 UI 提示')

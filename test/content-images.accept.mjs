@@ -5,6 +5,7 @@
 //   ② 生成 → 落索引：按 level 与 contentId 精确触发（真 image.ts + 假 registrar）
 //   ③ 体验项接线：分页真渲染、归档恢复按钮接线、regen 顺序（成功后才关弹窗）、
 //      历史配图去重/限量、A11Y、diff 与全文互斥
+//   ④ 只出封面资产：封面记录 + 保留策略（20 次/30 天）+ 启动清扫 cover-* 悬空目录（不碰 img-*）
 //
 // 零 npm 依赖：只用 node: 内置 + test/_lib.mjs。
 
@@ -186,7 +187,7 @@ try {
     writeFileSync(
       entryAbs,
       [
-        "export { registerImageIpc, MARKETING_IMAGE_CHANNELS, setImageAssetsStore } from '../../plugins/marketing/main/ipc/image'",
+        "export { registerImageIpc, MARKETING_IMAGE_CHANNELS, setImageAssetsStore, setCoverImagesStore } from '../../plugins/marketing/main/ipc/image'",
         "export { setChannelRegistrar } from '../../plugins/marketing/main/ipc/channelRegistrar'"
       ].join('\n')
     )
@@ -205,11 +206,19 @@ try {
       list: async () => []
     })
     let level = 'L1'
+    const coverAdds = []
+    ipcMod.setCoverImagesStore({
+      add: async (input) => {
+        coverAdds.push(input)
+        return []
+      }
+    })
     ipcMod.registerImageIpc({
       generate: async () => ({
         level,
         reason: level === 'L1' ? null : 'skill-not-installed',
         images: [{ url: 'https://x/a.png', localPath: '/x/a.png', assetRel: '2026-11-28/a.png', downloadOk: true }],
+        composedPrompts: ['猫'],
         cards: [],
         progress: [],
         durationMs: 1
@@ -226,7 +235,19 @@ try {
     level = 'L3'
     await generate('p1', { runId: 'img-run-3', prompts: ['猫'], count: 1, contentId: 'c1' })
     assertEq(added.length, 1, 'L3 不落索引')
-    return '按 level/contentId 精确落索引'
+    level = 'L1'
+    // 只出封面：无 contentId + cover-* runId → 落封面记录（内容索引不落）；img-* 不落封面记录
+    await generate('p1', { runId: 'cover-a1-b2', prompts: ['知识大赏封面'], count: 1 })
+    assertEq(added.length, 1, '封面不落内容索引')
+    assertEq(coverAdds.length, 1, '封面生成落封面记录')
+    assertEq(coverAdds[0].runId, 'cover-a1-b2', '封面记录 runId 正确')
+    assert(Array.isArray(coverAdds[0].prompts) && coverAdds[0].prompts.length === 1, '封面记录带逐页提示词')
+    await generate('p1', { runId: 'img-run-4', prompts: ['猫'], count: 1 })
+    assertEq(coverAdds.length, 1, '普通无归属配图（img-*）不落封面记录')
+    level = 'L3'
+    await generate('p1', { runId: 'cover-l3-b2', prompts: ['猫'], count: 1 })
+    assertEq(coverAdds.length, 1, 'L3 不出图 → 不落封面记录')
+    return '按 level/contentId/runId 精确落索引或封面记录'
   })
 
   await r.check('A7', '接线：manifest kv / IPC list / 删除与删商家级联 / preload / store / UI 回显', async () => {
@@ -304,6 +325,12 @@ try {
     assertEq(idle[0].status, 'pending', '资料包没就绪时不能显示已完成')
     assert(idle[0].detail.includes('3/5'), '资料包显示注入条数')
     assertEq(idle[1].status, 'pending', '没角度时生成 = pending')
+    // 场景模式（非营销）：不注入商家资料，步骤条不能再说「商家资料库暂无资料」
+    const sceneIdle = deriveGenerationSteps({ ...base, scene: 'share', knowledgeIncluded: 0, knowledgeTotal: 0, angles: [] })
+    assert(sceneIdle[0].detail.includes('场景模式'), '非营销场景资料包步显示场景模式')
+    assert(!sceneIdle[0].detail.includes('商家资料库'), '非营销场景不得说商家资料库')
+    const marketingIdle = deriveGenerationSteps({ ...base, scene: 'marketing', knowledgeIncluded: 0, knowledgeTotal: 0, angles: [] })
+    assert(marketingIdle[0].detail.includes('商家资料库'), '营销场景保持旧文案（含空库提示）')
 
     // 流式中：一路在流、两路还没返回
     const streaming = deriveGenerationSteps({
@@ -881,7 +908,7 @@ try {
     assert(noContent.startsWith('夏日饮品'), '空正文回落选题')
     assert(noContent.length <= IMAGE_PROMPT_MAX, '空正文也不超长')
     const noSubject = deriveImagePrompt({})
-    assert(noSubject.includes('商家主推卖点'), '没有选题/标题时有默认主体')
+    assert(noSubject.includes('封面主题'), '没有选题/标题时默认主体用中性「封面主题」')
 
     // 用户输入：空 → 默认；空白压平；超长截断；markdown 链接取文字
     assertEq(normalizeImagePrompt('', 'fallback'), 'fallback', '空输入回落默认')
@@ -904,7 +931,7 @@ try {
     const longTitle = '很长的标题'.repeat(30)
     const longDerived = deriveImagePrompt({ title: longTitle })
     assert(longDerived.length <= IMAGE_PROMPT_MAX, '长标题仍 ≤ 160')
-    assert(longDerived.endsWith('（场景真实，画面干净，小红书封面风格）'), '长标题也要保留风格后缀')
+    assert(longDerived.endsWith('（画面干净，主题突出，封面构图）'), '长标题也要保留风格后缀')
     // emoji 不能切出孤立代理字符（真实代理区间 + 足够长的用例，确保触发截断）
     const emojiDerived = deriveImagePrompt({ topic: "📷".repeat(80), content: "🎉".repeat(300) })
     const hasLoneSurrogate = (text) => {
@@ -922,7 +949,7 @@ try {
     }
     assert(hasLoneSurrogate(emojiDerived) === false, '不能切出孤立代理字符')
     assert(Array.from(emojiDerived).length <= IMAGE_PROMPT_MAX + 1, 'emoji 用例确实触发截断且不超限')
-    assert(emojiDerived.endsWith('（场景真实，画面干净，小红书封面风格）'), 'emoji 用例也保后缀')
+    assert(emojiDerived.endsWith('（画面干净，主题突出，封面构图）'), 'emoji 用例也保后缀')
     // topic 只有空白时要回落到 title
     const blankTopic = deriveImagePrompt({ topic: '   ', title: '夏日饮品' })
     assert(blankTopic.startsWith('夏日饮品'), '空白选题回落标题')
@@ -1017,6 +1044,153 @@ try {
     assertEq(expanded[0], true, '默认展开状态：第一段展开')
     return '提示词分段/折叠规则正确'
   })
+
+  await r.check(
+    'A17',
+    '只出封面资产：记录/保留策略（20 次、30 天）/启动清扫 cover-* 悬空目录，不碰 img-*',
+    async () => {
+      const mod = await import(
+        pathToFileURL(bundleEntry('plugins/marketing/domain/coverImages.ts', 'cover-images.mjs')).href
+      )
+      const {
+        createCoverImagesStore,
+        COVER_IMAGES_MAX,
+        COVER_IMAGE_MAX_AGE_MS,
+        isCoverRunId,
+        shouldRecordCover
+      } = mod
+
+      // 行为 1：add N+1 次 → 只保留 N 条，最旧目录被删（保留策略要真的动目录，不只截数组）
+      const root = join(tmpRoot, 'covers')
+      rmSync(root, { recursive: true, force: true })
+      mkdirSync(root, { recursive: true })
+      const removed = []
+      const mem = new Map()
+      const kv = {
+        get: async (k) => mem.get(k) ?? null,
+        set: async (k, v) => {
+          if (v === null) mem.delete(k)
+          else mem.set(k, v)
+        }
+      }
+      let clock = 1_700_000_000_000
+      const makeStore = () =>
+        createCoverImagesStore({
+          kv,
+          assetsRoot: root,
+          now: () => clock,
+          removeDir: (dir) => {
+            removed.push(dir)
+            rmSync(dir, { recursive: true, force: true })
+          }
+        })
+      const store = makeStore()
+      for (let i = 0; i <= COVER_IMAGES_MAX; i += 1) {
+        const runId = `cover-t${i}-a`
+        mkdirSync(join(root, runId), { recursive: true })
+        clock = 1_700_000_000_000 + i * 1000
+        await store.add({ runId, prompts: [`提示词${i}`], images: [{ assetRel: 'p.jpg', localPath: null }] })
+      }
+      const list = await store.list()
+      assertEq(list.length, COVER_IMAGES_MAX, `最多保留 ${COVER_IMAGES_MAX} 次封面`)
+      assertEq(list[0].runId, `cover-t${COVER_IMAGES_MAX}-a`, '最新记录在前')
+      assertEq(list[0].count, 1, '记录张数')
+      assertEq(list[0].assetRel, 'p.jpg', '记录首图路径')
+      assertEq(existsSync(join(root, 'cover-t0-a')), false, '超限的最旧目录已删')
+      assertEq(removed.length >= 1, true, '保留策略真的删了目录')
+
+      // 行为 2：30 天后新生成 → 旧记录全部剪枝（无新生成时由启动清扫剪）
+      clock += COVER_IMAGE_MAX_AGE_MS + 1000
+      mkdirSync(join(root, 'cover-new-a'), { recursive: true })
+      await store.add({ runId: 'cover-new-a', prompts: ['新'], images: [] })
+      assertDeepEq(
+        (await store.list()).map((item) => item.runId),
+        ['cover-new-a'],
+        '超过 30 天的记录被剪枝'
+      )
+
+      // 行为 3：KV 损坏 fail-open（不抛、按空表）
+      mem.set('cover-images:v1', 'not-json')
+      assertEq((await store.list()).length, 0, 'KV 损坏按空表，不影响生成')
+
+      // 行为 4：启动清扫——保留被引用的 cover、删悬空 cover、绝不碰 img-*
+      const sweepRoot = join(tmpRoot, 'covers-sweep')
+      rmSync(sweepRoot, { recursive: true, force: true })
+      mkdirSync(join(sweepRoot, 'cover-keep-a'), { recursive: true })
+      mkdirSync(join(sweepRoot, 'cover-stale-a'), { recursive: true })
+      mkdirSync(join(sweepRoot, 'img-content-a'), { recursive: true })
+      const mem2 = new Map()
+      const kv2 = {
+        get: async (k) => mem2.get(k) ?? null,
+        set: async (k, v) => {
+          if (v === null) mem2.delete(k)
+          else mem2.set(k, v)
+        }
+      }
+      let clock2 = Date.now()
+      const store2 = createCoverImagesStore({
+        kv: kv2,
+        assetsRoot: sweepRoot,
+        now: () => clock2,
+        removeDir: (dir) => rmSync(dir, { recursive: true, force: true })
+      })
+      await store2.add({ runId: 'cover-keep-a', prompts: ['keep'], images: [] })
+      clock2 = Date.now() + 7 * 60 * 60 * 1000 // 超过悬空目录最小保留期 6h
+      const swept = await store2.sweepOrphans()
+      assertEq(existsSync(join(sweepRoot, 'cover-keep-a')), true, '被记录引用的封面目录保留')
+      assertEq(existsSync(join(sweepRoot, 'cover-stale-a')), false, '悬空 cover 目录被清扫')
+      assertEq(existsSync(join(sweepRoot, 'img-content-a')), true, '内容配图 img-* 目录不受影响')
+      assertEq(swept.orphans, 1, '悬空目录计数')
+      assertEq(store2.isEnabled(), true, 'KV 注入时启用')
+      assertEq((await createCoverImagesStore({ kv: null, assetsRoot: sweepRoot }).sweepOrphans()).orphans, 0, 'KV 未注入时清扫不动作（防误删）')
+
+      // 行为 5：类型守卫 / 判定方向 / 非 cover runId 拒绝
+      assertEq(isCoverRunId('cover-abc-1'), true, 'cover-* 认作封面')
+      assertEq(isCoverRunId('img-abc-1'), false, 'img-* 不是封面')
+      assertEq(isCoverRunId('../cover-a-b'), false, '路径穿越不是封面')
+      assertEq(shouldRecordCover({ contentId: '', runId: 'cover-a-b', level: 'L1' }), true, '无 contentId 的 L1 封面要记录')
+      assertEq(shouldRecordCover({ contentId: 'c1', runId: 'cover-a-b', level: 'L1' }), false, '有 contentId 走内容索引')
+      assertEq(shouldRecordCover({ contentId: '', runId: 'cover-a-b', level: 'L3' }), false, 'L3 不出图不记录')
+      assertEq(shouldRecordCover({ contentId: '', runId: 'img-a-b', level: 'L1' }), false, 'img-* 不记录')
+      let bad = null
+      try {
+        await store2.add({ runId: 'img-x-y', prompts: [], images: [] })
+      } catch (e) {
+        bad = e
+      }
+      assertEq(bad?.code, 'VALIDATION_ERROR', '非 cover-* 记录被拒')
+
+      // 结构锁：IPC 生成成功后写记录 + 插件激活时建店并启动清扫
+      const imageSrc = read('plugins/marketing/main/ipc/image.ts')
+      assert(/setCoverImagesStore/.test(imageSrc), 'image.ts 暴露封面记录 setter')
+      assert(/shouldRecordCover\(/.test(imageSrc) && /coverImages\.add\(/.test(imageSrc), 'L1 封面生成后写记录')
+      const mainSrc = read('plugins/marketing/main.ts')
+      assert(/createCoverImagesStore/.test(mainSrc), 'main.ts 创建封面记录店')
+      assert(/sweepOrphans\(\)/.test(mainSrc), 'main.ts 激活时启动清扫')
+      return '保留 20 次/30 天 + 启动清扫 cover-*（不碰 img-*）+ 接线齐全'
+    }
+  )
+
+  await r.check(
+    'A18',
+    '配图确认页「图上文字」提示：解析最终提示词（与发送同源），压缩/改词时提示可改',
+    async () => {
+      const pageSrc = read('plugins/marketing/ui/pages/ContentCenter.vue')
+      assert(/parsePromptTextSection/.test(pageSrc), '确认页要解析提示词里的图文字')
+      assert(/imagePageTextHints/.test(pageSrc), '逐页图上文字提示状态在位')
+      assert(pageSrc.includes('图上文字'), '确认页要显示「图上文字」预览')
+      assert(
+        /imagePageTextHints\[i\]\?\.clipped/.test(pageSrc),
+        '与方案标题/要点不一致时要显示可操作提示（压缩或用户改过提示词）'
+      )
+      assert(/imageTextClipped|image-text-clipped/.test(pageSrc), '压缩提示用独立告警样式')
+      // 解析函数来自 imagePlan 单一真源（不在页面里另写一套）
+      const planSrc = read('plugins/marketing/ui/imagePlan.ts')
+      assert(/export function parsePromptTextSection/.test(planSrc), '解析函数由 imagePlan 导出')
+      assert(/export function clipImageText/.test(planSrc), '语义截断由 imagePlan 导出')
+      return '图上文字解析/提示/样式接线齐全'
+    }
+  )
 
   await r.check('A14', 'ModalShell 键盘/焦点接线：挂载注册、ESC 关闭、输入法跳过、卸载摘监听并归还焦点', async () => {
     const modPath = bundleEntry('plugins/marketing/ui/modalA11y.ts', 'modal-a11y.mjs')

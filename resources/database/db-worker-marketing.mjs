@@ -114,7 +114,7 @@ const TABLES = {
   },
   contents: {
     pk: ['id'],
-    columns: ['id', 'project_id', 'content_type', 'title', 'platform', 'topic', 'source_topic_id', 'content', 'status', 'published_at', 'effect_note', 'created_at', 'updated_at'],
+    columns: ['id', 'project_id', 'content_type', 'title', 'platform', 'topic', 'source_topic_id', 'content', 'status', 'published_at', 'effect_note', 'scene', 'materials', 'created_at', 'updated_at'],
     createdAt: 'created_at',
     updatedAt: 'updated_at'
   },

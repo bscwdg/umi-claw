@@ -366,6 +366,56 @@ try {
     }
     return '风格库读写/覆盖/上限正确'
   })
+
+  await r.check('Q7', '中性措辞：三条 system prompt 不再预设「商家/小红书」，JSON 契约字段仍完整', async () => {
+    const styles = [{ id: 'lifestyle-real', name: '生活实拍', tagline: '真实' }]
+    const roles = [
+      { id: 'cover', name: '封面', hint: '点击' },
+      { id: 'content', name: '内容页', hint: '要点' }
+    ]
+    const messageSets = [
+      assistant.buildStyleLearnMessages([image(1)]),
+      assistant.buildPlanSuggestMessages({
+        projectId: 'p1',
+        topic: '知识大赏',
+        title: '一年一度',
+        content: '正文',
+        count: 2,
+        styles,
+        roles
+      }),
+      assistant.buildQualityMessages([image(1)], '封面标题')
+    ]
+    const systemTexts = messageSets.map((messages) => {
+      const system = messages.find((message) => message.role === 'system')
+      return String(system?.content ?? '')
+    })
+    for (const [index, text] of systemTexts.entries()) {
+      assert(text.length > 30, `第 ${index + 1} 条 system prompt 不能为空`)
+      assert(!text.includes('商家'), `第 ${index + 1} 条 system prompt 不得再有商家口吻`)
+      assert(!text.includes('小红书'), `第 ${index + 1} 条 system prompt 不得预设小红书平台`)
+    }
+    // 只改措辞，不改 JSON 契约：字段名必须仍在（解析逻辑零改动）
+    for (const field of ['"name"', '"tagline"', '"prompt"', '"palette"', '"fonts"', '"composition"', '"decoration"', '"mood"']) {
+      assert(systemTexts[0].includes(field), `学风格 JSON 契约字段仍要保留 ${field}`)
+    }
+    for (const field of ['"styleId"', '"reason"', '"pages"', '"role"', '"title"', '"points"', '"visual"']) {
+      assert(systemTexts[1].includes(field), `出方案 JSON 契约字段仍要保留 ${field}`)
+    }
+    for (const field of ['"index"', '"score"', '"textAccuracy"', '"composition"', '"appeal"', '"issues"']) {
+      assert(systemTexts[2].includes(field), `质检 JSON 契约字段仍要保留 ${field}`)
+    }
+    // 解析链路不受措辞影响：同样的模型输出仍能通过原有校验
+    const parsed = assistant.parseLearnedStyle(
+      JSON.stringify({
+        name: '中性风格',
+        tagline: '说明',
+        prompt: '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十'
+      })
+    )
+    assertEq(parsed.name, '中性风格', '中性 prompt 不影响原有解析')
+    return 'system prompt 中性且 JSON 契约完整'
+  })
 } catch (e) {
   console.error('验收脚本自身异常:', e)
   await r.check('X', '脚本意外中断', async () => {

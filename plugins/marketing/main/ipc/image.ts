@@ -16,6 +16,7 @@ import { channelHandle } from './channelRegistrar'
 import { AppError, ERROR_CODES, toErrorEnvelope, type ErrorEnvelope } from '@umi/plugin-sdk/official-errors'
 import { isArkKey, type ImageApiKeySource, type ImageGenResult, type ImageGenService } from '../../domain/imageGen'
 import type { ContentImageRecord, ContentImagesStore } from '../../domain/contentImages'
+import { shouldRecordCover, type CoverImagesStore } from '../../domain/coverImages'
 import type { ImageAssistantService, ImagePlanSuggestion, LearnedImageStyle, SuggestPlanInput } from '../../domain/imageAssistant'
 import type { ImageStylesStore } from '../../domain/imageStyles'
 import { exportPublishPackage, type ExportImageRef } from '../../domain/imageExport'
@@ -57,8 +58,18 @@ export function setImageAssetsStore(store: ContentImagesStore | null): void {
 /** P1：AI 助手（学风格/出方案）与本地风格库，同样用 setter 注入，保持 registerImageIpc 形状不变 */
 let imageAssistant: ImageAssistantService | null = null
 let imageStyles: ImageStylesStore | null = null
+/**
+ * 只出封面的资产记录（终审登记项：封面不建内容记录 → 没有 contentId 索引 → 需要单独的
+ * 记录 + 保留策略 + 启动清扫，否则 `assets/cover-*` 永远清不掉）。同样用 setter 注入。
+ */
+let coverImages: CoverImagesStore | null = null
+
 /** P2：导出数据根（<dataDir>）；由 main.ts 装配时注入，避免给 registerImageIpc 加参数 */
 let imageExportDataDir: string | null = null
+
+export function setCoverImagesStore(store: CoverImagesStore | null): void {
+  coverImages = store
+}
 
 export function setImageExportDataDir(dir: string | null): void {
   imageExportDataDir = dir
@@ -213,6 +224,21 @@ export function registerImageIpc(images: ImageGenService, keyStore?: ImageKeySto
         } catch (e) {
           // 只记日志，不把「索引失败」当生成失败
           console.warn('[images] 资产索引写入失败：', (e as Error)?.message ?? e)
+        }
+      }
+      // 只出封面：没有 contentId 走不了上面的内容索引，单独记「封面记录」供保留策略/启动清扫
+      // （不建内容记录、不进内容列表，只解决 assets/cover-* 无主的问题）
+      const runId = String(payload?.runId ?? '')
+      if (coverImages && shouldRecordCover({ contentId, runId, level: result.level })) {
+        try {
+          await coverImages.add({
+            runId,
+            prompts: result.composedPrompts ?? [],
+            images: result.images.map((img) => ({ assetRel: img.assetRel, localPath: img.localPath }))
+          })
+        } catch (e) {
+          // 记录失败不影响出图（图已落盘、本次能显示）；无记录的目录会在下次启动清扫时回收
+          console.warn('[images] 封面记录写入失败：', (e as Error)?.message ?? e)
         }
       }
       return result

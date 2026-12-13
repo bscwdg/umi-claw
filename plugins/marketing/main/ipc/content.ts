@@ -71,6 +71,8 @@ export interface ContentGenerateResult {
   businessLine: string | null
   platform: string
   topic: string | null
+  /** 本次生效的口吻/场景（marketing=商家口吻；其它=中性场景，面板据此换摘要） */
+  scene: string
   /** 流式面板骨架：streamId + 角度（面板按 streamId 归并 chunk；脚本只有 1 个） */
   angles: Array<{ streamId: string; angle: { key: string; label: string } }>
   /** 「AI 看见了什么」摘要（复用 08 的形状，正文不出主进程） */
@@ -192,7 +194,10 @@ export function registerContentIpc(manager: ContentManager): void {
                 contentType: run.contentType,
                 platform: run.platform,
                 topic: run.topic,
-                businessLine: run.businessLine ?? null
+                businessLine: run.businessLine ?? null,
+                // 重试要复用同一场景/素材：否则失败后重试会退回营销口吻（把「个人分享」写成商家广告）
+                scene: run.scene,
+                materials: run.materials
               }
             })
           : null
@@ -248,6 +253,7 @@ export function registerContentIpc(manager: ContentManager): void {
         businessLine: run.businessLine ?? null,
         platform: run.platform,
         topic: run.topic,
+        scene: run.scene,
         angles: run.angles.map((a) => ({ streamId: a.streamId, angle: { key: a.angle.key, label: a.angle.label } })),
         pack: summarizePack(run.pack)
       } satisfies ContentGenerateResult

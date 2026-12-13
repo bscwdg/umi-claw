@@ -1105,6 +1105,94 @@ try {
     assert(/from '\.\/pluginHostOps'/.test(runtimeSrc), '收窄逻辑在独立纯函数里（可行为测试）')
     return '通道/入口/优先级均已接线'
   })
+
+  await r.check('I28', '只出封面 CoverStudio：独立弹窗存在，调 generateImages 不传 contentId（不建内容记录）', async () => {
+    const read = (rel) => readFileSync(join(repoRoot, rel), 'utf-8')
+    let coverSrc = ''
+    try {
+      coverSrc = read('plugins/marketing/ui/components/CoverStudio.vue')
+    } catch (e) {
+      throw new Error(`CoverStudio.vue 不存在：${e?.message ?? e}`)
+    }
+    assert(/<ModalShell/.test(coverSrc), 'CoverStudio 用 ModalShell 渲染弹窗')
+    assert(!/defineProps/.test(coverSrc), '对外契约：无 props')
+    assert(/defineEmits<\{ \(e: 'close'\): void \}>\(\)/.test(coverSrc), '对外契约：emit close')
+    // 关闭统一走 requestClose：生成中拒绝关闭（否则已计费的在途请求结果被丢弃、留下孤儿图）
+    assert(/@close="requestClose"/.test(coverSrc), '关闭统一走 requestClose（生成中可拦截）')
+    assert(/function requestClose\(\): void \{[\s\S]{0,260}?generating\.value[\s\S]{0,260}?emit\('close'\)/.test(coverSrc), 'requestClose：生成中拦截、否则 emit close')
+    assert(/useMarketingStore/.test(coverSrc), '依赖 marketing store')
+    assert(/from '\.\.\/coverStudio'/.test(coverSrc), '提示词组装走纯逻辑 coverStudio')
+    assert(/createCoverRunId\(\)/.test(coverSrc), 'runId 由纯函数按 cover-<base36>-<random> 生成')
+    assert(/listLearnedImageStyles\(/.test(coverSrc), '风格下拉要含已学风格')
+    assert(/getImageStyleLock\(/.test(coverSrc), '有项目锁定默认风格时默认选中')
+    assert(/getImageKeyStatus\(/.test(coverSrc), '展示配图 Key 状态')
+    assert(/type="file"/.test(coverSrc), '参考图上传')
+    assert(/navigator\.clipboard\.write\(/.test(coverSrc), '复制图片（PNG）到剪贴板')
+    assert(/readImageAsset\(/.test(coverSrc), 'L1 结果用 readImageAsset 读回 dataURL')
+    assert(/localPath/.test(coverSrc), '无 assetRel 时展示本地路径')
+    assert(/result\.level === 'L3'/.test(coverSrc), 'L3 提示词卡分支')
+    // 图上文字提示：从最终提示词解析（与发送内容同源），压缩/改词时明确告知用户
+    assert(/parsePromptTextSection/.test(coverSrc), '确认页要解析提示词里的图文字')
+    assert(coverSrc.includes('图上文字'), '确认页要显示「图上文字」预览')
+    assert(/pageTextHints/.test(coverSrc), '逐页图上文字提示状态在位')
+    const callBody = sliceFn(coverSrc, 'confirmGenerate')
+    assert(callBody.includes('generateImages('), '确认后调 store.generateImages')
+    assert(/promptMode: 'final'/.test(callBody), '确认词按 final 原样发送')
+    assert(/references:/.test(callBody), '逐页参考图透传')
+    assert(!/contentId\s*:/.test(callBody), '生成调用不得传 contentId（不建内容记录）')
+    assert(!/contentId/.test(coverSrc), '组件源码不出现 contentId')
+    assert(!/\b(createContent|updateContent|generateContent)\(/.test(coverSrc), '不写文案/不建内容记录')
+    const logicSrc = read('plugins/marketing/ui/coverStudio.ts')
+    assert(/defaultRolesForCount\(/.test(logicSrc), '复用 imagePlan 的默认用途编排')
+    assert(/composePagePrompt\(/.test(logicSrc), '复用 imagePlan 的提示词组装')
+    return 'CoverStudio 接线正确且不建内容记录'
+  })
+
+  // ── I29 IPC 序列化：Vue reactive Proxy 不能过 structured clone ──────────────
+  await r.check(
+    'I29',
+    '生图 payload 先转 plain 再 IPC：Vue reactive Proxy 会被 structuredClone 拒绝（否则渲染端只报兜底错、主进程无日志）',
+    async () => {
+      const storeMod = await import(
+        pathToFileURL(bundleEntry('plugins/marketing/ui/store.ts', 'marketing-store-plain.mjs')).href
+      )
+      assertEq(typeof storeMod.toIpcPlainImagePayload, 'function', 'store 导出 toIpcPlainImagePayload')
+      // 前置：Proxy 确实不能 structuredClone（否则本用例无意义）
+      const proxied = new Proxy(['data:image/png;base64,AAA'], {})
+      let cloneErr = null
+      try {
+        structuredClone({ references: [proxied] })
+      } catch (e) {
+        cloneErr = e
+      }
+      assert(cloneErr && /clone/i.test(String(cloneErr.message)), '前置：Proxy 不能被 structuredClone')
+      // 行为：转 plain 后可 clone，且数据不丢（references 逐页逐张）
+      const plain = storeMod.toIpcPlainImagePayload({
+        runId: 'cover-a-b',
+        prompts: ['猫'],
+        count: 1,
+        promptMode: 'final',
+        references: [new Proxy(['data:image/png;base64,AAA'], {})],
+        contentId: null
+      })
+      const cloned = structuredClone(plain)
+      assertDeepEq(cloned.references, [['data:image/png;base64,AAA']], 'references 深拷为 plain 数组且内容不丢')
+      assertEq(cloned.runId, 'cover-a-b', 'runId 保留')
+      assertEq(cloned.count, 1, 'count 保留')
+      assertEq(cloned.contentId, undefined, 'contentId=null 不放进 payload')
+      // 结构锁：generateImages / 学风格都必须先转 plain（防止以后又直接 invoke reactive 值）
+      const storeSrc = readFileSync(join(repoRoot, 'plugins/marketing/ui/store.ts'), 'utf-8')
+      assert(
+        /async function generateImages[\s\S]{0,900}?toIpcPlainImagePayload\(payload\)/.test(storeSrc),
+        'generateImages 必须先转 plain 再 IPC'
+      )
+      assert(
+        /async function learnImageStyle[\s\S]{0,500}?map\(\(item\) => String/.test(storeSrc),
+        '学风格 images 也要转 plain'
+      )
+      return 'payload plain 化 + IPC 可克隆 ✓'
+    }
+  )
 } catch (e) {
   console.error('验收脚本自身异常:', e)
   await r.check('X', '脚本意外中断', async () => {

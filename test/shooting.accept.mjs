@@ -15,7 +15,7 @@
 //   S5  post 回归：三路、temp 0.8、会话键 -a0/1/2、post 版本视图不挂 rendered_content
 //   S6  content_type 创建后不可改（白名单拒绝）
 //   S7  （并入 S8）
-//   S8  v1→v2 迁移：user_version=2；默认 post；shooting_script 行持久化、列可直读
+//   S8  v1→v3 迁移：user_version=3；默认 post；shooting_script 行持久化、列可直读
 //   S9  静态契约：IPC/preload 透链 contentType/businessLine，不新增通道
 //
 // 用法：node test/shooting.accept.mjs   （npm run accept:shooting；--keep-tmp 保留临时目录）
@@ -518,9 +518,9 @@ try {
   })
 
   // ── S8 迁移与默认值 ──
-  await r.check('S8', 'v1→v2：user_version=2；create 默认 post / 显式脚本持久化、列可直读', async () => {
+  await r.check('S8', 'v1→v3：user_version=3；create 默认 post / 显式脚本持久化、列可直读', async () => {
     const info = await database.request('schema.info')
-    assertEq(info.userVersion, 2, '迁移到 v2')
+    assertEq(info.userVersion, 3, '迁移到 v3')
     const post = await manager.createContent(project.id, { platform: 'xiaohongshu' })
     assertEq(post.content_type, 'post', '默认 post')
     const script = await manager.createContent(project.id, {

@@ -86,7 +86,7 @@ try {
     const names = Object.keys(schemaDef.tables)
     assert(names.includes('content_run'), 'content_run 应在解析结果里')
     assert(names.includes('content_run_step'), 'content_run_step 应在解析结果里')
-    assertEq(schemaDef.targetUserVersion, 4, '迁移目标版本升到 v4（003 run + 004 revision）')
+    assertEq(schemaDef.targetUserVersion, 5, '迁移目标版本升到 v5（003 run + 004 revision + 005 scene）')
     assertEq(schemaDef.tables.content_run.pk.join('+'), 'run_id', 'content_run 单主键')
     assertEq(schemaDef.tables.content_run_step.pk.join('+'), 'run_id+seq', 'content_run_step 复合主键')
     const cols = schemaDef.tables.content_run_step.columns
@@ -96,11 +96,11 @@ try {
     return `tables=${names.length} target=v${schemaDef.targetUserVersion}`
   })
 
-  // ── R1：库真的迁移到 v3，且两张表可被参数化 CRUD 访问 ──
-  await r.check('R1', '插件库迁到 user_version=4，content_run/step 可 CRUD（JSON 字段以标量落库）', async () => {
+  // ── R1：库真的迁移到 v5（含 005 scene/materials），且两张表可被参数化 CRUD 访问 ──
+  await r.check('R1', '插件库迁到 user_version=5，content_run/step 可 CRUD（JSON 字段以标量落库）', async () => {
     await db.ensureReady()
     const info = await db.request('schema.info')
-    assertEq(info.userVersion, 4, 'user_version 应为 4')
+    assertEq(info.userVersion, 5, 'user_version 应为 5')
     const created = await db.request('content_run.create', {
       data: {
         run_id: 'r-direct',

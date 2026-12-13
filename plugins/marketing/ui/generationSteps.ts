@@ -34,6 +34,12 @@ export interface GenerationStepInput {
   adoptedCount: number
   /** 是否还在流式输出 */
   streaming: boolean
+  /**
+   * 口吻/场景（'marketing' 或缺省=营销，旧行为逐字不变）。
+   * 非营销场景不注入商家资料，"资料包"这一步改成素材口径——否则面板会说
+   * 「商家资料库暂无资料（按商家画像生成）」，与用户选的「个人分享」自相矛盾。
+   */
+  scene?: string | null
 }
 
 /** 把一次生成拆成 4 步：资料包 → 生成 → 落库版本 → 采用 */
@@ -47,8 +53,12 @@ export function deriveGenerationSteps(input: GenerationStepInput): GenerationSte
   const okCount = settled - failed - aborted
 
   const packStatus: GenerationStepStatus = input.packReady ? 'done' : 'pending'
-  const packDetail =
-    input.knowledgeTotal > 0
+  const sceneMode = Boolean(input.scene && input.scene !== 'marketing')
+  const packDetail = sceneMode
+    ? input.packReady
+      ? '场景模式：只用你填的素材（不注入商家资料）'
+      : '等待素材'
+    : input.knowledgeTotal > 0
       ? `资料 ${input.knowledgeIncluded}/${input.knowledgeTotal} 条注入`
       : input.packReady
         ? '商家资料库暂无资料（按商家画像生成）'

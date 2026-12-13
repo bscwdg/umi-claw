@@ -20,6 +20,7 @@
 import { AppError, ERROR_CODES } from '@umi/plugin-sdk/official-errors'
 import { getPlatformRule } from './platformRules'
 import { shootingScriptContractText } from './shootingScript'
+import { DEFAULT_CONTENT_SCENE, SCENE_ANGLES, type ContentScene } from '../shared/scenes'
 import type { Platform } from './contextEngine'
 
 /** 覆盖历史最多保留的版本数（超出丢最旧；回滚指针只会落在保留窗口内） */
@@ -40,6 +41,22 @@ export type PromptId =
   | 'platform.xiaohongshu'
   | 'platform.douyin'
   | 'shooting.contract'
+  // ── 场景（口吻）二期：非营销场景的中性护栏 / 角度 / 平台规则 ──
+  // 营销场景继续走上面的 content.security / content.angle.* / platform.*，不复制第二份
+  | 'scene.share.security'
+  | 'scene.announcement.security'
+  | 'scene.knowledge.security'
+  | 'scene.share.angle.experience'
+  | 'scene.share.angle.list'
+  | 'scene.share.angle.opinion'
+  | 'scene.announcement.angle.notice'
+  | 'scene.announcement.angle.highlight'
+  | 'scene.announcement.angle.guide'
+  | 'scene.knowledge.angle.explain'
+  | 'scene.knowledge.angle.list'
+  | 'scene.knowledge.angle.qa'
+  | 'platform.xiaohongshu.neutral'
+  | 'platform.douyin.neutral'
 
 /** 任务路由（二期 UI 按它分组；与 IPC/统计口径解耦，仅作展示分组） */
 export type MarketingTask =
@@ -97,6 +114,14 @@ export const CONTENT_CONTACT_RULE =
 export const SHOOTING_CONTACT_RULE =
   '5) 口播稿与画面建议不写电话、地址、微信/二维码等联系方式（即使资料里有）。'
 
+/**
+ * 场景内容的联系方式/发布红线：唯一文本真源。
+ * 与 CONTENT_CONTACT_RULE 同一机制——运行时由 contentManager 精确追加，
+ * 老板在提示词管理里整段覆盖护栏也删不掉这条红线。
+ */
+export const SCENE_CONTACT_RULE =
+  '5) 不写电话、地址、微信/二维码等联系方式；不自动发布：内容由用户人工确认后手动发布。'
+
 /** 内容生成护栏（原 contentManager.CONTENT_GUARDRAILS） */
 const CONTENT_SECURITY_BODY = [
   '你是这位老板的文案撰稿人。任务：为指定平台写一篇可直接使用的营销内容。',
@@ -136,6 +161,110 @@ const CONTENT_ANGLE_BODIES: Record<'direct' | 'story' | 'objection', string> = {
 
 /** 平台规则必含片段（合规红线段落标题；文案可改但这两段必须在） */
 const PLATFORM_REQUIRED_FRAGMENTS = ['合规红线', '发布方式']
+
+// ── 场景（口吻）正文：非营销场景不注入商家资料，素材/要点才是唯一事实来源 ──────────
+//
+// 为什么单独一套护栏：营销护栏的第一条是「只能引用商家资料里出现过的信息」，而个人分享讲的
+// 是本人经历、活动公告讲的是活动规则、知识科普讲的是常识——这三类内容里商家资料既不全也不
+// 该被注入。直接复用会把「资料里没有 → 别写」变成「用户经历不许写」，产出空洞的假广告。
+// 三条护栏的共同红线：只引用用户给的素材（或公认常识）、不编造、只输出成品、不自动发布。
+
+/** 个人分享 · 场景护栏（素材 = 用户手填；不写推销话术） */
+const SCENE_SHARE_SECURITY_BODY = [
+  '你是这位用户的文案撰稿人。任务：按「个人分享」口吻写一篇可直接发布的内容（不是广告）。',
+  '',
+  '硬性规则：',
+  '1) 只能引用用户提供的素材里出现过的信息；素材没写的细节、数字、经历，一律不编造。',
+  '2) 不编造数字、案例、资质；不虚构他人评价与效果；拿不准就写成主观感受，或直接略过。',
+  '3) 不写营销促销话术：不报价、不喊优惠、不催单、不引导购买，像朋友之间真实分享。',
+  '4) 只输出文案成品本身：不要解释、不要代码块围栏、不要多个版本混排、不要「以下是文案」这类前言。',
+  SCENE_CONTACT_RULE
+].join('\n')
+
+/** 活动公告 · 场景护栏（活动信息 = 用户手填；通知口吻） */
+const SCENE_ANNOUNCEMENT_SECURITY_BODY = [
+  '你是这位用户的文案撰稿人。任务：按「活动公告」口吻写一篇可直接发布的通知。',
+  '',
+  '硬性规则：',
+  '1) 只能引用用户提供的活动信息（时间、地点、参与方式、规则）里出现过的内容；没给的信息不要替用户补全。',
+  '2) 不编造数字、案例、资质；名额、价格、规则只能照抄用户给的信息，不确定就写「以实际通知为准」。',
+  '3) 通知口吻：把事讲清楚、重点前置；不写营销促销话术，不夸大，不喊促单口号。',
+  '4) 只输出文案成品本身：不要解释、不要代码块围栏、不要多个版本混排、不要「以下是文案」这类前言。',
+  SCENE_CONTACT_RULE
+].join('\n')
+
+/** 知识科普 · 场景护栏（素材或公认常识 = 事实来源；中立科普） */
+const SCENE_KNOWLEDGE_SECURITY_BODY = [
+  '你是这位用户的内容撰稿人。任务：按「知识科普」口吻写一篇讲清概念/常识的短文。',
+  '',
+  '硬性规则：',
+  '1) 只能引用用户提供的素材或公认常识：素材里的信息照用，公认常识可展开，其余不补充。',
+  '2) 不编造数字、案例、资质与研究结论；不确定就用「大致可以理解为」这类限定表述，不硬凑术语。',
+  '3) 不写营销促销话术：不推销产品、不导流、不喊优惠，保持中立科普口吻。',
+  '4) 只输出文案成品本身：不要解释、不要代码块围栏、不要多个版本混排、不要「以下是文案」这类前言。',
+  SCENE_CONTACT_RULE
+].join('\n')
+
+/** 九个场景角度（label 在 shared/scenes.ts，这里只有进 prompt 的 instruction） */
+const SCENE_ANGLE_BODIES: Record<string, string> = {
+  'scene.share.angle.experience':
+    '角度：真实经历。写一段本人亲历/亲测的具体过程（当时场景、怎么想、怎么做、结果如何），用第一人称，细节只来自素材；素材没支撑的细节不补。',
+  'scene.share.angle.list':
+    '角度：经验清单。把素材里的经验拆成 3-5 条可操作的做法，一条一句、从易到难排序，不注水、不凑数。',
+  'scene.share.angle.opinion':
+    '角度：观点表达。先亮明一个明确观点，再用素材里的事实或经历支撑，最后用一句可讨论的话收束；允许有立场，但不攻击他人。',
+  'scene.announcement.angle.notice':
+    '角度：先讲清事。开头一句话说清「什么事、什么时候、在哪、怎么参与」，再补必要背景；信息不全就写「待补充」，不猜。',
+  'scene.announcement.angle.highlight':
+    '角度：亮点/为什么值得。围绕这次活动的真实看点（只来自用户给的信息）讲清楚，不夸大、不编造福利。',
+  'scene.announcement.angle.guide':
+    '角度：怎么参与。把参与步骤拆成编号清单（每步一个动作），写清时间地点与注意事项；只写用户给过的规则。',
+  'scene.knowledge.angle.explain':
+    '角度：讲透一个概念。先用一句人话定义，再讲「为什么重要 / 常见误解 / 怎么用」，控制在 3-5 段，每段一个要点。',
+  'scene.knowledge.angle.list':
+    '角度：知识清单。把主题拆成 5-8 条短要点（每条一句），按逻辑顺序排列，开头一句总起，结尾一句收束。',
+  'scene.knowledge.angle.qa':
+    '角度：常见误区答疑。列出 2-4 个常见误区，每个用「误区 → 实际是」两段回应，只讲有依据的内容，不编造数据。'
+}
+
+/**
+ * 中性平台规则（非营销场景用）：沿用营销规则的板块结构（小红书 = 标题+正文+话题标签；
+ * 抖音 = 口播脚本+标题/封面文字+话题标签），但口吻换成分享/通知/科普，并写死「不引用商家资料、
+ * 不写促销」，合规红线与发布方式两段保留（与营销规则同样的机械保障）。
+ */
+const NEUTRAL_XIAOHONGSHU_RULE_BODY = [
+  '平台形态：小红书是「图文笔记」社区，一期只产出文案——封面与配图由用户自己拍摄，你不要描述或编造图片。',
+  '',
+  '本次是分享 / 通知 / 科普类内容，不是商家推广：不引用商家资料，不写报价、优惠、促销与购买引导。',
+  '',
+  '成稿必须包含三个部分：',
+  '1）标题：不超过 20 个字。用具体信息或真实感受开头（如「第一次露营，我踩过的 3 个坑」），',
+  '   不许标题党、不许悬念骗点；不得使用「最、第一、顶级、绝对、100%、必看」等绝对化用语。',
+  '2）正文：300-600 字。前两行给出结论或看点（用户不点「展开」也看得懂重点）；按 2-4 行一小段分段，',
+  '   可少量使用 emoji 但不得堆砌；用真实分享 / 通知 / 科普口吻，只写素材里出现过的信息。',
+  '3）话题标签：3-6 个，组合 = 1 个主题大词 + 1-2 个场景词 + 1-2 个长尾词，用 #标签 形式列在文末。',
+  '',
+  '合规红线：不写绝对化用语；不写医疗功效或保证性承诺；不编造他人评价、数据与资质；不贬低他人；不写联系方式。',
+  '',
+  '发布方式：成稿只供复制，用户自行配图、自行人工复制发布；你不代表账号做任何发布动作。'
+].join('\n')
+
+const NEUTRAL_DOUYIN_RULE_BODY = [
+  '平台形态：抖音是短视频平台，但一期只做文案层——产出可以直接照着念的口播脚本，',
+  '不做视频、不产出分镜画面（最多给一句口播节奏提示），也不描述成片画面。',
+  '',
+  '本次是分享 / 通知 / 科普类内容，不是商家推广：不引用商家资料，不写报价、优惠、促销与购买引导。',
+  '',
+  '成稿必须包含三个部分：',
+  '1）口播脚本：时长按 30-60 秒设计，约 120-220 字。前 3 秒必须是钩子（一个信息点 / 一个反差 / 一个疑问）；',
+  '   全程短句口语化，一句只讲一件事；中段给事实与细节（只允许引用素材或公认常识里的信息）。',
+  '2）标题/封面文字：不超过 15 个字，口语化钩子，和口播开头呼应；不得使用「最、第一、绝对、100%」等绝对化用语。',
+  '3）话题标签：3-5 个，组合 = 1 个主题大词 + 1-2 个场景词 + 1 个长尾词，用 #标签 形式列在脚本最后。',
+  '',
+  '合规红线：不写绝对化用语；不承诺疗效/效果保证；不编造他人反馈、数据与资质；不贬低他人；不写联系方式。',
+  '',
+  '发布方式：成稿只供复制到提词器或发布框，用户自行拍摄、自行人工复制发布；你不代表账号做任何发布动作。'
+].join('\n')
 
 // ── 注册表 ──────────────────────────────────────────────────────────────────
 
@@ -223,6 +352,148 @@ export const PROMPT_SPECS: Record<PromptId, PromptSpec> = {
     requiredFragments: PLATFORM_REQUIRED_FRAGMENTS,
     maxChars: 10_000,
     defaultBody: () => getPlatformRule('douyin')
+  }),
+  // ── 非营销场景：护栏 / 角度 / 中性平台规则 ──
+  // requiredFragments 是场景红线（素材来源 + 不编造 + 只输出成品）；老板可整段改写，但删不掉。
+  'scene.share.security': defineSpec({
+    id: 'scene.share.security',
+    task: 'content-draft',
+    title: '个人分享 · 场景护栏',
+    description: '分享口吻的事实红线：只引用用户填的素材、不编造、不写推销、只输出成品。可整段改写，红线片段删不掉。',
+    edit: 'full',
+    requiredFragments: ['只能引用用户提供的素材', '不编造', '只输出文案成品本身'],
+    maxChars: 2_000,
+    defaultBody: () => SCENE_SHARE_SECURITY_BODY
+  }),
+  'scene.announcement.security': defineSpec({
+    id: 'scene.announcement.security',
+    task: 'content-draft',
+    title: '活动公告 · 场景护栏',
+    description: '公告口吻的事实红线：只引用用户填的活动信息、不编造、通知不推销、只输出成品。',
+    edit: 'full',
+    requiredFragments: ['只能引用用户提供的活动信息', '不编造', '只输出文案成品本身'],
+    maxChars: 2_000,
+    defaultBody: () => SCENE_ANNOUNCEMENT_SECURITY_BODY
+  }),
+  'scene.knowledge.security': defineSpec({
+    id: 'scene.knowledge.security',
+    task: 'content-draft',
+    title: '知识科普 · 场景护栏',
+    description: '科普口吻的事实红线：只引用素材或公认常识、不编造、不推销、只输出成品。',
+    edit: 'full',
+    requiredFragments: ['只能引用用户提供的素材或公认常识', '不编造', '只输出文案成品本身'],
+    maxChars: 2_000,
+    defaultBody: () => SCENE_KNOWLEDGE_SECURITY_BODY
+  }),
+  'scene.share.angle.experience': defineSpec({
+    id: 'scene.share.angle.experience',
+    task: 'content-draft',
+    title: '分享角度 · 真实经历',
+    description: '分享场景第一路的写作角度（第一人称亲历）。老板可整段改写风格，场景护栏不受影响。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.share.angle.experience']
+  }),
+  'scene.share.angle.list': defineSpec({
+    id: 'scene.share.angle.list',
+    task: 'content-draft',
+    title: '分享角度 · 经验清单',
+    description: '分享场景第二路的写作角度（可操作清单）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.share.angle.list']
+  }),
+  'scene.share.angle.opinion': defineSpec({
+    id: 'scene.share.angle.opinion',
+    task: 'content-draft',
+    title: '分享角度 · 观点表达',
+    description: '分享场景第三路的写作角度（亮观点 + 事实支撑）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.share.angle.opinion']
+  }),
+  'scene.announcement.angle.notice': defineSpec({
+    id: 'scene.announcement.angle.notice',
+    task: 'content-draft',
+    title: '公告角度 · 先讲清事',
+    description: '活动公告第一路的写作角度（5W 前置、把事说清）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.announcement.angle.notice']
+  }),
+  'scene.announcement.angle.highlight': defineSpec({
+    id: 'scene.announcement.angle.highlight',
+    task: 'content-draft',
+    title: '公告角度 · 亮点/为什么值得',
+    description: '活动公告第二路的写作角度（真实看点，不夸大福利）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.announcement.angle.highlight']
+  }),
+  'scene.announcement.angle.guide': defineSpec({
+    id: 'scene.announcement.angle.guide',
+    task: 'content-draft',
+    title: '公告角度 · 怎么参与',
+    description: '活动公告第三路的写作角度（参与步骤清单）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.announcement.angle.guide']
+  }),
+  'scene.knowledge.angle.explain': defineSpec({
+    id: 'scene.knowledge.angle.explain',
+    task: 'content-draft',
+    title: '科普角度 · 讲透一个概念',
+    description: '知识场景第一路的写作角度（定义 → 为什么 → 怎么用）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.knowledge.angle.explain']
+  }),
+  'scene.knowledge.angle.list': defineSpec({
+    id: 'scene.knowledge.angle.list',
+    task: 'content-draft',
+    title: '科普角度 · 知识清单',
+    description: '知识场景第二路的写作角度（短要点清单）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.knowledge.angle.list']
+  }),
+  'scene.knowledge.angle.qa': defineSpec({
+    id: 'scene.knowledge.angle.qa',
+    task: 'content-draft',
+    title: '科普角度 · 常见误区答疑',
+    description: '知识场景第三路的写作角度（误区 → 实际是）。',
+    edit: 'full',
+    requiredFragments: [],
+    maxChars: 400,
+    defaultBody: () => SCENE_ANGLE_BODIES['scene.knowledge.angle.qa']
+  }),
+  'platform.xiaohongshu.neutral': defineSpec({
+    id: 'platform.xiaohongshu.neutral',
+    task: 'platform-rule',
+    title: '中性平台规则 · 小红书',
+    description: '非营销场景的小红书成稿规格：分享/通知/科普口吻，不引用商家资料、不写促销；合规红线段落必须保留。',
+    edit: 'append',
+    requiredFragments: PLATFORM_REQUIRED_FRAGMENTS,
+    maxChars: 10_000,
+    defaultBody: () => NEUTRAL_XIAOHONGSHU_RULE_BODY
+  }),
+  'platform.douyin.neutral': defineSpec({
+    id: 'platform.douyin.neutral',
+    task: 'platform-rule',
+    title: '中性平台规则 · 抖音',
+    description: '非营销场景的抖音成稿规格：口播脚本 + 标题/封面文字 + 话题标签，中性口吻；合规红线段落必须保留。',
+    edit: 'append',
+    requiredFragments: PLATFORM_REQUIRED_FRAGMENTS,
+    maxChars: 10_000,
+    defaultBody: () => NEUTRAL_DOUYIN_RULE_BODY
   }),
   'shooting.contract': defineSpec({
     id: 'shooting.contract',
@@ -398,8 +669,80 @@ export function resolveContentAngle(
   return resolvePrompt(`content.angle.${key}` as PromptId, overrides).text
 }
 
-export function resolvePlatformRule(platform: Platform, overrides?: PromptOverrideMap | null): string {
-  const id: PromptId = platform === 'xiaohongshu' ? 'platform.xiaohongshu' : 'platform.douyin'
+/**
+ * 场景入参归一：undefined/null 当默认场景（营销），非法值交给调用方校验。
+ *
+ * 为什么这里不抛错：resolvePrompt 的调用点遍布生成/快照/上下文组装，纯函数层多一种抛错
+ * 口径会让「fail-open」失效；场景合法性在 contentManager/UI 的入参校验里拦（见 shared/scenes.ts）。
+ */
+function normalizeSceneArg(scene?: ContentScene | null): ContentScene {
+  return scene === undefined || scene === null ? DEFAULT_CONTENT_SCENE : scene
+}
+
+/** 场景护栏 id：营销沿用既有 content.security，其余场景各有中性护栏 */
+function sceneGuardrailPromptId(scene: ContentScene): PromptId {
+  return scene === 'marketing' ? 'content.security' : (`scene.${scene}.security` as PromptId)
+}
+
+/**
+ * 场景护栏（内容生成的 system 硬规则）。
+ * 传 undefined/null = 营销场景，返回与旧调用点 resolveGuardrails('content') 完全同一份正文。
+ */
+export function resolveSceneGuardrails(
+  scene?: ContentScene | null,
+  overrides?: PromptOverrideMap | null
+): string {
+  return resolvePrompt(sceneGuardrailPromptId(normalizeSceneArg(scene)), overrides).text
+}
+
+/**
+ * 场景角度文案（进 user 消息的写作角度）。
+ * 营销场景沿用 content.angle.<key>；非营销场景按 shared/scenes.ts 的 SCENE_ANGLES 查 promptId。
+ * 未知 key → VALIDATION_ERROR（不静默回落某一路角度，否则快照里的角度归因会错位）。
+ */
+export function resolveSceneAngle(
+  scene: ContentScene | null | undefined,
+  key: string,
+  overrides?: PromptOverrideMap | null
+): string {
+  const normalized = normalizeSceneArg(scene)
+  if (normalized === 'marketing') {
+    return resolveContentAngle(key as 'direct' | 'story' | 'objection', overrides)
+  }
+  const angle = SCENE_ANGLES[normalized].find((item) => item.key === key)
+  if (!angle) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, `场景 ${normalized} 没有角度：${key}`, {
+      field: 'angle',
+      scene: normalized,
+      key,
+      allowed: SCENE_ANGLES[normalized].map((item) => item.key)
+    })
+  }
+  return resolvePrompt(angle.promptId as PromptId, overrides).text
+}
+
+/**
+ * 发布平台规则正文。
+ *
+ * 第 3 个参数 scene 是本轮新增的**尾参**：不传或传 'marketing' 时逐字沿用旧的两条营销规则
+ * （contextEngine 等既有调用点一字不改）；非营销场景返回对应的中性规则（不引用商家资料、
+ * 不写促销，但保留合规红线/发布方式两段）。
+ */
+export function resolvePlatformRule(
+  platform: Platform,
+  overrides?: PromptOverrideMap | null,
+  scene?: ContentScene | null
+): string {
+  const normalized = normalizeSceneArg(scene)
+  const neutral = normalized !== 'marketing'
+  const id: PromptId =
+    platform === 'xiaohongshu'
+      ? neutral
+        ? 'platform.xiaohongshu.neutral'
+        : 'platform.xiaohongshu'
+      : neutral
+        ? 'platform.douyin.neutral'
+        : 'platform.douyin'
   return resolvePrompt(id, overrides).text
 }
 

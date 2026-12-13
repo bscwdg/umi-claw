@@ -110,6 +110,24 @@ await r.check('S5', '覆盖关键真源：marketing 注册表 9 条 + work 6 工
   const workTools = ['minutes', 'email_draft', 'polish', 'translate', 'summary', 'email_polish']
   for (const t of workTools) assert(ids.has(`work.tool.${t}`), `缺工具变体 work.tool.${t}`)
   assert(ids.has('work.openclaw-summary'), '缺 work 当日总结提示词')
+  // 场景（口吻）二期：非营销场景的护栏/角度/中性平台规则也必须进快照（否则改文案漂移检测不到）
+  const requiredScene = [
+    'marketing.scene.share.security',
+    'marketing.scene.announcement.security',
+    'marketing.scene.knowledge.security',
+    'marketing.scene.share.angle.experience',
+    'marketing.scene.share.angle.list',
+    'marketing.scene.share.angle.opinion',
+    'marketing.scene.announcement.angle.notice',
+    'marketing.scene.announcement.angle.highlight',
+    'marketing.scene.announcement.angle.guide',
+    'marketing.scene.knowledge.angle.explain',
+    'marketing.scene.knowledge.angle.list',
+    'marketing.scene.knowledge.angle.qa',
+    'marketing.platform.xiaohongshu.neutral',
+    'marketing.platform.douyin.neutral'
+  ]
+  for (const id of requiredScene) assert(ids.has(id), `缺场景二期提示词 ${id}`)
 })
 
 const result = r.toJSON()

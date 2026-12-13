@@ -862,6 +862,100 @@ try {
     assert(/分块检索：优先注入与选题相关的片段/.test(uiSrc), 'UI 要显示分块检索文案')
     return '接线齐全'
   })
+
+  // ── C30 场景模式：skipMerchantContext 最小包（不读商家资料）+ platformRuleOverride 生效 ──
+  await r.check('C30', '场景模式：最小包不注入商家资料/知识库；platformRuleOverride 生效；未传参数时零回退', async () => {
+    // 1) 真实栈：skip 包字段逐项最小，project/task/customer/platform 照常
+    const pack = await engine.buildContextPack(p1.id, {
+      platform: 'xiaohongshu',
+      task: 'content-draft',
+      customer: '老朋友',
+      query: '近况',
+      skipMerchantContext: true,
+      platformRuleOverride: '【场景平台规则】中性占位'
+    })
+    assertEq(pack.business, null, '场景模式不注入 business')
+    assertEq(pack.businessSummary, null, '场景模式 businessSummary = null')
+    assertEq(pack.businessCompleteness.percent, 0, '完整度 0%')
+    assertEq(pack.businessCompleteness.filled.length, 0, 'filled 空（不读商家资料就无从“已填”）')
+    assertEq(pack.businessCompleteness.missing.length, 0, 'missing 空（场景模式不该提示补商家资料）')
+    assertEq(pack.knowledge.length, 0, '场景模式不注入知识库')
+    assertEq(pack.watchlist.length, 0, '场景模式不注入关注词')
+    assertEq(pack.dropped.length, 0, '场景模式没有 dropped')
+    assertEq(pack.retrieval.mode, 'full', '检索模式 full（不检索）')
+    assertEq(pack.retrieval.query, '近况', 'query 原样回显')
+    assertEq(pack.retrieval.hits, 0, 'hits 0')
+    assertEq(pack.platform, 'xiaohongshu', 'platform 照常')
+    assertEq(pack.task, 'content-draft', 'task 照常')
+    assertEq(pack.customer, '老朋友', 'customer 照常')
+    assertEq(pack.platformRule, '【场景平台规则】中性占位', 'platformRule 用调用方传入的覆盖（不偷偷回落营销规则）')
+    assertEq(pack.projectName, 'C06 摄影工作室', 'project 仍读（NOT_FOUND 语义不变）')
+    // 账本内部自洽（消费方据此判断含量）
+    assertEq(pack.budget.usedTokens, 0, '场景模式没有商家资料/知识进包 → used=0')
+    assertEq(pack.budget.remainingTokens, Math.max(0, pack.budget.budgetTokens - pack.budget.usedTokens), 'remaining 自洽')
+    assertEq(
+      pack.budget.reservedTokens,
+      pack.budget.contextWindowTokens - pack.budget.budgetTokens,
+      'reserved = window − budget'
+    )
+    assertEq(pack.budget.knowledgeTotal, 0, '没有知识条目')
+    assertEq(pack.budget.knowledgeIncluded, 0, '没有知识条目进包')
+    const rendered = renderContextPackText(pack)
+    assert(!rendered.includes('5999') && !rendered.includes('光影婚纱摄影'), '渲染文本不得带任何商家资料/知识库内容')
+
+    // 2) 不传 platformRuleOverride：platformRule 为 null（不偷偷回落到营销规则）
+    const noRule = await engine.buildContextPack(p1.id, { platform: 'douyin', skipMerchantContext: true })
+    assertEq(noRule.platformRule, null, '场景模式不传覆盖 → platformRule=null')
+
+    // 3) 「不读商家资料」的行为证明：用一读就炸的 Manager 跑同一份引擎
+    const strictEngine = createContextEngine({
+      projectManager: { getProject: async () => ({ id: 'scene-project', name: '场景模式商家', industry: '摄影' }) },
+      businessManager: {
+        getBusiness: async () => {
+          throw new Error('场景模式不应读取 business')
+        }
+      },
+      watchlistManager: {
+        listWatchlist: async () => {
+          throw new Error('场景模式不应读取 watchlist')
+        }
+      },
+      knowledgeManager: {
+        listKnowledge: async () => {
+          throw new Error('场景模式不应读取 knowledge')
+        },
+        searchKnowledge: async () => {
+          throw new Error('场景模式不应检索 knowledge')
+        }
+      }
+    })
+    const strictPack = await strictEngine.buildContextPack('scene-project', {
+      platform: 'xiaohongshu',
+      skipMerchantContext: true,
+      platformRuleOverride: 'X'
+    })
+    assertEq(strictPack.business, null, '不读 business 也能出包')
+    assertEq(strictPack.knowledge.length, 0, '不读 knowledge 也能出包')
+    // 反向对照：同一组「一读就炸」依赖在非场景模式下必定抛错——证明上面的通过确实来自 skip 分支
+    const nonSkip = await outcome(strictEngine.buildContextPack('scene-project', { platform: 'xiaohongshu' }))
+    assertEq(nonSkip.ok, false, '非场景模式会读 business → 必须抛错（反证 skip 分支真的跳过了依赖）')
+
+    // 4) platformRuleOverride 只在 skip 模式生效：不 skip 时传了也按旧逻辑解析营销规则
+    const baseline = await engine.buildContextPack(p1.id, { platform: 'xiaohongshu' })
+    const withOverrideButNoSkip = await engine.buildContextPack(p1.id, {
+      platform: 'xiaohongshu',
+      platformRuleOverride: '不该生效'
+    })
+    assertEq(withOverrideButNoSkip.platformRule, baseline.platformRule, '未 skip 时 platformRuleOverride 不得生效（零回退）')
+    assert(!String(withOverrideButNoSkip.platformRule).includes('不该生效'), '未 skip 时覆盖文本不得混入平台规则')
+    // 未传新参数时与「加参数之前」的包逐字一致（除 builtAt）
+    assertEq(
+      JSON.stringify({ ...baseline, builtAt: 0 }),
+      JSON.stringify({ ...(await engine.buildContextPack(p1.id, { platform: 'xiaohongshu' })), builtAt: 0 }),
+      '未传 skip 参数时旧行为逐字不变'
+    )
+    return '最小包字段/账本自洽；不读商家资料有反证；override 只在场景模式生效 ✓'
+  })
 } catch (e) {
   console.error('验收脚本自身异常:', e)
 } finally {

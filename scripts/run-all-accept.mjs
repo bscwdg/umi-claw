@@ -90,6 +90,8 @@ const ACCEPT = [
   ['content-run', 'test/content-run.accept.mjs'],
   // M1（增量 3）：审核驳回闭环 —— 上一版正文进 prompt（定点改）+ 修订上限
   ['content-revise', 'test/content-revise.accept.mjs'],
+  // 本轮：内容中心「口吻/场景」四选一 +「只出封面」入口（shared 常量/store/IPC/页面四层接线锁）
+  ['scene-ui', 'test/scene-ui.accept.mjs'],
   // M3a（增量 3）：配图 —— 复用 seedream skill + L1/L3 两级降级（L0 关闭）+ Key/路径红线 + asset:read
   ['imagegen', 'test/imagegen.accept.mjs'],
   // 2026-12-11：配图升级「一套图方案」—— 风格库/用途编排/先提案/提示词组装（纯函数）

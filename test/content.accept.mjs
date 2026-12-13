@@ -88,6 +88,7 @@ const {
   CONTENT_GENERATION_VERSIONS,
   CONTENT_STATUSES,
   normalizeRecognizedBody,
+  buildGenerationMessages,
   buildPromptSnapshot
 } = contentMod
 const { createContextEngine } = ctxMod
@@ -364,6 +365,141 @@ try {
     ctx.run = run
     ctx.results = results
     return `3 路 streamId=…-${run.angles.map((a) => a.angle.key).join('/')}；pack.k=1 ✓`
+  })
+
+  // ── C2b 场景模式：非营销场景不注入商家资料，只用用户素材 ──
+  await r.check('C2b', '场景模式：个人分享不注入商家资料/知识库；三路角度与中性平台规则来自场景；素材落库并进快照', async () => {
+    const before = fake.state.bodies.length
+    const materialsText = '我做了「知识大赏」：请了 10 位知识区创作者，周六晚 8 点直播，免费。'
+    const run = await manager.generate(project.id, {
+      platform: 'xiaohongshu',
+      topic: '知识大赏',
+      scene: 'share',
+      materials: materialsText
+    })
+    assertEq(run.scene, 'share', 'run 回传场景')
+    assertEq(run.materials, materialsText, 'run 回传素材')
+    // pack：不注入商家资料/知识库/关注词；平台规则换中性模板
+    assertEq(run.pack.businessSummary, null, '场景模式不注入商家资料')
+    assertEq(run.pack.business, null, '场景模式 business 为空')
+    assertEq(run.pack.knowledge.length, 0, '场景模式不注入知识库')
+    assertEq(run.pack.watchlist.length, 0, '场景模式不注入关注词')
+    assert(run.pack.platformRule.includes('合规红线') && run.pack.platformRule.includes('发布方式'), '中性平台规则保留红线与发布方式')
+    assert(!run.pack.platformRule.includes('商家资料里出现过'), '中性平台规则不带商家口径')
+    // 角度：场景定义的三路（不是营销的直给/故事/异议）
+    assertDeepEq(run.angles.map((a) => a.angle.key), ['experience', 'list', 'opinion'], '分享场景三角度')
+    assert(run.angles.every((a) => a.angle.promptId?.startsWith('scene.share.angle.')), '角度 promptId 指向场景提示词')
+    await drainAll(run.streams)
+    await Promise.all(run.streams.map((s) => s.result))
+    const bodies = fake.state.bodies.slice(before)
+    assertEq(bodies.length, 3, '恰好 3 次请求')
+    for (const b of bodies) {
+      assertEq(b.temperature, 0.8, '创作温度不变')
+      assert(/^conv:[^:]+:content-content-\d+-[a-z0-9]+-a\d$/.test(b.user), `会话键形状: ${b.user}`)
+      assert(b.system.includes('只能引用用户提供的素材'), 'system=场景护栏（事实只能引用户素材）')
+      assert(b.system.includes('不编造') && b.system.includes('只输出文案成品本身'), '场景护栏红线在位')
+      assert(!b.system.includes('只能引用下面给出的商家资料回答'), '不是营销护栏')
+      assert(!b.instruction.includes('商家资料（唯一事实来源）'), '不是营销消息结构')
+      // 消息内沿用营销消息的「——— 段名 ———」分隔风格，与快照的【段名】风格不同，断言只锁段名
+      assert(b.instruction.includes('用户素材（唯一事实来源）'), '带用户素材段')
+      assert(b.instruction.includes('知识大赏') && b.instruction.includes('直播'), '素材正文进入请求')
+      assert(!b.instruction.includes('5999'), '不注入商家价目资料')
+      assert(!b.instruction.includes('13800138000') && !b.instruction.includes('西湖区北山街'), '不注入商家联系方式')
+      assert(b.instruction.includes('发布平台：xiaohongshu'), '带平台')
+      assert(b.instruction.includes('【发布平台规则：'), '带中性平台规则')
+      assert(b.instruction.includes('场景：个人分享'), '带场景说明')
+    }
+    assert(bodies.some((b) => b.instruction.includes('真实经历')) && bodies.some((b) => b.instruction.includes('经验清单')), '各带场景角度指令')
+    // 落库：contents.scene/materials + 版本快照
+    const row = await manager.getContent(project.id, run.contentId)
+    assertEq(row.scene, 'share', 'contents.scene 落库')
+    assertEq(row.materials, materialsText, 'contents.materials 落库')
+    const versions = await manager.listVersions(project.id, run.contentId)
+    assertEq(versions.length, 3, '三路各一版')
+    for (const v of versions) {
+      assert(v.prompt.includes('【任务】content-draft · 场景：个人分享'), '快照标场景')
+      assert(v.prompt.includes('【用户素材（唯一事实来源）】') && v.prompt.includes('知识大赏'), '快照带素材')
+      assert(v.prompt.includes('scene.share.security@default'), '快照版本标签含场景护栏')
+      assert(v.prompt.includes('platform.xiaohongshu.neutral@default'), '快照版本标签含中性平台规则')
+      assert(!v.prompt.includes('商家资料（唯一事实来源）'), '快照不含商家资料块')
+      assert(!v.prompt.includes('5999'), '快照不含商家价目')
+      assert(v.prompt.includes('【本版角度】'), '快照带本版角度')
+    }
+    // 场景护栏被老板整段覆盖时，联系方式/人工发布红线运行时仍要追加（与营销护栏同机制）
+    const sceneOverride = {
+      'scene.share.security': {
+        active: 1,
+        revisions: [
+          {
+            v: 1,
+            mode: 'full',
+            body: '只能引用用户提供的素材；不编造；只输出文案成品本身。',
+            at: 1,
+            origin: 'user'
+          }
+        ]
+      }
+    }
+    const overridden = buildGenerationMessages(
+      run.pack,
+      'xiaohongshu',
+      '知识大赏',
+      run.angles[0].angle,
+      'snapshot',
+      null,
+      sceneOverride,
+      'share',
+      materialsText
+    )
+    assert(overridden[0].content.includes('只输出文案成品本身'), '覆盖正文生效（护栏可改口吻）')
+    assert(overridden[0].content.includes('不写电话、地址'), '护栏被覆盖后运行时仍追加联系方式红线（删不掉）')
+    await manager.deleteContent(project.id, run.contentId)
+    return `scene=share；3 路角度=experience/list/opinion；pack.k=0、素材落库、快照中性 ✓`
+  })
+
+  // ── C2c 场景：默认值/校验/草稿行沿用 ──
+  await r.check('C2c', '场景校验：缺省=marketing 保持旧行为；非法场景/超长素材/分镜+非营销被拒；重试沿用草稿行上的场景与素材', async () => {
+    // 缺省场景：旧调用点（不传 scene）必须仍是营销链路（商家资料照常注入）
+    const before = fake.state.bodies.length
+    const legacy = await manager.generate(project.id, { platform: 'douyin', topic: '旧调用点' })
+    assertEq(legacy.scene, 'marketing', '缺省场景=营销')
+    assertEq(legacy.pack.knowledge.length, 1, '营销链路照旧注入知识库')
+    await drainAll(legacy.streams)
+    await Promise.all(legacy.streams.map((s) => s.result))
+    assert(fake.state.bodies.slice(before).every((b) => b.instruction.includes('商家资料（唯一事实来源）')), '营销消息结构不变')
+    await manager.deleteContent(project.id, legacy.contentId)
+
+    const cases = [
+      [manager.generate(project.id, { platform: 'xiaohongshu', scene: 'ghost' }), '非法场景'],
+      [manager.generate(project.id, { platform: 'xiaohongshu', materials: 'x'.repeat(20_001) }), '超长素材'],
+      [
+        manager.generate(project.id, { platform: 'xiaohongshu', contentType: 'shooting_script', scene: 'knowledge' }),
+        '分镜+非营销场景'
+      ]
+    ]
+    const beforeBad = fake.state.bodies.length
+    for (const [p, name] of cases) {
+      const res = await outcome(p)
+      assertEq(res.code, 'VALIDATION_ERROR', name)
+    }
+    assertEq(fake.state.bodies.length, beforeBad, '校验失败零请求（不白烧 token）')
+    // 显式传空场景字符串 = 回落营销（老客户端兼容）
+    const emptyScene = await manager.generate(project.id, { platform: 'xiaohongshu', scene: '' })
+    assertEq(emptyScene.scene, 'marketing', '空场景串回落营销')
+    await drainAll(emptyScene.streams)
+    await Promise.all(emptyScene.streams.map((s) => s.result))
+    await manager.deleteContent(project.id, emptyScene.contentId)
+    // 复用草稿：不传 scene/materials 时沿用行上的值（编辑器重生成路径）
+    const kept = await manager.generate(project.id, { platform: 'xiaohongshu', scene: 'knowledge', materials: '三点水：积累、复用、复盘' })
+    await drainAll(kept.streams)
+    await Promise.all(kept.streams.map((s) => s.result))
+    const again = await manager.generate(project.id, { contentId: kept.contentId, platform: 'xiaohongshu' })
+    assertEq(again.scene, 'knowledge', '重生成沿用草稿场景')
+    assertEq(again.materials, '三点水：积累、复用、复盘', '重生成沿用草稿素材')
+    await drainAll(again.streams)
+    await Promise.all(again.streams.map((s) => s.result))
+    await manager.deleteContent(project.id, kept.contentId)
+    return '缺省营销 / 3 类非法入参拒绝 / 草稿场景素材沿用 ✓'
   })
 
   // ── C3 先落库后 done + prompt 快照 ──
@@ -905,7 +1041,7 @@ try {
   })
 
   // ── C10 静态契约 ──
-  await r.check('C10', '9 通道三处一致 + 两路 abort + before-quit + store/UI/路由契约 + db-worker 白名单零改动', async () => {
+  await r.check('C10', '9 通道三处一致 + 两路 abort + before-quit + store/UI/路由契约 + db-worker 仅扩列（scene/materials）', async () => {
     const ipcSrc = readFileSync(join(repoRoot, 'plugins', 'marketing', 'main', 'ipc', 'content.ts'), 'utf-8')
     const preloadSrc = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf-8')
     const mainSrc = readFileSync(join(repoRoot, 'electron', 'main', 'index.ts'), 'utf-8') +
@@ -987,11 +1123,12 @@ const runtimeSrc = readFileSync(join(repoRoot, mkSrc('runtime.ts')), 'utf-8')
     // Commit 11 上线后，热点路由由 Placeholder 换为 HotCenter（payload 接收端仍在本页，见 prefill 用例）
     assert(/marketing\/hot[\s\S]{0,160}HotCenter\.vue/.test(routeSrc), '热点路由 11 已换真页 HotCenter')
 
-    // db-worker 白名单零改动：本提交只消费既有 generic CRUD
-    assert(workerSrc.includes("contents: {"), 'contents 表定义（02 建，未动）')
+    // db-worker 白名单：本笔只新增 contents 的两列（scene/materials），不塞业务方法
+    assert(workerSrc.includes("contents: {"), 'contents 表定义（02 建）')
     assert(workerSrc.includes("content_versions: {"), 'content_versions 表定义（未动）')
+    assert(/'scene'/.test(workerSrc) && /'materials'/.test(workerSrc), 'contents 列白名单已扩 scene/materials')
     assert(!/content\.generate|'contents\.version/.test(workerSrc), '未往 worker 塞业务方法（业务在 manager，硬规则 8/12 精神）')
-    return '9 通道三处一致；四路中止；store 13 项；UI 人工链路；路由；worker 零改动 ✓'
+    return '9 通道三处一致；四路中止；store 13 项；UI 人工链路；路由；worker 仅扩列 ✓'
   })
 
   // ── C11 参数校验 ──

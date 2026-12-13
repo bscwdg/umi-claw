@@ -41,15 +41,28 @@ import { renderPackRuleSection } from './platformRules'
 import {
   CONTENT_CONTACT_RULE,
   PROMPT_SPECS,
+  SCENE_CONTACT_RULE,
   SHOOTING_CONTACT_RULE,
   buildPromptVersionTag,
   promptVersionLabel,
   resolveContentAngle,
   resolveGuardrails,
+  resolvePlatformRule,
   resolvePrompt,
+  resolveSceneAngle,
+  resolveSceneGuardrails,
   type PromptId,
   type PromptOverrideMap
 } from './promptRegistry'
+import {
+  CONTENT_SCENES,
+  CONTENT_SCENE_HINTS,
+  CONTENT_SCENE_LABELS,
+  DEFAULT_CONTENT_SCENE,
+  SCENE_ANGLES,
+  normalizeContentScene,
+  type ContentScene
+} from '../shared/scenes'
 import { redactContactInfo } from '../shared/contactInfo'
 
 // 联系方式红线文本真源在 promptRegistry，这里 re-export 方便验收/调用方引用同一份
@@ -118,15 +131,34 @@ export const CONTENT_MAX_REVISIONS = 3
 export const CONTENT_REVISION_DRAFT_MAX = 8_000
 /** 驳回意见上限（老板手写，一句到一段） */
 export const CONTENT_REVISION_FEEDBACK_MAX = 500
+/**
+ * 「素材/要点」上限：非营销场景（分享/公告/知识）不注入商家资料，
+ * 用户手填的素材就是唯一事实来源；它要进 prompt，故单独卡上限。
+ */
+export const CONTENT_MATERIALS_MAX_LENGTH = 20_000
+/** 非营销场景的中性平台规则 id（场景模式不套营销规则） */
+function neutralPlatformPromptId(platform: Platform): PromptId {
+  return platform === 'xiaohongshu' ? 'platform.xiaohongshu.neutral' : 'platform.douyin.neutral'
+}
+/** 场景护栏 id（marketing 走既有 content.security） */
+function sceneSecurityPromptId(scene: Exclude<ContentScene, 'marketing'>): PromptId {
+  return `scene.${scene}.security` as PromptId
+}
 
 /** 一次生成固定 3 个角度（§七 v1.12「3 个版本供选」；改数量要连 UI 文案一起动，故不设参数） */
 export const CONTENT_GENERATION_VERSIONS = 3 as const
 export interface GenerationAngle {
-  /** 稳定标识（preload/accept 断言用）；shooting_script 是脚本单槽的伪角度键 */
-  key: 'direct' | 'story' | 'objection' | 'shooting_script'
+  /** 稳定标识（preload/accept 断言用）；shooting_script 是脚本单槽的伪角度键；场景角度键由 SCENE_ANGLES 给 */
+  key: string
   label: string
   /** 写给模型的指令（进 user 消息，也进 prompt 快照） */
   instruction: string
+  /**
+   * 该角度对应的提示词 id（版本归因用）。
+   * 营销三角度沿用 content.angle.<key>；场景角度由 SCENE_ANGLES 提供。
+   * 分镜脚本单槽没有角度提示词，故为空。
+   */
+  promptId?: PromptId
 }
 /** 三个固定角度（§一「3 个角度/语气供选」；角度文案真源在 promptRegistry，可被老板覆盖） */
 export const CONTENT_GENERATION_ANGLES: GenerationAngle[] = [
@@ -154,6 +186,34 @@ export const SCRIPT_ANGLE: GenerationAngle = {
   instruction: '单路严格 JSON 契约产物。'
 }
 
+/**
+ * 按场景解析本次生成的写作角度。
+ *
+ * 为什么单独抽：营销三角度是「商家口吻」的固定三路；非营销场景的角度由 SCENE_ANGLES 按场景给，
+ * 角度文案走注册表（老板可在提示词管理里整段改写）。抽成纯函数后，验收不启动 gateway 也能断言
+ * 「场景 → 角度集合 / prompt id」的映射，contentManager 内部也不会把两套角度写散。
+ */
+export function resolveGenerationAngles(
+  scene: ContentScene,
+  contentType: ContentType,
+  overrides?: PromptOverrideMap | null
+): GenerationAngle[] {
+  if (contentType === 'shooting_script') return [SCRIPT_ANGLE]
+  if (scene === 'marketing') {
+    return CONTENT_GENERATION_ANGLES.map((base) => ({
+      ...base,
+      instruction: resolveContentAngle(base.key as 'direct' | 'story' | 'objection', overrides),
+      promptId: `content.angle.${base.key}` as PromptId
+    }))
+  }
+  return SCENE_ANGLES[scene].map((def) => ({
+    key: def.key,
+    label: def.label,
+    instruction: resolveSceneAngle(scene, def.key, overrides),
+    promptId: def.promptId as PromptId
+  }))
+}
+
 // 护栏正文搬到 promptRegistry（唯一真源，可被 append 覆盖）；这里保留导出名给既有验收/UI。
 /** 内容生成护栏（§一「不硬编」+ 硬规则 10；与 08 同源但面向「成稿」） */
 export const CONTENT_GUARDRAILS = PROMPT_SPECS['content.security'].defaultBody()
@@ -176,6 +236,10 @@ export interface ContentRow {
   status: string
   published_at: number | null
   effect_note: string | null
+  /** 口吻/场景：marketing（默认）/ share / announcement / knowledge；创建后默认不改，生成时以请求为准 */
+  scene: string
+  /** 非营销场景的「素材/要点」（唯一事实来源）；营销场景恒 null */
+  materials: string | null
   /** M1：累计「驳回并按意见重写」次数（0 = 从未驳回）；主进程记账，客户端只读；旧库行可能没有该列 */
   revision_count?: number | null
   created_at: number
@@ -212,6 +276,10 @@ export interface CreateContentInput {
   platform?: string | null
   topic?: string | null
   content?: string | null
+  /** 口吻/场景（空/缺省=营销推广）；非营销场景不注入商家资料 */
+  scene?: string | null
+  /** 非营销场景的「素材/要点」（唯一事实来源）；营销场景忽略 */
+  materials?: string | null
   /** 热点雷达 payload 溯源（§七 v1.10）；null/缺省 = 与热点无关 */
   sourceTopicId?: string | null
 }
@@ -227,6 +295,10 @@ export interface UpdateContentInput {
   published_at?: number | null
   /** 效果备注（三期 Learning 的真实标签来源；人工手填） */
   effect_note?: string | null
+  /** 口吻/场景（可在首次生成前调整） */
+  scene?: string
+  /** 非营销场景的素材/要点 */
+  materials?: string | null
 }
 
 export interface SaveVersionInput {
@@ -257,6 +329,10 @@ export interface GenerateContentSpec {
   title?: string | null
   /** 本次针对的具体客户/场景（可空） */
   customer?: string | null
+  /** 口吻/场景：不传=沿用草稿行上的场景（没有则 marketing）；非营销场景不注入商家资料 */
+  scene?: string | null
+  /** 非营销场景的「素材/要点」（唯一事实来源）；不传=沿用草稿行上的素材 */
+  materials?: string | null
   /** 新建草稿时的热点溯源（payload.topic_id） */
   sourceTopicId?: string | null
   /** 超预算 LIKE 裁剪关键词；缺省用 topic */
@@ -290,6 +366,10 @@ export interface ContentGenerationRun {
   contentId: string
   platform: Platform
   topic: string | null
+  /** 本次口吻/场景：marketing=商家口吻；非营销=中性场景（不注入商家资料） */
+  scene: ContentScene
+  /** 非营销场景的素材/要点（进 prompt 与快照，作为唯一事实来源） */
+  materials: string | null
   pack: ContextPack
   /** 本次 prompt 快照（三路共享同一 Context Pack；角度差异在各自流里体现） */
   promptSnapshot: string
@@ -390,6 +470,8 @@ export class ContentManager {
     const platform = optionalPlatform(input?.platform)
     const sourceTopicId = await assertSourceTopic(this.database, input?.sourceTopicId)
     const contentType = normalizeContentType(input?.contentType)
+    const scene = normalizeSceneInput(input?.scene)
+    assertSceneSupportsContentType(scene, contentType)
     const now = Date.now()
     const row: ContentRow = {
       id: randomUUID(),
@@ -403,6 +485,8 @@ export class ContentManager {
       status: 'draft',
       published_at: null,
       effect_note: null,
+      scene,
+      materials: scene === 'marketing' ? null : normalizeMaterials(input?.materials),
       // 不显式传 revision_count：旧库 worker 的列白名单不含它（插库走 DB 默认 0），
       // 计数由 generate() 的记账逻辑递增。
       created_at: now,
@@ -410,7 +494,7 @@ export class ContentManager {
     }
     const res = await this.database.request<{ row: ContentRow }>('contents.create', { data: row })
     const saved = res?.row ?? (await this.getContent(pid, row.id))
-    this.log(`[content] 新建草稿 ${saved.id}（project=${pid} type=${saved.content_type} platform=${platform ?? '-'} topic=${String(saved.topic ?? '').slice(0, 30)}）`)
+    this.log(`[content] 新建草稿 ${saved.id}（project=${pid} type=${saved.content_type} scene=${scene} platform=${platform ?? '-'} topic=${String(saved.topic ?? '').slice(0, 30)}）`)
     return saved
   }
 
@@ -427,7 +511,7 @@ export class ContentManager {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'updateContent 需要一个 patch 对象', { field: 'patch' })
     }
     // content_type 与 source_topic_id 同为创建时身份：白名单不含 → 不可改（09 的 source_topic_id 先例）
-    const allowed = ['title', 'platform', 'topic', 'content', 'status', 'published_at', 'effect_note']
+    const allowed = ['title', 'platform', 'topic', 'content', 'status', 'published_at', 'effect_note', 'scene', 'materials']
     const unknown = Object.keys(patch).filter((k) => !allowed.includes(k))
     if (unknown.length) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, `不允许更新的字段: ${unknown.join(', ')}`, {
@@ -443,6 +527,15 @@ export class ContentManager {
     if (has(patch, 'status')) data.status = requireStatus(patch.status as string)
     if (has(patch, 'effect_note')) data.effect_note = normalizeEffectNote(patch.effect_note)
     if (has(patch, 'published_at')) data.published_at = normalizePublishedAt(patch.published_at)
+    if (has(patch, 'scene') || has(patch, 'materials')) {
+      const nextScene = has(patch, 'scene')
+        ? normalizeSceneInput(patch.scene)
+        : normalizeSceneInput(existing.scene)
+      assertSceneSupportsContentType(nextScene, existing.content_type)
+      // 切回营销场景时把素材清空：它只服务非营销场景，留着会变成「看不见的第二真相源」
+      data.scene = nextScene
+      data.materials = nextScene === 'marketing' ? null : has(patch, 'materials') ? normalizeMaterials(patch.materials) : normalizeMaterials(existing.materials)
+    }
 
     // 发布校验 + published_at 自动补：以「本次落库后的最终状态」为准（patch 或沿用旧值）
     const finalStatus = (data.status as string | undefined) ?? existing.status
@@ -581,6 +674,13 @@ export class ContentManager {
       rawType === undefined || rawType === null || rawType === '' ? null : normalizeContentType(rawType)
     let contentType: ContentType = declaredType ?? 'post'
     const businessLine = normalizeBusinessLine(spec?.businessLine)
+    // 场景/素材：显式传了先校验（坏值在请求外发前拒，不白建草稿/不烧 token）
+    const declaredScene =
+      spec?.scene === undefined || spec?.scene === null || spec?.scene === ''
+        ? null
+        : normalizeSceneInput(spec.scene)
+    const materialsProvided = has(spec ?? {}, 'materials')
+    const declaredMaterials = materialsProvided ? normalizeMaterials(spec?.materials) : null
     await assertProjectExists(this.database, pid)
 
     // 草稿先行：三路共写一条，生成前就有 contentId（中止时老板至少能看到「生成到一半的草稿」载体）
@@ -623,6 +723,8 @@ export class ContentManager {
         title: spec?.title ?? null,
         platform,
         topic,
+        scene: declaredScene ?? DEFAULT_CONTENT_SCENE,
+        materials: declaredMaterials,
         sourceTopicId: spec?.sourceTopicId ?? null
       })
       contentId = created.id
@@ -638,6 +740,22 @@ export class ContentManager {
     const previousDraft = normalizeOptionalText(spec?.previousDraft, CONTENT_REVISION_DRAFT_MAX, 'previousDraft')
     const feedback = normalizeOptionalText(spec?.feedback, CONTENT_REVISION_FEEDBACK_MAX, 'feedback')
     const currentRow = await this.getContent(pid, contentId)
+    // 场景与素材：请求显式传了以请求为准（首次生成/换口吻重写），否则沿用草稿行上的值。
+    // 素材只服务非营销场景；营销场景一律落 null，避免「看不见的第二真相源」。
+    const scene: ContentScene = declaredScene ?? normalizeSceneInput(currentRow.scene)
+    const materials =
+      scene === 'marketing'
+        ? null
+        : materialsProvided
+          ? declaredMaterials
+          : normalizeMaterials(currentRow.materials)
+    assertSceneSupportsContentType(scene, contentType)
+    if (scene !== normalizeSceneInput(currentRow.scene) || materials !== normalizeMaterials(currentRow.materials)) {
+      await this.database.request('contents.update', {
+        keys: { id: contentId },
+        data: { scene, materials }
+      })
+    }
     const storedRevision = Number(currentRow.revision_count) || 0
     const revision = resolveRevision(storedRevision, feedback)
     if (revision > CONTENT_MAX_REVISIONS) {
@@ -660,6 +778,10 @@ export class ContentManager {
     // 窗口里改平台提示词，就会出现「快照头标 v2、正文 rules 还是 v1」的自相矛盾。
     const overrides = this.promptOverrides()
 
+    // 非营销场景：不注入商家资料/知识库（用户素材才是唯一事实来源），平台规则换中性模板。
+    // 营销场景保持原路径（pack 照常带 business/knowledge/营销平台规则），零行为变化。
+    const neutralPlatformRule =
+      scene === 'marketing' ? null : resolvePlatformRule(platform, overrides, scene)
     // Context Pack（06）：task 固定 + query 用选题（超预算 LIKE 裁剪，§六）
     const pack = await this.contextEngine.buildContextPack(pid, {
       platform,
@@ -672,11 +794,16 @@ export class ContentManager {
       // 内容生成不把商家电话/地址拼进上下文：模型看到就会往正文里抄，平台也限流
       includeContact: false,
       // 与本次快照标签同源：pack.platformRule 也用这份，避免生成期间改表导致头标与正文规则错位
-      promptOverridesSnapshot: overrides
+      promptOverridesSnapshot: overrides,
+      ...(scene === 'marketing'
+        ? {}
+        : { skipMerchantContext: true, platformRuleOverride: neutralPlatformRule })
     })
     const promptSnapshot = buildPromptSnapshot(pack, platform, topic, {
       contentType,
       businessLine,
+      scene,
+      materials,
       promptOverrides: overrides
     })
 
@@ -722,19 +849,26 @@ export class ContentManager {
           persist: (text) => this.persistShootingScriptVersion(contentId, text, promptSnapshot)
         }))
       } else {
-        for (let i = 0; i < CONTENT_GENERATION_ANGLES.length; i++) {
-          const base = CONTENT_GENERATION_ANGLES[i]
-          // 角度文案走注册表（老板可整段改写风格；label 只是 UI 展示，不变）
-          const angle: GenerationAngle =
-            base.key === 'direct' || base.key === 'story' || base.key === 'objection'
-              ? { ...base, instruction: resolveContentAngle(base.key, overrides) }
-              : base
+        // 角度随场景变：营销=直给/故事/异议；非营销=场景定义的三路（分享/公告/知识各 3 个）
+        const angles = resolveGenerationAngles(scene, contentType, overrides)
+        for (let i = 0; i < angles.length; i++) {
+          const angle = angles[i]
           const raw = this.gateway.createChatStream({
             projectId: pid,
             // 每角度独立会话键：三路并行不共用 sticky user（并发写会互相穿插），
             // 也不进商家 Advisor 的历史（05b 同口径）
             conversationKey: `content-${genTaskId}-a${i}`,
-            messages: buildGenerationMessages(pack, platform, topic, angle, promptSnapshot, revisionCtx, overrides),
+            messages: buildGenerationMessages(
+              pack,
+              platform,
+              topic,
+              angle,
+              promptSnapshot,
+              revisionCtx,
+              overrides,
+              scene,
+              materials
+            ),
             temperature: 0.8, // 创作允许发挥；护栏在 system 里兜底（08 的 0 是给「忠实转录/回答」的）
             signal: controller.signal
           })
@@ -754,7 +888,7 @@ export class ContentManager {
     const runAngles: GenerationStreamInfo[] =
       contentType === 'shooting_script'
         ? [{ streamId: `${genTaskId}-script`, angle: SCRIPT_ANGLE }]
-        : CONTENT_GENERATION_ANGLES.map((angle) => ({
+        : resolveGenerationAngles(scene, contentType, overrides).map((angle) => ({
             streamId: `${genTaskId}-${angle.key}`,
             angle
           }))
@@ -766,6 +900,8 @@ export class ContentManager {
       contentId,
       platform,
       topic,
+      scene,
+      materials,
       pack,
       promptSnapshot,
       angles: runAngles,
@@ -776,7 +912,7 @@ export class ContentManager {
       }
     }
     this.log(
-      `[content] generate ${genTaskId} → ${contentId}（type=${contentType} platform=${platform}，${runAngles.length} 路，knowledge=${pack.knowledge.length}）`
+      `[content] generate ${genTaskId} → ${contentId}（type=${contentType} scene=${scene} platform=${platform}，${runAngles.length} 路，knowledge=${pack.knowledge.length}，materials=${materials ? materials.length + '字' : '-'}）`
     )
     // 三路全部落定后注销（版本行在各流 resolve 里已各自落库）
     void Promise.allSettled(streams.map((s) => s.result)).finally(() => {
@@ -864,11 +1000,11 @@ export class ContentManager {
     }
     // §四：source='ai' 的 prompt 必带快照（角度差异也在快照里体现）。
     // 角度版本逐版标注：这一路实际用的是哪个 angle id 的哪一版，与共享快照的版本标签互补。
-    if (angle.key !== 'direct' && angle.key !== 'story' && angle.key !== 'objection') {
-      // persistAiVersion 只服务图文三路；分镜走 persistShootingScriptVersion，走到这里就是接线错误
+    const anglePromptId = angle.promptId
+    if (!anglePromptId) {
+      // persistAiVersion 只服务图文多路；分镜走 persistShootingScriptVersion，走到这里就是接线错误
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, `未知内容角度：${angle.key}`, { angle: angle.key })
     }
-    const anglePromptId: PromptId = `content.angle.${angle.key}`
     const angleVersion = promptVersionLabel(anglePromptId, resolvePrompt(anglePromptId, promptOverrides))
     const prompt = truncatePrompt(
       promptSnapshot + `\n【本版角度】${angle.label}（${angleVersion}）：${angle.instruction}`
@@ -1022,9 +1158,41 @@ export function buildGenerationMessages(
   angle: GenerationAngle,
   promptSnapshot: string,
   revisionCtx?: GenerationRevisionContext | null,
-  promptOverrides?: PromptOverrideMap | null
+  promptOverrides?: PromptOverrideMap | null,
+  scene?: ContentScene | null,
+  materials?: string | null
 ): GatewayChatMessage[] {
   void promptSnapshot // system 里只放护栏；Context Pack 快照随版本落库，不重复塞进每条请求
+  const activeScene: ContentScene = scene ?? DEFAULT_CONTENT_SCENE
+  if (activeScene !== 'marketing') {
+    // 非营销场景：不拼商家资料/知识库，用户素材是唯一事实来源；平台规则用中性模板（pack 已换）
+    const sceneInstruction = [
+      `发布平台：${platform}。`,
+      `场景：${CONTENT_SCENE_LABELS[activeScene]}（${CONTENT_SCENE_HINTS[activeScene]}）。`,
+      topic ? `选题/主题：${topic}。` : '选题：围绕用户素材写一篇完整内容。',
+      `本版风格：${angle.label}。${angle.instruction}`,
+      renderRevisionSection(revisionCtx),
+      '',
+      '——— 用户素材（唯一事实来源） ———',
+      materials?.trim() ||
+        '（本次没有提供素材：只写选题本身能支撑的内容，不要编造任何数字、时间、地点、案例或资质）',
+      '',
+      renderPackRuleSection(platform, pack.platformRule)
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const sceneGuardrails = resolveSceneGuardrails(activeScene, promptOverrides)
+    // 场景护栏被老板整段覆盖时，运行时仍追加联系方式/人工发布红线（与营销路径同一机制：
+    // 规则正文取完整句子判断，覆盖里写「可以写门店地址」这种近似句不算已覆盖）。
+    const sceneSystem = sceneGuardrails.includes(SCENE_CONTACT_RULE)
+      ? sceneGuardrails
+      : `${sceneGuardrails}\n${SCENE_CONTACT_RULE}`
+    return [
+      { role: 'system', content: sceneSystem },
+      // 素材同样过一遍联系方式脱敏：用户可能整段粘贴含电话的文案
+      { role: 'user', content: [textPart(redactContactInfo(sceneInstruction))] }
+    ]
+  }
   const instruction = [
     `发布平台：${platform}。`,
     topic ? `选题/主题：${topic}。` : '选题：由你从商家资料里挑一个最能打的点。',
@@ -1104,19 +1272,34 @@ export function buildPromptSnapshot(
     contentType?: ContentType
     businessLine?: BusinessLine | null
     promptOverrides?: PromptOverrideMap | null
+    /** 口吻/场景（marketing=营销，沿旧快照形状；非营销=中性场景快照） */
+    scene?: ContentScene | null
+    /** 非营销场景的用户素材（唯一事实来源） */
+    materials?: string | null
   } = {}
 ): string {
   const contentType = normalizeContentType(options.contentType)
+  const scene = options.scene && options.scene !== 'marketing' ? options.scene : null
   const taskLabel =
-    contentType === 'shooting_script' ? 'shooting-script（分镜脚本，单路 JSON）' : 'content-draft'
-  const platformId = platform === 'xiaohongshu' ? 'platform.xiaohongshu' : 'platform.douyin'
-  // 共享快照只标「三路都用得到」的提示词；三个写作角度各属一路，
-  // 它们的版本随 persistAiVersion 的【本版角度】逐版标注，避免给每路版本行标上没用过的角度（假归因）
-  const promptIds =
     contentType === 'shooting_script'
-      ? (['shooting.security', 'shooting.contract', platformId] as const)
-      : (['content.security', platformId] as const)
-  const versionTag = buildPromptVersionTag([...promptIds], options.promptOverrides ?? null)
+      ? 'shooting-script（分镜脚本，单路 JSON）'
+      : scene
+        ? `content-draft · 场景：${CONTENT_SCENE_LABELS[scene]}（${scene}，不注入商家资料）`
+        : 'content-draft'
+  const platformPromptId: PromptId = scene
+    ? neutralPlatformPromptId(platform)
+    : platform === 'xiaohongshu'
+      ? 'platform.xiaohongshu'
+      : 'platform.douyin'
+  // 共享快照只标「多路都用得到」的提示词；各写作角度随 persistAiVersion 的【本版角度】逐版标注，
+  // 避免给每路版本行标上没用过的角度（假归因）
+  const promptIds: PromptId[] =
+    contentType === 'shooting_script'
+      ? ['shooting.security', 'shooting.contract', platformPromptId]
+      : scene
+        ? [sceneSecurityPromptId(scene), platformPromptId]
+        : ['content.security', platformPromptId]
+  const versionTag = buildPromptVersionTag(promptIds, options.promptOverrides ?? null)
   const head: string[] = [
     versionTag,
     `【任务】${taskLabel}（平台=${platform}）`,
@@ -1131,14 +1314,22 @@ export function buildPromptSnapshot(
       shootingScriptContractText()
     )
   }
-  return [
-    ...head,
-    '',
-    // 快照也要和真正发出的请求同口径：知识库里的联系方式在展示/落库时同样隐藏
-    redactContactInfo(renderContextPackText(pack)),
-    '',
-    renderPackRuleSection(platform, pack.platformRule)
-  ].join('\n')
+  const parts: string[] = [...head]
+  if (scene) {
+    // 场景快照：不落商家资料块，只落用户素材（唯一事实来源；快照同样脱敏）
+    parts.push(
+      '',
+      '【用户素材（唯一事实来源）】',
+      redactContactInfo(
+        options.materials?.trim() ||
+          '（本次未提供素材：只写选题本身能支撑的内容，不编造任何数字、时间、地点、案例或资质）'
+      )
+    )
+  } else {
+    parts.push('', redactContactInfo(renderContextPackText(pack)))
+  }
+  parts.push('', renderPackRuleSection(platform, pack.platformRule))
+  return parts.join('\n')
 }
 
 /** shooting_script AI 版本行 → best-effort 挂重渲染文本（解析失败给 null，不拖垮版本列表） */
@@ -1262,6 +1453,51 @@ function normalizeBody(value: unknown): string | null {
 
 function normalizeEffectNote(value: unknown): string | null {
   return normalizeOptionalText(value, CONTENT_EFFECT_NOTE_MAX_LENGTH, 'effect_note')
+}
+
+/**
+ * 场景归一：null/undefined/'' → 营销（默认，保持旧行为）；非法值显式报错（不静默归一）。
+ * 为什么允许空：老客户端/旧调用点不知道 scene 字段，不能因为缺参就把生成拒掉。
+ */
+function normalizeSceneInput(value: unknown): ContentScene {
+  if (value === undefined || value === null || value === '') return DEFAULT_CONTENT_SCENE
+  const scene = normalizeContentScene(value)
+  if (!scene) {
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, `不支持的口吻/场景: ${String(value)}`, {
+      field: 'scene',
+      allowed: [...CONTENT_SCENES]
+    })
+  }
+  return scene
+}
+
+/** 素材/要点：只服务非营销场景；超长显式报错（截断会悄悄丢用户提供的事实） */
+function normalizeMaterials(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  const raw = String(value).replace(/\r\n?/g, '\n').trim()
+  if (!raw) return null
+  if (raw.length > CONTENT_MATERIALS_MAX_LENGTH) {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      `素材/要点过长（${raw.length} > ${CONTENT_MATERIALS_MAX_LENGTH}）`,
+      { field: 'materials', max: CONTENT_MATERIALS_MAX_LENGTH }
+    )
+  }
+  return raw
+}
+
+/**
+ * 场景 × 产物类型的兼容检查：分镜脚本是「商家口吻 + JSON 契约」的专用产物，
+ * 场景化只对图文文案开放（否则非营销场景会被强行套回营销护栏，口吻与产物自相矛盾）。
+ */
+function assertSceneSupportsContentType(scene: ContentScene, contentType: string): void {
+  if (contentType === 'shooting_script' && scene !== 'marketing') {
+    throw new AppError(
+      ERROR_CODES.VALIDATION_ERROR,
+      '分镜脚本暂只支持营销口吻；个人分享/活动公告/知识科普请用图文文案',
+      { field: 'scene', reason: 'scene-not-supported', scene }
+    )
+  }
 }
 
 function normalizePublishedAt(value: unknown): number | null {

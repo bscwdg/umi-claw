@@ -17,7 +17,8 @@
 
 export const IMAGE_PROMPT_MAX = 160
 const FIRST_SENTENCE_MAX = 60
-const STYLE_SUFFIX = '（场景真实，画面干净，小红书封面风格）'
+// 中性口吻：不预设「小红书/商家」场景——同一个入口也可能给个人分享、活动公告出封面
+const STYLE_SUFFIX = '（画面干净，主题突出，封面构图）'
 
 /** 按 code point 截断，避免切开 emoji 代理对 */
 function clip(text: string, max: number): string {
@@ -64,7 +65,7 @@ export interface ImagePromptInput {
 
 /** 默认生图提示词：主体（选题/标题）+ 一句画面线索 + 封面取向 */
 export function deriveImagePrompt(input: ImagePromptInput): string {
-  const subject = plainText(String(input.topic ?? '')) || plainText(String(input.title ?? '')) || '商家主推卖点'
+  const subject = plainText(String(input.topic ?? '')) || plainText(String(input.title ?? '')) || '封面主题'
   const clue = firstSentence(String(input.content ?? ''))
   const base = clue ? `${subject}：${clue}` : subject
   const budget = Math.max(12, IMAGE_PROMPT_MAX - STYLE_SUFFIX.length)
@@ -77,7 +78,7 @@ export function deriveImagePrompt(input: ImagePromptInput): string {
  */
 export function deriveImagePrompts(input: ImagePromptInput, count: number): string[] {
   const total = Math.max(1, Math.min(8, Math.floor(Number(count) || 1)))
-  const subject = plainText(String(input.topic ?? '')) || plainText(String(input.title ?? '')) || '商家主推卖点'
+  const subject = plainText(String(input.topic ?? '')) || plainText(String(input.title ?? '')) || '封面主题'
   const sentences = firstSentences(String(input.content ?? ''), total)
   const budget = Math.max(12, IMAGE_PROMPT_MAX - STYLE_SUFFIX.length)
   return Array.from({ length: total }, (_, index) => {

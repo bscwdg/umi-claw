@@ -225,6 +225,19 @@ export interface BuildContextPackOptions {
    * 那边是**取值函数**，混看容易误用。
    */
   promptOverridesSnapshot?: PromptOverrideMap | null
+  /**
+   * 场景模式（内容中心「口吻/场景」二期）：true = 本次生成不注入商家资料。
+   *
+   * 为什么放在引擎开关而不是由调用方传空 Manager：非营销场景（个人分享/活动公告/知识科普）
+   * 的事实来源是用户手填的「素材/要点」，商家资料/知识库/关注词既不是事实也不该进 prompt；
+   * 但 project 仍要读（存在性校验 + NOT_FOUND 语义不变）。**不传 = 旧行为逐字不变**。
+   */
+  skipMerchantContext?: boolean
+  /**
+   * 场景模式下的平台规则正文（由调用方按场景解析后传入，如中性规则）。
+   * 只在 `skipMerchantContext === true` 时生效：不传 = 本次不注入平台规则。
+   */
+  platformRuleOverride?: string | null
 }
 
 export interface KnowledgeAnalysisSummary {
@@ -433,17 +446,22 @@ export class ContextEngine {
   async buildContextPack(projectId: string, options: BuildContextPackOptions = {}): Promise<ContextPack> {
     const pid = requireId(projectId, 'buildContextPack')
     const platform = normalizePlatform(options?.platform)
+    // 场景模式（非营销口吻）：不注入商家资料，平台规则由调用方按场景传入；不传覆盖 = 不注入规则。
+    // 该标志只允许 === true 生效——显式 false/不传都走下面的旧路径，保证零回退。
+    const skipMerchantContext = options?.skipMerchantContext === true
     // 平台规则走注册表（老板的补充要求可追加；覆盖损坏时 resolvePrompt 内部 fail-open 回落默认）。
     // 覆盖表优先用调用方传入的快照（与本次生成后续的版本标签同源）；未传才读实时 getter。
     // 回落写在三元内：platform 为空时**不读** getter，与加这个入参之前的行为逐字一致。
-    const platformRule = platform
-      ? resolvePlatformRule(
-          platform,
-          options.promptOverridesSnapshot === undefined
-            ? this.promptOverrides()
-            : options.promptOverridesSnapshot
-        )
-      : null
+    const platformRule = skipMerchantContext
+      ? options.platformRuleOverride ?? null
+      : platform
+        ? resolvePlatformRule(
+            platform,
+            options.promptOverridesSnapshot === undefined
+              ? this.promptOverrides()
+              : options.promptOverridesSnapshot
+          )
+        : null
     const task = optionalPackText(options?.task, 'task')
     const customer = optionalPackText(options?.customer, 'customer')
     const query = optionalQuery(options?.query)
@@ -451,6 +469,46 @@ export class ContextEngine {
 
     // ── 1. project（不存在 → NOT_FOUND，不静默返回空包） ──
     const project = await this.projectManager.getProject(pid)
+
+    // ── 2'. 场景模式：最小包直返，不读 business / watchlist / knowledge ──
+    if (skipMerchantContext) {
+      // 账本要「内部自洽」：本模式没有商家资料/知识资料进包（used=0），预算仍按窗口×0.6 算，
+      // 剩余 = 预算（消费方据此知道 40% 之外还有多少可给素材/平台规则，不至于前面把额度吞掉）。
+      const windowBudget = computeBudget(window, CONTEXT_BUDGET_RATIO).budgetTokens
+      return {
+        projectId: pid,
+        projectName: project.name,
+        projectIndustry: project.industry ?? null,
+        business: null,
+        businessSummary: null,
+        businessCompleteness: { percent: 0, filled: [], missing: [] },
+        knowledge: [],
+        watchlist: [],
+        customer,
+        platform,
+        platformRule,
+        task,
+        budget: {
+          contextWindowTokens: window,
+          ratio: CONTEXT_BUDGET_RATIO,
+          budgetTokens: windowBudget,
+          usedTokens: 0,
+          remainingTokens: windowBudget,
+          reservedTokens: window - windowBudget,
+          mode: 'full',
+          knowledgeTotal: 0,
+          knowledgeIncluded: 0,
+          knowledgeDropped: 0,
+          truncatedItems: 0,
+          listLimited: false,
+          businessOverBudget: false,
+          knowledgeCap: null
+        },
+        dropped: [],
+        retrieval: { mode: 'full', query, hits: 0 },
+        builtAt: Date.now()
+      }
+    }
 
     // ── 2. Business（1:1，无行 → null：首填场景不是错误） ──
     const business = await this.businessManager.getBusiness(pid)

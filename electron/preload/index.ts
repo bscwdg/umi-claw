@@ -603,7 +603,7 @@ const api = {
       get: (projectId: string, id: string) => ipcRenderer.invoke('marketing:content:get', projectId, id),
       create: (
         projectId: string,
-        data: { contentType?: string; title?: string | null; platform?: string | null; topic?: string | null; content?: string | null; sourceTopicId?: string | null }
+        data: { contentType?: string; title?: string | null; platform?: string | null; topic?: string | null; content?: string | null; scene?: string | null; materials?: string | null; sourceTopicId?: string | null }
       ) => ipcRenderer.invoke('marketing:content:create', projectId, data),
       update: (
         projectId: string,
@@ -616,6 +616,10 @@ const api = {
           status?: string
           published_at?: number | null
           effect_note?: string | null
+          /** 口吻/场景（marketing/share/announcement/knowledge） */
+          scene?: string
+          /** 非营销场景的素材/要点 */
+          materials?: string | null
         }
       ) => ipcRenderer.invoke('marketing:content:update', projectId, id, patch),
       // §五 扩面：delete（幂等；版本随 FK 级联清）
@@ -623,7 +627,7 @@ const api = {
       // 一次生成 3 版供选（三路并行流式；硬规则 10：产出一律人工采纳，永不自动发）
       generate: (
         projectId: string,
-        spec: { contentId?: string | null; allowMissingDraft?: boolean; contentType?: string; businessLine?: string | null; platform: string; topic?: string | null; title?: string | null; customer?: string | null; sourceTopicId?: string | null; query?: string | null; previousDraft?: string | null; feedback?: string | null }
+        spec: { contentId?: string | null; allowMissingDraft?: boolean; contentType?: string; businessLine?: string | null; platform: string; topic?: string | null; title?: string | null; customer?: string | null; scene?: string | null; materials?: string | null; sourceTopicId?: string | null; query?: string | null; previousDraft?: string | null; feedback?: string | null }
       ) => ipcRenderer.invoke('marketing:content:generate', projectId, spec),
       // 停止生成：两路定位（同 05b 口径）；幂等
       abortGenerate: (genTaskId?: string | null, projectId?: string | null) =>

@@ -258,6 +258,110 @@ function clip(text: string, max: number): string {
   return chars.length <= max ? chars.join('') : chars.slice(0, max).join('')
 }
 
+/**
+ * 各用途「图上文字」的字数上限（与 IMAGE_ROLES[].textRule 同口径；0 = 该页不写字）。
+ * 为什么按用途分开：以前 composePagePrompt 对所有页面都压到 7 字，内容页的小标题（允许 10 字）
+ * 也被无脑切短；封面 7 字是版式需要，但「切在哪」不能是硬切。
+ */
+export const IMAGE_TITLE_MAX_BY_ROLE: Record<ImageRoleId, number> = {
+  cover: 7,
+  content: 10,
+  steps: 8,
+  detail: 0,
+  scene: 0,
+  compare: 6,
+  quote: 18,
+  ending: 10
+}
+/** 图上要点/副标题单条上限（与 role.textRule 同口径） */
+export const IMAGE_POINT_MAX = 20
+
+/** 提示词里的文字标签（单一真源：compose 与解析/UI 预览共用，避免两处各写一份） */
+export function imageTextLabels(role: ImageRoleId): { title: string; points: string } {
+  switch (role) {
+    case 'cover':
+      return { title: '主标题', points: '副标题' }
+    case 'content':
+      return { title: '小标题', points: '要点' }
+    case 'steps':
+      return { title: '小标题', points: '步骤' }
+    case 'compare':
+      return { title: '标题', points: '标签' }
+    case 'quote':
+      return { title: '金句', points: '' }
+    case 'ending':
+      return { title: '主文案', points: '行动语' }
+    default:
+      return { title: '', points: '' }
+  }
+}
+
+/**
+ * 图上文字的「语义截断」：优先在标点/空白处断开，其次英文/数字不切断单词，最后才硬切。
+ *
+ * 为什么需要：标题/副标题会被写进生图 prompt，模型会照着画字；以前 `Array.slice(0, 7)`
+ * 会把「9.9 买 umiclaw…」切成「9.9 买 umi」，把英文单词/短句拦腰截断，图上的字既短又不成句。
+ * 现在至少保证：能在自然边界断就不断字中间；实在没有边界（纯中文长句）才硬切。
+ */
+const IMAGE_TEXT_BOUNDARY = /[\s，。！？、；：,.!?;:·—…｜/\\（）()【】[\]「」『』"'“”‘’]/
+
+export function clipImageText(text: unknown, max: number): string {
+  const normalized = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (!normalized) return ''
+  const chars = Array.from(normalized)
+  const limit = Math.max(1, Math.floor(Number(max) || 0))
+  if (chars.length <= limit) return normalized
+  // 1) 在 limit 附近找最后一个自然断点（不在断点处保留标点，避免图上出现半个标点）
+  for (let i = limit - 1; i >= Math.max(1, limit - 4); i -= 1) {
+    if (IMAGE_TEXT_BOUNDARY.test(chars[i])) {
+      const piece = chars.slice(0, i).join('').trim()
+      if (piece) return piece
+    }
+  }
+  // 2) 英文/数字不切在词中间：回退到词首（最多退到 limit 的一半，避免退成空）
+  const isWordChar = (ch: string | undefined): boolean => Boolean(ch && /[A-Za-z0-9]/.test(ch))
+  let end = limit
+  if (isWordChar(chars[end - 1]) && isWordChar(chars[end])) {
+    let j = end - 1
+    while (j > Math.floor(limit / 2) && isWordChar(chars[j])) j -= 1
+    if (j >= Math.floor(limit / 2)) end = j + 1
+  }
+  return chars.slice(0, end).join('').trim()
+}
+
+/** 原文与「图上文字」是否不同（UI 用来提示「原标题已压缩」） */
+export function isImageTextClipped(text: unknown, max: number): boolean {
+  const normalized = String(text ?? '').replace(/\s+/g, ' ').trim()
+  return normalized !== clipImageText(normalized, max)
+}
+
+/** 从最终提示词的【文字】段解析出「图上实际会出现的字」（确认页提示用；与 compose 同源） */
+export interface ParsedPromptText {
+  titleLabel: string
+  pointsLabel: string
+  title: string
+  points: string[]
+}
+
+export function parsePromptTextSection(prompt: string): ParsedPromptText | null {
+  const line = String(prompt ?? '')
+    .split('\n')
+    .find((item) => item.startsWith('【文字】'))
+  if (!line) return null
+  const body = line.slice('【文字】'.length)
+  const titlePair = /(主标题|小标题|金句|主文案|标题)「([^」]*)」/.exec(body)
+  const pointsPair = /(副标题|要点|步骤|标签|行动语)：([^；]*)/.exec(body)
+  const points = pointsPair ? Array.from(pointsPair[2].matchAll(/「([^」]*)」/g)).map((m) => m[1]) : []
+  if (!titlePair && !points.length) return null
+  return {
+    titleLabel: titlePair?.[1] ?? '',
+    pointsLabel: pointsPair?.[1] ?? '',
+    title: titlePair?.[2] ?? '',
+    points
+  }
+}
+
+
 /** 从正文抽句子（去 markdown/空白，按中文标点切） */
 export function extractSentences(content: string | null | undefined, max = 8): string[] {
   const text = String(content ?? '')
@@ -273,7 +377,7 @@ export function extractSentences(content: string | null | undefined, max = 8): s
     .map((item) => item.trim())
     .filter(Boolean)
     .slice(0, max)
-    .map((item) => clip(item, 20))
+    .map((item) => clipImageText(item, 20))
 }
 
 /** 方案里每页的标题/要点：第一页用标题，内容页用正文句子，末页给行动语 */
@@ -282,7 +386,8 @@ export function pageContentForRole(
   input: ImagePlanInput,
   sentences: string[]
 ): { title: string; points: string[]; visual: string; summary: string } {
-  const subject = clip(String(input.topic ?? '').trim() || String(input.title ?? '').trim() || '商家主推卖点', 18)
+  // 默认主体用中性「封面主题」：同一套方案也服务个人分享/活动公告，不预设商家口吻
+  const subject = clip(String(input.topic ?? '').trim() || String(input.title ?? '').trim() || '封面主题', 18)
   const rawTitle = String(input.title ?? '').trim() || String(input.topic ?? '').trim() || subject
   const articleTitle = clip(rawTitle, 14)
   // 方案卡展示用：最多 40 字（远大于图上标题的 7 字限制），避免「内容被裁剪」的误解
@@ -290,10 +395,12 @@ export function pageContentForRole(
   switch (role) {
     case 'cover':
       return {
-        title: clip(articleTitle, 7),
-        points: [clip(`${subject}`, 15)],
+        // 方案页保留较长标题（≤14）：确认页要能告诉用户「原句是什么、图上压成了什么」；
+        // 真正进 prompt 的 7 字截断在 composePagePrompt 里按用途统一做（语义截断，不硬切单词）
+        title: articleTitle,
+        points: [clipImageText(subject, 15)],
         visual: `${subject}作为画面主体，突出其最有记忆点的特征，背景/道具围绕它展开`,
-        summary: `${displayTitle}（图上标题会压到 7 字以内）`
+        summary: `${displayTitle}（图上标题按 7 字压缩，下一步可看实际文字）`
       }
     case 'content': {
       const points = (sentences.length ? sentences : [subject]).slice(0, 3)
@@ -371,7 +478,7 @@ export function buildImagePlanProposals(
     candidates.push({ styleId: preferred, reason: '账号默认风格：整组沿用你锁定的风格' })
   }
   for (const candidate of [
-    { styleId: 'lifestyle-real', reason: '商家内容最稳：像真实使用现场，不像广告' },
+    { styleId: 'lifestyle-real', reason: '最稳的一套：像真实使用现场，不像广告' },
     { styleId: 'hand-note', reason: '干货/教程最讨喜：纸张手写感，收藏率高' },
     { styleId: 'dark-bigtext', reason: '观点/揭秘型封面：大字强冲击，信息流里更抢眼' }
   ]) {
@@ -427,20 +534,24 @@ export interface ComposePagePromptInput {
 export function composePagePrompt(input: ComposePagePromptInput): string {
   const { style, role, title, points, visual } = input
   const refCount = Math.max(0, Math.min(3, Math.floor(Number(input.referenceCount) || 0)))
+  const labels = imageTextLabels(role.id)
+  const titleMax = IMAGE_TITLE_MAX_BY_ROLE[role.id] ?? 0
   const lines: string[] = []
   lines.push(`3:4 竖版，小红书${role.name}。`)
   lines.push(`【用途】${role.hint}`)
   // 视觉段给独立预算：描述补充不应被画面段挤掉（对抗审查 P2-6）
   lines.push(`【画面】${clip(visual, 320)}`)
-  // 文字段：封面=主标题+副标题；内容/步骤/对比页=标题+全部要点；细节/场景页不写字
-  if (title || points.length) {
+  // 文字段：按用途给不同字数上限 + 语义截断（封面=主标题+副标题；内容/步骤页=小标题+要点；
+  // 细节/场景页不写字）。标签/上限全部走 IMAGE_TITLE_MAX_BY_ROLE 与 imageTextLabels 单一真源。
+  if ((title && titleMax > 0) || points.length) {
     const segments: string[] = []
-    if (title) segments.push(`主标题「${clip(title, 7)}」`)
-    if (points.length) {
-      const label = role.id === 'cover' ? '副标题' : role.id === 'ending' ? '行动语' : '要点'
-      segments.push(`${label}：${points.map((point) => `「${clip(point, 20)}」`).join('、')}`)
+    if (title && titleMax > 0 && labels.title) segments.push(`${labels.title}「${clipImageText(title, titleMax)}」`)
+    if (points.length && labels.points) {
+      segments.push(
+        `${labels.points}：${points.map((point) => `「${clipImageText(point, IMAGE_POINT_MAX)}」`).join('、')}`
+      )
     }
-    lines.push(`【文字】${segments.join('；')}；${role.textRule}`)
+    if (segments.length) lines.push(`【文字】${segments.join('；')}；${role.textRule}`)
   }
   lines.push(`【构图】${role.composition}`)
   lines.push(`【风格】${style.prompt}`)
