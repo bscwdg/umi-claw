@@ -1,6 +1,6 @@
 # Umi Claw 架构设计（5.x）
 
-> 状态：5.2.2 现行｜适用范围：`release/5.0`｜性质：**实现结构说明**，不替代 `doc/archive/PLAN-4.0.md` / `PLAN-5.0-EXTENSIBILITY.md` 的决策记录。
+> 状态：5.2.2 现行｜适用范围：`release/5.0` 与 `master`｜性质：**实现结构说明**，不替代 `doc/archive/PLAN-4.0.md` / `PLAN-5.0-EXTENSIBILITY.md` 的决策记录。
 > 关联：[架构契约](archive/PLAN-4.0.md) · [扩展性规划](PLAN-5.0-EXTENSIBILITY.md) · [插件 API](PLUGIN-API.md) · [插件开发指南](PLUGIN-DEV-GUIDE.md) · [协作规范](../AGENTS.md)
 
 ---
