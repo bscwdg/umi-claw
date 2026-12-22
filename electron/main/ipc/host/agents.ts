@@ -196,6 +196,22 @@ export function registerAgentsIpc(ipc: HostIpcRegistrar, deps: AgentsIpcDeps): v
     }
   })
 
+  ipc.handle(AGENTS_IPC.acpStatus, async () => {
+    try {
+      return ok(await deps.client.getAcpStatus())
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  ipc.handle(AGENTS_IPC.acpSetup, async () => {
+    try {
+      return ok(await deps.client.setupAcp())
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
   ipc.handle(AGENTS_IPC.workflowStart, async () => {
     try {
       const workflow = deps.workflow

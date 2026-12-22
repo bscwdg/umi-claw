@@ -23,6 +23,57 @@
 
     <div v-if="error" class="alert alert-danger">{{ error }}</div>
 
+    <section class="card agents-acp">
+      <div class="agents-detail-head">
+        <div>
+          <h2>外部 ACP Agent（acpx）</h2>
+          <p class="text-muted text-sm">
+            通过 OpenClaw 的 acpx 运行时接入本机 Claude、Codex、DSH、Qoder、WorkBuddy；配置写入后需重启网关生效
+          </p>
+        </div>
+        <div class="agents-actions">
+          <button type="button" class="btn btn-sm" :disabled="acpLoading || acpBusy" @click="loadAcpStatus">
+            {{ acpLoading ? '检测中…' : '刷新检测' }}
+          </button>
+          <button type="button" class="btn btn-sm btn-primary" :disabled="acpBusy" @click="setupAcp">
+            {{ acpBusy ? '处理中…' : '安装/启用 acpx 并配置' }}
+          </button>
+        </div>
+      </div>
+      <div v-if="acpError" class="alert alert-danger">{{ acpError }}</div>
+      <template v-if="acpStatus">
+        <p class="text-muted text-sm agents-acp-status">
+          ACP：{{ acpStatus.acpEnabled ? '已启用' : '未启用' }} · 后端：{{ acpStatus.backend || '未设置' }}
+          · acpx 插件：
+          {{ acpStatus.pluginEntryPresent ? (acpStatus.pluginEnabled ? '已启用' : '已配置未启用') : '未配置条目' }}
+          · 状态：{{ acpStatus.ready ? '就绪' : '未就绪' }}
+          <span v-if="acpStatus.pluginDenied"> · acpx 被 plugins.deny 拦截</span>
+          <span v-if="acpStatus.pluginAllowed === false"> · acpx 不在 plugins.allow 白名单</span>
+        </p>
+        <div class="agents-acp-list">
+          <div v-for="agent in acpStatus.agents" :key="agent.id" class="agents-acp-item">
+            <div class="agents-acp-head">
+              <strong>{{ agent.label }}</strong>
+              <span class="text-muted text-sm">{{ agent.id }}</span>
+              <span class="badge" :class="agent.detected ? 'badge-green' : 'badge'">
+                {{ agent.detected ? '已检测到命令' : '未检测到命令' }}
+              </span>
+              <span v-if="agent.mode === 'custom' && agent.configured" class="badge badge-blue">已配置</span>
+              <span v-else-if="agent.mode === 'builtin'" class="badge">内置别名</span>
+              <span v-if="!agent.allowed" class="badge badge-yellow">不在 acp.allowedAgents</span>
+            </div>
+            <div class="agents-acp-meta text-muted text-sm">
+              适配器：
+              <code v-if="agent.command">{{ agent.command }} {{ agent.args.join(' ') }}</code>
+              <span v-else>acpx 内置别名</span>
+            </div>
+            <p v-if="agent.note" class="text-muted text-sm agents-acp-note">{{ agent.note }}</p>
+          </div>
+        </div>
+      </template>
+      <p v-else-if="acpLoading" class="text-muted text-sm">正在检测本机外部 Agent…</p>
+    </section>
+
     <section v-if="showCreate" class="card agents-create">
       <div class="agents-detail-head">
         <div>
@@ -415,6 +466,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { showToast } from '@/composables/useToast'
 import type {
+  AcpStatusView,
   AgentChannelView,
   AgentRosterItem,
   AgentRosterView,
@@ -432,6 +484,11 @@ const loading = ref(false)
 const error = ref('')
 const selectedId = ref('')
 const busy = ref(false)
+
+const acpStatus = ref<AcpStatusView | null>(null)
+const acpLoading = ref(false)
+const acpBusy = ref(false)
+const acpError = ref('')
 
 const showCreate = ref(false)
 const newId = ref('')
@@ -577,6 +634,39 @@ async function openWeb(): Promise<void> {
     await window.api.claw.openWeb()
   } catch {
     /* 外部浏览器打开失败不阻断页面 */
+  }
+}
+
+async function loadAcpStatus(): Promise<void> {
+  acpLoading.value = true
+  acpError.value = ''
+  try {
+    acpStatus.value = await window.api.agents.acp.status()
+  } catch (value) {
+    acpError.value = errorMessage(value, '检测外部 ACP Agent 失败')
+  } finally {
+    acpLoading.value = false
+  }
+}
+
+async function setupAcp(): Promise<void> {
+  if (acpBusy.value) return
+  acpBusy.value = true
+  acpError.value = ''
+  try {
+    const result = await window.api.agents.acp.setup()
+    acpStatus.value = result.status
+    showToast(
+      result.installedPlugin
+        ? '已安装 acpx 插件并写入 ACP 配置；请重启网关生效'
+        : 'ACP 配置已写入；请重启网关生效',
+      'success'
+    )
+  } catch (value) {
+    acpError.value = errorMessage(value, '配置 ACP Agent 失败')
+    showToast(acpError.value, 'error')
+  } finally {
+    acpBusy.value = false
   }
 }
 
@@ -998,6 +1088,7 @@ function cancelConfirmedAction(): void {
 onMounted(() => {
   chatCleanup = window.api.agents.chat.onStream(handleChatEvent)
   void load()
+  void loadAcpStatus()
 })
 
 onUnmounted(() => {

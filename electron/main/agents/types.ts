@@ -223,6 +223,40 @@ export interface AgentsChatEvent {
   aborted?: boolean
 }
 
+export interface AcpAgentView {
+  id: string
+  label: string
+  mode: 'builtin' | 'custom'
+  /** null 表示使用 acpx 内置别名；否则是写入 plugins.entries.acpx.config.agents 的命令 */
+  command: string | null
+  args: string[]
+  detected: boolean
+  detectedCommand?: string
+  configured: boolean
+  /** acp.allowedAgents 为空时不限制；非空时必须在名单里 */
+  allowed: boolean
+  note?: string
+}
+
+export interface AcpStatusView {
+  acpEnabled: boolean
+  backend: string
+  allowedAgents: string[]
+  pluginSystemEnabled: boolean
+  pluginEntryPresent: boolean
+  pluginEnabled: boolean
+  pluginDenied: boolean
+  /** null = 没有 plugins.allow 白名单 */
+  pluginAllowed: boolean | null
+  ready: boolean
+  agents: AcpAgentView[]
+}
+
+export interface AcpSetupResultView {
+  status: AcpStatusView
+  installedPlugin: boolean
+}
+
 export interface WorkboardEnableResultView {
   enabled: boolean
   alreadyEnabled: boolean

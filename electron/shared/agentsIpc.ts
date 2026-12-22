@@ -21,6 +21,8 @@ export const AGENTS_IPC = {
   channelsSet: 'agents:channels:set',
   chatSend: 'agents:chat:send',
   chatCancel: 'agents:chat:cancel',
+  acpStatus: 'agents:acp:status',
+  acpSetup: 'agents:acp:setup',
   workflowStart: 'agents:workflow:start',
   workflowStop: 'agents:workflow:stop',
   workflowStatus: 'agents:workflow:status'

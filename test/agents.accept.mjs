@@ -28,6 +28,7 @@ const bundles = {
   sessions: 'electron/main/agents/sessions.ts',
   service: 'electron/main/agents/service.ts',
   chat: 'electron/main/agents/chat.ts',
+  acp: 'electron/main/agents/acp.ts',
   workflow: 'electron/main/agents/workflow.ts',
   workflowRoute: 'electron/main/services/workflowRoute.ts',
   workflowShared: 'electron/shared/agentsWorkflow.ts',
@@ -52,6 +53,7 @@ const {
 const { buildSessionChain, mapSessionsPayload } = mods.sessions
 const { createAgentsClient } = mods.service
 const { createAgentsChatService } = mods.chat
+const { findExecutableOnPath } = mods.acp
 const {
   mapWorkflowSnapshot,
   mapWorkflowChanged,
@@ -1316,6 +1318,302 @@ await r.check('IPC5', 'IPC 工作流：start/stop/status 透传路由状态', as
   assertEq(missing.ok, false, '未接线返回失败信封')
   assertEq(missing.error.code, 'OPENCLAW_NOT_READY', '未接线错误码')
   return '工作流通道 ✓'
+})
+
+function mergeConfig(base, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch
+  const out = base && typeof base === 'object' && !Array.isArray(base) ? { ...base } : {}
+  for (const [key, value] of Object.entries(patch)) {
+    out[key] = mergeConfig(out[key], value)
+  }
+  return out
+}
+
+await r.check('AC1', 'ACP 状态：检测内置/自定义适配器、acpx 未启用与 Qoder 回退', async () => {
+  const client = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    configText: () => JSON.stringify({ plugins: { entries: {} } }),
+    commandExists: (command) =>
+      ['claude', 'codex', 'qodercn', 'qodercli', 'dsh', 'codebuddy'].includes(command)
+  })
+  const status = await client.getAcpStatus()
+  assertEq(status.ready, false, '未启用时未就绪')
+  assertEq(status.pluginEntryPresent, false, 'acpx 未安装')
+  assertEq(status.agents.length, 5, '五个外部 Agent')
+  const qoder = status.agents.find((agent) => agent.id === 'qoder')
+  assertEq(qoder.command, 'qodercn', 'Qoder 优先 qodercn')
+  assertEq(qoder.detected, true, 'Qoder 命令检测')
+  assertEq(qoder.configured, false, 'Qoder 尚未写入配置')
+  const dsh = status.agents.find((agent) => agent.id === 'dsh')
+  assertEq(dsh.command, 'dsh', 'DSH 默认命令')
+  assertDeepEq(dsh.args, ['--profile', 'acp'], 'DSH 适配器参数')
+  assertEq(dsh.configured, false, 'DSH 尚未配置')
+  const claude = status.agents.find((agent) => agent.id === 'claude')
+  assertEq(claude.mode, 'builtin', 'Claude 使用内置别名')
+
+  const fallback = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    configText: () =>
+      JSON.stringify({
+        acp: { enabled: true, backend: 'acpx' },
+        plugins: { entries: { acpx: { enabled: true } } }
+      }),
+    commandExists: (command) => command === 'qodercli'
+  })
+  const fallbackStatus = await fallback.getAcpStatus()
+  assertEq(fallbackStatus.ready, true, 'acpx + acp 就绪')
+  const fallbackQoder = fallbackStatus.agents.find((agent) => agent.id === 'qoder')
+  assertEq(fallbackQoder.command, null, 'Qoder 回退 acpx 内置别名')
+  assertEq(fallbackQoder.mode, 'builtin', 'Qoder 内置模式')
+  assertEq(fallbackQoder.detectedCommand, 'qodercli', 'Qoder 检测到 qodercli')
+  assertEq(fallbackQoder.configured, true, 'Qoder 内置别名可用')
+  const whitelist = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    configText: () =>
+      JSON.stringify({
+        acp: { enabled: true, backend: 'acpx', allowedAgents: ['claude', 'codex'] },
+        plugins: { entries: { acpx: { enabled: true } } }
+      }),
+    commandExists: () => false
+  })
+  const whitelistStatus = await whitelist.getAcpStatus()
+  assertEq(whitelistStatus.ready, false, '白名单缺外部 Agent 时未就绪')
+  assertDeepEq(whitelistStatus.allowedAgents, ['claude', 'codex'], 'allowedAgents 透传')
+  assertEq(whitelistStatus.agents.find((agent) => agent.id === 'dsh').allowed, false, 'DSH 不在白名单')
+  assertEq(findExecutableOnPath(process.execPath, '', process.platform), process.execPath, '绝对路径可执行文件检测')
+  assertEq(findExecutableOnPath('__umi_missing_command__', '', process.platform), null, '不存在命令返回 null')
+  return 'ACP 状态 ✓'
+})
+
+await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow 白名单与拒绝', async () => {
+  let config = { plugins: { entries: {} } }
+  const calls = []
+  const patches = []
+  const runner = {
+    async run(args) {
+      calls.push(args)
+      if (args[0] === 'plugins' && args[1] === 'list') {
+        return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+      }
+      if (args[0] === 'plugins' && args[1] === 'install') {
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+      return { code: 1, stdout: '', stderr: 'unexpected' }
+    }
+  }
+  const client = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner,
+    configText: () => JSON.stringify(config),
+    applyPatch: async (patch) => {
+      patches.push(patch)
+      config = mergeConfig(config, patch)
+      return { ok: true }
+    },
+    commandExists: (command) => ['qodercn', 'dsh', 'codebuddy'].includes(command)
+  })
+  const result = await client.setupAcp()
+  assertEq(result.installedPlugin, true, '缺插件时先安装')
+  assertDeepEq(calls[0], ['plugins', 'list', '--json'], '先核验插件列表')
+  assertDeepEq(calls[1], ['plugins', 'install', '@openclaw/acpx'], '安装参数')
+  assertDeepEq(
+    patches[0],
+    {
+      acp: { enabled: true, backend: 'acpx' },
+      plugins: {
+        entries: {
+          acpx: {
+            enabled: true,
+            config: {
+              agents: {
+                qoder: { command: 'qodercn', args: ['--acp'] },
+                dsh: { command: 'dsh', args: ['--profile', 'acp'] },
+                workbuddy: { command: 'codebuddy', args: ['--acp'] }
+              },
+              probeAgent: 'qoder'
+            }
+          }
+        }
+      }
+    },
+    'ACP 配置 patch'
+  )
+  assertEq(result.status.ready, true, '配置后就绪')
+  const qoder = result.status.agents.find((agent) => agent.id === 'qoder')
+  assertEq(qoder.configured, true, 'Qoder 已配置')
+  assertEq(qoder.command, 'qodercn', 'Qoder 命令')
+
+  // 已有 acpx 条目 + allow 白名单：不再安装，白名单追加 acpx
+  let secondConfig = {
+    plugins: { allow: ['other'], entries: { acpx: { enabled: false } } }
+  }
+  const secondCalls = []
+  const secondPatches = []
+  const second = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        secondCalls.push(args)
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify(secondConfig),
+    applyPatch: async (patch) => {
+      secondPatches.push(patch)
+      secondConfig = mergeConfig(secondConfig, patch)
+      return { ok: true }
+    },
+    commandExists: () => false
+  })
+  await second.setupAcp()
+  assert(
+    secondCalls.every((call) => !(call[0] === 'plugins' && call[1] === 'install')),
+    '已有条目不再安装'
+  )
+  assertDeepEq(secondPatches[0].plugins.allow, ['other', 'acpx'], 'allow 追加 acpx')
+
+  // 条目存在但 plugins list 表明实际未安装：仍需安装（F2）
+  const entryOnly = []
+  const entryOnlyClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        entryOnly.push(args)
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify({ plugins: { entries: { acpx: { enabled: true } } } }),
+    applyPatch: async () => ({ ok: true })
+  })
+  const entryOnlyResult = await entryOnlyClient.setupAcp()
+  assertEq(entryOnlyResult.installedPlugin, true, '条目存在但插件缺失仍安装')
+  assert(
+    entryOnly.some((call) => call[0] === 'plugins' && call[1] === 'install'),
+    '触发 plugins install'
+  )
+
+  // 已有 allowedAgents：patch 追加 5 个外部 Agent，保留原顺序
+  const whitelistPatches = []
+  const whitelistClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [{ id: 'acpx' }] }), stderr: '' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () =>
+      JSON.stringify({
+        acp: { enabled: true, backend: 'acpx', allowedAgents: ['claude', 'codex'] },
+        plugins: { entries: { acpx: { enabled: true } } }
+      }),
+    applyPatch: async (patch) => {
+      whitelistPatches.push(patch)
+      return { ok: true }
+    },
+    commandExists: () => false
+  })
+  await whitelistClient.setupAcp()
+  assertDeepEq(
+    whitelistPatches[0].acp.allowedAgents,
+    ['claude', 'codex', 'qoder', 'dsh', 'workbuddy'],
+    'allowedAgents 追加外部 Agent'
+  )
+
+  // 已有 probeAgent 时不得静默覆盖用户配置
+  const probePatches = []
+  const probeClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [{ id: 'acpx' }] }), stderr: '' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () =>
+      JSON.stringify({
+        plugins: {
+          entries: { acpx: { enabled: true, config: { probeAgent: 'claude' } } }
+        }
+      }),
+    applyPatch: async (patch) => {
+      probePatches.push(patch)
+      return { ok: true }
+    },
+    commandExists: (command) => command === 'qodercn'
+  })
+  await probeClient.setupAcp()
+  assertEq(
+    probePatches[0].plugins.entries.acpx.config.probeAgent,
+    undefined,
+    '已有 probeAgent 不被覆盖'
+  )
+
+  const denied = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    configText: () =>
+      JSON.stringify({ plugins: { deny: ['ACPX'], entries: { acpx: { enabled: true } } } }),
+    applyPatch: async () => ({ ok: true })
+  })
+  await assertReject(() => denied.setupAcp(), 'VALIDATION_ERROR', 'deny 拒绝')
+  const pluginsOff = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    configText: () => JSON.stringify({ plugins: { enabled: false, entries: {} } }),
+    applyPatch: async () => ({ ok: true })
+  })
+  await assertReject(() => pluginsOff.setupAcp(), 'VALIDATION_ERROR', '插件系统关闭拒绝')
+  return 'ACP 配置 ✓'
+})
+
+await r.check('IPC6', 'IPC ACP：status/setup 信封与透传', async () => {
+  const handlers = new Map()
+  const ipc = { handle: (channel, listener) => handlers.set(channel, listener) }
+  const calls = []
+  const client = {
+    async getAcpStatus() {
+      calls.push('status')
+      return {
+        acpEnabled: false,
+        backend: '',
+        pluginSystemEnabled: true,
+        pluginEntryPresent: false,
+        pluginEnabled: false,
+        pluginDenied: false,
+        pluginAllowed: null,
+        ready: false,
+        agents: []
+      }
+    },
+    async setupAcp() {
+      calls.push('setup')
+      return { installedPlugin: false, status: { ready: true, agents: [] } }
+    }
+  }
+  registerAgentsIpc(ipc, { client })
+  const status = await handlers.get(AGENTS_IPC.acpStatus)(null)
+  assertEq(status.ok, true, 'status 信封')
+  assertEq(status.data.ready, false, 'status 透传')
+  const setup = await handlers.get(AGENTS_IPC.acpSetup)(null)
+  assertEq(setup.ok, true, 'setup 信封')
+  assertDeepEq(calls, ['status', 'setup'], '调用顺序')
+  return 'ACP IPC ✓'
 })
 
 await r.check('WF1', 'workflow-route-lib：只分类 sessions.changed / session.message / socket.drain', () => {

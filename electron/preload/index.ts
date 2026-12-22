@@ -7,6 +7,8 @@ import type { TerminalRuntime } from '../../src/types/terminal'
 import type { ChannelPluginKey, ChannelPluginPresence, ChannelStatus } from '../../src/types/channels'
 import type { PluginStatus } from '../main/kernel'
 import type {
+  AcpSetupResultView,
+  AcpStatusView,
   AgentChannelView,
   AgentChannelsSetView,
   AgentAbortSessionResultView,
@@ -365,6 +367,10 @@ const api = {
           ipcRenderer.off(AGENTS_CHAT_EVENTS.error, handler)
         }
       }
+    },
+    acp: {
+      status: () => call<AcpStatusView>(AGENTS_IPC.acpStatus),
+      setup: () => call<AcpSetupResultView>(AGENTS_IPC.acpSetup)
     },
     workflow: {
       start: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStart),

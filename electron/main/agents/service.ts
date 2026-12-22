@@ -28,7 +28,10 @@ import {
   readWorkboardPluginStatus
 } from './workboard'
 import { asRecord, asString, stripBom } from './parse'
+import { buildAcpConfigPatch, createCommandExists, readAcpStatus } from './acp'
 import type {
+  AcpSetupResultView,
+  AcpStatusView,
   AgentAbortSessionResultView,
   AgentChannelView,
   AgentChannelsSetView,
@@ -61,6 +64,8 @@ export interface AgentsClientOptions {
   enableWorkboard?: () => Promise<{ ok: boolean; alreadyEnabled: boolean; error?: string }>
   /** 宿主网关端口；gateway call / workboard 路由到运行中网关时需要（可传 getter，端口变更后即时生效） */
   gatewayPort?: number | (() => number)
+  /** 验收注入；缺省在 PATH 中检测本机外部 Agent 命令 */
+  commandExists?: (command: string) => boolean
 }
 
 export interface AgentsClient {
@@ -80,10 +85,13 @@ export interface AgentsClient {
   deleteAgent(agentId: unknown): Promise<AgentDeleteResultView>
   getAgentChannels(agentId: unknown): Promise<AgentChannelView[]>
   setAgentChannels(agentId: unknown, desired: unknown): Promise<AgentChannelsSetView>
+  getAcpStatus(): Promise<AcpStatusView>
+  setupAcp(): Promise<AcpSetupResultView>
 }
 
 export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   const managedAgents = options.managedAgents ?? { [CHARACTER_AGENT_ID]: 'character' }
+  const commandExists = options.commandExists ?? createCommandExists()
 
   const resolveGatewayPort = (): number | undefined => {
     const value =
@@ -92,27 +100,28 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   }
 
   // 端口只在调用时求值：运行中改端口后，后续 CLI 调用要按新端口重连，不能固化注册时的旧值。
-  let defaultRunner: { port: number | undefined; runner: CliRunner } | null = null
-  const getDefaultRunner = (): CliRunner => {
+  const defaultRunners = new Map<string, CliRunner>()
+  const getDefaultRunner = (timeoutMs = 120_000): CliRunner => {
     const port = resolveGatewayPort()
-    if (!defaultRunner || defaultRunner.port !== port) {
-      defaultRunner = {
-        port,
-        runner: createOpenClawCliRunner({
-          nodePath: options.nodePath,
-          cliPath: join(options.dataDir, 'openclaw', 'node_modules', 'openclaw', 'openclaw.mjs'),
-          env: buildOpenClawEnv(options.dataDir, options.nodePath, {
-            NODE_CONFIG_DIR: openClawPaths.portableHome(options.dataDir),
-            ...(port ? { OPENCLAW_GATEWAY_PORT: String(port) } : {})
-          }),
-          cwd: openClawPaths.installDir(options.dataDir),
-          timeoutMs: 120_000
-        })
-      }
-    }
-    return defaultRunner.runner
+    const key = `${port ?? ''}:${timeoutMs}`
+    const cached = defaultRunners.get(key)
+    if (cached) return cached
+    const runner = createOpenClawCliRunner({
+      nodePath: options.nodePath,
+      cliPath: join(options.dataDir, 'openclaw', 'node_modules', 'openclaw', 'openclaw.mjs'),
+      env: buildOpenClawEnv(options.dataDir, options.nodePath, {
+        NODE_CONFIG_DIR: openClawPaths.portableHome(options.dataDir),
+        ...(port ? { OPENCLAW_GATEWAY_PORT: String(port) } : {})
+      }),
+      cwd: openClawPaths.installDir(options.dataDir),
+      timeoutMs
+    })
+    defaultRunners.set(key, runner)
+    return runner
   }
   const cli: CliRunner = options.runner ?? { run: (args) => getDefaultRunner().run(args) }
+  const installCli: CliRunner =
+    options.runner ?? { run: (args) => getDefaultRunner(300_000).run(args) }
 
   const configPath = openClawPaths.openClawConfig(options.dataDir)
   const readConfigRaw =
@@ -372,6 +381,69 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务优先级不合法')
     }
     return value
+  }
+
+  let acpSetupInFlight: Promise<AcpSetupResultView> | null = null
+  const runSetupAcp = async (): Promise<AcpSetupResultView> => {
+    const before = readConfig()
+    if (!before.config) {
+      throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '未找到可用的 openclaw.json')
+    }
+    const statusBefore = readAcpStatus(before.config, commandExists)
+    if (!statusBefore.pluginSystemEnabled) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'OpenClaw 插件系统已被全局关闭')
+    }
+    if (statusBefore.pluginDenied) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'acpx 在 plugins.deny 中，请先从黑名单移除')
+    }
+
+    // 配置条目存在 ≠ 插件包实际可用；先用 plugins list 核验，校验失败才回退到条目判断。
+    let pluginInstalled = statusBefore.pluginEntryPresent
+    let pluginChecked = false
+    try {
+      const listed = await cli.run(['plugins', 'list', '--json'])
+      if (listed.code === 0) {
+        const parsed = JSON.parse(stripBom(listed.stdout)) as { plugins?: unknown }
+        if (Array.isArray(parsed.plugins)) {
+          pluginChecked = true
+          pluginInstalled = parsed.plugins.some((item) => {
+            const record = asRecord(item)
+            return typeof record?.id === 'string' && record.id.toLowerCase() === 'acpx'
+          })
+        }
+      }
+    } catch {
+      pluginChecked = false
+    }
+    const needInstall = pluginChecked ? !pluginInstalled : !statusBefore.pluginEntryPresent
+
+    let installedPlugin = false
+    if (needInstall) {
+      let result
+      try {
+        result = await installCli.run(['plugins', 'install', '@openclaw/acpx'])
+      } catch {
+        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '安装 acpx 插件失败')
+      }
+      if (result.code !== 0) {
+        throw new AppError(
+          ERROR_CODES.PLUGIN_OPERATION_FAILED,
+          '安装 acpx 插件失败，请检查网络或 OpenClaw 日志'
+        )
+      }
+      installedPlugin = true
+    }
+    const current = readConfig()
+    const config = current.config ?? before.config
+    const status = readAcpStatus(config, commandExists)
+    if (status.pluginDenied) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'acpx 在 plugins.deny 中，请先从黑名单移除')
+    }
+    await patchConfig(buildAcpConfigPatch(config, status))
+    return {
+      status: readAcpStatus(readConfig().config, commandExists),
+      installedPlugin
+    }
   }
 
   return {
@@ -737,6 +809,19 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       } catch (error) {
         return channelError(error, '保存渠道绑定失败')
       }
+    },
+
+    async getAcpStatus(): Promise<AcpStatusView> {
+      return readAcpStatus(readConfig().config, commandExists)
+    },
+
+    async setupAcp(): Promise<AcpSetupResultView> {
+      if (!acpSetupInFlight) {
+        acpSetupInFlight = runSetupAcp().finally(() => {
+          acpSetupInFlight = null
+        })
+      }
+      return acpSetupInFlight
     },
 
     async enableWorkboard(): Promise<WorkboardEnableResultView> {
