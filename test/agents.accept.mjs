@@ -1296,6 +1296,23 @@ await r.check('CH1', '直接对话：按 agent 路由/流式事件/默认长空�
     'VALIDATION_ERROR',
     '空消息拒绝'
   )
+  const blockedChat = createAgentsChatService({
+    gateway,
+    blockedAgents: ['Feiyu']
+  })
+  await assertReject(
+    () => blockedChat.send({ agentId: 'feiyu', text: 'hi' }, () => {}),
+    'VALIDATION_ERROR',
+    '托管 Agent 直接对话拒绝'
+  )
+  const startup = readFileSync(
+    join(repoRoot, 'electron', 'main', 'startup', 'agents.ts'),
+    'utf8'
+  )
+  assert(
+    startup.includes('blockedAgents: [CHARACTER_AGENT_ID]'),
+    '启动接线封锁托管 Agent 直接对话'
+  )
   return '直接对话 ✓'
 })
 

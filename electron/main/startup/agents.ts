@@ -13,6 +13,7 @@ import { createAgentsChatService } from '../agents/chat'
 import type { GatewayApi } from '../services/gateway/types'
 import { createWorkflowRoute } from '../services/workflowRoute'
 import { readGatewayToken } from '../services/approvalClient'
+import { CHARACTER_AGENT_ID } from '../character/agentConfig'
 
 export interface AgentsStartupConfig {
   getDataDir(): string
@@ -33,7 +34,8 @@ export function registerAgentsStartup(
   const chat = createAgentsChatService({
     // 延迟取 Gateway：即使将来 gateway 实例重建/接线顺序变化，也不会持有旧引用或启动即抛
     gateway: { createChatStream: (input) => getGateway().createChatStream(input) },
-    logger: (message) => console.log(message)
+    logger: (message) => console.log(message),
+    blockedAgents: [CHARACTER_AGENT_ID]
   })
   const workflow = createWorkflowRoute({
     nodePath: () => configManager.getNodePath(),

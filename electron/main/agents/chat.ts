@@ -19,6 +19,8 @@ export interface AgentsChatServiceOptions {
   now?: () => number
   idleTimeoutMs?: number
   maxInputLength?: number
+  /** 由专属页面托管的 Agent（如大肥鱼）：通用直接对话入口不允许绕过 */
+  blockedAgents?: string[]
 }
 
 export interface AgentsChatService {
@@ -29,6 +31,11 @@ export interface AgentsChatService {
 export function createAgentsChatService(options: AgentsChatServiceOptions): AgentsChatService {
   const active = new Map<string, GatewayStreamHandle>()
   const cancelled = new Set<string>()
+  const blockedAgents = new Set<string>(
+    (options.blockedAgents ?? [])
+      .map((agentId) => normalizeAgentId(agentId))
+      .filter((agentId): agentId is string => Boolean(agentId))
+  )
   let seq = 0
 
   const safeEmit = (emit: (event: AgentsChatEvent) => void, event: AgentsChatEvent): void => {
@@ -92,6 +99,9 @@ export function createAgentsChatService(options: AgentsChatServiceOptions): Agen
       const rawAgentId = typeof payload.agentId === 'string' ? payload.agentId.trim() : ''
       const agentId = normalizeAgentId(rawAgentId)
       if (!agentId) throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 不合法')
+      if (blockedAgents.has(agentId)) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '该 Agent 请在专属页面聊天')
+      }
       const text = typeof payload.text === 'string' ? payload.text.trim() : ''
       if (!text) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '消息不能为空')
       const maxLength = options.maxInputLength ?? DEFAULT_MAX_INPUT_LENGTH

@@ -150,8 +150,8 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-pill);
-  background: var(--accent-muted);
-  color: var(--accent-text);
+  background: var(--accent);
+  color: var(--text-on-accent);
   font-weight: 600;
   flex: 0 0 auto;
 }
