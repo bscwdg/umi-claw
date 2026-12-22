@@ -61,7 +61,7 @@
 }
 
 .workflow-stat-agent {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .workflow-stat-sub {
@@ -248,7 +248,7 @@
 .workflow-node-status {
   flex: 0 0 auto;
   font-size: var(--text-xs);
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-muted);
   border-radius: var(--radius-sm);
   padding: var(--space-1) var(--space-2);
@@ -319,7 +319,7 @@
 .workflow-log-role {
   flex: 0 0 auto;
   font-size: var(--text-xs);
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-muted);
   border-radius: var(--radius-sm);
   padding: var(--space-1) var(--space-2);

@@ -5,6 +5,7 @@
 
 import type { AgentSessionView, AgentSessionsView } from './types'
 import { asFiniteNumber, asRecord, asString } from './parse'
+export { buildSessionChain } from '../../shared/agentsSessionChain'
 
 function readSession(raw: unknown): AgentSessionView | null {
   const session = asRecord(raw)
@@ -64,23 +65,4 @@ export function mapSessionsPayload(payload: unknown): AgentSessionsView {
     limitApplied,
     hasMore: root?.hasMore === true
   }
-}
-
-/** 从会话行向上找父链（最多 64 层，防环）；找不到父会话就停在当前节点。 */
-export function buildSessionChain(
-  sessions: AgentSessionView[],
-  startKey: string
-): AgentSessionView[] {
-  const byKey = new Map(sessions.map((session) => [session.key, session]))
-  const chain: AgentSessionView[] = []
-  const seen = new Set<string>()
-  let current = byKey.get(startKey)
-  for (let depth = 0; current && depth < 64; depth++) {
-    if (seen.has(current.key)) break
-    seen.add(current.key)
-    chain.unshift(current)
-    const parentKey = current.parentSessionKey ?? current.spawnedBy
-    current = parentKey ? byKey.get(parentKey) : undefined
-  }
-  return chain
 }

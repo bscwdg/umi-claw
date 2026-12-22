@@ -151,7 +151,7 @@
   justify-content: center;
   border-radius: var(--radius-pill);
   background: var(--accent-muted);
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
   flex: 0 0 auto;
 }
@@ -260,7 +260,7 @@
 }
 
 .agents-tab-active {
-  color: var(--accent);
+  color: var(--accent-text);
   border-bottom-color: var(--accent);
   font-weight: 600;
 }
@@ -336,7 +336,7 @@
 }
 
 .agents-session-chip {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .agents-task-detail {
@@ -391,7 +391,7 @@
 
 .agents-chain-node {
   background: var(--accent-muted);
-  color: var(--accent);
+  color: var(--accent-text);
   border-radius: var(--radius-sm);
   padding: var(--space-1) var(--space-2);
   font-size: var(--text-xs);

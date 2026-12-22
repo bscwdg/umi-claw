@@ -621,6 +621,24 @@ await r.check('V3', 'service 写方法：协作/默认/编辑/创建/删除', as
     'VALIDATION_ERROR',
     '相对 workspace 拒绝'
   )
+  await assertReject(
+    () =>
+      client.updateAgent({
+        agentId: 'alpha',
+        workspace: process.platform === 'win32' ? 'C:/' : '/'
+      }),
+    'VALIDATION_ERROR',
+    '文件系统根目录 workspace 拒绝'
+  )
+  await assertReject(
+    () =>
+      client.updateAgent({
+        agentId: 'alpha',
+        workspace: join('C:/fake-umi', 'config', '.openclaw')
+      }),
+    'VALIDATION_ERROR',
+    '配置目录 workspace 拒绝'
+  )
 
   calls.length = 0
   const defaultWorkspace = join('C:/fake-umi', 'config', '.openclaw', 'workspace-gamma')
@@ -992,6 +1010,159 @@ await r.check('V8', 'service 加固：端口动态生效/协作模式清空/非�
     patches[0],
     { agents: { entries: { main: { subagents: { allowAgents: [], delegationMode: null } } } } },
     '协作模式清空 patch'
+  )
+  const errorClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        if (args[0] === 'sessions') {
+          return {
+            code: 1,
+            stdout: JSON.stringify({ error: { message: 'gateway not reachable' } }),
+            stderr: ''
+          }
+        }
+        return { code: 1, stdout: '', stderr: 'unexpected' }
+      }
+    },
+    configText: () => JSON.stringify(config)
+  })
+  let cliError
+  try {
+    await errorClient.listSessions()
+  } catch (error) {
+    cliError = error
+  }
+  assertEq(cliError?.code, 'OPENCLAW_NOT_READY', 'CLI 错误码')
+  assertEq(cliError?.message, 'gateway not reachable', 'CLI stdout JSON 错误信息透出')
+  const issueClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run() {
+        return {
+          code: 1,
+          stdout: JSON.stringify({ issues: [{ message: 'bad "x"' }] }),
+          stderr: 'SECRET_STDERR'
+        }
+      }
+    },
+    configText: () => JSON.stringify(config)
+  })
+  let issueError
+  try {
+    await issueClient.listSessions()
+  } catch (error) {
+    issueError = error
+  }
+  assertEq(issueError?.message, 'bad "x"', 'issues[0].message 兜底')
+  assert(!String(issueError?.message).includes('SECRET_STDERR'), '不读 stderr')
+  const plainErrorClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run() {
+        return { code: 1, stdout: 'not-json', stderr: 'SECRET_STDERR' }
+      }
+    },
+    configText: () => JSON.stringify(config)
+  })
+  let plainError
+  try {
+    await plainErrorClient.listSessions()
+  } catch (error) {
+    plainError = error
+  }
+  assertEq(plainError?.message, '读取会话列表失败', '非 JSON 回落固定文案')
+  const longErrorClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run() {
+        return {
+          code: 1,
+          stdout: JSON.stringify({ error: { message: 'x'.repeat(300) } }),
+          stderr: ''
+        }
+      }
+    },
+    configText: () => JSON.stringify(config)
+  })
+  let longError
+  try {
+    await longErrorClient.listSessions()
+  } catch (error) {
+    longError = error
+  }
+  assertEq(Array.from(String(longError?.message)).length, 200, 'CLI 错误裁剪到 200 字符')
+  assert(String(longError?.message).endsWith('…'), '超长错误带省略号')
+  const secretClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run() {
+        return {
+          code: 1,
+          stdout: JSON.stringify({
+            error: { message: 'failed sk-abcdefgh1234 Bearer abcdefgh12345 task-description' }
+          }),
+          stderr: ''
+        }
+      }
+    },
+    configText: () => JSON.stringify(config)
+  })
+  let secretError
+  try {
+    await secretClient.listSessions()
+  } catch (error) {
+    secretError = error
+  }
+  assertEq(
+    secretError?.message,
+    'failed sk-*** Bearer *** task-description',
+    'CLI 错误脱敏但不误伤普通单词'
+  )
+  const blankErrorClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run() {
+        return {
+          code: 1,
+          stdout: JSON.stringify({ error: { message: '\u0000\u0001' } }),
+          stderr: ''
+        }
+      }
+    },
+    configText: () => JSON.stringify(config)
+  })
+  let blankError
+  try {
+    await blankErrorClient.listSessions()
+  } catch (error) {
+    blankError = error
+  }
+  assertEq(blankError?.message, '读取会话列表失败', '净化后为空回落固定文案')
+
+  const wsPatches = []
+  const wsClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    configText: () => JSON.stringify(config),
+    applyPatch: async (patch) => {
+      wsPatches.push(patch)
+      return { ok: true }
+    }
+  })
+  const allowedWorkspace = join('C:/fake-umi', 'config', '.openclaw', 'workspace-gamma')
+  await wsClient.updateAgent({ agentId: 'alpha', workspace: allowedWorkspace })
+  assertEq(wsPatches.length, 1, '配置目录下 workspace 允许')
+  await assertReject(
+    () => wsClient.updateAgent({ agentId: 'alpha', workspace: 'C:/fake-umi' }),
+    'VALIDATION_ERROR',
+    '数据目录 workspace 拒绝'
   )
   return '加固项 ✓'
 })

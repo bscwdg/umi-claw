@@ -4,8 +4,8 @@
 // applyOpenClawConfigPatch（串行队列 + schema 校验），不直接写 openclaw.json，也不动 SQLite。
 // IPC 层只依赖 AgentsClient 接口，验收可注入假 runner / configText / applyPatch。
 
-import { readFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { CHARACTER_AGENT_ID } from '../character/agentConfig'
 import {
   listChatChannels,
@@ -16,7 +16,7 @@ import { buildOpenClawEnv, openClawPaths } from '../openClawPaths'
 import { applyOpenClawConfigPatch } from '../openClawConfigWriter'
 import { normalizeAgentId } from '../services/agentIds'
 import { AppError, ERROR_CODES, type ErrorCode } from '../services/errors'
-import { createOpenClawCliRunner, type CliRunner } from '../services/openClawCli'
+import { createOpenClawCliRunner, type CliRunResult, type CliRunner } from '../services/openClawCli'
 import { buildAgentRoster } from './roster'
 import { mapSessionsPayload } from './sessions'
 import {
@@ -151,6 +151,31 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     }
   }
 
+  const cliErrorText = (result: CliRunResult, fallback: string): string => {
+    try {
+      const parsed = JSON.parse(stripBom(String(result.stdout ?? ''))) as {
+        error?: { message?: unknown }
+        issues?: Array<{ message?: unknown }>
+      }
+      const issue = parsed?.issues?.[0]?.message
+      const raw = parsed?.error?.message ?? issue
+      if (typeof raw === 'string' && raw.trim()) {
+        const text = raw
+          .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-***')
+          .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer ***')
+          .replace(/[\u0000-\u001f\u007f\u0080-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\u00ad]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        if (!text) return fallback
+        const points = Array.from(text)
+        return points.length <= 200 ? text : `${points.slice(0, 199).join('')}…`
+      }
+    } catch {
+      /* 非 JSON 输出：沿用调用方固定文案 */
+    }
+    return fallback
+  }
+
   const runCliJson = async (
     args: string[],
     message: string,
@@ -162,7 +187,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     } catch {
       throw new AppError(code, message)
     }
-    if (result.code !== 0) throw new AppError(code, message)
+    if (result.code !== 0) throw new AppError(code, cliErrorText(result, message))
     try {
       return JSON.parse(stripBom(result.stdout))
     } catch {
@@ -306,6 +331,19 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     return model
   }
 
+  const isSameOrAncestor = (candidate: string, target: string): boolean => {
+    const rel = relative(resolve(candidate), resolve(target))
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  }
+
+  const realOrSelf = (path: string): string => {
+    try {
+      return realpathSync(path)
+    } catch {
+      return path
+    }
+  }
+
   const normalizeWorkspace = (value: unknown): string => {
     if (typeof value !== 'string' || !value.trim()) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Workspace 不能为空')
@@ -313,6 +351,39 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     const workspace = value.trim()
     if (!isAbsolute(workspace)) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Workspace 必须是绝对路径')
+    }
+    const resolvedWorkspace = resolve(workspace)
+    if (process.platform === 'win32') {
+      const segments = resolvedWorkspace.split(/[\\/]+/).filter(Boolean)
+      if (
+        segments.some((segment) => /[ .]$/.test(segment)) ||
+        workspace.startsWith('\\\\?\\') ||
+        workspace.startsWith('//?/') ||
+        workspace.startsWith('\\\\.\\') ||
+        workspace.startsWith('//./')
+      ) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Workspace 路径格式不合法')
+      }
+    }
+    if (parse(resolvedWorkspace).root === resolvedWorkspace) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Workspace 不能是文件系统根目录')
+    }
+    const protectedTargets = [
+      options.dataDir,
+      openClawPaths.configDir(options.dataDir),
+      openClawPaths.installDir(options.dataDir),
+      openClawPaths.openClawData(options.dataDir)
+    ]
+    const protectedReal = protectedTargets.map((target) => realOrSelf(resolve(target)))
+    const workspaceReal = realOrSelf(resolvedWorkspace)
+    if (
+      protectedTargets.some((target) => isSameOrAncestor(resolvedWorkspace, target)) ||
+      protectedReal.some((target) => isSameOrAncestor(workspaceReal, target))
+    ) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        'Workspace 不能是数据目录/运行目录或其上级目录'
+      )
     }
     return workspace
   }

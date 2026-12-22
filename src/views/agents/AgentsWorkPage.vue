@@ -382,6 +382,7 @@
 import { computed, onMounted, ref } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { showToast } from '@/composables/useToast'
+import { buildSessionChain } from '../../../electron/shared/agentsSessionChain'
 import type {
   AgentRosterItem,
   AgentSessionView,
@@ -492,18 +493,7 @@ const stats = computed(() => {
 const selectedChain = computed<AgentSessionView[]>(() => {
   const startKey = selectedCard.value?.sessionKey
   if (!startKey) return []
-  const byKey = new Map(sessions.value.map((session) => [session.key, session]))
-  const chain: AgentSessionView[] = []
-  const seen = new Set<string>()
-  let current = byKey.get(startKey)
-  for (let depth = 0; current && depth < 64; depth++) {
-    if (seen.has(current.key)) break
-    seen.add(current.key)
-    chain.unshift(current)
-    const parentKey = current.parentSessionKey ?? current.spawnedBy
-    current = parentKey ? byKey.get(parentKey) : undefined
-  }
-  return chain
+  return buildSessionChain(sessions.value, startKey)
 })
 
 const subagentSessions = computed(() =>
