@@ -1,0 +1,216 @@
+// electron/main/agents/types.ts —— 多 Agent 管理/工作台的共享视图类型
+//
+// 这些类型是 preload 与渲染端消费的 JSON 形状。OpenClaw 的原始配置/CLI 输出不直接透出，
+// 避免把内部字段变成前端契约；workspace/agentDir 是页面展示需要而显式保留的路径字段，
+// 需要新字段时在这里显式增加并补验收。
+
+export type AgentManagedBy = 'character'
+export type AgentRosterSource = 'cli' | 'config'
+
+export interface AgentBindingView {
+  channel: string
+  accountId?: string
+  peer?: { kind?: string; id?: string }
+  guildId?: string
+  teamId?: string
+}
+
+export interface AgentRosterItem {
+  id: string
+  name: string
+  workspace?: string
+  agentDir?: string
+  isDefault: boolean
+  isSystemAgent: boolean
+  bindings: AgentBindingView[]
+  allowAgents: string[]
+  delegationMode?: string
+  model?: string
+  skills?: string[]
+  managedBy?: AgentManagedBy
+  degraded?: boolean
+  createdAt?: number
+}
+
+export interface AgentRosterView {
+  agents: AgentRosterItem[]
+  systemAgentId: string | null
+  source: AgentRosterSource
+  warnings: string[]
+}
+
+export type WorkboardDisabledReason =
+  | 'config-missing'
+  | 'plugins-disabled'
+  | 'denied'
+  | 'not-allowed'
+  | 'disabled'
+
+export interface WorkboardStatusView {
+  enabled: boolean
+  reason?: WorkboardDisabledReason
+}
+
+export interface WorkboardEventView {
+  id?: string
+  kind?: string
+  at?: number
+  fromStatus?: string
+  toStatus?: string
+}
+
+export interface WorkboardCardView {
+  id: string
+  title: string
+  status: string
+  priority?: string
+  labels: string[]
+  notes?: string
+  agentId?: string
+  createdAt?: number
+  updatedAt?: number
+  startedAt?: number
+  sessionKey?: string
+  events: WorkboardEventView[]
+}
+
+export interface WorkboardListView {
+  enabled: boolean
+  cards: WorkboardCardView[]
+  reason?: WorkboardDisabledReason
+}
+
+export interface WorkboardCardResultView {
+  enabled: boolean
+  card?: WorkboardCardView
+  reason?: WorkboardDisabledReason
+}
+
+export interface AgentSessionView {
+  agentId: string
+  key: string
+  sessionId?: string
+  label?: string
+  status?: string
+  kind?: string
+  model?: string
+  modelProvider?: string
+  totalTokens?: number
+  totalTokensFresh?: boolean
+  contextTokens?: number
+  updatedAt?: number
+  parentSessionKey?: string
+  spawnedBy?: string
+  spawnDepth?: number
+  subagentRole?: string
+  runtimeLabel?: string
+}
+
+export interface AgentSessionsView {
+  sessions: AgentSessionView[]
+  count: number
+  totalCount: number
+  limitApplied: number | null
+  hasMore: boolean
+}
+
+export type DelegationMode = '' | 'prefer' | 'suggest'
+
+export interface AgentCollaborationInput {
+  agentId: string
+  allowAgents: string[]
+  delegationMode?: DelegationMode
+}
+
+export interface AgentCollaborationResultView {
+  agentId: string
+  allowAgents: string[]
+  delegationMode?: string
+}
+
+export interface AgentUpdateInput {
+  agentId: string
+  name?: string
+  model?: string | null
+  workspace?: string
+}
+
+export interface AgentUpdateResultView {
+  agentId: string
+}
+
+export interface AgentCreateInput {
+  id: string
+  name?: string
+  workspace?: string
+  model?: string
+  role?: string
+}
+
+export interface AgentCreateResultView {
+  agentId: string
+  name?: string
+  workspace?: string
+  agentDir?: string
+}
+
+export interface AgentTeamCreateInput {
+  prefix?: string
+  workspaceRoot?: string
+}
+
+export interface AgentTeamCreateResultView {
+  agentIds: string[]
+  coordinatorId?: string
+  ambientOwnerId?: string
+  note?: string
+}
+
+export interface WorkboardTaskCreateInput {
+  title: string
+  notes?: string
+  status?: string
+  priority?: string
+  agentId?: string
+  labels?: string[]
+  board?: string
+}
+
+export interface WorkboardDispatchResultView {
+  gatewayUnavailable: boolean
+  count: number
+  startedCount: number
+  startFailuresCount: number
+}
+
+export interface AgentAbortSessionResultView {
+  aborted: boolean
+}
+
+export interface AgentDeleteResultView {
+  agentId: string
+  removedCount: number
+  failedCount: number
+  cronCleanupSkipped: boolean
+  purgeFailed: boolean
+}
+
+export interface AgentChannelView {
+  id: string
+  label: string
+  accounts: string[]
+  bound: boolean
+  blockedReason: 'multi-account' | 'other-agent' | null
+  blockedBy?: string
+}
+
+export interface AgentChannelsSetView {
+  channels: AgentChannelView[]
+  added: string[]
+  removed: string[]
+}
+
+export interface WorkboardEnableResultView {
+  enabled: boolean
+  alreadyEnabled: boolean
+}

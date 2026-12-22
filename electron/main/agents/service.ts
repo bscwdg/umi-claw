@@ -1,0 +1,798 @@
+// electron/main/agents/service.ts —— 多 Agent 管理/工作台的宿主客户端
+//
+// 只读方法调用随包 OpenClaw CLI 并读取 openclaw.json；写方法继续走官方 CLI 或
+// applyOpenClawConfigPatch（串行队列 + schema 校验），不直接写 openclaw.json，也不动 SQLite。
+// IPC 层只依赖 AgentsClient 接口，验收可注入假 runner / configText / applyPatch。
+
+import { readFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import { CHARACTER_AGENT_ID } from '../character/agentConfig'
+import {
+  listChatChannels,
+  setChatChannels,
+  type ChatChannel
+} from '../character/channelBindings'
+import { buildOpenClawEnv, openClawPaths } from '../openClawPaths'
+import { applyOpenClawConfigPatch } from '../openClawConfigWriter'
+import { normalizeAgentId } from '../services/agentIds'
+import { AppError, ERROR_CODES, type ErrorCode } from '../services/errors'
+import { createOpenClawCliRunner, type CliRunner } from '../services/openClawCli'
+import { buildAgentRoster } from './roster'
+import { mapSessionsPayload } from './sessions'
+import {
+  WORKBOARD_PRIORITIES,
+  WORKBOARD_STATUSES,
+  isValidWorkboardCardId,
+  mapWorkboardListPayload,
+  mapWorkboardShowPayload,
+  readWorkboardPluginStatus
+} from './workboard'
+import { asFiniteNumber, asRecord, asString, stripBom } from './parse'
+import type {
+  AgentAbortSessionResultView,
+  AgentChannelView,
+  AgentChannelsSetView,
+  AgentCollaborationResultView,
+  AgentCreateResultView,
+  AgentDeleteResultView,
+  AgentManagedBy,
+  AgentRosterView,
+  AgentSessionsView,
+  AgentTeamCreateResultView,
+  AgentUpdateResultView,
+  WorkboardCardResultView,
+  WorkboardCardView,
+  WorkboardDispatchResultView,
+  WorkboardEnableResultView,
+  WorkboardListView,
+  WorkboardStatusView
+} from './types'
+
+export interface AgentsClientOptions {
+  dataDir: string
+  nodePath: string
+  /** 验收注入；缺省用随包 Node 跑随包 CLI */
+  runner?: CliRunner
+  /** 验收注入；缺省读取 <dataDir>/config/.openclaw/openclaw.json */
+  configText?: () => string | null
+  managedAgents?: Record<string, AgentManagedBy>
+  /** 验收注入；缺省走官方 config patch（串行队列 + schema 校验） */
+  applyPatch?: (patch: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>
+  /** Workboard 启用能力由宿主 configManager 接线（含 allow/deny 检查） */
+  enableWorkboard?: () => Promise<{ ok: boolean; alreadyEnabled: boolean; error?: string }>
+  /** 宿主网关端口；gateway call / workboard 路由到运行中网关时需要（可传 getter，端口变更后即时生效） */
+  gatewayPort?: number | (() => number)
+}
+
+export interface AgentsClient {
+  listRoster(): Promise<AgentRosterView>
+  getWorkboardStatus(): Promise<WorkboardStatusView>
+  listWorkboardCards(): Promise<WorkboardListView>
+  getWorkboardCard(id: string): Promise<WorkboardCardResultView>
+  enableWorkboard(): Promise<WorkboardEnableResultView>
+  createWorkboardCard(input: unknown): Promise<WorkboardCardView>
+  moveWorkboardCard(input: unknown): Promise<WorkboardCardView>
+  dispatchWorkboard(): Promise<WorkboardDispatchResultView>
+  listSessions(): Promise<AgentSessionsView>
+  abortSession(sessionKey: unknown): Promise<AgentAbortSessionResultView>
+  updateCollaboration(input: unknown): Promise<AgentCollaborationResultView>
+  setDefaultAgent(agentId: unknown): Promise<AgentUpdateResultView>
+  updateAgent(input: unknown): Promise<AgentUpdateResultView>
+  createAgent(input: unknown): Promise<AgentCreateResultView>
+  createTeam(input: unknown): Promise<AgentTeamCreateResultView>
+  deleteAgent(agentId: unknown): Promise<AgentDeleteResultView>
+  getAgentChannels(agentId: unknown): Promise<AgentChannelView[]>
+  setAgentChannels(agentId: unknown, desired: unknown): Promise<AgentChannelsSetView>
+}
+
+export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
+  const managedAgents = options.managedAgents ?? { [CHARACTER_AGENT_ID]: 'character' }
+
+  const resolveGatewayPort = (): number | undefined => {
+    const value =
+      typeof options.gatewayPort === 'function' ? options.gatewayPort() : options.gatewayPort
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+  }
+
+  // 端口只在调用时求值：运行中改端口后，后续 CLI 调用要按新端口重连，不能固化注册时的旧值。
+  let defaultRunner: { port: number | undefined; runner: CliRunner } | null = null
+  const getDefaultRunner = (): CliRunner => {
+    const port = resolveGatewayPort()
+    if (!defaultRunner || defaultRunner.port !== port) {
+      defaultRunner = {
+        port,
+        runner: createOpenClawCliRunner({
+          nodePath: options.nodePath,
+          cliPath: join(options.dataDir, 'openclaw', 'node_modules', 'openclaw', 'openclaw.mjs'),
+          env: buildOpenClawEnv(options.dataDir, options.nodePath, {
+            NODE_CONFIG_DIR: openClawPaths.portableHome(options.dataDir),
+            ...(port ? { OPENCLAW_GATEWAY_PORT: String(port) } : {})
+          }),
+          cwd: openClawPaths.installDir(options.dataDir),
+          timeoutMs: 120_000
+        })
+      }
+    }
+    return defaultRunner.runner
+  }
+  const cli: CliRunner = options.runner ?? { run: (args) => getDefaultRunner().run(args) }
+
+  const configPath = openClawPaths.openClawConfig(options.dataDir)
+  const readConfigRaw =
+    options.configText ??
+    (() => {
+      try {
+        return readFileSync(configPath, 'utf8')
+      } catch {
+        return null
+      }
+    })
+
+  const readConfig = (): { config: unknown; warning?: string } => {
+    let text: string | null
+    try {
+      text = readConfigRaw()
+    } catch {
+      text = null
+    }
+    if (text === null || text === undefined) {
+      return { config: null, warning: '未找到 openclaw.json，已按空配置显示' }
+    }
+    try {
+      return { config: JSON.parse(stripBom(text)) }
+    } catch {
+      return { config: null, warning: 'openclaw.json 解析失败，已按空配置显示' }
+    }
+  }
+
+  const runCliJson = async (
+    args: string[],
+    message: string,
+    code: ErrorCode
+  ): Promise<unknown> => {
+    let result
+    try {
+      result = await cli.run(args)
+    } catch {
+      throw new AppError(code, message)
+    }
+    if (result.code !== 0) throw new AppError(code, message)
+    try {
+      return JSON.parse(stripBom(result.stdout))
+    } catch {
+      throw new AppError(ERROR_CODES.OPENCLAW_INVALID_OUTPUT, message)
+    }
+  }
+
+  const patchConfig = async (patch: Record<string, unknown>): Promise<void> => {
+    const apply =
+      options.applyPatch ??
+      ((value: Record<string, unknown>) => applyOpenClawConfigPatch(options.dataDir, value))
+    let result
+    try {
+      result = await apply(patch)
+    } catch {
+      throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '更新 OpenClaw 配置失败')
+    }
+    if (!result.ok) {
+      throw new AppError(
+        ERROR_CODES.PLUGIN_OPERATION_FAILED,
+        result.error || '更新 OpenClaw 配置失败'
+      )
+    }
+  }
+
+  const readEntriesOrThrow = (): {
+    entries: Record<string, unknown>
+    root: Record<string, unknown>
+  } => {
+    const { config } = readConfig()
+    const root = asRecord(config)
+    if (!root) throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '未找到可用的 openclaw.json')
+    const agents = asRecord(root.agents)
+    const entries = asRecord(agents?.entries)
+    if (!entries) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        '当前配置不是 agents.entries 形态，暂不支持应用内修改'
+      )
+    }
+    return { entries, root }
+  }
+
+  const resolveAgent = (
+    entries: Record<string, unknown>,
+    rawAgentId: unknown
+  ): { id: string; key: string } | null => {
+    if (typeof rawAgentId !== 'string') return null
+    const id = normalizeAgentId(rawAgentId)
+    if (!id) return null
+    for (const key of Object.keys(entries)) {
+      if (normalizeAgentId(key) === id) return { id, key }
+    }
+    return null
+  }
+
+  const requireAgent = (
+    entries: Record<string, unknown>,
+    rawAgentId: unknown
+  ): { id: string; key: string } => {
+    const resolved = resolveAgent(entries, rawAgentId)
+    if (!resolved) throw new AppError(ERROR_CODES.NOT_FOUND, 'Agent 不存在')
+    return resolved
+  }
+
+  const assertEditableAgent = (id: string, action: string): void => {
+    if (managedAgents[id]) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        `大肥鱼 Agent 由角色模块托管，不能在多 Agent 页面${action}`
+      )
+    }
+  }
+
+  const normalizeAgentIdForCreate = (raw: unknown): string => {
+    const trimmed = typeof raw === 'string' ? raw.trim() : ''
+    const id = normalizeAgentId(trimmed)
+    if (!id || id !== trimmed) {
+      throw new AppError(
+        ERROR_CODES.VALIDATION_ERROR,
+        'Agent ID 仅支持小写字母、数字、连字符和下划线'
+      )
+    }
+    if (id === 'openclaw' || id === 'crestodian') {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 为系统保留字')
+    }
+    return id
+  }
+
+  const normalizeAllowAgents = (
+    value: unknown,
+    entries: Record<string, unknown>
+  ): string[] => {
+    if (!Array.isArray(value)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '可委派 Agent 列表必须是数组')
+    }
+    const out: string[] = []
+    for (const raw of value) {
+      if (typeof raw !== 'string') {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '可委派 Agent 必须是字符串')
+      }
+      const target = raw.trim()
+      if (!target) continue
+      if (target === '*') {
+        if (!out.includes('*')) out.push('*')
+        continue
+      }
+      const normalized = normalizeAgentId(target)
+      if (!normalized) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '可委派 Agent ID 不合法')
+      }
+      const exists = Object.keys(entries).some(
+        (key) => normalizeAgentId(key) === normalized
+      )
+      if (!exists) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, `可委派 Agent 不存在：${target}`)
+      }
+      if (!out.includes(normalized)) out.push(normalized)
+    }
+    if (out.length > 64) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '可委派 Agent 最多 64 个')
+    }
+    return out
+  }
+
+  const normalizeDelegationMode = (value: unknown): string | null | undefined => {
+    if (value === undefined) return undefined
+    if (value === null || value === '') return null
+    if (value === 'prefer' || value === 'suggest') return value
+    throw new AppError(ERROR_CODES.VALIDATION_ERROR, '委托模式仅支持 prefer / suggest')
+  }
+
+  const normalizeModel = (value: unknown): string => {
+    if (typeof value !== 'string') {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '模型必须是字符串')
+    }
+    const model = value.trim()
+    if (!model || /\s/.test(model)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '模型格式不合法')
+    }
+    return model
+  }
+
+  const normalizeWorkspace = (value: unknown): string => {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Workspace 不能为空')
+    }
+    const workspace = value.trim()
+    if (!isAbsolute(workspace)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Workspace 必须是绝对路径')
+    }
+    return workspace
+  }
+
+  const normalizeOptionalRole = (value: unknown): string | undefined => {
+    if (value === undefined || value === null || value === '') return undefined
+    if (typeof value !== 'string') {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '角色模板名称不合法')
+    }
+    const role = value.trim()
+    if (!/^[a-z][a-z0-9-]{0,32}$/.test(role)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '角色模板名称不合法')
+    }
+    return role
+  }
+
+  const normalizeOptionalTeamPrefix = (value: unknown): string | undefined => {
+    if (value === undefined || value === null || value === '') return undefined
+    if (typeof value !== 'string') {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '团队 ID 前缀不合法')
+    }
+    const prefix = value.trim()
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(prefix)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '团队 ID 前缀不合法')
+    }
+    return prefix
+  }
+
+  const mapChannel = (channel: ChatChannel): AgentChannelView => ({
+    id: channel.id,
+    label: channel.label,
+    accounts: [...channel.accounts],
+    bound: channel.boundTo === 'feiyu',
+    blockedReason: channel.blockedReason,
+    ...(channel.blockedBy ? { blockedBy: channel.blockedBy } : {})
+  })
+
+  const channelError = (error: unknown, fallback: string): never => {
+    const message = error instanceof Error && error.message ? error.message : fallback
+    throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, message)
+  }
+
+  const workboardStatus = (): WorkboardStatusView => readWorkboardPluginStatus(readConfig().config)
+
+  const workboardStatusSet = new Set<string>(WORKBOARD_STATUSES)
+  const workboardPrioritySet = new Set<string>(WORKBOARD_PRIORITIES)
+
+  const requireWorkboardEnabled = (): void => {
+    if (!workboardStatus().enabled) {
+      throw new AppError(
+        ERROR_CODES.PLUGIN_OPERATION_FAILED,
+        'Workboard 未启用，请先启用并重启网关'
+      )
+    }
+  }
+
+  const normalizeWorkboardStatus = (value: unknown): string => {
+    if (typeof value !== 'string' || !workboardStatusSet.has(value)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务状态不合法')
+    }
+    return value
+  }
+
+  const normalizeWorkboardPriority = (value: unknown): string => {
+    if (typeof value !== 'string' || !workboardPrioritySet.has(value)) {
+      throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务优先级不合法')
+    }
+    return value
+  }
+
+  return {
+    async listRoster(): Promise<AgentRosterView> {
+      const warnings: string[] = []
+      let cliItems: unknown[] | null = null
+      try {
+        const result = await cli.run(['agents', 'list', '--json', '--bindings'])
+        if (result.code === 0) {
+          try {
+            const parsed = JSON.parse(stripBom(result.stdout))
+            if (Array.isArray(parsed)) cliItems = parsed
+            else warnings.push('Agent CLI 返回格式异常，已回退配置')
+          } catch {
+            warnings.push('Agent CLI 输出无法解析，已回退配置')
+          }
+        } else {
+          warnings.push('Agent CLI 执行失败，已回退配置')
+        }
+      } catch {
+        warnings.push('Agent CLI 不可用，已回退配置')
+      }
+      const { config, warning } = readConfig()
+      if (warning) warnings.push(warning)
+      return buildAgentRoster({ config, cliItems, managedAgents, warnings })
+    },
+
+    async getWorkboardStatus(): Promise<WorkboardStatusView> {
+      return workboardStatus()
+    },
+
+    async listWorkboardCards(): Promise<WorkboardListView> {
+      const status = workboardStatus()
+      if (!status.enabled) {
+        return { enabled: false, cards: [], ...(status.reason ? { reason: status.reason } : {}) }
+      }
+      const payload = await runCliJson(
+        ['workboard', 'list', '--json'],
+        '读取 Workboard 任务失败',
+        ERROR_CODES.PLUGIN_OPERATION_FAILED
+      )
+      return { enabled: true, cards: mapWorkboardListPayload(payload) }
+    },
+
+    async getWorkboardCard(id: string): Promise<WorkboardCardResultView> {
+      if (!isValidWorkboardCardId(id)) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务 ID 不合法')
+      }
+      const status = workboardStatus()
+      if (!status.enabled) {
+        return { enabled: false, ...(status.reason ? { reason: status.reason } : {}) }
+      }
+      const payload = await runCliJson(
+        ['workboard', 'show', id, '--json'],
+        '读取 Workboard 任务失败',
+        ERROR_CODES.PLUGIN_OPERATION_FAILED
+      )
+      const card = mapWorkboardShowPayload(payload)
+      if (!card) {
+        throw new AppError(ERROR_CODES.OPENCLAW_INVALID_OUTPUT, '读取 Workboard 任务失败')
+      }
+      return { enabled: true, card }
+    },
+
+    async createWorkboardCard(input: unknown): Promise<WorkboardCardView> {
+      const payload = asRecord(input)
+      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
+      requireWorkboardEnabled()
+      const title = typeof payload.title === 'string' ? payload.title.trim() : ''
+      if (!title) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务标题不能为空')
+      if (title.startsWith('-')) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务标题不能以 - 开头')
+      }
+      const args = ['workboard', 'create', title]
+      if (payload.notes !== undefined && payload.notes !== null && payload.notes !== '') {
+        if (typeof payload.notes !== 'string') {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务备注必须是字符串')
+        }
+        const notes = payload.notes.trim()
+        // 用 `--opt=value` 形式：备注/标签可能以 `-` 开头（如 `- 第一条`），避免被当成新选项。
+        if (notes) args.push(`--notes=${notes}`)
+      }
+      if (payload.status !== undefined && payload.status !== null && payload.status !== '') {
+        args.push('--status', normalizeWorkboardStatus(payload.status))
+      }
+      if (payload.priority !== undefined && payload.priority !== null && payload.priority !== '') {
+        args.push('--priority', normalizeWorkboardPriority(payload.priority))
+      }
+      if (payload.agentId !== undefined && payload.agentId !== null && payload.agentId !== '') {
+        const { entries } = readEntriesOrThrow()
+        const { id } = requireAgent(entries, payload.agentId)
+        args.push('--agent', id)
+      }
+      if (payload.labels !== undefined && payload.labels !== null) {
+        if (!Array.isArray(payload.labels)) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务标签必须是数组')
+        }
+        const labels = payload.labels.map((item) => {
+          if (typeof item !== 'string') {
+            throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务标签必须是字符串')
+          }
+          const label = item.trim()
+          if (/[,\r\n]/.test(label)) {
+            throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务标签不能包含逗号或换行')
+          }
+          return label
+        }).filter(Boolean)
+        if (labels.length) args.push(`--labels=${labels.join(',')}`)
+      }
+      if (payload.board !== undefined && payload.board !== null && payload.board !== '') {
+        if (
+          typeof payload.board !== 'string' ||
+          !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(payload.board.trim())
+        ) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, '看板 ID 不合法')
+        }
+        args.push('--board', payload.board.trim())
+      }
+      args.push('--json')
+      const result = await runCliJson(args, '创建任务失败', ERROR_CODES.PLUGIN_OPERATION_FAILED)
+      const card = mapWorkboardShowPayload(result)
+      if (!card) throw new AppError(ERROR_CODES.OPENCLAW_INVALID_OUTPUT, '创建任务失败')
+      return card
+    },
+
+    async moveWorkboardCard(input: unknown): Promise<WorkboardCardView> {
+      const payload = asRecord(input)
+      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
+      requireWorkboardEnabled()
+      if (!isValidWorkboardCardId(payload.id)) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务 ID 不合法')
+      }
+      const status = normalizeWorkboardStatus(payload.status)
+      const result = await runCliJson(
+        ['workboard', 'move', payload.id, '--status', status, '--json'],
+        '更新任务状态失败',
+        ERROR_CODES.PLUGIN_OPERATION_FAILED
+      )
+      const card = mapWorkboardShowPayload(result)
+      if (!card) throw new AppError(ERROR_CODES.OPENCLAW_INVALID_OUTPUT, '更新任务状态失败')
+      return card
+    },
+
+    async dispatchWorkboard(): Promise<WorkboardDispatchResultView> {
+      requireWorkboardEnabled()
+      const result = await runCliJson(
+        ['workboard', 'dispatch', '--json'],
+        '派发 Workboard 任务失败',
+        ERROR_CODES.PLUGIN_OPERATION_FAILED
+      )
+      const record = asRecord(result) ?? {}
+      return {
+        gatewayUnavailable: record.gatewayUnavailable === true,
+        count: asFiniteNumber(record.count) ?? 0,
+        startedCount: Array.isArray(record.started) ? record.started.length : 0,
+        startFailuresCount: Array.isArray(record.startFailures) ? record.startFailures.length : 0
+      }
+    },
+
+    async listSessions(): Promise<AgentSessionsView> {
+      const payload = await runCliJson(
+        ['sessions', '--all-agents', '--json'],
+        '读取会话列表失败',
+        ERROR_CODES.OPENCLAW_NOT_READY
+      )
+      return mapSessionsPayload(payload)
+    },
+
+    async abortSession(sessionKey: unknown): Promise<AgentAbortSessionResultView> {
+      const key = typeof sessionKey === 'string' ? sessionKey.trim() : ''
+      if (!key || key.startsWith('-') || /[\r\n]/.test(key)) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '会话键不合法')
+      }
+      const args = [
+        'gateway',
+        'call',
+        'sessions.abort',
+        '--params',
+        JSON.stringify({ key }),
+        '--json',
+        '--timeout',
+        '20000'
+      ]
+      const port = resolveGatewayPort()
+      if (port) args.push('--port', String(port))
+      const result = await runCliJson(args, '停止会话失败', ERROR_CODES.PLUGIN_OPERATION_FAILED)
+      const record = asRecord(result)
+      if (record && record.ok === false) {
+        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '停止会话失败')
+      }
+      return { aborted: true }
+    },
+
+    async updateCollaboration(input: unknown): Promise<AgentCollaborationResultView> {
+      const payload = asRecord(input)
+      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
+      const { entries } = readEntriesOrThrow()
+      const { id, key } = requireAgent(entries, payload.agentId)
+      assertEditableAgent(id, '编辑协作配置')
+      const allowAgents = normalizeAllowAgents(payload.allowAgents, entries)
+      const mode = normalizeDelegationMode(payload.delegationMode)
+      const subagents: Record<string, unknown> = { allowAgents }
+      if (mode !== undefined) subagents.delegationMode = mode
+      await patchConfig({ agents: { entries: { [key]: { subagents } } } })
+      return {
+        agentId: id,
+        allowAgents,
+        ...(typeof mode === 'string' && mode ? { delegationMode: mode } : {})
+      }
+    },
+
+    async setDefaultAgent(agentId: unknown): Promise<AgentUpdateResultView> {
+      const { entries } = readEntriesOrThrow()
+      const { id } = requireAgent(entries, agentId)
+      assertEditableAgent(id, '设为系统默认')
+      await patchConfig({ agents: { defaults: { systemAgent: { agentId: id } } } })
+      return { agentId: id }
+    },
+
+    async updateAgent(input: unknown): Promise<AgentUpdateResultView> {
+      const payload = asRecord(input)
+      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
+      const { entries } = readEntriesOrThrow()
+      const { id, key } = requireAgent(entries, payload.agentId)
+      assertEditableAgent(id, '编辑')
+      const patchEntry: Record<string, unknown> = {}
+
+      if ('name' in payload) {
+        if (payload.name === null || payload.name === '') {
+          patchEntry.name = null
+        } else if (typeof payload.name === 'string') {
+          const name = payload.name.trim()
+          if (!name) patchEntry.name = null
+          else patchEntry.name = name
+        } else {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, '显示名必须是字符串')
+        }
+      }
+
+      if ('model' in payload) {
+        if (payload.model === null || payload.model === '') {
+          patchEntry.model = null
+        } else {
+          patchEntry.model = normalizeModel(payload.model)
+        }
+      }
+
+      if ('workspace' in payload && payload.workspace !== undefined) {
+        patchEntry.workspace = normalizeWorkspace(payload.workspace)
+      }
+
+      if (Object.keys(patchEntry).length === 0) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '没有可保存的修改')
+      }
+      await patchConfig({ agents: { entries: { [key]: patchEntry } } })
+      return { agentId: id }
+    },
+
+    async createAgent(input: unknown): Promise<AgentCreateResultView> {
+      const payload = asRecord(input)
+      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
+      const id = normalizeAgentIdForCreate(payload.id)
+      const { entries } = readEntriesOrThrow()
+      if (Object.keys(entries).some((key) => normalizeAgentId(key) === id)) {
+        throw new AppError(ERROR_CODES.CONFLICT, 'Agent 已存在')
+      }
+
+      const workspace =
+        payload.workspace === undefined || payload.workspace === ''
+          ? join(openClawPaths.configDir(options.dataDir), `workspace-${id}`)
+          : normalizeWorkspace(payload.workspace)
+      const model =
+        payload.model === undefined || payload.model === null || payload.model === ''
+          ? undefined
+          : normalizeModel(payload.model)
+      const name =
+        typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : undefined
+      const role = normalizeOptionalRole(payload.role)
+
+      const args = ['agents', 'add', id]
+      if (role) args.push('--role', role)
+      args.push('--workspace', workspace, '--non-interactive', '--json')
+      if (model) args.push('--model', model)
+      const result = await runCliJson(args, '创建 Agent 失败', ERROR_CODES.PLUGIN_OPERATION_FAILED)
+      const summary = asRecord(result) ?? {}
+      const agentId = asString(summary.agentId) ?? id
+      if (name && name !== agentId) {
+        try {
+          await patchConfig({ agents: { entries: { [agentId]: { name } } } })
+        } catch {
+          throw new AppError(
+            ERROR_CODES.PLUGIN_OPERATION_FAILED,
+            'Agent 已创建，但显示名保存失败'
+          )
+        }
+      }
+      const displayName = name ?? asString(summary.name)
+      return {
+        agentId,
+        ...(displayName ? { name: displayName } : {}),
+        ...(asString(summary.workspace) ?? workspace
+          ? { workspace: asString(summary.workspace) ?? workspace }
+          : {}),
+        ...(asString(summary.agentDir) ? { agentDir: asString(summary.agentDir) } : {})
+      }
+    },
+
+    async createTeam(input: unknown): Promise<AgentTeamCreateResultView> {
+      const payload = input === undefined ? {} : asRecord(input)
+      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
+      const prefix = normalizeOptionalTeamPrefix(payload.prefix)
+      const workspaceRoot =
+        payload.workspaceRoot === undefined || payload.workspaceRoot === null || payload.workspaceRoot === ''
+          ? undefined
+          : normalizeWorkspace(payload.workspaceRoot)
+
+      const args = ['agents', 'team', 'create', '--non-interactive', '--json']
+      if (prefix) args.push('--prefix', prefix)
+      if (workspaceRoot) args.push('--workspace-root', workspaceRoot)
+      const result = await runCliJson(args, '创建协作团队失败', ERROR_CODES.PLUGIN_OPERATION_FAILED)
+      const summary = asRecord(result) ?? {}
+      const agentIds = Array.isArray(summary.agents)
+        ? summary.agents
+            .map((entry) => asString(asRecord(entry)?.agentId))
+            .filter((id): id is string => Boolean(id))
+        : []
+      const coordinatorId = asString(summary.coordinatorId)
+      const ambientOwnerId = asString(summary.ambientOwnerId)
+      const note = asString(summary.note)
+      return {
+        agentIds,
+        ...(coordinatorId ? { coordinatorId } : {}),
+        ...(ambientOwnerId ? { ambientOwnerId } : {}),
+        ...(note ? { note } : {})
+      }
+    },
+
+    async deleteAgent(agentId: unknown): Promise<AgentDeleteResultView> {
+      const { entries, root } = readEntriesOrThrow()
+      const { id } = requireAgent(entries, agentId)
+      if (managedAgents[id]) {
+        throw new AppError(
+          ERROR_CODES.VALIDATION_ERROR,
+          '大肥鱼 Agent 由角色模块托管，不能在多 Agent 页面删除'
+        )
+      }
+      if (id === 'main') {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'main 是 Umi 默认入口，不能删除')
+      }
+      if (Object.keys(entries).length <= 1) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '至少保留一个 Agent')
+      }
+      const agents = asRecord(root.agents)
+      const defaults = asRecord(agents?.defaults)
+      const systemAgent = asRecord(defaults?.systemAgent)
+      if (normalizeAgentId(systemAgent?.agentId) === id) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '请先修改系统默认 Agent，再删除')
+      }
+      const result = await runCliJson(
+        ['agents', 'delete', id, '--force', '--json'],
+        '删除 Agent 失败',
+        ERROR_CODES.PLUGIN_OPERATION_FAILED
+      )
+      const record = asRecord(result) ?? {}
+      return {
+        agentId: id,
+        removedCount: Array.isArray(record.removed) ? record.removed.length : 0,
+        failedCount: Array.isArray(record.failed) ? record.failed.length : 0,
+        cronCleanupSkipped: record.cronCleanupSkipped === true,
+        purgeFailed: record.purgeFailed === true
+      }
+    },
+
+    async getAgentChannels(agentId: unknown): Promise<AgentChannelView[]> {
+      const { entries } = readEntriesOrThrow()
+      const { id } = requireAgent(entries, agentId)
+      try {
+        return (await listChatChannels(cli, id)).map(mapChannel)
+      } catch (error) {
+        return channelError(error, '读取渠道绑定失败')
+      }
+    },
+
+    async setAgentChannels(agentId: unknown, desired: unknown): Promise<AgentChannelsSetView> {
+      const { entries } = readEntriesOrThrow()
+      const { id } = requireAgent(entries, agentId)
+      if (managedAgents[id]) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '大肥鱼渠道请在大肥鱼页面管理')
+      }
+      try {
+        const result = await setChatChannels(cli, desired, id)
+        return {
+          channels: result.channels.map(mapChannel),
+          added: result.added,
+          removed: result.removed
+        }
+      } catch (error) {
+        return channelError(error, '保存渠道绑定失败')
+      }
+    },
+
+    async enableWorkboard(): Promise<WorkboardEnableResultView> {
+      if (!options.enableWorkboard) {
+        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, 'Workboard 启用能力未接线')
+      }
+      let result
+      try {
+        result = await options.enableWorkboard()
+      } catch {
+        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '启用 Workboard 失败')
+      }
+      if (!result.ok) {
+        throw new AppError(
+          ERROR_CODES.PLUGIN_OPERATION_FAILED,
+          result.error || '启用 Workboard 失败'
+        )
+      }
+      return { enabled: true, alreadyEnabled: result.alreadyEnabled }
+    }
+  }
+}

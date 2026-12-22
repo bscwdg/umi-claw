@@ -1,10 +1,34 @@
 import { HOST_IPC } from '../shared/hostIpc'
 import { PLUGIN_IPC } from '../shared/pluginIpc'
+import { AGENTS_IPC } from '../shared/agentsIpc'
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { TerminalRuntime } from '../../src/types/terminal'
 import type { ChannelPluginKey, ChannelPluginPresence, ChannelStatus } from '../../src/types/channels'
 import type { PluginStatus } from '../main/kernel'
+import type {
+  AgentChannelView,
+  AgentChannelsSetView,
+  AgentAbortSessionResultView,
+  AgentCollaborationInput,
+  AgentCollaborationResultView,
+  AgentCreateInput,
+  AgentCreateResultView,
+  AgentDeleteResultView,
+  AgentRosterView,
+  AgentSessionsView,
+  AgentTeamCreateInput,
+  AgentTeamCreateResultView,
+  AgentUpdateInput,
+  AgentUpdateResultView,
+  WorkboardCardResultView,
+  WorkboardCardView,
+  WorkboardDispatchResultView,
+  WorkboardEnableResultView,
+  WorkboardListView,
+  WorkboardStatusView,
+  WorkboardTaskCreateInput
+} from '../main/agents/types'
 import type {
   VoiceAudioPayload,
   VoiceCatalogFile,
@@ -291,6 +315,43 @@ const api = {
       /** true = 强制重新取数（忽略缓存） */
       refresh?: boolean
     }) => call<SessionUsageSummaryView>('usage:sessions:summary', params ?? {})
+  },
+
+  // 多 Agent 管理 / 协作工作台（P1a–P2）
+  agents: {
+    roster: () => call<AgentRosterView>(AGENTS_IPC.rosterList),
+    updateCollaboration: (input: AgentCollaborationInput) =>
+      call<AgentCollaborationResultView>(AGENTS_IPC.collaborationSet, input),
+    setDefault: (agentId: string) =>
+      call<AgentUpdateResultView>(AGENTS_IPC.defaultSet, agentId),
+    update: (input: AgentUpdateInput) =>
+      call<AgentUpdateResultView>(AGENTS_IPC.agentUpdate, input),
+    create: (input: AgentCreateInput) =>
+      call<AgentCreateResultView>(AGENTS_IPC.agentCreate, input),
+    createTeam: (input: AgentTeamCreateInput) =>
+      call<AgentTeamCreateResultView>(AGENTS_IPC.teamCreate, input),
+    delete: (agentId: string) =>
+      call<AgentDeleteResultView>(AGENTS_IPC.agentDelete, agentId),
+    channels: {
+      get: (agentId: string) =>
+        call<AgentChannelView[]>(AGENTS_IPC.channelsGet, agentId),
+      set: (agentId: string, channels: string[]) =>
+        call<AgentChannelsSetView>(AGENTS_IPC.channelsSet, agentId, channels)
+    },
+    workboard: {
+      status: () => call<WorkboardStatusView>(AGENTS_IPC.workboardStatus),
+      list: () => call<WorkboardListView>(AGENTS_IPC.workboardList),
+      show: (id: string) => call<WorkboardCardResultView>(AGENTS_IPC.workboardShow, id),
+      enable: () => call<WorkboardEnableResultView>(AGENTS_IPC.workboardEnable),
+      create: (input: WorkboardTaskCreateInput) =>
+        call<WorkboardCardView>(AGENTS_IPC.workboardCreate, input),
+      move: (id: string, status: string) =>
+        call<WorkboardCardView>(AGENTS_IPC.workboardMove, { id, status }),
+      dispatch: () => call<WorkboardDispatchResultView>(AGENTS_IPC.workboardDispatch)
+    },
+    sessions: () => call<AgentSessionsView>(AGENTS_IPC.sessionsList),
+    abortSession: (sessionKey: string) =>
+      call<AgentAbortSessionResultView>(AGENTS_IPC.sessionsAbort, sessionKey)
   },
 
   // 诊断包（一键导出脱敏 zip；includeLogs 默认 false，日志可能含会话/笔记正文）

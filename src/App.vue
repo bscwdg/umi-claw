@@ -295,6 +295,13 @@ const navGroups = computed(() => [
     title: '控制台',
     items: [{ to: '/dashboard', icon: '🏠', label: '控制台' }]
   },
+  {
+    title: '多 Agent',
+    items: [
+      { to: '/agents', icon: '🤖', label: 'Agent 管理' },
+      { to: '/agents/work', icon: '🧭', label: 'Agent 工作台' }
+    ]
+  },
   // 营销域导航由 plugins/marketing/renderer.ts 贡献（Phase 3 装箱）
   {
     title: 'OpenClaw',

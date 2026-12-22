@@ -46,6 +46,7 @@ const ACCEPT = [
   ['terminal-sessions', 'test/terminal-sessions.accept.mjs'],
   // P45：宿主 IPC 行为级验收（env / claw / config / terminal 四组通道，fake registrar + 注入 deps）
   ['host-ipc', 'test/host-ipc.accept.mjs'],
+  ['agents', 'test/agents.accept.mjs'],
   // H1（增量 2）：traceId 贯通 + 诊断包/复制诊断（信封向后兼容）
   ['trace-id', 'test/trace-id.accept.mjs'],
   // 5.0：数据目录覆盖解析/校验（CLAW_DATA_DIR > data-location 覆盖 > 便携/默认）

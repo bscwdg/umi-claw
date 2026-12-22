@@ -30,6 +30,9 @@ const router = createRouter({
     { path: '/plugins', component: () => import('../views/PluginManager.vue') },
     // 运行指标（本地埋点：首启/首答/安装成功率；不上传、可关闭）
     { path: '/metrics', component: () => import('../views/Metrics.vue') },
+    // 多 Agent 管理与协作工作台（P1a–P2）
+    { path: '/agents', component: () => import('../views/agents/AgentsPage.vue') },
+    { path: '/agents/work', component: () => import('../views/agents/AgentsWorkPage.vue') },
     // work 域路由由 plugins/work/renderer.ts 贡献（Phase 2 装箱）
 
     // marketing 域路由由 plugins/marketing/renderer.ts 贡献（Phase 3 装箱）

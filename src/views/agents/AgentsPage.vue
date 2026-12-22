@@ -1,0 +1,753 @@
+<!--
+  src/views/agents/AgentsPage.vue —— 多 Agent 管理页
+  P1a 只读名册/详情；P1b 增加协作配置、渠道绑定、创建/编辑/删除、系统默认。
+  写操作全部经宿主 IPC → 官方 CLI / config patch，本页不直接改 openclaw.json。
+-->
+<template>
+  <div class="page-container agents-page">
+    <header class="page-head">
+      <div>
+        <h1>Agent 管理</h1>
+        <p class="page-sub">名册、协作关系、渠道路由与 Agent 生命周期</p>
+      </div>
+      <div class="agents-actions">
+        <button type="button" class="btn" :disabled="loading || busy" @click="load">刷新</button>
+        <button type="button" class="btn" :disabled="busy" @click="showTeamCreate = !showTeamCreate">
+          创建团队
+        </button>
+        <button type="button" class="btn btn-primary" :disabled="busy" @click="showCreate = !showCreate">
+          + 新建 Agent
+        </button>
+      </div>
+    </header>
+
+    <div v-if="error" class="alert alert-danger">{{ error }}</div>
+
+    <section v-if="showCreate" class="card agents-create">
+      <div class="agents-detail-head">
+        <div>
+          <h2>新建 Agent</h2>
+          <p class="text-muted text-sm">走官方 agents add；创建后自动出现在名册</p>
+        </div>
+        <button type="button" class="btn" :disabled="busy" @click="showCreate = false">取消</button>
+      </div>
+      <div class="agents-form-grid">
+        <label class="agents-field">
+          <span>Agent ID</span>
+          <input v-model="newId" class="form-input" placeholder="例如 researcher" />
+        </label>
+        <label class="agents-field">
+          <span>显示名（可选）</span>
+          <input v-model="newName" class="form-input" placeholder="留空使用 ID" />
+        </label>
+        <label class="agents-field">
+          <span>Workspace（可选，绝对路径）</span>
+          <input v-model="newWorkspace" class="form-input" placeholder="留空使用默认 workspace-<id>" />
+        </label>
+        <label class="agents-field">
+          <span>模型（可选）</span>
+          <input v-model="newModel" class="form-input" placeholder="provider/model" />
+        </label>
+        <label class="agents-field">
+          <span>角色模板（可选）</span>
+          <select v-model="newRole" class="form-select">
+            <option value="">普通 Agent</option>
+            <option value="coordinator">coordinator（首席协调）</option>
+            <option value="researcher">researcher</option>
+            <option value="writer">writer</option>
+            <option value="reviewer">reviewer</option>
+          </select>
+        </label>
+      </div>
+      <div class="agents-actions">
+        <button type="button" class="btn btn-primary" :disabled="busy" @click="createAgent">
+          {{ busy ? '创建中…' : '创建 Agent' }}
+        </button>
+      </div>
+      <p class="text-muted text-sm">
+        ID 只支持小写字母、数字、连字符和下划线；保留 ID（openclaw / crestodian）和已存在的 ID 会被拒绝。
+      </p>
+      <p v-if="newRole" class="text-muted text-sm">
+        角色模板需要临时停止网关，创建完成后会自动重新启动（若原本在运行）。
+      </p>
+    </section>
+
+    <section v-if="showTeamCreate" class="card agents-create">
+      <div class="agents-detail-head">
+        <div>
+          <h2>创建协作团队</h2>
+          <p class="text-muted text-sm">官方 agents team create：coordinator + researcher + writer + reviewer</p>
+        </div>
+        <button type="button" class="btn" :disabled="busy" @click="showTeamCreate = false">取消</button>
+      </div>
+      <div class="agents-form-grid">
+        <label class="agents-field">
+          <span>团队 ID 前缀（可选）</span>
+          <input v-model="teamPrefix" class="form-input" placeholder="例如 team" />
+        </label>
+        <label class="agents-field">
+          <span>Workspace 根目录（可选，绝对路径）</span>
+          <input v-model="teamWorkspaceRoot" class="form-input" placeholder="留空使用 OpenClaw 默认" />
+        </label>
+      </div>
+      <div class="agents-actions">
+        <button type="button" class="btn btn-primary" :disabled="busy" @click="askCreateTeam">
+          {{ busy ? '处理中…' : '创建协作团队' }}
+        </button>
+      </div>
+      <p class="text-muted text-sm">
+        需要临时停止网关；现有 Agent 保留，系统默认 owner 保持不变。协调者会单独创建，Umi 默认聊天入口不会自动切换。
+      </p>
+    </section>
+
+    <div v-if="loading && !roster" class="card empty-card">
+      <p class="empty-desc">正在读取 Agent 名册…</p>
+    </div>
+
+    <template v-else-if="roster">
+      <div v-if="roster.warnings.length" class="alert agents-warning">
+        <div v-for="(warning, index) in roster.warnings" :key="index">{{ warning }}</div>
+      </div>
+
+      <div class="grid-3 agents-stats">
+        <div class="card agents-stat">
+          <span class="text-sm text-muted">Agent 总数</span>
+          <strong class="agents-stat-value">{{ roster.agents.length }}</strong>
+        </div>
+        <div class="card agents-stat">
+          <span class="text-sm text-muted">系统默认 Agent</span>
+          <strong class="agents-stat-value">{{ roster.systemAgentId || '未设置' }}</strong>
+        </div>
+        <div class="card agents-stat">
+          <span class="text-sm text-muted">可委派（协调者）</span>
+          <strong class="agents-stat-value">{{ coordinatorCount }}</strong>
+        </div>
+      </div>
+
+      <div v-if="!roster.agents.length" class="card empty-card">
+        <p class="empty-title">还没有配置 Agent</p>
+        <p class="empty-desc">请先在 OpenClaw 中完成初始化，或到 OpenClaw Web 界面创建 Agent。</p>
+      </div>
+
+      <div v-else class="agents-layout">
+        <section class="agents-roster" aria-label="Agent 名册">
+          <div
+            v-for="agent in roster.agents"
+            :key="agent.id"
+            class="agents-card"
+            :class="{ 'agents-card-active': agent.id === selectedId }"
+            role="button"
+            tabindex="0"
+            @click="selectedId = agent.id"
+            @keydown.enter.prevent="selectedId = agent.id"
+            @keydown.space.prevent="selectedId = agent.id"
+          >
+            <div class="agents-card-head">
+              <span class="agents-avatar">{{ initialOf(agent) }}</span>
+              <span class="agents-card-title">
+                <strong>{{ agent.name }}</strong>
+                <span class="text-muted text-sm">{{ agent.id }}</span>
+              </span>
+              <span v-if="agent.isDefault" class="badge badge-green">默认</span>
+              <span v-if="agent.allowAgents.length" class="badge badge-blue">协调者</span>
+              <span v-if="agent.managedBy === 'character'" class="badge">角色托管</span>
+              <span v-if="agent.degraded" class="badge badge-yellow">降级</span>
+            </div>
+            <div class="agents-card-meta text-muted text-sm">
+              <span>{{ agent.model || '继承默认模型' }}</span>
+              <span>{{ agent.workspace || '默认 workspace' }}</span>
+            </div>
+            <div class="agents-card-meta text-muted text-sm">
+              <span>渠道绑定 {{ agent.bindings.length }}</span>
+              <span>可委派 {{ agent.allowAgents.length }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section v-if="selectedAgent" class="card agents-detail">
+          <div class="agents-detail-head">
+            <div>
+              <h2>{{ selectedAgent.name }}</h2>
+              <p class="text-muted text-sm">
+                {{ selectedAgent.id }} · {{ selectedAgent.isDefault ? '系统默认' : '非默认' }}
+                <template v-if="selectedAgent.managedBy === 'character'"> · 由大肥鱼模块托管</template>
+              </p>
+            </div>
+            <div class="agents-actions">
+              <button type="button" class="btn btn-sm" @click="openWeb">打开 Web 界面</button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :disabled="busy || !canEdit"
+                @click="editing ? cancelEdit() : startEdit()"
+              >
+                {{ editing ? '取消编辑' : '编辑基础信息' }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :disabled="busy || !selectedAgent || selectedAgent.isDefault"
+                @click="saveDefault"
+              >
+                设为系统默认
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-danger"
+                :disabled="busy || !canDelete"
+                :title="deleteHint"
+                @click="askDelete"
+              >
+                删除 Agent
+              </button>
+            </div>
+          </div>
+
+          <section class="agents-section">
+            <h3 class="agents-section-title">基本信息</h3>
+            <template v-if="editing">
+              <div class="agents-form-grid">
+                <label class="agents-field">
+                  <span>显示名</span>
+                  <input v-model="editName" class="form-input" />
+                </label>
+                <label class="agents-field">
+                  <span>模型（留空继承默认）</span>
+                  <input v-model="editModel" class="form-input" placeholder="provider/model" />
+                </label>
+                <label class="agents-field">
+                  <span>Workspace（绝对路径）</span>
+                  <input v-model="editWorkspace" class="form-input" />
+                </label>
+              </div>
+              <div class="agents-actions">
+                <button type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="saveEdit">
+                  保存基础信息
+                </button>
+                <button type="button" class="btn btn-sm" :disabled="busy" @click="cancelEdit">取消</button>
+              </div>
+            </template>
+            <dl v-else class="agents-fields">
+              <div>
+                <dt>模型</dt>
+                <dd>{{ selectedAgent.model || '继承默认模型' }}</dd>
+              </div>
+              <div>
+                <dt>Workspace</dt>
+                <dd class="agents-break">{{ selectedAgent.workspace || '未配置' }}</dd>
+              </div>
+              <div>
+                <dt>Agent Dir</dt>
+                <dd class="agents-break">{{ selectedAgent.agentDir || '未配置' }}</dd>
+              </div>
+              <div>
+                <dt>技能</dt>
+                <dd>
+                  {{
+                    selectedAgent.skills === undefined
+                      ? '继承默认'
+                      : selectedAgent.skills.length
+                        ? selectedAgent.skills.join('、')
+                        : '空（不加载技能）'
+                  }}
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="agents-section">
+            <h3 class="agents-section-title">协作关系</h3>
+            <template v-if="canEdit">
+              <div class="agents-check-list">
+                <label v-for="agent in roster.agents" :key="agent.id" class="agents-check">
+                  <input v-model="collabDraft" type="checkbox" :value="agent.id" />
+                  <span>
+                    {{ agent.name }}
+                    <span class="text-muted text-sm">
+                      ({{ agent.id }}{{ agent.id === selectedAgent.id ? ' · 自己' : '' }})
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <label class="agents-field">
+                <span>委托模式</span>
+                <select v-model="delegationDraft" class="form-select">
+                  <option value="">默认（不设置）</option>
+                  <option value="prefer">prefer（提示优先委派）</option>
+                  <option value="suggest">suggest（仅建议）</option>
+                </select>
+              </label>
+              <div class="agents-actions">
+                <button type="button" class="btn btn-sm btn-primary" :disabled="busy" @click="saveCollaboration">
+                  保存协作配置
+                </button>
+              </div>
+              <p class="text-muted text-sm">
+                保存后请重启网关生效。专家应保持可委派为空，避免递归派活。
+              </p>
+            </template>
+            <p v-else class="text-muted text-sm">大肥鱼由角色模块托管，协作配置在此只读。</p>
+          </section>
+
+          <section class="agents-section">
+            <h3 class="agents-section-title">渠道绑定</h3>
+            <div v-if="channelsError" class="alert alert-danger">{{ channelsError }}</div>
+            <p v-if="channelsLoading && !channels.length" class="text-muted text-sm">正在读取渠道…</p>
+            <p v-else-if="!channels.length" class="text-muted text-sm">当前没有可用的外部渠道配置。</p>
+            <template v-else>
+              <div class="agents-check-list">
+                <label v-for="channel in channels" :key="channel.id" class="agents-check">
+                  <input
+                    v-model="channelDraft"
+                    type="checkbox"
+                    :value="channel.id"
+                    :disabled="!canEdit || (channel.blockedReason !== null && !channel.bound)"
+                  />
+                  <span>
+                    {{ channel.label }}
+                    <span class="text-muted text-sm">
+                      ({{ channel.id }}{{ channel.accounts.length ? ` · ${channel.accounts.join(', ')}` : '' }})
+                    </span>
+                    <span v-if="channel.blockedReason" class="text-muted text-sm">
+                      ·
+                      {{
+                        channel.blockedReason === 'multi-account'
+                          ? '多账号渠道需在 OpenClaw 侧配置'
+                          : `已被 ${channel.blockedBy || '其它 Agent'} 占用`
+                      }}
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <div v-if="canEdit" class="agents-actions">
+                <button type="button" class="btn btn-sm btn-primary" :disabled="busy || channelsLoading" @click="saveChannels">
+                  保存渠道绑定
+                </button>
+              </div>
+              <p v-else class="text-muted text-sm">大肥鱼的渠道请在大肥鱼页面管理。</p>
+              <p class="text-muted text-sm">仅管理 channel 级绑定，不抢其它 Agent 已有路由。</p>
+            </template>
+          </section>
+        </section>
+      </div>
+    </template>
+
+    <ConfirmDialog
+      v-model:visible="confirmVisible"
+      :title="confirmTitle"
+      :message="confirmMessage"
+      :danger="confirmDanger"
+      :confirm-text="confirmText"
+      cancel-text="取消"
+      @confirm="runConfirmedAction"
+      @cancel="cancelConfirmedAction"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import { showToast } from '@/composables/useToast'
+import type {
+  AgentChannelView,
+  AgentRosterItem,
+  AgentRosterView
+} from '../../../electron/main/agents/types'
+
+const roster = ref<AgentRosterView | null>(null)
+const loading = ref(false)
+const error = ref('')
+const selectedId = ref('')
+const busy = ref(false)
+
+const showCreate = ref(false)
+const newId = ref('')
+const newName = ref('')
+const newWorkspace = ref('')
+const newModel = ref('')
+const newRole = ref('')
+const showTeamCreate = ref(false)
+const teamPrefix = ref('')
+const teamWorkspaceRoot = ref('')
+
+const editing = ref(false)
+const editName = ref('')
+const editModel = ref('')
+const editWorkspace = ref('')
+
+const collabDraft = ref<string[]>([])
+const delegationDraft = ref<'' | 'prefer' | 'suggest'>('')
+
+const channels = ref<AgentChannelView[]>([])
+const channelDraft = ref<string[]>([])
+const channelsLoading = ref(false)
+const channelsError = ref('')
+let channelRequest = 0
+
+const confirmVisible = ref(false)
+const confirmTitle = ref('请确认')
+const confirmMessage = ref('')
+const confirmDanger = ref(false)
+const confirmText = ref('确定')
+const confirmAction = ref<'delete' | 'create-role' | 'create-team' | null>(null)
+
+const selectedAgent = computed<AgentRosterItem | null>(
+  () => roster.value?.agents.find((agent) => agent.id === selectedId.value) ?? null
+)
+
+const coordinatorCount = computed(
+  () => roster.value?.agents.filter((agent) => agent.allowAgents.length > 0).length ?? 0
+)
+
+const canEdit = computed(() => Boolean(selectedAgent.value) && !selectedAgent.value?.managedBy)
+
+const deleteHint = computed(() => {
+  const agent = selectedAgent.value
+  if (!agent) return ''
+  if (agent.managedBy) return '大肥鱼由角色模块托管，不能在此删除'
+  if (agent.id === 'main') return 'main 是 Umi 默认入口，不能删除'
+  if (agent.isDefault) return '系统默认 Agent 不能删除，请先切换默认'
+  if ((roster.value?.agents.length ?? 0) <= 1) return '至少保留一个 Agent'
+  return ''
+})
+
+const canDelete = computed(() => Boolean(selectedAgent.value) && deleteHint.value === '')
+
+function errorMessage(value: unknown, fallback: string): string {
+  return value instanceof Error && value.message ? value.message : fallback
+}
+
+async function load(): Promise<void> {
+  loading.value = true
+  error.value = ''
+  try {
+    const next = await window.api.agents.roster()
+    roster.value = next
+    if (!next.agents.some((agent) => agent.id === selectedId.value)) {
+      selectedId.value =
+        next.agents.find((agent) => agent.isDefault)?.id ?? next.agents[0]?.id ?? ''
+    }
+  } catch (value) {
+    error.value = errorMessage(value, '读取 Agent 名册失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadChannels(agentId: string): Promise<void> {
+  const request = ++channelRequest
+  channelsLoading.value = true
+  channelsError.value = ''
+  try {
+    const list = await window.api.agents.channels.get(agentId)
+    if (request !== channelRequest) return
+    channels.value = list
+    channelDraft.value = list.filter((channel) => channel.bound).map((channel) => channel.id)
+  } catch (value) {
+    if (request !== channelRequest) return
+    channels.value = []
+    channelDraft.value = []
+    channelsError.value = errorMessage(value, '读取渠道绑定失败')
+  } finally {
+    if (request === channelRequest) channelsLoading.value = false
+  }
+}
+
+watch(
+  selectedAgent,
+  (agent) => {
+    editing.value = false
+    if (!agent) {
+      collabDraft.value = []
+      delegationDraft.value = ''
+      channels.value = []
+      channelDraft.value = []
+      channelsError.value = ''
+      return
+    }
+    editName.value = agent.name
+    editModel.value = agent.model ?? ''
+    editWorkspace.value = agent.workspace ?? ''
+    collabDraft.value = [...agent.allowAgents]
+    delegationDraft.value =
+      agent.delegationMode === 'prefer' || agent.delegationMode === 'suggest'
+        ? agent.delegationMode
+        : ''
+    channels.value = []
+    channelDraft.value = []
+    channelsError.value = ''
+    void loadChannels(agent.id)
+  },
+  { immediate: true }
+)
+
+function initialOf(agent: AgentRosterItem): string {
+  return (agent.name || agent.id).slice(0, 1).toUpperCase()
+}
+
+async function openWeb(): Promise<void> {
+  try {
+    await window.api.claw.openWeb()
+  } catch {
+    /* 外部浏览器打开失败不阻断页面 */
+  }
+}
+
+async function createAgent(): Promise<void> {
+  if (!newId.value.trim()) {
+    showToast('请填写 Agent ID', 'warning')
+    return
+  }
+  if (newRole.value) {
+    askCreateWithRole()
+    return
+  }
+  busy.value = true
+  try {
+    const created = await performCreateAgent('')
+    showToast('Agent 已创建；如名册未更新请重启网关', 'success')
+    selectedId.value = created.agentId
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '创建 Agent 失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+function resetCreateForm(): void {
+  newId.value = ''
+  newName.value = ''
+  newWorkspace.value = ''
+  newModel.value = ''
+  newRole.value = ''
+  showCreate.value = false
+}
+
+async function performCreateAgent(role: string) {
+  const created = await window.api.agents.create({
+    id: newId.value.trim(),
+    ...(newName.value.trim() ? { name: newName.value.trim() } : {}),
+    ...(newWorkspace.value.trim() ? { workspace: newWorkspace.value.trim() } : {}),
+    ...(newModel.value.trim() ? { model: newModel.value.trim() } : {}),
+    ...(role ? { role } : {})
+  })
+  resetCreateForm()
+  return created
+}
+
+async function runWithGatewayStopped<T>(action: () => Promise<T>): Promise<T> {
+  const status = (await window.api.claw.status()) as { running?: boolean } | null
+  const wasRunning = Boolean(status?.running)
+  if (wasRunning) await window.api.claw.stop()
+  try {
+    return await action()
+  } finally {
+    if (wasRunning) {
+      try {
+        await window.api.claw.start()
+        showToast('网关已恢复启动，请稍候就绪', 'info')
+      } catch (value) {
+        showToast(`网关重新启动失败：${errorMessage(value, '请手动启动网关')}`, 'error', 5000)
+      }
+    }
+  }
+}
+
+function askCreateWithRole(): void {
+  if (!newId.value.trim() || !newRole.value) return
+  confirmTitle.value = '按角色模板创建 Agent'
+  confirmMessage.value = `将先停止本地网关，按 ${newRole.value} 模板创建 Agent，完成后自动重新启动网关。请确认没有正在运行的重要会话或任务。`
+  confirmDanger.value = false
+  confirmText.value = '停止网关并创建'
+  confirmAction.value = 'create-role'
+  confirmVisible.value = true
+}
+
+async function runRoleCreate(): Promise<void> {
+  const role = newRole.value
+  if (!role) return
+  busy.value = true
+  try {
+    const created = await runWithGatewayStopped(() => performCreateAgent(role))
+    selectedId.value = created.agentId
+    showToast(`Agent 已按 ${role} 模板创建；网关已恢复启动`, 'success')
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '按角色模板创建 Agent 失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+function askCreateTeam(): void {
+  confirmTitle.value = '创建协作团队'
+  confirmMessage.value =
+    '将先停止本地网关，调用 agents team create 创建 coordinator + researcher + writer + reviewer，完成后自动重新启动网关。现有 Agent 保留，系统默认 owner 保持不变。'
+  confirmDanger.value = false
+  confirmText.value = '停止网关并创建'
+  confirmAction.value = 'create-team'
+  confirmVisible.value = true
+}
+
+async function performCreateTeam() {
+  const result = await window.api.agents.createTeam({
+    ...(teamPrefix.value.trim() ? { prefix: teamPrefix.value.trim() } : {}),
+    ...(teamWorkspaceRoot.value.trim() ? { workspaceRoot: teamWorkspaceRoot.value.trim() } : {})
+  })
+  teamPrefix.value = ''
+  teamWorkspaceRoot.value = ''
+  showTeamCreate.value = false
+  return result
+}
+
+async function runTeamCreate(): Promise<void> {
+  busy.value = true
+  try {
+    const result = await runWithGatewayStopped(() => performCreateTeam())
+    selectedId.value = result.coordinatorId ?? result.agentIds[0] ?? selectedId.value
+    showToast(
+      `协作团队已创建${result.note ? `；${result.note}` : ''}；网关已恢复启动`,
+      'success',
+      4000
+    )
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '创建协作团队失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+function startEdit(): void {
+  if (!selectedAgent.value) return
+  editing.value = true
+  editName.value = selectedAgent.value.name
+  editModel.value = selectedAgent.value.model ?? ''
+  editWorkspace.value = selectedAgent.value.workspace ?? ''
+}
+
+function cancelEdit(): void {
+  editing.value = false
+}
+
+async function saveEdit(): Promise<void> {
+  if (!selectedAgent.value) return
+  busy.value = true
+  try {
+    await window.api.agents.update({
+      agentId: selectedAgent.value.id,
+      name: editName.value,
+      model: editModel.value.trim() ? editModel.value : null,
+      ...(editWorkspace.value.trim() ? { workspace: editWorkspace.value } : {})
+    })
+    showToast('基础信息已保存；请重启网关生效', 'success')
+    editing.value = false
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '保存基础信息失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveCollaboration(): Promise<void> {
+  if (!selectedAgent.value) return
+  busy.value = true
+  try {
+    await window.api.agents.updateCollaboration({
+      agentId: selectedAgent.value.id,
+      allowAgents: [...collabDraft.value],
+      delegationMode: delegationDraft.value
+    })
+    showToast('协作配置已保存；请重启网关生效', 'success')
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '保存协作配置失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveDefault(): Promise<void> {
+  if (!selectedAgent.value) return
+  busy.value = true
+  try {
+    await window.api.agents.setDefault(selectedAgent.value.id)
+    showToast('系统默认 Agent 已更新', 'success')
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '设置系统默认失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveChannels(): Promise<void> {
+  if (!selectedAgent.value) return
+  busy.value = true
+  try {
+    await window.api.agents.channels.set(selectedAgent.value.id, [...channelDraft.value])
+    showToast('渠道绑定已保存', 'success')
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '保存渠道绑定失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+function askDelete(): void {
+  const agent = selectedAgent.value
+  if (!agent || !canDelete.value) return
+  confirmTitle.value = '删除 Agent'
+  confirmMessage.value = `确定删除 ${agent.name}（${agent.id}）吗？工作区和会话会由 OpenClaw 移到回收站；如果仍在运行任务/定时任务，请先到 OpenClaw 侧确认。`
+  confirmDanger.value = true
+  confirmText.value = '删除'
+  confirmAction.value = 'delete'
+  confirmVisible.value = true
+}
+
+async function runConfirmedAction(): Promise<void> {
+  const action = confirmAction.value
+  confirmAction.value = null
+  if (action === 'create-role') {
+    await runRoleCreate()
+    return
+  }
+  if (action === 'create-team') {
+    await runTeamCreate()
+    return
+  }
+  if (action !== 'delete' || !selectedAgent.value) return
+  busy.value = true
+  try {
+    const result = await window.api.agents.delete(selectedAgent.value.id)
+    if (result.failedCount > 0 || result.cronCleanupSkipped || result.purgeFailed) {
+      showToast(
+        `Agent 已删除，但有 ${result.failedCount} 项文件清理未完成${result.cronCleanupSkipped ? '、定时任务清理被跳过' : ''}，请检查 OpenClaw 日志`,
+        'warning',
+        5000
+      )
+    } else {
+      showToast('Agent 已删除', 'success')
+    }
+    await load()
+  } catch (value) {
+    showToast(errorMessage(value, '删除 Agent 失败'), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+function cancelConfirmedAction(): void {
+  confirmAction.value = null
+}
+
+onMounted(() => {
+  void load()
+})
+</script>
+
+<style src="./agents.css"></style>

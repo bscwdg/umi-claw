@@ -1,68 +1,17 @@
 // electron/main/character/agentPatchRunner.ts —— 用官方 CLI 写 agent 条目（主进程用）
 //
-// `openclaw agents add` 在非交互环境会卡住（实测），改用
+// `openclaw agents add` 在非交互环境会卡住（历史实测），改用
 // `openclaw config patch --file <tmp>`：非交互、带 schema 校验、单次落盘。
 // 失败只影响角色引导，不抛给宿主。
 
-import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createOpenClawCliRunner } from '../services/openClawCli'
+import type { CliRunResult, CliRunner, CliRunnerOptions } from '../services/openClawCli'
 import { buildAgentPatch, CHARACTER_AGENT_ID } from './agentConfig'
 
-export interface CliRunResult {
-  code: number
-  stdout: string
-  stderr: string
-}
-
-export interface CliRunner {
-  run(args: string[]): Promise<CliRunResult>
-}
-
-export interface CliRunnerOptions {
-  nodePath: string
-  cliPath: string
-  env: NodeJS.ProcessEnv
-  cwd?: string
-  timeoutMs?: number
-}
-
-/** 起一个官方 CLI 子进程并收集输出（超时杀进程） */
-export function createOpenClawCliRunner(options: CliRunnerOptions): CliRunner {
-  return {
-    run: (args) =>
-      new Promise<CliRunResult>((resolve) => {
-        const child = spawn(options.nodePath, [options.cliPath, ...args], {
-          cwd: options.cwd,
-          env: options.env,
-          windowsHide: true
-        })
-        let stdout = ''
-        let stderr = ''
-        const timeout = setTimeout(() => {
-          try {
-            child.kill()
-          } catch {
-            /* ignore */
-          }
-        }, options.timeoutMs ?? 60_000)
-        child.stdout?.on('data', (chunk: Buffer) => {
-          stdout += chunk.toString('utf8')
-        })
-        child.stderr?.on('data', (chunk: Buffer) => {
-          stderr += chunk.toString('utf8')
-        })
-        child.on('error', (error) => {
-          clearTimeout(timeout)
-          resolve({ code: -1, stdout, stderr: `${stderr}${error.message}` })
-        })
-        child.on('close', (code) => {
-          clearTimeout(timeout)
-          resolve({ code: code ?? -1, stdout, stderr })
-        })
-      })
-  }
-}
+export { createOpenClawCliRunner }
+export type { CliRunResult, CliRunner, CliRunnerOptions }
 
 export interface ApplyAgentPatchOptions {
   runner: CliRunner
@@ -130,4 +79,3 @@ export async function applyAgentPatch(
     }
   }
 }
-
