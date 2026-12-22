@@ -27,7 +27,7 @@ import {
   mapWorkboardShowPayload,
   readWorkboardPluginStatus
 } from './workboard'
-import { asFiniteNumber, asRecord, asString, stripBom } from './parse'
+import { asRecord, asString, stripBom } from './parse'
 import type {
   AgentAbortSessionResultView,
   AgentChannelView,
@@ -42,7 +42,6 @@ import type {
   AgentUpdateResultView,
   WorkboardCardResultView,
   WorkboardCardView,
-  WorkboardDispatchResultView,
   WorkboardEnableResultView,
   WorkboardListView,
   WorkboardStatusView
@@ -71,8 +70,6 @@ export interface AgentsClient {
   getWorkboardCard(id: string): Promise<WorkboardCardResultView>
   enableWorkboard(): Promise<WorkboardEnableResultView>
   createWorkboardCard(input: unknown): Promise<WorkboardCardView>
-  moveWorkboardCard(input: unknown): Promise<WorkboardCardView>
-  dispatchWorkboard(): Promise<WorkboardDispatchResultView>
   listSessions(): Promise<AgentSessionsView>
   abortSession(sessionKey: unknown): Promise<AgentAbortSessionResultView>
   updateCollaboration(input: unknown): Promise<AgentCollaborationResultView>
@@ -498,40 +495,6 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       const card = mapWorkboardShowPayload(result)
       if (!card) throw new AppError(ERROR_CODES.OPENCLAW_INVALID_OUTPUT, '创建任务失败')
       return card
-    },
-
-    async moveWorkboardCard(input: unknown): Promise<WorkboardCardView> {
-      const payload = asRecord(input)
-      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
-      requireWorkboardEnabled()
-      if (!isValidWorkboardCardId(payload.id)) {
-        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '任务 ID 不合法')
-      }
-      const status = normalizeWorkboardStatus(payload.status)
-      const result = await runCliJson(
-        ['workboard', 'move', payload.id, '--status', status, '--json'],
-        '更新任务状态失败',
-        ERROR_CODES.PLUGIN_OPERATION_FAILED
-      )
-      const card = mapWorkboardShowPayload(result)
-      if (!card) throw new AppError(ERROR_CODES.OPENCLAW_INVALID_OUTPUT, '更新任务状态失败')
-      return card
-    },
-
-    async dispatchWorkboard(): Promise<WorkboardDispatchResultView> {
-      requireWorkboardEnabled()
-      const result = await runCliJson(
-        ['workboard', 'dispatch', '--json'],
-        '派发 Workboard 任务失败',
-        ERROR_CODES.PLUGIN_OPERATION_FAILED
-      )
-      const record = asRecord(result) ?? {}
-      return {
-        gatewayUnavailable: record.gatewayUnavailable === true,
-        count: asFiniteNumber(record.count) ?? 0,
-        startedCount: Array.isArray(record.started) ? record.started.length : 0,
-        startFailuresCount: Array.isArray(record.startFailures) ? record.startFailures.length : 0
-      }
     },
 
     async listSessions(): Promise<AgentSessionsView> {

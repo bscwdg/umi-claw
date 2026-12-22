@@ -1,6 +1,6 @@
 import { HOST_IPC } from '../shared/hostIpc'
 import { PLUGIN_IPC } from '../shared/pluginIpc'
-import { AGENTS_IPC } from '../shared/agentsIpc'
+import { AGENTS_CHAT_EVENTS, AGENTS_IPC } from '../shared/agentsIpc'
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { TerminalRuntime } from '../../src/types/terminal'
@@ -10,6 +10,9 @@ import type {
   AgentChannelView,
   AgentChannelsSetView,
   AgentAbortSessionResultView,
+  AgentsChatEvent,
+  AgentsChatSendInput,
+  AgentsChatSendResultView,
   AgentCollaborationInput,
   AgentCollaborationResultView,
   AgentCreateInput,
@@ -23,7 +26,6 @@ import type {
   AgentUpdateResultView,
   WorkboardCardResultView,
   WorkboardCardView,
-  WorkboardDispatchResultView,
   WorkboardEnableResultView,
   WorkboardListView,
   WorkboardStatusView,
@@ -344,10 +346,24 @@ const api = {
       show: (id: string) => call<WorkboardCardResultView>(AGENTS_IPC.workboardShow, id),
       enable: () => call<WorkboardEnableResultView>(AGENTS_IPC.workboardEnable),
       create: (input: WorkboardTaskCreateInput) =>
-        call<WorkboardCardView>(AGENTS_IPC.workboardCreate, input),
-      move: (id: string, status: string) =>
-        call<WorkboardCardView>(AGENTS_IPC.workboardMove, { id, status }),
-      dispatch: () => call<WorkboardDispatchResultView>(AGENTS_IPC.workboardDispatch)
+        call<WorkboardCardView>(AGENTS_IPC.workboardCreate, input)
+    },
+    chat: {
+      send: (input: AgentsChatSendInput) =>
+        call<AgentsChatSendResultView>(AGENTS_IPC.chatSend, input),
+      cancel: (runId: string) =>
+        call<{ cancelled: boolean }>(AGENTS_IPC.chatCancel, { runId }),
+      onStream: (cb: (event: AgentsChatEvent) => void) => {
+        const handler = (_event: unknown, data: AgentsChatEvent) => cb(data)
+        ipcRenderer.on(AGENTS_CHAT_EVENTS.chunk, handler)
+        ipcRenderer.on(AGENTS_CHAT_EVENTS.done, handler)
+        ipcRenderer.on(AGENTS_CHAT_EVENTS.error, handler)
+        return () => {
+          ipcRenderer.off(AGENTS_CHAT_EVENTS.chunk, handler)
+          ipcRenderer.off(AGENTS_CHAT_EVENTS.done, handler)
+          ipcRenderer.off(AGENTS_CHAT_EVENTS.error, handler)
+        }
+      }
     },
     sessions: () => call<AgentSessionsView>(AGENTS_IPC.sessionsList),
     abortSession: (sessionKey: string) =>

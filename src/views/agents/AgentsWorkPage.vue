@@ -1,14 +1,15 @@
 <!--
   src/views/agents/AgentsWorkPage.vue —— 多 Agent 协作工作台
-  任务板：读取/创建/移动/派发官方 Workboard；会话：sessions --all-agents；
+  任务板：只读官方 Workboard + 创建记录（不提供派发/改状态）；会话：sessions --all-agents；
   子代理：从会话元数据识别，停止走官方 gateway call sessions.abort。
+  Workboard dispatch 受沙箱限制，团队/流水线统一启动入口是直接与 coordinator 对话。
 -->
 <template>
   <div class="page-container agents-page">
     <header class="page-head">
       <div>
         <h1>Agent 工作台</h1>
-        <p class="page-sub">任务板 + 会话 + 子代理（支持创建 / 移动 / 派发 / 停止）</p>
+        <p class="page-sub">任务板（只读/新建记录）+ 会话 + 子代理（支持停止会话）</p>
       </div>
       <div class="agents-actions">
         <button type="button" class="btn" :disabled="loading" @click="load">刷新</button>
@@ -143,19 +144,13 @@
           </div>
         </div>
 
-        <div class="agents-actions">
-          <button type="button" class="btn" :disabled="dispatching || taskBusy" @click="askDispatch">
-            {{ dispatching ? '派发中…' : '派发就绪任务' }}
-          </button>
-        </div>
-        <p v-if="dispatchNotice" class="alert alert-info agents-warning">{{ dispatchNotice }}</p>
         <p class="text-muted text-sm">
-          Workboard dispatch 受沙箱限制（可能返回 target agent is not sandboxed）；需要启动团队或子代理时，请直接与对应 coordinator 对话。
+          Workboard 在本页只用于查看与记录任务，不提供派发/改状态；启动团队或子代理请直接与对应 coordinator 对话（Workboard dispatch 受沙箱限制，可能返回 target agent is not sandboxed）。
         </p>
 
         <div v-if="!workboardCards.length" class="card empty-card">
           <p class="empty-title">暂无任务</p>
-          <p class="empty-desc">可以新建任务；派发会把 ready 任务变成子代理 worker 运行。</p>
+          <p class="empty-desc">可以新建任务记录；启动团队/子代理请直接与 coordinator 对话，不使用 Workboard dispatch。</p>
         </div>
 
         <template v-else>
@@ -225,16 +220,8 @@
             <p v-if="selectedCard.notes" class="agents-notes">{{ selectedCard.notes }}</p>
 
             <section class="agents-section">
-              <h3 class="agents-section-title">任务操作</h3>
+              <h3 class="agents-section-title">会话操作</h3>
               <div class="agents-actions">
-                <select v-model="statusDraft" class="form-select" aria-label="任务状态">
-                  <option v-for="option in STATUS_OPTIONS" :key="option.value" :value="option.value">
-                    {{ option.label }}
-                  </option>
-                </select>
-                <button type="button" class="btn btn-primary" :disabled="taskBusy" @click="saveStatus">
-                  {{ taskBusy ? '处理中…' : '更新状态' }}
-                </button>
                 <button
                   v-if="selectedCard.sessionKey"
                   type="button"
@@ -246,7 +233,7 @@
                 </button>
               </div>
               <p class="text-muted text-sm">
-                状态改动写官方 Workboard；停止会话走 gateway call sessions.abort。
+                任务状态在 OpenClaw 侧更新；本页不提供状态更新或派发。停止会话走 gateway call sessions.abort。
               </p>
             </section>
 
@@ -392,7 +379,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { showToast } from '@/composables/useToast'
 import type {
@@ -442,18 +429,6 @@ const PRIORITY_LABELS: Record<string, string> = {
   urgent: '紧急'
 }
 
-const STATUS_OPTIONS = [
-  'triage',
-  'backlog',
-  'todo',
-  'scheduled',
-  'ready',
-  'running',
-  'review',
-  'blocked',
-  'done'
-].map((value) => ({ value, label: STATUS_LABELS[value] ?? value }))
-
 const PRIORITY_OPTIONS = ['low', 'normal', 'high', 'urgent'].map((value) => ({
   value,
   label: PRIORITY_LABELS[value] ?? value
@@ -463,7 +438,6 @@ const tab = ref<'tasks' | 'sessions' | 'subagents'>('tasks')
 const loading = ref(false)
 const error = ref('')
 const taskBusy = ref(false)
-const dispatching = ref(false)
 const enabling = ref(false)
 const workboardStatus = ref<WorkboardStatusView | null>(null)
 const workboardCards = ref<WorkboardCardView[]>([])
@@ -472,9 +446,7 @@ const agents = ref<AgentRosterItem[]>([])
 const sessionsTotal = ref(0)
 const sessionsHasMore = ref(false)
 const selectedCardId = ref('')
-const statusDraft = ref('todo')
 const enableNotice = ref('')
-const dispatchNotice = ref('')
 
 const showCreateTask = ref(false)
 const taskTitle = ref('')
@@ -487,7 +459,7 @@ const confirmTitle = ref('请确认')
 const confirmMessage = ref('')
 const confirmDanger = ref(false)
 const confirmText = ref('确定')
-const confirmKind = ref<'enable' | 'dispatch' | 'abort' | null>(null)
+const confirmKind = ref<'enable' | 'abort' | null>(null)
 const pendingSessionKey = ref('')
 
 const selectedCard = computed(
@@ -685,20 +657,6 @@ async function createTask(): Promise<void> {
   }
 }
 
-async function saveStatus(): Promise<void> {
-  if (!selectedCard.value || !statusDraft.value) return
-  taskBusy.value = true
-  try {
-    await window.api.agents.workboard.move(selectedCard.value.id, statusDraft.value)
-    showToast('任务状态已更新', 'success')
-    await load()
-  } catch (value) {
-    showToast(errorMessage(value, '更新任务状态失败'), 'error')
-  } finally {
-    taskBusy.value = false
-  }
-}
-
 function askEnableWorkboard(): void {
   confirmTitle.value = '启用 Workboard'
   confirmMessage.value =
@@ -706,16 +664,6 @@ function askEnableWorkboard(): void {
   confirmDanger.value = false
   confirmText.value = '启用'
   confirmKind.value = 'enable'
-  confirmVisible.value = true
-}
-
-function askDispatch(): void {
-  confirmTitle.value = '派发就绪任务'
-  confirmMessage.value =
-    '将调用 Workboard dispatch，把 ready 任务派发为子代理 worker 运行；需要网关正在运行。受沙箱限制，部分 Agent 会被拒绝，失败时请直接与 coordinator 对话启动。'
-  confirmDanger.value = false
-  confirmText.value = '派发'
-  confirmKind.value = 'dispatch'
   confirmVisible.value = true
 }
 
@@ -757,33 +705,6 @@ async function runConfirmedAction(): Promise<void> {
     return
   }
 
-  if (kind === 'dispatch') {
-    if (dispatching.value) return
-    dispatching.value = true
-    try {
-      const result = await window.api.agents.workboard.dispatch()
-      if (result.gatewayUnavailable) {
-        dispatchNotice.value = '网关未运行，无法派发；请先在控制台启动网关。'
-        showToast('网关未运行，无法派发任务', 'warning')
-      } else if (
-        result.startFailuresCount > 0 ||
-        (result.startedCount === 0 && result.count > 0)
-      ) {
-        dispatchNotice.value = `派发未完全成功：计数 ${result.count}，启动 ${result.startedCount}，启动失败 ${result.startFailuresCount}。请直接与 coordinator 对话启动团队/子代理。`
-        showToast('部分任务启动失败', 'warning')
-      } else {
-        dispatchNotice.value = `已派发：计数 ${result.count}，启动 ${result.startedCount}，启动失败 ${result.startFailuresCount}。`
-        showToast('已派发就绪任务', 'success')
-      }
-      await load()
-    } catch (value) {
-      showToast(errorMessage(value, '派发任务失败'), 'error')
-    } finally {
-      dispatching.value = false
-    }
-    return
-  }
-
   if (kind === 'abort' && sessionKey) {
     taskBusy.value = true
     try {
@@ -797,14 +718,6 @@ async function runConfirmedAction(): Promise<void> {
     }
   }
 }
-
-watch(
-  selectedCard,
-  (card) => {
-    statusDraft.value = card?.status ?? 'todo'
-  },
-  { immediate: true }
-)
 
 onMounted(() => {
   void load()

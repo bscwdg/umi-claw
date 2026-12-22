@@ -176,13 +176,6 @@ export interface WorkboardTaskCreateInput {
   board?: string
 }
 
-export interface WorkboardDispatchResultView {
-  gatewayUnavailable: boolean
-  count: number
-  startedCount: number
-  startFailuresCount: number
-}
-
 export interface AgentAbortSessionResultView {
   aborted: boolean
 }
@@ -208,6 +201,26 @@ export interface AgentChannelsSetView {
   channels: AgentChannelView[]
   added: string[]
   removed: string[]
+}
+
+export interface AgentsChatSendInput {
+  agentId: string
+  text: string
+}
+
+export interface AgentsChatSendResultView {
+  runId: string
+  agentId: string
+  conversationKey: string
+}
+
+export interface AgentsChatEvent {
+  runId: string
+  agentId: string
+  kind: 'chunk' | 'done' | 'error'
+  text?: string
+  error?: string
+  aborted?: boolean
 }
 
 export interface WorkboardEnableResultView {

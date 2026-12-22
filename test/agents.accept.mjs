@@ -23,6 +23,7 @@ const bundles = {
   workboard: 'electron/main/agents/workboard.ts',
   sessions: 'electron/main/agents/sessions.ts',
   service: 'electron/main/agents/service.ts',
+  chat: 'electron/main/agents/chat.ts',
   ipc: 'electron/main/ipc/host/agents.ts',
   ipcConstants: 'electron/shared/agentsIpc.ts'
 }
@@ -43,8 +44,9 @@ const {
 } = mods.workboard
 const { buildSessionChain, mapSessionsPayload } = mods.sessions
 const { createAgentsClient } = mods.service
+const { createAgentsChatService } = mods.chat
 const { registerAgentsIpc } = mods.ipc
-const { AGENTS_IPC } = mods.ipcConstants
+const { AGENTS_IPC, AGENTS_CHAT_EVENTS } = mods.ipcConstants
 
 const r = new Recorder('多 Agent 管理/协作工作台（P1a–P2）')
 
@@ -442,6 +444,12 @@ await r.check('IPC1', 'IPC：只读通道注册、成功信封、show 参数校�
     Object.values(AGENTS_IPC).sort(),
     '所有契约通道都已注册'
   )
+  assert(
+    !Object.values(AGENTS_IPC).some(
+      (channel) => channel === 'agents:workboard:move' || channel === 'agents:workboard:dispatch'
+    ),
+    'Workboard 改状态/派发通道已移除（A-1）'
+  )
   const roster = await handlers.get(AGENTS_IPC.rosterList)(null)
   assertEq(roster.ok, true, 'roster 成功信封')
   const show = await handlers.get(AGENTS_IPC.workboardShow)(null, 'card-1')
@@ -824,7 +832,7 @@ await r.check('V6', 'service 角色模板/团队预设：参数、结果解析�
   return '角色/团队参数 ✓'
 })
 
-await r.check('V7', 'service P2：任务创建/移动/派发/停止会话与校验', async () => {
+await r.check('V7', 'service P2：任务创建/停止会话与校验', async () => {
   const calls = []
   const wbConfig = { ...config, plugins: { entries: { workboard: { enabled: true } } } }
   const runner = {
@@ -834,29 +842,6 @@ await r.check('V7', 'service P2：任务创建/移动/派发/停止会话与校�
         return {
           code: 0,
           stdout: JSON.stringify({ card: { id: 'card-1', title: '新任务', status: 'todo', labels: [] } }),
-          stderr: ''
-        }
-      }
-      if (args[0] === 'workboard' && args[1] === 'move') {
-        return {
-          code: 0,
-          stdout: JSON.stringify({ card: { id: 'card-1', title: '新任务', status: 'ready', labels: [] } }),
-          stderr: ''
-        }
-      }
-      if (args[0] === 'workboard' && args[1] === 'dispatch') {
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            promoted: [],
-            reclaimed: [],
-            blocked: [],
-            orchestrated: [],
-            count: 2,
-            gatewayUnavailable: false,
-            started: ['a', 'b'],
-            startFailures: []
-          }),
           stderr: ''
         }
       }
@@ -903,22 +888,10 @@ await r.check('V7', 'service P2：任务创建/移动/派发/停止会话与校�
     ],
     'create task 参数'
   )
-  const moved = await client.moveWorkboardCard({ id: 'card-1', status: 'ready' })
-  assertEq(moved.status, 'ready', '移动任务返回状态')
-  assertDeepEq(
-    calls[1],
-    ['workboard', 'move', 'card-1', '--status', 'ready', '--json'],
-    'move task 参数'
-  )
-  const dispatched = await client.dispatchWorkboard()
-  assertEq(dispatched.gatewayUnavailable, false, '派发 gateway 可用')
-  assertEq(dispatched.count, 2, '派发 count')
-  assertEq(dispatched.startedCount, 2, '派发 started 数')
-  assertEq(dispatched.startFailuresCount, 0, '派发失败数')
   const aborted = await client.abortSession('agent:main:subagent:1')
   assertEq(aborted.aborted, true, '停止会话')
   assertDeepEq(
-    calls[3],
+    calls[1],
     [
       'gateway',
       'call',
@@ -938,11 +911,6 @@ await r.check('V7', 'service P2：任务创建/移动/派发/停止会话与校�
     'VALIDATION_ERROR',
     '标题前导 -'
   )
-  await assertReject(
-    () => client.moveWorkboardCard({ id: 'card-1', status: 'bad' }),
-    'VALIDATION_ERROR',
-    '非法任务状态'
-  )
   await assertReject(() => client.abortSession('-bad'), 'VALIDATION_ERROR', '非法会话键')
   const disabledClient = createAgentsClient({
     dataDir: 'C:/fake-umi',
@@ -955,7 +923,7 @@ await r.check('V7', 'service P2：任务创建/移动/派发/停止会话与校�
     'PLUGIN_OPERATION_FAILED',
     'Workboard 未启用拒绝'
   )
-  return 'P2 控制 ✓'
+  return '任务创建/停止会话 ✓'
 })
 
 await r.check('V8', 'service 加固：端口动态生效/协作模式清空/非法输入拒绝', async () => {
@@ -1005,6 +973,138 @@ await r.check('V8', 'service 加固：端口动态生效/协作模式清空/非�
     '协作模式清空 patch'
   )
   return '加固项 ✓'
+})
+
+await r.check('CH1', '直接对话：按 agent 路由/流式事件/默认长空闲超时/取消', async () => {
+  const captured = []
+  const events = []
+  const gateway = {
+    createChatStream(input) {
+      captured.push(input)
+      const iterator = (async function* () {
+        yield { index: 1, delta: '你' }
+        yield { index: 2, delta: '好' }
+      })()
+      return {
+        iterator,
+        result: Promise.resolve({
+          text: '你好',
+          chunks: 2,
+          usage: null,
+          model: 'openclaw/alpha',
+          aborted: false,
+          ms: 1
+        }),
+        cancel() {}
+      }
+    }
+  }
+  const chat = createAgentsChatService({ gateway, now: () => 1000 })
+  const result = await chat.send({ agentId: 'alpha', text: '  hi  ' }, (event) => events.push(event))
+  assertEq(result.agentId, 'alpha', '返回 agentId')
+  assertEq(result.conversationKey, 'conv:agents:alpha:main', '按 agent 隔离会话键')
+  assertEq(captured[0].model, 'openclaw/alpha', '模型路由到指定 agent')
+  assertEq(captured[0].messages[0].content, 'hi', '输入去首尾空白')
+  assertEq(captured[0].idleTimeoutMs, 600000, '长任务默认 10 分钟空闲预算')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert(events.some((event) => event.kind === 'chunk' && event.text === '你'), 'chunk 事件')
+  assertEq(events.find((event) => event.kind === 'done')?.text, '你好', 'done 含完整文本')
+
+  let cancelCalled = false
+  const slow = createAgentsChatService({
+    gateway: {
+      createChatStream() {
+        const iterator = (async function* () {
+          yield { index: 1, delta: 'a' }
+          await new Promise(() => {})
+        })()
+        return {
+          iterator,
+          result: new Promise(() => {}),
+          cancel() {
+            cancelCalled = true
+          }
+        }
+      }
+    }
+  })
+  const slowResult = await slow.send({ agentId: 'alpha', text: 'x' }, () => {})
+  assertEq(slow.cancel(slowResult.runId), true, '取消活跃运行')
+  assertEq(cancelCalled, true, '取消调用 handle.cancel')
+  assertEq(slow.cancel('missing'), false, '未知 runId 取消失败')
+
+  const cancelEvents = []
+  let releaseIterator = null
+  let resolveResult = null
+  const cancellable = createAgentsChatService({
+    gateway: {
+      createChatStream() {
+        const iterator = (async function* () {
+          yield { index: 1, delta: 'a' }
+          await new Promise((resolve) => {
+            releaseIterator = resolve
+          })
+        })()
+        const result = new Promise((resolve) => {
+          resolveResult = () =>
+            resolve({ text: 'a', chunks: 1, usage: null, model: '', aborted: true, ms: 1 })
+        })
+        return {
+          iterator,
+          result,
+          cancel() {
+            releaseIterator?.()
+            resolveResult?.()
+          }
+        }
+      }
+    }
+  })
+  const cancellableResult = await cancellable.send(
+    { agentId: 'alpha', text: 'x' },
+    (event) => cancelEvents.push(event)
+  )
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  assertEq(cancellable.cancel(cancellableResult.runId), true, '取消活跃运行（可结束流）')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const cancelledDone = cancelEvents.find((event) => event.kind === 'done')
+  assertEq(cancelledDone?.aborted, true, '取消后 done 标记 aborted')
+  assertEq(cancelledDone?.text, 'a', '取消后保留已收到文本')
+  assertEq(cancellable.cancel(cancellableResult.runId), false, '流结束后取消返回 false')
+
+  const errorEvents = []
+  const failing = createAgentsChatService({
+    gateway: {
+      createChatStream() {
+        const iterator = (async function* () {
+          yield { index: 1, delta: '部分' }
+          throw new Error('boom')
+        })()
+        return {
+          iterator,
+          result: Promise.reject(new Error('boom')),
+          cancel() {}
+        }
+      }
+    }
+  })
+  await failing.send({ agentId: 'alpha', text: 'x' }, (event) => errorEvents.push(event))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert(
+    errorEvents.some((event) => event.kind === 'error' && event.error === 'boom'),
+    '流错误映射为 error 事件'
+  )
+  await assertReject(
+    () => chat.send({ agentId: '!!!', text: 'x' }, () => {}),
+    'VALIDATION_ERROR',
+    '不可表示 agentId 拒绝'
+  )
+  await assertReject(
+    () => chat.send({ agentId: 'alpha', text: '   ' }, () => {}),
+    'VALIDATION_ERROR',
+    '空消息拒绝'
+  )
+  return '直接对话 ✓'
 })
 
 await r.check('IPC3', 'IPC 写通道：collaboration/default/create/update/delete/channels/workboard enable', async () => {
@@ -1071,14 +1171,6 @@ await r.check('IPC3', 'IPC 写通道：collaboration/default/create/update/delet
       calls.push(['wb-create', input])
       return { id: 'card-1', title: 'T', status: 'todo', labels: [], events: [] }
     },
-    async moveWorkboardCard(input) {
-      calls.push(['wb-move', input])
-      return { id: 'card-1', title: 'T', status: 'ready', labels: [], events: [] }
-    },
-    async dispatchWorkboard() {
-      calls.push(['wb-dispatch'])
-      return { gatewayUnavailable: false, count: 0, startedCount: 0, startFailuresCount: 0 }
-    },
     async abortSession(sessionKey) {
       calls.push(['abort', sessionKey])
       return { aborted: true }
@@ -1105,17 +1197,64 @@ await r.check('IPC3', 'IPC 写通道：collaboration/default/create/update/delet
   assertEq(enable.ok, true, 'workboard enable 信封')
   const wbCreate = await handlers.get(AGENTS_IPC.workboardCreate)(null, { title: 'T' })
   assertEq(wbCreate.ok, true, 'workboard create 信封')
-  const wbMove = await handlers.get(AGENTS_IPC.workboardMove)(null, { id: 'card-1', status: 'ready' })
-  assertEq(wbMove.ok, true, 'workboard move 信封')
-  const wbDispatch = await handlers.get(AGENTS_IPC.workboardDispatch)(null)
-  assertEq(wbDispatch.ok, true, 'workboard dispatch 信封')
   const abort = await handlers.get(AGENTS_IPC.sessionsAbort)(null, 'agent:main:subagent:1')
   assertEq(abort.ok, true, 'sessions abort 信封')
   assertDeepEq(calls[0], ['collab', { agentId: 'main', allowAgents: [] }], 'collab 透传')
   assertDeepEq(calls[1], ['default', 'main'], 'default 透传')
   assertDeepEq(calls[7], ['channels-set', 'main', ['qqbot']], 'channels set 透传')
-  assertDeepEq(calls[12], ['abort', 'agent:main:subagent:1'], 'abort 透传')
+  assertDeepEq(calls[10], ['abort', 'agent:main:subagent:1'], 'abort 透传')
   return '写通道 ✓'
+})
+
+await r.check('IPC4', 'IPC 直接对话：send 推流事件、cancel 与参数校验', async () => {
+  const handlers = new Map()
+  const ipc = {
+    handle(channel, listener) {
+      handlers.set(channel, listener)
+    }
+  }
+  const sent = []
+  const chat = {
+    async send(input, emit) {
+      assertEq(input.agentId, 'alpha', 'send 参数 agentId')
+      if (input.text === 'err') {
+        emit({ runId: 'r2', agentId: 'alpha', kind: 'error', error: 'boom' })
+        return { runId: 'r2', agentId: 'alpha', conversationKey: 'conv:agents:alpha:main' }
+      }
+      emit({ runId: 'r1', agentId: 'alpha', kind: 'chunk', text: 'hi' })
+      emit({ runId: 'r1', agentId: 'alpha', kind: 'done', text: 'hi' })
+      return { runId: 'r1', agentId: 'alpha', conversationKey: 'conv:agents:alpha:main' }
+    },
+    cancel(runId) {
+      return runId === 'r1'
+    }
+  }
+  registerAgentsIpc(ipc, { client: {}, chat })
+  const sender = {
+    isDestroyed: () => false,
+    send: (channel, payload) => sent.push([channel, payload])
+  }
+  const result = await handlers.get(AGENTS_IPC.chatSend)({ sender }, { agentId: 'alpha', text: 'hi' })
+  assertEq(result.ok, true, 'chat send 信封')
+  assertEq(sent[0][0], AGENTS_CHAT_EVENTS.chunk, 'chunk 通道')
+  assertEq(sent[1][0], AGENTS_CHAT_EVENTS.done, 'done 通道')
+  assertEq(sent[1][1].text, 'hi', 'done 载荷')
+  const cancel = await handlers.get(AGENTS_IPC.chatCancel)(null, { runId: 'r1' })
+  assertEq(cancel.ok, true, 'cancel 信封')
+  assertEq(cancel.data.cancelled, true, '取消结果')
+  const errorResult = await handlers.get(AGENTS_IPC.chatSend)({ sender }, { agentId: 'alpha', text: 'err' })
+  assertEq(errorResult.ok, true, 'error 事件仍走成功信封')
+  assertEq(sent[sent.length - 1][0], AGENTS_CHAT_EVENTS.error, 'error 通道')
+  const beforeDestroyed = sent.length
+  await handlers.get(AGENTS_IPC.chatSend)(
+    { sender: { isDestroyed: () => true, send: () => sent.push(['bad', null]) } },
+    { agentId: 'alpha', text: 'hi' }
+  )
+  assertEq(sent.length, beforeDestroyed, 'sender 已销毁时不发送事件')
+  const missing = await handlers.get(AGENTS_IPC.chatCancel)(null, {})
+  assertEq(missing.ok, false, '缺 runId 拒绝')
+  assertEq(missing.error.code, 'VALIDATION_ERROR', '缺 runId 错误码')
+  return '对话通道 ✓'
 })
 
 const result = r.toJSON({ bundles })

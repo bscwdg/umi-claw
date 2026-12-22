@@ -9,8 +9,6 @@ export const AGENTS_IPC = {
   workboardShow: 'agents:workboard:show',
   workboardEnable: 'agents:workboard:enable',
   workboardCreate: 'agents:workboard:create',
-  workboardMove: 'agents:workboard:move',
-  workboardDispatch: 'agents:workboard:dispatch',
   sessionsList: 'agents:sessions:list',
   sessionsAbort: 'agents:sessions:abort',
   collaborationSet: 'agents:collaboration:set',
@@ -20,5 +18,14 @@ export const AGENTS_IPC = {
   agentDelete: 'agents:agent:delete',
   teamCreate: 'agents:team:create',
   channelsGet: 'agents:channels:get',
-  channelsSet: 'agents:channels:set'
+  channelsSet: 'agents:channels:set',
+  chatSend: 'agents:chat:send',
+  chatCancel: 'agents:chat:cancel'
+} as const
+
+/** 直接对话的流式事件（主进程 → 渲染端） */
+export const AGENTS_CHAT_EVENTS = {
+  chunk: 'agents:chat:chunk',
+  done: 'agents:chat:done',
+  error: 'agents:chat:error'
 } as const

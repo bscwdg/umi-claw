@@ -174,6 +174,14 @@
               </p>
             </div>
             <div class="agents-actions">
+              <button
+                v-if="selectedAgent.managedBy !== 'character'"
+                type="button"
+                class="btn btn-sm btn-primary"
+                @click="toggleChat"
+              >
+                {{ chatOpen ? '收起对话' : '直接对话' }}
+              </button>
               <button type="button" class="btn btn-sm" @click="openWeb">打开 Web 界面</button>
               <button
                 type="button"
@@ -202,6 +210,63 @@
               </button>
             </div>
           </div>
+
+          <section v-if="chatOpen" class="agents-section agents-chat">
+            <div class="agents-detail-head">
+              <div>
+                <h3 class="agents-section-title">直接对话 · {{ selectedAgent.name }}</h3>
+                <p class="text-muted text-sm">
+                  向 {{ selectedAgent.id }} 发消息；团队/子代理从 Coordinator 对话启动，长任务会持续等待，可随时停止。
+                </p>
+              </div>
+              <button type="button" class="btn btn-sm" :disabled="chatSending" @click="closeChat">
+                关闭对话
+              </button>
+            </div>
+            <div ref="chatLogRef" class="agents-chat-messages" role="log" aria-live="polite">
+              <p v-if="!chatMessages.length" class="text-muted text-sm">还没有消息。发送第一条消息开始对话。</p>
+              <div
+                v-for="(message, index) in chatMessages"
+                :key="index"
+                class="agents-chat-msg"
+                :class="'agents-chat-' + message.role"
+              >
+                <span class="agents-chat-role">{{ message.role === 'user' ? '我' : selectedAgent.name }}</span>
+                <div class="agents-chat-text">
+                  {{ message.text || (message.pending ? '思考中…' : '') }}
+                </div>
+              </div>
+            </div>
+            <p v-if="chatError" class="alert alert-danger">{{ chatError }}</p>
+            <textarea
+              v-model="chatDraft"
+              class="form-textarea"
+              rows="3"
+              placeholder="给这个 Agent 发消息…"
+              :disabled="chatSending"
+            ></textarea>
+            <div class="agents-actions">
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="chatSending || !chatDraft.trim()"
+                @click="sendChat"
+              >
+                {{ chatSending ? '运行中…' : '发送' }}
+              </button>
+              <button v-if="chatSending" type="button" class="btn btn-danger" @click="stopChat">
+                停止
+              </button>
+              <button
+                type="button"
+                class="btn"
+                :disabled="chatSending || !chatMessages.length"
+                @click="clearChat"
+              >
+                清空对话
+              </button>
+            </div>
+          </section>
 
           <section class="agents-section">
             <h3 class="agents-section-title">基本信息</h3>
@@ -346,14 +411,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { showToast } from '@/composables/useToast'
 import type {
   AgentChannelView,
   AgentRosterItem,
-  AgentRosterView
+  AgentRosterView,
+  AgentsChatEvent
 } from '../../../electron/main/agents/types'
+
+interface ChatMessage {
+  role: 'user' | 'assistant'
+  text: string
+  pending?: boolean
+}
 
 const roster = ref<AgentRosterView | null>(null)
 const loading = ref(false)
@@ -384,6 +456,19 @@ const channelDraft = ref<string[]>([])
 const channelsLoading = ref(false)
 const channelsError = ref('')
 let channelRequest = 0
+
+const chatOpen = ref(false)
+const chatAgentId = ref('')
+const chatMessages = ref<ChatMessage[]>([])
+const chatDraft = ref('')
+const chatSending = ref(false)
+const chatRunId = ref('')
+const chatError = ref('')
+const chatLogRef = ref<HTMLDivElement | null>(null)
+let chatCleanup: (() => void) | null = null
+let chatGeneration = 0
+let chatDisposed = false
+let pendingChatEvents: AgentsChatEvent[] = []
 
 const confirmVisible = ref(false)
 const confirmTitle = ref('请确认')
@@ -477,6 +562,7 @@ watch(
     channels.value = []
     channelDraft.value = []
     channelsError.value = ''
+    if (chatAgentId.value && chatAgentId.value !== agent.id) resetChatState()
     void loadChannels(agent.id)
   },
   { immediate: true }
@@ -491,6 +577,170 @@ async function openWeb(): Promise<void> {
     await window.api.claw.openWeb()
   } catch {
     /* 外部浏览器打开失败不阻断页面 */
+  }
+}
+
+function scrollChatToBottom(): void {
+  void nextTick(() => {
+    if (chatLogRef.value) chatLogRef.value.scrollTop = chatLogRef.value.scrollHeight
+  })
+}
+
+function resetChatState(): void {
+  chatGeneration += 1
+  pendingChatEvents = []
+  const runId = chatRunId.value
+  if (runId) {
+    void window.api.agents.chat.cancel(runId).catch(() => {
+      /* 切换/关闭时取消失败不阻断页面 */
+    })
+  }
+  chatOpen.value = false
+  chatAgentId.value = ''
+  chatMessages.value = []
+  chatDraft.value = ''
+  chatSending.value = false
+  chatRunId.value = ''
+  chatError.value = ''
+}
+
+function toggleChat(): void {
+  if (chatOpen.value) {
+    void closeChat()
+    return
+  }
+  if (!selectedAgent.value) return
+  chatOpen.value = true
+  chatAgentId.value = selectedAgent.value.id
+  chatError.value = ''
+}
+
+async function closeChat(): Promise<void> {
+  if (chatSending.value) await stopChat()
+  resetChatState()
+}
+
+async function stopChat(): Promise<void> {
+  chatGeneration += 1
+  pendingChatEvents = []
+  const runId = chatRunId.value
+  if (runId) {
+    try {
+      await window.api.agents.chat.cancel(runId)
+    } catch (value) {
+      showToast(errorMessage(value, '停止对话失败'), 'error')
+    }
+  }
+  chatRunId.value = ''
+  chatSending.value = false
+  const last = chatMessages.value[chatMessages.value.length - 1]
+  if (last?.role === 'assistant' && last.pending) {
+    last.pending = false
+    if (!last.text) last.text = '（已停止）'
+  }
+}
+
+function clearChat(): void {
+  if (chatSending.value) return
+  chatMessages.value = []
+  chatError.value = ''
+}
+
+function processChatEvent(event: AgentsChatEvent): void {
+  if (!chatOpen.value || !chatSending.value) return
+  const last = chatMessages.value[chatMessages.value.length - 1]
+  if (event.kind === 'chunk') {
+    const text = event.text ?? ''
+    if (!text) return
+    if (!last || last.role !== 'assistant') {
+      chatMessages.value.push({ role: 'assistant', text, pending: true })
+    } else {
+      last.pending = false
+      last.text += text
+    }
+    scrollChatToBottom()
+    return
+  }
+  if (event.kind === 'done') {
+    if (last?.role === 'assistant') {
+      last.pending = false
+      if (event.text) last.text = event.text
+    } else if (event.text) {
+      chatMessages.value.push({ role: 'assistant', text: event.text })
+    }
+    chatSending.value = false
+    chatRunId.value = ''
+    if (event.aborted) chatError.value = '已停止生成'
+    scrollChatToBottom()
+    return
+  }
+  if (last?.role === 'assistant' && last.pending) {
+    if (last.text) last.pending = false
+    else chatMessages.value.pop()
+  }
+  chatSending.value = false
+  chatRunId.value = ''
+  chatError.value = event.error || '对话失败'
+}
+
+function handleChatEvent(event: AgentsChatEvent): void {
+  if (!chatOpen.value || !chatSending.value) return
+  if (event.agentId !== chatAgentId.value) return
+  if (!chatRunId.value) {
+    if (pendingChatEvents.length < 200) pendingChatEvents.push(event)
+    return
+  }
+  if (event.runId !== chatRunId.value) return
+  processChatEvent(event)
+}
+
+async function sendChat(): Promise<void> {
+  const agent = selectedAgent.value
+  const text = chatDraft.value.trim()
+  if (!agent || !text || chatSending.value) return
+  const generation = ++chatGeneration
+  chatError.value = ''
+  chatAgentId.value = agent.id
+  chatOpen.value = true
+  chatMessages.value.push({ role: 'user', text })
+  chatMessages.value.push({ role: 'assistant', text: '', pending: true })
+  chatDraft.value = ''
+  chatRunId.value = ''
+  pendingChatEvents = []
+  chatSending.value = true
+  scrollChatToBottom()
+  try {
+    const result = await window.api.agents.chat.send({ agentId: agent.id, text })
+    if (
+      chatDisposed ||
+      generation !== chatGeneration ||
+      !chatSending.value ||
+      !chatOpen.value
+    ) {
+      void window.api.agents.chat.cancel(result.runId).catch(() => {
+        /* 已切换/关闭/卸载：取消失败不展示给用户 */
+      })
+      return
+    }
+    chatRunId.value = result.runId
+    const buffered = pendingChatEvents
+    pendingChatEvents = []
+    for (const event of buffered) {
+      if (!chatSending.value || chatRunId.value !== result.runId) break
+      if (event.runId === result.runId) processChatEvent(event)
+    }
+  } catch (value) {
+    if (chatDisposed || generation !== chatGeneration) return
+    const last = chatMessages.value[chatMessages.value.length - 1]
+    if (last?.role === 'assistant' && last.pending) {
+      if (last.text) last.pending = false
+      else chatMessages.value.pop()
+    }
+    chatSending.value = false
+    chatRunId.value = ''
+    if (!chatDraft.value) chatDraft.value = text
+    chatError.value = errorMessage(value, '发送失败')
+    showToast(chatError.value, 'error')
   }
 }
 
@@ -746,7 +996,22 @@ function cancelConfirmedAction(): void {
 }
 
 onMounted(() => {
+  chatCleanup = window.api.agents.chat.onStream(handleChatEvent)
   void load()
+})
+
+onUnmounted(() => {
+  chatDisposed = true
+  chatGeneration += 1
+  pendingChatEvents = []
+  chatCleanup?.()
+  chatCleanup = null
+  const runId = chatRunId.value
+  if (runId) {
+    void window.api.agents.chat.cancel(runId).catch(() => {
+      /* 卸载时取消失败忽略 */
+    })
+  }
 })
 </script>
 

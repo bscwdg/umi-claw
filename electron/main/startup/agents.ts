@@ -6,6 +6,8 @@
 import type { HostIpcRegistrar } from '../ipc/host/types'
 import { registerAgentsIpc } from '../ipc/host/agents'
 import { createAgentsClient } from '../agents/service'
+import { createAgentsChatService } from '../agents/chat'
+import type { GatewayApi } from '../services/gateway/types'
 
 export interface AgentsStartupConfig {
   getDataDir(): string
@@ -18,14 +20,21 @@ export interface AgentsStartupConfig {
 
 export function registerAgentsStartup(
   ipc: HostIpcRegistrar,
-  configManager: AgentsStartupConfig
+  configManager: AgentsStartupConfig,
+  getGateway: () => GatewayApi
 ): void {
+  const chat = createAgentsChatService({
+    // 延迟取 Gateway：即使将来 gateway 实例重建/接线顺序变化，也不会持有旧引用或启动即抛
+    gateway: { createChatStream: (input) => getGateway().createChatStream(input) },
+    logger: (message) => console.log(message)
+  })
   registerAgentsIpc(ipc, {
     client: createAgentsClient({
       dataDir: configManager.getDataDir(),
       nodePath: configManager.getNodePath(),
       enableWorkboard: () => configManager.ensureOpenClawPluginEnabled('workboard'),
       gatewayPort: () => configManager.getConfig().port || 3213
-    })
+    }),
+    chat
   })
 }

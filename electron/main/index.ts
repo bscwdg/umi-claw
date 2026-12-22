@@ -1190,7 +1190,7 @@ function registerIpcHandlers(): void {
     setGate: async (enabled) => applyApprovalGateConfig(approvalGateTarget(configManager.getDataDir(), resourcesRoot()), enabled)
   })
   registerSessionUsage(ipcMain, configManager) // Phase 2.6 模型用量（薄接线，逻辑在 services/sessionUsage.ts）
-  registerAgentsStartup(ipcMain, configManager) // 多 Agent 管理/工作台（P1a–P2；组装在 startup/agents.ts）
+  registerAgentsStartup(ipcMain, configManager, () => getWorkGatewayClient()) // 多 Agent 管理/工作台（组装在 startup/agents.ts）
   // OpenClaw 进程管理（4.1 WP5-a 第四批拆到 ipc/host/claw.ts）
   registerClawIpc(ipcMain, {
     isEnvUpdateInFlight: () => envUpdateInFlight,
