@@ -54,8 +54,7 @@ import { registerMiscIpc } from './ipc/host/misc'
 import { registerSkillsIpc } from './ipc/host/skills'
 import { registerChannelsIpc } from './ipc/host/channels'
 import { registerConfigIpc } from './ipc/host/config'
-import { registerAgentsIpc } from './ipc/host/agents'
-import { createAgentsClient } from './agents/service'
+import { registerAgentsStartup } from './startup/agents'
 import { registerApprovalIpc } from './ipc/host/approvals'
 import { registerAppRouteIpc } from './ipc/host/appRoute'
 import { createApprovalClient, readGatewayToken } from './services/approvalClient'
@@ -1191,15 +1190,7 @@ function registerIpcHandlers(): void {
     setGate: async (enabled) => applyApprovalGateConfig(approvalGateTarget(configManager.getDataDir(), resourcesRoot()), enabled)
   })
   registerSessionUsage(ipcMain, configManager) // Phase 2.6 模型用量（薄接线，逻辑在 services/sessionUsage.ts）
-  // 多 Agent 管理 / 协作工作台（P1a 只读；数据在 electron/main/agents/）
-  registerAgentsIpc(ipcMain, {
-    client: createAgentsClient({
-      dataDir: configManager.getDataDir(),
-      nodePath: configManager.getNodePath(),
-      enableWorkboard: () => configManager.ensureOpenClawPluginEnabled('workboard'),
-      gatewayPort: () => configManager.getConfig().port || 3213
-    })
-  })
+  registerAgentsStartup(ipcMain, configManager) // 多 Agent 管理/工作台（P1a–P2；组装在 startup/agents.ts）
   // OpenClaw 进程管理（4.1 WP5-a 第四批拆到 ipc/host/claw.ts）
   registerClawIpc(ipcMain, {
     isEnvUpdateInFlight: () => envUpdateInFlight,
