@@ -9,11 +9,13 @@ import { isValidWorkboardCardId } from '../../agents/workboard'
 import type { AgentsClient } from '../../agents/service'
 import type { AgentsChatEvent } from '../../agents/types'
 import type { AgentsChatService } from '../../agents/chat'
+import type { WorkflowRoute } from '../../services/workflowRoute'
 import { withTracedIpc, type HostIpcRegistrar } from './types'
 
 export interface AgentsIpcDeps {
   client: AgentsClient
   chat?: AgentsChatService
+  workflow?: WorkflowRoute
 }
 
 function ok<T>(data: T): { ok: true; data: T } {
@@ -189,6 +191,38 @@ export function registerAgentsIpc(ipc: HostIpcRegistrar, deps: AgentsIpcDeps): v
         throw new AppError(ERROR_CODES.VALIDATION_ERROR, '缺少 runId')
       }
       return ok({ cancelled: chat.cancel(runId.trim()) })
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  ipc.handle(AGENTS_IPC.workflowStart, async () => {
+    try {
+      const workflow = deps.workflow
+      if (!workflow) throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察尚未接线')
+      workflow.start()
+      return ok(workflow.status())
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  ipc.handle(AGENTS_IPC.workflowStop, async () => {
+    try {
+      const workflow = deps.workflow
+      if (!workflow) throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察尚未接线')
+      workflow.stop()
+      return ok(workflow.status())
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
+  ipc.handle(AGENTS_IPC.workflowStatus, async () => {
+    try {
+      const workflow = deps.workflow
+      if (!workflow) throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察尚未接线')
+      return ok(workflow.status())
     } catch (error) {
       return fail(error)
     }

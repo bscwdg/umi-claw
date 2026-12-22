@@ -33,6 +33,7 @@ const router = createRouter({
     // 多 Agent 管理与协作工作台（P1a–P2）
     { path: '/agents', component: () => import('../views/agents/AgentsPage.vue') },
     { path: '/agents/work', component: () => import('../views/agents/AgentsWorkPage.vue') },
+    { path: '/agents/workflow', component: () => import('../views/agents/WorkflowPage.vue') },
     // work 域路由由 plugins/work/renderer.ts 贡献（Phase 2 装箱）
 
     // marketing 域路由由 plugins/marketing/renderer.ts 贡献（Phase 3 装箱）

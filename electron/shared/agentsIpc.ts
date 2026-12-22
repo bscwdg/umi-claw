@@ -20,7 +20,10 @@ export const AGENTS_IPC = {
   channelsGet: 'agents:channels:get',
   channelsSet: 'agents:channels:set',
   chatSend: 'agents:chat:send',
-  chatCancel: 'agents:chat:cancel'
+  chatCancel: 'agents:chat:cancel',
+  workflowStart: 'agents:workflow:start',
+  workflowStop: 'agents:workflow:stop',
+  workflowStatus: 'agents:workflow:status'
 } as const
 
 /** 直接对话的流式事件（主进程 → 渲染端） */
@@ -28,4 +31,9 @@ export const AGENTS_CHAT_EVENTS = {
   chunk: 'agents:chat:chunk',
   done: 'agents:chat:done',
   error: 'agents:chat:error'
+} as const
+
+/** 工作流页实时事件（主进程 → 渲染端） */
+export const AGENTS_WORKFLOW_EVENTS = {
+  event: 'agents:workflow:event'
 } as const

@@ -1,6 +1,6 @@
 import { HOST_IPC } from '../shared/hostIpc'
 import { PLUGIN_IPC } from '../shared/pluginIpc'
-import { AGENTS_CHAT_EVENTS, AGENTS_IPC } from '../shared/agentsIpc'
+import { AGENTS_CHAT_EVENTS, AGENTS_IPC, AGENTS_WORKFLOW_EVENTS } from '../shared/agentsIpc'
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { TerminalRuntime } from '../../src/types/terminal'
@@ -31,6 +31,7 @@ import type {
   WorkboardStatusView,
   WorkboardTaskCreateInput
 } from '../main/agents/types'
+import type { WorkflowEventView, WorkflowRouteStatusView } from '../main/agents/workflow'
 import type {
   VoiceAudioPayload,
   VoiceCatalogFile,
@@ -363,6 +364,16 @@ const api = {
           ipcRenderer.off(AGENTS_CHAT_EVENTS.done, handler)
           ipcRenderer.off(AGENTS_CHAT_EVENTS.error, handler)
         }
+      }
+    },
+    workflow: {
+      start: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStart),
+      stop: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStop),
+      status: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStatus),
+      onEvent: (cb: (event: WorkflowEventView) => void) => {
+        const handler = (_event: unknown, data: WorkflowEventView) => cb(data)
+        ipcRenderer.on(AGENTS_WORKFLOW_EVENTS.event, handler)
+        return () => ipcRenderer.off(AGENTS_WORKFLOW_EVENTS.event, handler)
       }
     },
     sessions: () => call<AgentSessionsView>(AGENTS_IPC.sessionsList),

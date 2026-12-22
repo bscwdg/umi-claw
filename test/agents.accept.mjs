@@ -5,6 +5,8 @@
 //   2) service 用注入 runner/configText 验证 CLI 参数、回退与错误映射；
 //   3) IPC 用 fake registrar 验证通道/信封/参数校验。
 
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
@@ -15,7 +17,9 @@ import {
   bundleEntry,
   printResult,
   writeJson,
-  __dirname
+  __dirname,
+  repoRoot,
+  waitFor
 } from './_lib.mjs'
 
 const bundles = {
@@ -24,6 +28,9 @@ const bundles = {
   sessions: 'electron/main/agents/sessions.ts',
   service: 'electron/main/agents/service.ts',
   chat: 'electron/main/agents/chat.ts',
+  workflow: 'electron/main/agents/workflow.ts',
+  workflowRoute: 'electron/main/services/workflowRoute.ts',
+  workflowShared: 'electron/shared/agentsWorkflow.ts',
   ipc: 'electron/main/ipc/host/agents.ts',
   ipcConstants: 'electron/shared/agentsIpc.ts'
 }
@@ -45,10 +52,22 @@ const {
 const { buildSessionChain, mapSessionsPayload } = mods.sessions
 const { createAgentsClient } = mods.service
 const { createAgentsChatService } = mods.chat
+const {
+  mapWorkflowSnapshot,
+  mapWorkflowChanged,
+  mapWorkflowMessage,
+  clipWorkflowText
+} = mods.workflow
+const { createWorkflowRoute } = mods.workflowRoute
+const { buildWorkflowForest, summarizeWorkflow } = mods.workflowShared
 const { registerAgentsIpc } = mods.ipc
 const { AGENTS_IPC, AGENTS_CHAT_EVENTS } = mods.ipcConstants
+const routeLib = await import(
+  pathToFileURL(join(repoRoot, 'resources', 'workflow-route-lib.mjs')).href
+)
+const { classifyWorkflowEvent, sanitizeWorkflowEvent, sanitizeWorkflowSnapshot } = routeLib
 
-const r = new Recorder('多 Agent 管理/协作工作台（P1a–P2）')
+const r = new Recorder('多 Agent 管理/协作工作台（P1a–P2 + 工作流 V1）')
 
 async function assertReject(fn, code, label) {
   let error
@@ -1255,6 +1274,412 @@ await r.check('IPC4', 'IPC 直接对话：send 推流事件、cancel 与参数�
   assertEq(missing.ok, false, '缺 runId 拒绝')
   assertEq(missing.error.code, 'VALIDATION_ERROR', '缺 runId 错误码')
   return '对话通道 ✓'
+})
+
+await r.check('IPC5', 'IPC 工作流：start/stop/status 透传路由状态', async () => {
+  const handlers = new Map()
+  const ipc = {
+    handle(channel, listener) {
+      handlers.set(channel, listener)
+    }
+  }
+  const calls = []
+  const workflow = {
+    start() {
+      calls.push('start')
+    },
+    stop() {
+      calls.push('stop')
+    },
+    status() {
+      return { running: calls.includes('start') && !calls.includes('stop'), connected: true, connId: 'c1', lastError: '' }
+    }
+  }
+  registerAgentsIpc(ipc, { client: {}, workflow })
+  const started = await handlers.get(AGENTS_IPC.workflowStart)(null)
+  assertEq(started.ok, true, 'start 信封')
+  assertEq(started.data.connected, true, 'start 返回路由状态')
+  const status = await handlers.get(AGENTS_IPC.workflowStatus)(null)
+  assertEq(status.ok, true, 'status 信封')
+  assertEq(status.data.connId, 'c1', 'status 透传')
+  const stopped = await handlers.get(AGENTS_IPC.workflowStop)(null)
+  assertEq(stopped.ok, true, 'stop 信封')
+  assertDeepEq(calls, ['start', 'stop'], 'start/stop 调用顺序')
+  const missing = await (async () => {
+    const empty = new Map()
+    registerAgentsIpc(
+      { handle: (channel, listener) => empty.set(channel, listener) },
+      { client: {} }
+    )
+    return empty.get(AGENTS_IPC.workflowStart)(null)
+  })()
+  assertEq(missing.ok, false, '未接线返回失败信封')
+  assertEq(missing.error.code, 'OPENCLAW_NOT_READY', '未接线错误码')
+  return '工作流通道 ✓'
+})
+
+await r.check('WF1', 'workflow-route-lib：只分类 sessions.changed / session.message / socket.drain', () => {
+  assertDeepEq(
+    classifyWorkflowEvent({ event: 'sessions.changed', payload: { session: { key: 'a' } } }),
+    { type: 'session-changed', payload: { session: { key: 'a' } } },
+    'sessions.changed'
+  )
+  assertDeepEq(
+    classifyWorkflowEvent({ event: 'session.message', payload: { sessionKey: 'a' } }),
+    { type: 'session-message', payload: { sessionKey: 'a' } },
+    'session.message'
+  )
+  assertDeepEq(
+    classifyWorkflowEvent({ event: 'socket.drain', payload: { sessionKey: 'a' } }),
+    { type: 'session-drain', payload: { sessionKey: 'a' } },
+    'socket.drain'
+  )
+  assertEq(classifyWorkflowEvent({ event: 'tick', payload: {} }), null, 'tick 忽略')
+  assertEq(classifyWorkflowEvent(null), null, '空事件忽略')
+  assertDeepEq(
+    classifyWorkflowEvent({ event: 'session.message', payload: null }),
+    { type: 'session-message', payload: {} },
+    '非对象 payload 归一为空对象'
+  )
+  assertDeepEq(
+    sanitizeWorkflowEvent('session-changed', {
+      sessionKey: 'agent:main:root',
+      agentId: 'main',
+      reason: 'delete',
+      ts: 123
+    }),
+    { sessionKey: 'agent:main:root', agentId: 'main', reason: 'delete', ts: 123 },
+    '删除事件只保留白名单字段'
+  )
+  const sanitizedMessage = sanitizeWorkflowEvent('session-message', {
+    sessionKey: 'agent:main:main',
+    agentId: 'main',
+    message: { id: 'm1', role: 'assistant', content: 'hello', huge: { blob: true } }
+  })
+  assertEq(sanitizedMessage.message.content, 'hello', '消息保留正文')
+  assertEq(sanitizedMessage.message.huge, undefined, '消息丢弃未知大字段')
+  const sanitizedSnapshot = sanitizeWorkflowSnapshot({
+    subscribed: true,
+    list: { sessions: [{ key: 'k', agentId: 'main', huge: 'x' }], totalCount: 1, hasMore: false }
+  })
+  assertEq(sanitizedSnapshot.list.sessions[0].key, 'k', '快照保留 key')
+  assertEq(sanitizedSnapshot.list.sessions[0].huge, undefined, '快照丢弃未知大字段')
+  assertEq(sanitizedSnapshot.list.totalCount, 1, '快照保留 totalCount')
+  return '事件分类 ✓'
+})
+
+await r.check('WF2', 'workflow.ts：快照/父子/活跃字段/Token 归一化', () => {
+  const snapshot = mapWorkflowSnapshot({
+    subscribed: true,
+    list: {
+      sessions: [
+        {
+          agentId: 'main',
+          key: 'agent:main:root',
+          sessionId: 's-root',
+          status: 'idle',
+          totalTokens: 120,
+          totalTokensFresh: true,
+          contextTokens: 80,
+          updatedAt: 123
+        },
+        {
+          agentId: 'main',
+          key: 'agent:main:subagent:child',
+          sessionId: 's-child',
+          parentSessionKey: 'agent:main:root',
+          spawnedBy: 'agent:main:root',
+          spawnDepth: 1,
+          subagentRole: 'worker',
+          subagentRunState: 'active',
+          hasActiveRun: true,
+          activeRunIds: ['run-1', 2],
+          totalTokens: 30,
+          totalTokensFresh: false
+        },
+        { key: 'missing-agent' }
+      ],
+      totalCount: 9,
+      limitApplied: 100,
+      hasMore: true
+    }
+  })
+  assertEq(snapshot.sessions.length, 2, '缺 agentId 的行过滤')
+  assertEq(snapshot.totalCount, 9, 'totalCount')
+  assertEq(snapshot.limitApplied, 100, 'limitApplied')
+  assertEq(snapshot.hasMore, true, 'hasMore')
+  const child = snapshot.sessions.find((s) => s.key === 'agent:main:subagent:child')
+  assertEq(child.parentSessionKey, 'agent:main:root', 'parentSessionKey')
+  assertEq(child.subagentRunState, 'active', 'subagentRunState')
+  assertEq(child.hasActiveRun, true, 'hasActiveRun')
+  assertDeepEq(child.activeRunIds, ['run-1'], 'activeRunIds 只保留字符串')
+  assertEq(child.totalTokensFresh, false, 'totalTokensFresh')
+  return '快照归一化 ✓'
+})
+
+await r.check('WF3', 'workflow.ts：sessions.changed（祖先行/删除）与 session.message 文本', () => {
+  const changed = mapWorkflowChanged({
+    session: {
+      agentId: 'main',
+      key: 'agent:main:subagent:child',
+      sessionId: 's-child',
+      parentSessionKey: 'agent:main:root',
+      status: 'running'
+    },
+    ancestorSessions: [
+      { agentId: 'main', key: 'agent:main:root', sessionId: 's-root' },
+      { agentId: 'main', key: 'agent:main:root', sessionId: 's-root' }
+    ],
+    reason: 'update',
+    key: 'agent:main:subagent:child'
+  })
+  assertEq(changed.rows.length, 2, '关键行 + 去重祖先行')
+  assertEq(changed.rows[0].key, 'agent:main:subagent:child', '关键行在前')
+  assertEq(changed.reason, 'update', 'reason')
+  assertEq(changed.key, 'agent:main:subagent:child', 'key')
+  const deleted = mapWorkflowChanged({
+    sessionKey: 'agent:main:root',
+    agentId: 'main',
+    reason: 'delete'
+  })
+  assertEq(deleted.rows.length, 0, '删除事件无行')
+  assertEq(deleted.deletedKey, 'agent:main:root', '删除事件按 sessionKey 标记')
+  assertEq(deleted.reason, 'delete', '删除 reason')
+  const updated = mapWorkflowChanged({
+    session: {
+      agentId: 'main',
+      key: 'agent:main:root',
+      sessionId: 's-root',
+      status: 'running'
+    },
+    sessionId: 's-root',
+    reason: 'update'
+  })
+  assertEq(updated.rows.length, 1, '更新事件带行')
+  assertEq(updated.deletedKey, undefined, '顶层 sessionId 的更新事件不得当删除')
+
+  const message = mapWorkflowMessage({
+    sessionKey: 'agent:main:subagent:child',
+    agentId: 'main',
+    reason: 'assistant',
+    message: {
+      id: 'm-1',
+      timestamp: 456,
+      role: 'assistant',
+      content: [
+        { type: 'text', text: '第一段' },
+        { type: 'text', text: '第二段' }
+      ]
+    }
+  })
+  assertEq(message.key, 'agent:main:subagent:child', '会话键')
+  assertEq(message.agentId, 'main', 'agentId')
+  assertEq(message.role, 'assistant', 'role')
+  assertEq(message.text, '第一段\n第二段', '数组内容拼接')
+  assertEq(message.at, 456, '时间戳')
+  assertEq(message.messageId, 'm-1', 'messageId')
+  const textMessage = mapWorkflowMessage({
+    sessionKey: 'agent:main:main',
+    message: { content: 'plain\u0007text', role: 'user' }
+  })
+  assertEq(textMessage.text, 'plain text', '控制字符替换为空格')
+  assertEq(mapWorkflowMessage({ message: {} }).role, 'message', 'role 兜底')
+  assertEq(clipWorkflowText('a\nb', 1), 'a…', '裁剪保留省略')
+  return '事件与消息归一化 ✓'
+})
+
+await r.check('WF4', 'shared：父链森林（环断裂/父缺失）与 Token/活跃/子代理统计', () => {
+  const sessions = [
+    { key: 'root', totalTokens: 100, totalTokensFresh: true, status: 'active' },
+    {
+      key: 'child',
+      parentSessionKey: 'root',
+      spawnDepth: 1,
+      totalTokens: 20,
+      totalTokensFresh: false,
+      hasActiveRun: true
+    },
+    {
+      key: 'grandchild',
+      spawnedBy: 'child',
+      spawnDepth: 2,
+      subagentRole: 'worker',
+      subagentRunState: 'active',
+      totalTokens: 5
+    },
+    { key: 'cycle-a', parentSessionKey: 'cycle-b' },
+    { key: 'cycle-b', parentSessionKey: 'cycle-a' },
+    { key: 'orphan', parentSessionKey: 'missing' }
+  ]
+  const forest = buildWorkflowForest(sessions)
+  const byKey = new Map(forest.nodes.map((node) => [node.session.key, node]))
+  assertEq(byKey.get('root').depth, 0, 'root 深度 0')
+  assertEq(byKey.get('child').depth, 1, 'child 深度 1')
+  assertEq(byKey.get('grandchild').depth, 2, 'grandchild 深度 2')
+  assertEq(byKey.get('grandchild').parentKey, 'child', 'spawnedBy 也作父链')
+  assertEq(byKey.get('orphan').depth, 0, '父缺失当根')
+  assert(byKey.get('cycle-a').depth <= 1 && byKey.get('cycle-b').depth <= 1, '成环有限深度')
+  const stats = summarizeWorkflow(sessions)
+  assertEq(stats.total, 6, '总数')
+  assertEq(stats.active, 3, '活跃数（status/hasActiveRun/runState）')
+  assertEq(stats.subagents, 2, '子代理数（spawnDepth/subagentRole）')
+  assertEq(stats.totalTokens, 125, '总 Token')
+  assertEq(stats.freshTokens, 100, '新鲜 Token')
+  return '森林与统计 ✓'
+})
+
+function fakeChild() {
+  const child = new EventEmitter()
+  child.stdout = new EventEmitter()
+  child.stdout.setEncoding = () => {}
+  child.stderr = new EventEmitter()
+  child.stderr.setEncoding = () => {}
+  child.stdin = new EventEmitter()
+  child.writes = []
+  child.stdin.write = (data) => {
+    child.writes.push(data)
+    return true
+  }
+  child.killed = false
+  child.kill = () => {
+    if (child.killed) return
+    child.killed = true
+    child.emit('close', 0)
+  }
+  return child
+}
+
+await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offline/stop/refresh', () => {
+  const children = []
+  const events = []
+  const spawnOptions = []
+  const spawnArgs = []
+  let spawnCount = 0
+  const route = createWorkflowRoute({
+    nodePath: () => 'C:/fake-node',
+    scriptPath: () => 'C:/resources/workflow-route.mjs',
+    gatewayUrl: () => 'ws://127.0.0.1:3213',
+    gatewayToken: () => 'secret-token',
+    spawn: (_command, _args, options) => {
+      spawnCount += 1
+      spawnOptions.push(options)
+      spawnArgs.push(_args)
+      const child = fakeChild()
+      children.push(child)
+      return child
+    },
+    restartDelayMs: 5,
+    onEvent: (event) => events.push(event)
+  })
+  assertEq(route.status().running, false, '初始未运行')
+  route.start()
+  assertEq(route.status().running, true, 'start 后 running')
+  assertEq(spawnCount, 1, 'spawn 一次')
+  const child = children[0]
+  assertEq(spawnOptions[0].env.UMI_WORKFLOW_GATEWAY_URL, 'ws://127.0.0.1:3213', '传 URL')
+  assertEq(spawnOptions[0].env.UMI_WORKFLOW_GATEWAY_TOKEN, 'secret-token', '传 token')
+  assert(!JSON.stringify(spawnArgs[0]).includes('secret-token'), 'token 不进 argv')
+  child.stdout.emit('data', `${JSON.stringify({ type: 'reset' })}\n`)
+  child.stdout.emit('data', `${JSON.stringify({ type: 'ready', connId: 'conn-1' })}\n`)
+  assertEq(route.status().connected, true, 'ready 后 connected')
+  assertEq(route.status().connId, 'conn-1', 'connId')
+  child.stdout.emit(
+    'data',
+    `${JSON.stringify({
+      type: 'snapshot',
+      payload: { subscribed: true, list: { sessions: [{ agentId: 'main', key: 'agent:main:main' }] } }
+    })}\n`
+  )
+  child.stdout.emit(
+    'data',
+    `${JSON.stringify({
+      type: 'session-changed',
+      payload: { session: { agentId: 'main', key: 'agent:main:main', status: 'active' } }
+    })}\n`
+  )
+  child.stdout.emit(
+    'data',
+    `${JSON.stringify({
+      type: 'session-message',
+      payload: {
+        sessionKey: 'agent:main:main',
+        agentId: 'main',
+        message: { role: 'assistant', content: 'hello' }
+      }
+    })}\n`
+  )
+  const types = events.map((event) => event.type)
+  assert(types.includes('ready'), '转发 ready')
+  assert(types.includes('snapshot'), '转发 snapshot')
+  assert(types.includes('session-changed'), '转发 session-changed')
+  assert(types.includes('session-message'), '转发 session-message')
+  const messageEvent = events.find((event) => event.type === 'session-message')
+  assertEq(messageEvent.message.text, 'hello', 'message 已归一化')
+
+  route.start()
+  assertEq(spawnCount, 1, '重复 start 不 spawn')
+  assert(child.writes.some((line) => line.includes('"refresh"')), '重复 start 发 refresh')
+  route.stop()
+  assertEq(route.status().running, false, 'stop 后不再运行')
+  assertEq(child.killed, true, 'stop 杀子进程')
+  assert(events.some((event) => event.type === 'offline'), 'stop/关闭发 offline')
+  return '路由事件 ✓'
+})
+
+await r.check('WF6', 'workflowRoute：子进程异常/断线重连与错误状态', async () => {
+  const children = []
+  const events = []
+  let spawnCount = 0
+  const route = createWorkflowRoute({
+    nodePath: () => 'C:/fake-node',
+    scriptPath: () => 'C:/resources/workflow-route.mjs',
+    gatewayUrl: () => 'ws://127.0.0.1:3213',
+    gatewayToken: () => 't',
+    spawn: () => {
+      spawnCount += 1
+      const child = fakeChild()
+      children.push(child)
+      return child
+    },
+    restartDelayMs: 5,
+    onEvent: (event) => events.push(event)
+  })
+  route.start()
+  children[0].stdout.emit('data', `${JSON.stringify({ type: 'ready', connId: 'c1' })}\n`)
+  children[0].stdout.emit('data', `${JSON.stringify({ type: 'error', message: 'boom' })}\n`)
+  assertEq(route.status().lastError, 'boom', '记录 lastError')
+  children[0].emit('close', 1)
+  assertEq(route.status().connected, false, 'close 后断开')
+  assert(events.some((event) => event.type === 'offline'), '断线发 offline')
+  await waitFor(() => spawnCount >= 2, { timeout: 1000 })
+  assert(spawnCount >= 2, '断线自动重启')
+  route.stop()
+  return '重启 ✓'
+})
+
+await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workboard dispatch', () => {
+  const routeScript = readFileSync(join(repoRoot, 'resources', 'workflow-route.mjs'), 'utf8')
+  assert(routeScript.includes('sessions.subscribe'), '订阅 sessions')
+  const stripComments = (text) =>
+    text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  assert(!/workboard/i.test(stripComments(routeScript)), '路由脚本不碰 Workboard')
+  const routeService = readFileSync(
+    join(repoRoot, 'electron', 'main', 'services', 'workflowRoute.ts'),
+    'utf8'
+  )
+  assert(!/workboard/i.test(stripComments(routeService)), '路由服务不碰 Workboard')
+  const page = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'WorkflowPage.vue'), 'utf8')
+  assert(page.includes('workflow.onEvent'), '页面订阅实时事件')
+  assert(page.includes('session-message') || page.includes('session.message'), '页面展示消息日志')
+  const app = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf8')
+  assert(app.includes("to: '/agents/workflow'"), '导航有工作流入口')
+  const router = readFileSync(join(repoRoot, 'src', 'renderer', 'main.ts'), 'utf8')
+  assert(router.includes("path: '/agents/workflow'"), '路由注册工作流页面')
+  const preload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
+  assert(preload.includes('workflow:') && preload.includes('AGENTS_WORKFLOW_EVENTS'), 'preload 暴露 workflow')
+  const startup = readFileSync(join(repoRoot, 'electron', 'main', 'startup', 'agents.ts'), 'utf8')
+  assert(startup.includes('createWorkflowRoute') && startup.includes('workflow-route.mjs'), 'startup 创建工作流路由')
+  return '接线与只读边界 ✓'
 })
 
 const result = r.toJSON({ bundles })

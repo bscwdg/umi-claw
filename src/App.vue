@@ -299,7 +299,8 @@ const navGroups = computed(() => [
     title: '多 Agent',
     items: [
       { to: '/agents', icon: '🤖', label: 'Agent 管理' },
-      { to: '/agents/work', icon: '🧭', label: 'Agent 工作台' }
+      { to: '/agents/work', icon: '🧭', label: 'Agent 工作台' },
+      { to: '/agents/workflow', icon: '🔀', label: '工作流' }
     ]
   },
   // 营销域导航由 plugins/marketing/renderer.ts 贡献（Phase 3 装箱）

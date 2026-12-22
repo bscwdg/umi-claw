@@ -1,0 +1,347 @@
+/* src/views/agents/workflow.css —— 工作流页样式（只读观察，V1）
+ * 所有颜色/字号/圆角走主题变量；类名统一 workflow- 前缀，不覆盖全局保留类。
+ */
+
+.workflow-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.workflow-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: var(--space-1) var(--space-2);
+}
+
+.workflow-conn-dot {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+}
+
+.workflow-conn-online {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.workflow-conn-online .workflow-conn-dot {
+  background: var(--success);
+}
+
+.workflow-conn-offline {
+  color: var(--warning);
+  border-color: var(--warning);
+}
+
+.workflow-conn-offline .workflow-conn-dot {
+  background: var(--warning);
+}
+
+.workflow-stats {
+  margin-bottom: var(--space-4);
+}
+
+.workflow-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.workflow-stat-value {
+  font-size: var(--text-xl);
+  color: var(--text-primary);
+}
+
+.workflow-stat-agent {
+  color: var(--accent);
+}
+
+.workflow-stat-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  margin-bottom: var(--space-4);
+}
+
+.workflow-bottom-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.workflow-graph-card,
+.workflow-detail,
+.workflow-logs {
+  padding: var(--space-4);
+  min-width: 0;
+}
+
+.workflow-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.workflow-card-head h2,
+.workflow-detail h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.workflow-detail h2 {
+  margin-bottom: var(--space-2);
+}
+
+.workflow-detail .workflow-fields {
+  margin-top: 0;
+}
+
+.workflow-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.workflow-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.workflow-dot {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  display: inline-block;
+}
+
+.workflow-dot-active {
+  background: var(--accent);
+}
+
+.workflow-dot-done {
+  background: var(--success);
+}
+
+.workflow-dot-idle {
+  background: var(--text-muted);
+}
+
+.workflow-dot-error {
+  background: var(--danger);
+}
+
+.workflow-more-badge {
+  margin-bottom: var(--space-2);
+}
+
+.workflow-empty {
+  padding: var(--space-6) var(--space-3);
+  text-align: center;
+}
+
+.workflow-canvas-scroll {
+  overflow: auto;
+  max-height: 560px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-sm);
+}
+
+.workflow-canvas {
+  position: relative;
+}
+
+.workflow-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.workflow-edge {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 2;
+}
+
+.workflow-node {
+  position: absolute;
+  width: 220px;
+  height: 76px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  color: var(--text-primary);
+  box-sizing: border-box;
+}
+
+.workflow-node:hover {
+  border-color: var(--accent);
+}
+
+.workflow-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.workflow-node-selected {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.workflow-node-active {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.workflow-node-done {
+  border-color: var(--success);
+}
+
+.workflow-node-error {
+  border-color: var(--danger);
+}
+
+.workflow-node-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.workflow-node-agent {
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-node-status {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--accent);
+  background: var(--accent-muted);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+}
+
+.workflow-node-meta {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-fields {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+}
+
+.workflow-fields dt {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.workflow-fields dd {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.workflow-break {
+  word-break: break-all;
+}
+
+.workflow-log-empty {
+  padding: var(--space-3) 0;
+}
+
+.workflow-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.workflow-log-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+
+.workflow-log-time {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.workflow-log-role {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--accent);
+  background: var(--accent-muted);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+}
+
+.workflow-log-agent {
+  flex: 0 0 auto;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.workflow-log-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+}
+
+@media (max-width: 1100px) {
+  .workflow-main-grid,
+  .workflow-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+}
