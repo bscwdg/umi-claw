@@ -86,7 +86,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
     apiKey: '',
-    model: 'deepseek-v4-flash',
+    model: 'deepseek-flash',
     enabled: true,
     configName: 'DEEPSEEK_DEFAULT_PROVIDERS',
   },
@@ -95,7 +95,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: '豆包 (字节跳动)',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     apiKey: '',
-    model: 'doubao-seed-evolving', // 🔧 修正：原 doubao-seed-evolving 已失效
+    model: 'doubao-seed-evolving',
     enabled: false,
     configName: 'DOUBAO_ARK_PROVIDERS',
   },
@@ -113,7 +113,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: '通义千问 (阿里云)',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiKey: '',
-    model: 'qwen3.7-max',
+    model: 'qwen4-max',
     enabled: false,
     configName: 'QWEN_DASHSCOPE_PROVIDERS',
   },
@@ -122,9 +122,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: '千问百炼 (阿里云)',
     baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
     apiKey: '',
-    // 🔧 对齐预设清单：QWEN_BAILIAN_DEFAULT_PROVIDERS 只有 qwen3.6-plus/MiniMax-M2.5/glm-5/deepseek-v3.2，
-    // 原默认 qwen3.7-max 未声明（那是通义千问 QWEN_DASHSCOPE 的模型），激活不换模型会指向不存在的 primary
-    model: 'qwen3.6-plus',
+    model: 'qwen4-max',
     enabled: false,
     configName: 'QWEN_BAILIAN_DEFAULT_PROVIDERS',
   },
@@ -133,7 +131,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: '智谱 GLM',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     apiKey: '',
-    model: 'glm-5.2', // 🔧 修正：原 glm-4-flash 已下线，换为最新旗舰 5.2
+    model: 'glm-5.4',
     enabled: false,
     configName: 'ZHIPU_DEFAULT_PROVIDERS',
   },
@@ -142,7 +140,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: 'Kimi (月之暗面)',
     baseUrl: 'https://api.moonshot.cn/v1',
     apiKey: '',
-    model: 'kimi-k2.6', // 🔧 修正：原 moonshot-v1-8k 已弃用，换为 k2.6
+    model: 'kimi-k3.1-pro',
     enabled: false,
     configName: 'KIMI_DEFAULT_PROVIDERS',
   },
@@ -151,7 +149,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: 'MiniMax',
     baseUrl: 'https://api.minimax.chat/v1',
     apiKey: '',
-    model: 'MiniMax-M3', // 🔧 修正：原 abab6.5s-chat 已退役，换为 M3（1M/多模态）
+    model: 'MiniMax-M4',
     enabled: false,
     configName: 'MINIMAX_DEFAULT_PROVIDERS',
   },
@@ -160,7 +158,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: '硅基流动',
     baseUrl: 'https://api.siliconflow.cn/v1',
     apiKey: '',
-    model: 'deepseek-ai/DeepSeek-V4', // 🔧 建议优化：原 Qwen2.5 过旧，换为热门 DeepSeek V4
+    model: 'deepseek-ai/DeepSeek-V4.1-Flash',
     enabled: false,
     configName: 'SILICONFLOW_DEFAULT_PROVIDERS',
   },
@@ -169,7 +167,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: '美团',
     baseUrl: 'https://api.longcat.chat/openai', 
     apiKey: '',
-    model: 'LongCat-2.0',
+    model: 'LongCat-2.6-Flash-Preview',
     enabled: false,
     configName: 'LONGCAT_DEFAULT_PROVIDERS',
   },
@@ -178,7 +176,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',
-    model: 'gpt-4o-mini',
+    model: 'gpt-6.3-astra',
     enabled: false,
     configName: 'OPENAI_DEFAULT_PROVIDERS',
   },
@@ -187,7 +185,7 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     name: 'Claude (Anthropic)',
     baseUrl: 'https://api.anthropic.com', // 🔧 修正：去掉 /v1，官方标准 BaseUrl 不带
     apiKey: '',
-    model: 'claude-sonnet-4-6',
+    model: 'claude-fable-5-2',
     enabled: false,
     configName: 'ANTHROPIC_DEFAULT_PROVIDERS',
   },
@@ -200,7 +198,41 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
     enabled: false,
     configName: 'CUSTOM_DEFAULT_PROVIDERS',
   },
+  {
+    id: 'volcengine-coding-plan',
+    name: '火山方舟 Coding Plan',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+    apiKey: '',
+    model: 'ark-code-latest',
+    enabled: false,
+    configName: 'VOLCENGINE_CODING_PLAN_PROVIDERS',
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: '',
+    model: 'gemini-helium',
+    enabled: false,
+    configName: 'GEMINI_DEFAULT_PROVIDERS',
+  },
 ];
+
+// 上一次内置快照的默认模型（2026-12-23 更新前）。老用户 app.json 里保存的旧默认值
+// 若已从新快照移除，会落入「激活模型不在预设里 → 补最小 8192/4096 元数据」的降级路径；
+// 这里仅在「等于旧默认 + 新预设已没有该模型 + 用户没把它加进 customModels」时迁到新默认。
+const PREVIOUS_DEFAULT_MODELS: Record<string, string> = {
+  DEEPSEEK_DEFAULT_PROVIDERS: 'deepseek-v4-flash',
+  QWEN_DASHSCOPE_PROVIDERS: 'qwen3.7-max',
+  QWEN_BAILIAN_DEFAULT_PROVIDERS: 'qwen3.6-plus',
+  ZHIPU_DEFAULT_PROVIDERS: 'glm-5.2',
+  KIMI_DEFAULT_PROVIDERS: 'kimi-k2.6',
+  MINIMAX_DEFAULT_PROVIDERS: 'MiniMax-M3',
+  SILICONFLOW_DEFAULT_PROVIDERS: 'deepseek-ai/DeepSeek-V4',
+  LONGCAT_DEFAULT_PROVIDERS: 'LongCat-2.0',
+  OPENAI_DEFAULT_PROVIDERS: 'gpt-4o-mini',
+  ANTHROPIC_DEFAULT_PROVIDERS: 'claude-sonnet-4-6'
+}
 
 // 使用深拷贝函数确保默认配置不会被意外修改
 const getDeepCopyDefaultConfig = (): AppConfig => ({
@@ -1019,7 +1051,24 @@ export class ConfigManager {
         const mergedProviders = DEFAULT_PROVIDERS.map((def) => {
           const saved_p = savedProviders.find((p: any) => p && typeof p === 'object' && p.id === def.id)
           // 如果找到保存的配置且是对象，则合并，否则使用默认值
-          return saved_p ? { ...def, ...saved_p } : def
+          if (!saved_p) return def
+          const merged = { ...def, ...saved_p }
+          const legacyDefault = PREVIOUS_DEFAULT_MODELS[def.configName]
+          if (
+            legacyDefault &&
+            merged.configName === def.configName &&
+            merged.model === legacyDefault &&
+            merged.model !== def.model
+          ) {
+            const preset = OFFICIAL_MODEL_PRESETS[def.configName]
+            const presetHasModel =
+              Array.isArray(preset?.models) && preset.models.some((m: any) => m?.id === merged.model)
+            const customHasModel =
+              Array.isArray(saved_p.customModels) &&
+              saved_p.customModels.some((m: any) => m?.id === merged.model)
+            if (!presetHasModel && !customHasModel) merged.model = def.model
+          }
+          return merged
         })
         // 追加保存了但不在 DEFAULT_PROVIDERS 里的 provider（例如「拉取最新」带来的
         // 新服务商）：否则重启时会被下面的默认合并静默丢弃，用户已填的 apiKey 随之丢失。
@@ -1251,8 +1300,9 @@ private async _syncOpenClawConfig(): Promise<{ ok: boolean; error?: string; kind
 
       // 自洽性兜底：OpenClaw 校验要求 primary 引用的模型必须在 models.providers[pId].models[]
       // 里注册，否则 patch 被整单拒绝、网关起不来（报错见「Unknown model ... Add {id,name} to
-      // models.providers[].models[]」）。激活模型可能不在官方预设列表里（如默认的 deepseek-v4-flash），
-      // 也没被用户加进 customModels——上方 provider 注入只保证预设+自定义模型在册，不保证激活项。
+      // models.providers[].models[]」）。激活模型可能不在官方预设列表里（例如用户手填模型、
+      // 或旧配置遗留的默认模型），也没被用户加进 customModels——上方 provider 注入只保证
+      // 预设+自定义模型在册，不保证激活项。
       // 这里确保激活模型一定注册一条（已存在则不动，缺失才补最小条目）。
       // 注意：此前 P0 空操作（同引用自比较→diff 恒 null）让 patch 从不真正发出，这个不一致一直被
       // 掩盖；P0 修复后 patch 真实落盘，必须保证目标配置自洽才能过官方校验。
@@ -1483,7 +1533,7 @@ private async _syncOpenClawConfig(): Promise<{ ok: boolean; error?: string; kind
     // 必须逐条带 --replace-path 声明整体替换意图。本应用是这些数组的唯一作者，
     // 目标列表即权威列表（预设 + 自定义模型 + 激活模型补录），所以对确实会移除条目的
     // 数组显式声明替换。历史坑：激活模型补录会在 provider.models 里留下预设没有的条目
-    // （如 deepseek-v4-flash），下次保存（切服务商/加自定义模型/换 key）的目标数组不再
+    // （如旧版本默认的 deepseek-v4-flash），下次保存（切服务商/加自定义模型/换 key）的目标数组不再
     // 包含它 → 整个补丁被拒 → 界面上「保存成功但模型没生效」，且此后每次保存都会同样失败。
     const replacePaths = collectLossyIdArrayReplacePaths(parsedExisting, existingConfig)
     const result: OpenClawPatchResult = await applyOpenClawConfigPatch(this.dataDir, patch, { replacePaths })
