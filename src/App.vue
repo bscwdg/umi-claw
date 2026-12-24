@@ -155,7 +155,7 @@
 
     <!-- 全局审批弹窗（ACP harness / 插件工具权限请求走常驻 plugin.approval 通道到达这里） -->
     <ApprovalDialog
-      :visible="approvalsStore.dialogOpen"
+      :visible="approvalDialogVisible"
       :entry="approvalsStore.currentEntry"
       :index="approvalsStore.currentIndex"
       :total="approvalsStore.items.length"
@@ -390,6 +390,11 @@ function onCloseConfirmExit() {
 function onCloseConfirmTray() {
   api.window.resolveClose('tray', rememberCloseChoice.value)
 }
+
+// 协议阻断或向导强制遮罩显示时不把审批弹窗盖在上面（角标/通知仍保留；遮罩关闭后可见条件恢复）
+const approvalDialogVisible = computed(
+  () => approvalsStore.dialogOpen && !agreementVisible.value && !wizardVisible.value
+)
 
 function onApprovalDialogResolve(id: string, decision: 'allow-once' | 'deny'): void {
   // 组件发出的是卡片自身的 id；resolveDecision 内部还校验弹窗打开与目标仍在列表，防离场期误触

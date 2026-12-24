@@ -216,14 +216,24 @@ async function reconcileKindPending(kind) {
   const method = listMethodForApprovalKind(kind)
   // 未知 kind（如自定义 approvalKind）绝不跨表对账；网关 list 响应形状异常时宁可不对账也不当空表删
   if (!method) return
+  // 防 TOCTOU：在发起 list 请求前先固定「本次允许清理的候选 id」与当前连接 connId。
+  // 在途 list 响应生成后才经 WS requested 到达的新审批不在 candidates 内，绝不因不在旧快照 liveIds 中被误删；
+  // 在途期间断线/重连换连接时旧列表结果作废，避免与重连后的 refreshPending 交叉删项。
+  const startConnId = connId
+  const candidates = new Set()
+  for (const [localId, localEntry] of pending.entries()) {
+    if ((localEntry?.kind ?? 'plugin') === kind) candidates.add(localId)
+  }
   try {
     const payload = await send(method, {})
+    if (connId !== startConnId) return
     const list = extractListItemsStrict(payload)
     if (!list) return
     const liveIds = new Set(list.map((item) => (item && typeof item.id === 'string' ? item.id : '')))
-    for (const [localId, localEntry] of [...pending.entries()]) {
-      const localKind = localEntry?.kind ?? 'plugin'
-      if (localKind !== kind || liveIds.has(localId)) continue
+    for (const localId of candidates) {
+      if (liveIds.has(localId)) continue
+      const localEntry = pending.get(localId)
+      if (!localEntry || (localEntry.kind ?? 'plugin') !== kind) continue
       pending.delete(localId)
       emit({ type: 'resolved', id: localId, kind, decision: 'reconciled' })
     }

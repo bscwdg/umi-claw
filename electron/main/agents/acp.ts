@@ -342,18 +342,28 @@ export function buildAcpConfigPatch(
   ) {
     agents.workbuddy = null
   }
+  const allowed = Array.isArray(acp.allowedAgents)
+    ? acp.allowedAgents.filter((item): item is string => typeof item === 'string')
+    : []
   const entry: Record<string, unknown> = { enabled: true }
   const acpxConfig: Record<string, unknown> = {}
   if (Object.keys(agents).length) acpxConfig.agents = agents
-  // acpx 健康探测未配置时回退 allowedAgents[0] 或本地预装 'codex' wrapper（快）。
-  // 未初始化的 dsh profile 首次冷启动建目录实测 >9s（15s 探针预算也曾超时），盲猜其它 CLI 也有冷下载风险：
-  // 只在 dsh 已检测且已确认 harness profile 已初始化（status 经 harness 检测填充）时才默认写 probeAgent='dsh'，
-  // 否则不写 probeAgent 交回 acpx 默认。显式配置绝不覆盖。
-  if (!asString(flags.acpxConfig.probeAgent)) {
-    const readyDsh = status.agents.find(
-      (agent) => agent.id === 'dsh' && agent.detected && agent.harness?.initialized === true
+  // probeAgent 在 acpx 未配置时默认取 allowedAgents[0]，若该首项未安装/未登录，acpx 官方 uiHints 说明会把整个 ACP 后端判 unavailable。
+  // 只做纯同步可判定的保守修正（生产 runSetupAcp 传入的就是纯 readAcpStatus，无不可达 harness 分支）：
+  // 仅当用户非空 allowedAgents 首项命令在本机未检测到、而白名单内还有其它已检测 Agent 时，写 probeAgent 为白名单内首个已检测 id；
+  // 首项已检测 / 全未检测 / allowedAgents 为空（默认走本地预装 codex）均不写 probeAgent。显式配置绝不覆盖。
+  if (!asString(flags.acpxConfig.probeAgent) && allowed.length > 0) {
+    const firstLower = (allowed[0] ?? '').trim().toLowerCase()
+    const firstAllowedDetected = status.agents.some(
+      (agent) => agent.id.toLowerCase() === firstLower && agent.detected
     )
-    if (readyDsh) acpxConfig.probeAgent = readyDsh.id
+    if (!firstAllowedDetected) {
+      const lowerSet = new Set(allowed.map((item) => item.trim().toLowerCase()))
+      const candidate = status.agents.find(
+        (agent) => agent.detected && lowerSet.has(agent.id.toLowerCase())
+      )
+      if (candidate) acpxConfig.probeAgent = candidate.id
+    }
   }
   if (Object.keys(acpxConfig).length) entry.config = acpxConfig
   const pluginsPatch: Record<string, unknown> = { entries: { acpx: entry } }
@@ -363,9 +373,6 @@ export function buildAcpConfigPatch(
   if (allow.length > 0 && !allow.some((item) => item.trim().toLowerCase() === 'acpx')) {
     pluginsPatch.allow = [...allow, 'acpx']
   }
-  const allowed = Array.isArray(acp.allowedAgents)
-    ? acp.allowedAgents.filter((item): item is string => typeof item === 'string')
-    : []
   const acpPatch: Record<string, unknown> = { enabled: true, backend: 'acpx' }
   if (allowed.length > 0) {
     const lower = new Set(allowed.map((item) => item.trim().toLowerCase()))
