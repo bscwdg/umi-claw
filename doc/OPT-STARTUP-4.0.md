@@ -285,3 +285,81 @@ Invoke-WebRequest -Uri 'http://127.0.0.1:3213/health' -UseBasicParsing | Select-
 启动修复包已同步到 `release/3.0`（480fd60）、`release/2.0`（fabce3e）、`master`（815c984）、
 `release/1.0`（9b51b8b）；master/1.0 不含语音热更，1.0 保留原有鱼语音。4.0 审查后收尾见 9408ebc
 （adopt startupMs、编译缓存清理、串行队列 rejection、渲染端 AppConfig 字段）。
+
+---
+
+## 9. 2026-12-24 补充：OpenClaw 2026.12.18 的 320s+ 插件准备与 `/health` 假就绪
+
+### 9.1 `modulePreparationMs` 320s+ 的根因（源码 + 落盘体积实测）
+
+- 指标口径：`modulePreparationMs` 精确等于 `loadPluginModule.prepare()`（内部调
+  `preparePluginGenerationArtifact`，走 `plugin-generation-preparation.worker.js`）的墙钟耗时；
+  `loadMs` 还包含同批 `Promise.allSettled` 屏障与后续模块导入，因此会出现 feishu/qqbot/acpx/xai 几乎同一秒完成的现象。
+- 串行瓶颈：上游 `createPreparationPool` 的 `createOwnedWorkerTaskPool` 固定 **`maxWorkers: 1`**（单 worker 线程串行所有插件准备），
+  且 `operation === 'capture'` 的任务**不设 `timeoutMs`**（`startTask` 传 `timeoutFrom: 'dispatch'`，仅非 capture 分支有 120s 超时）。
+- 复制体积：每个进程新建随机 UUID 捕获根（`owner.sqlite` 为 SQLite 独占事务锁标记，干净退役置 `user_version=1`），
+  跨进程不复用上一次的捕获实体。本轮 00:50 网关冷启动往自己的活跃捕获根 `1ae29d5a-…` 实际写入约 **1.68 GB / 约 1.95 万文件**：
+  - `captures/` 合计 **903.6 MB / 17,687 文件**：其中 acpx 的 `plugin-preparation-taoUd7` 单独 **845.0 MB / 11,459 文件**
+    （`@openai/codex-win32-x64` 461.3 MB、`@anthropic-ai/claude-agent-sdk-win32-x64` 284.9 MB 等被整树复制）；
+  - `native/admission-*` 又复制 **772.5 MB / 1,842 文件**：codex（461.3 MB）与 claude-agent-sdk（284.9 MB）的原生包
+    在原生准入命名空间里**第二次完整复制**。
+- 哈希与主线程卡顿：捕获与回执校验用 `hashPluginSourceDescriptor` 按 64KB 分块同步 `readSync` + SHA-256 多轮读盘；
+  主线程 stall profile 多次指向 `hashPluginSourceDescriptor` / `captureDependenciesSteps`（单次主线程 stall 最高 19.8s，
+  窗口内 `liveness heartbeat delayed` 31–34s）。单 worker 准备 + 大体积双份复制 + 杀软实时扫描叠加，使 feishu/qqbot
+  `modulePreparationMs` 分别达 321.0s / 322.7s 并在 00:57:17 同一秒放行，排在其后的 weixin 随后仅 12.3s 完成。
+- 为什么宿主不硬改 `dist`：上游 `plugins` 配置 schema 仅有 `enabled/allow/deny/load/slots/entries`，没有关闭源捕获或原生准入的官方开关；
+  `OPENCLAW_FS_SAFE_NATIVE_MODE=off` 有安全权衡，既有审查结论只保留白名单覆盖（`CLAW_FS_SAFE_NATIVE_MODE`），不改默认 `'auto'`。
+
+### 9.2 宿主侧已落地优化：用核心就绪 `coreReady` 区分「存活」与「就绪」
+
+- 实测发现：OpenClaw 在 `http.bound`（本轮 spawn 后约 79s）就对 `/health` 返回 `200 {"ok":true,"status":"live"}`，
+  但真正 `http server listening (22 plugins …)` 在 **00:57:31（启动 phase total=501s）**才完成；中间长达约 6 分钟里
+  `models.list` / `models.authStatus` / `chat.metadata` / `tools.effective` 持续返回 `UNAVAILABLE … during gateway startup`。
+- 旧宿主用 `/health` 判 `ready`：`startup-stats.json` 记录的 spawn→health 仅 **31–79s**，于是 UI 提前亮「已就绪」但不能用，
+  诱发用户点重启杀掉仍在正常启动的网关（当晚日志有 5 次 `Previous Gateway run ended unexpectedly`），每次重启都重新付一遍 ~1.6GB 捕获。
+- 官方探针契约（`gateway-prewarm.ts` `createReadinessChecker` / `handleGatewayProbeRequest`，对抗审查核对源码后补正）：
+  - `/health`、`/healthz` 是 `live`（固定 200）；`/ready`、`/readyz` 的 HTTP 状态取 `ready ? 200 : 503`（503 带 `Retry-After: 1`），
+    这里的 `ready` **额外叠加了渠道健康检查**（渠道登出/terminalDisconnect、断线超 120s 宽限等都会判 `healthy:false`）。
+  - 上游 `coreReady === true` 才是「启动阶段完成、非 draining、状态库/agent 库准入通过、`chat.send` 可接受」（核心模型/对话可用）：
+    当核心已就绪但某渠道异常时，`/ready` 返回 **503 `{ ready:false, coreReady:true, failing:[...] }`**（本机回环直连带详情）。
+  - 因此宿主核心就绪判据取：**HTTP 200**（含未提供 `getReadiness` 上游的回退 `200 {"ok":true,"status":"ready"}`）为 true；
+    **HTTP 503** 时读有上限（64KB）的 JSON 体，严格 `coreReady === true` 才为 true；其它状态码/超时/解析失败一律 false。
+    这样既不假就绪，也不会因微信/QQ 掉线而永久卡住核心对话能力的就绪判定。
+- 本次改动：
+  - `electron/main/claw/probe.ts` 新增 `fetchReadyOk(port, timeoutMs)`（上述 `coreReady` 口径），保留 `fetchHealthOk` 作 liveness；
+  - `electron/main/clawManager.ts` 的 `_startReadyProbe`、`waitReady`、`adoptRunningGateway` 均以该核心就绪口径判 `ready`：
+    - spawn 与 `waitReady` 只有核心就绪才晋升 `ready=true`/`bootPhase='ready'`，启动耗时按真实核心就绪时刻记录；
+    - `adoptRunningGateway` 先按 `/health` 判存活，再查核心就绪：未就绪时**正常复用、不杀进程**，保持 `ready=false`/`bootPhase='loading'`
+      并启动探针等待核心就绪（且不写冷启动耗时样本）；
+    - `_startAdoptedHealthWatch` 加固：捕获发起请求时的 `pid` 并在响应回来后核对仍是同一个 `adoptedPid`；只要 `_isPidAlive(pid)`
+      仍为 true，绝不因单次或连续多次 1.5s `/health` 超时清 `adoptedPid`、删 `gateway-runtime.json` 或停 `/ready` 探针；确认进程死亡才走
+      `_markNotReady()` 清理复用状态；
+    - `waitReady` 在 `await _fetchReadyOk()` 之后复核前后 `process` 句柄与 `adoptedPid` 完全一致且仍在运行（不用轮询循环自增的 `readyProbeSeq` 判实例），
+      迟到响应跨 `stop()` 或被新实例取代时立即返回 `ready:false`（不跨代续等），不再返回假 `ready:true`、不发 `running:true` 事件、不写耗时样本；
+    - `fetchReadyOk` 除 socket 空闲超时外另设总墙钟定时器（时长 `timeoutMs`），防慢速 trickle 刷新空闲超时把单次探测拖长数倍；
+      `adoptRunningGateway` 入口若已持有本进程子进程则直接返回 false 不重复 adopt（防御启动早期并发交错）；
+    - `_markReady` 单次晋升只发 1 次 `statusChange`（与 `_setBootPhase` 去重），`running` 实参按真实运行状态计算；
+    - `startupStats.ts` 文件样本版本升为 **v2**：`parseStartupStats` 只接受 `version===2`，旧 v1（`/health` 假就绪 31–79s）样本自动丢弃，
+      避免升级后前几轮 ETA 被旧样本拉低；文件名仍为 `startup-stats.json`。
+  - 消费方范围说明（精确口径）：上述改动只影响 `clawManager.getStatus().ready`（如 `Dashboard` 打开 Web 门禁、`src/stores/claw.ts` 就绪态、
+    以及 `index.ts:1720` 注入给 characterHost 的 `gatewayReady: () => Boolean(clawManager?.getStatus().ready)`），它们只在核心就绪后收到 true。
+- 本轮另落地（任务 3）：`channelPlugins.ts` 的 `matchesManagedProjectName` 收紧到与上游 `isPluginNpmProjectDir` 一致的
+  `<prefix>-<10hex>` 或 `<prefix>-<10hex>__openclaw-generation__g-<16hex>` 并 `.sort()` 保证枚举确定性；新增 `resolveManagedPluginDir`
+  按包名匹配解析实装包路径（错包名 `package.json` 不回传，回退传统哈希路径）；`downloadManager.ts` 安装前清理走 `listManagedProjectDirs`
+  枚举（含 generation 目录），安装后验收与手动组装结果走 `isChannelPluginInstalled` 包完整判定，手动组装固定落传统 `<hash>` 项目目录并先清残留受管项目。
+- 验收与变异复核：
+  - `test/claw-maintenance.accept.mjs` **40/40**、`test/channel-plugins.accept.mjs` **6/6**（新增 `P6` 用真打包的 `DownloadManager` + 真子进程假 CLI
+    行为测试清理/不假成功/force（含 `force=false` 已装跳过与 `force=true`）/真实 CLI argv/兄弟目录保护/手动组装，替代可被绕过的纯文本断言）；
+  - 独立镜像自测变异全红：两轮审查提出的变异（含 `CP-M1`–`M4`、`CP-NEW1`–`NEW5`、丢弃 `resolve` 返回值、去 pid 归属守卫、去 `_isPidAlive` 保护、
+    禁用复用补 emit、忽略 `coreReady`、去掉总墙钟 timer、去 `adopt` 入口守卫、`waitReady` 句柄守卫禁用、跨实例替换后迟到的旧探测、接受 v1 旧样本）
+    均 exit 1 且精确落在对应新增断言上。
+
+### 9.3 已知边界与后续跟进（本轮明确不改的范围外项）
+
+- **更新探针 `gatewayReady` 仍是 `GatewayClient` 口径**（预存基线问题，非本轮引入）：`electron/main/index.ts:1237` 给 `env.ts` 更新探针
+  （`probeStartup(() => deps.gatewayReady())`）注入的是 `getWorkGatewayClient().getStatus().ready`（`gatewayClient.ts` 走 `/health` + `/v1/models`；
+  `/v1/models` 只拼静态配置模型列表，在已认证且兼容面开启时 HTTP 起来即可 200）。这可能导致更新后启动探针在插件未就绪时提前判 `probe.ok=true` 并丢弃回滚备份。
+  本轮未改原因：`index.ts` / `gatewayClient.ts` 正被并行任务修改且不在本轮 scope。建议后续独立小批把该 `gatewayReady` 切到 `clawManager`
+  的核心就绪口径（如直接调 `clawManager` 暴露的核心就绪查询方法），改时同步跑 `claw-maintenance` 与 `env` 更新探针套件。
+- **插件 `openclawService.ensureReady`**（`electron/main/services/openclawService.ts`）同样使用 `GatewayClient` 的 `ready`（含缓存），
+  属预存基线行为，本轮未改；若后续统一接 `clawManager.getStatus().ready`（核心就绪口径），需一并检查其 `readyCache` 失效逻辑。

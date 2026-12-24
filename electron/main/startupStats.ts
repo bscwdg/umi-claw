@@ -1,7 +1,11 @@
 // 启动耗时历史统计（纯函数，便于验收）
 //
 // 目的：让 UI 在长启动时能给出「预计还需 N 秒」的估算，而不是只显示已等时长。
-// 数据只存最近若干次「spawn→health」耗时，不涉及任何用户内容。
+// 数据只存最近若干次「spawn→核心就绪」耗时，不涉及任何用户内容。
+// 格式版本 v2：旧 v1 存的是「spawn→/health（liveness）」假就绪耗时（31–79s），
+// 与真实核心就绪（可达数百秒）不是一个口径，读盘时按版本隔离，绝不混入新 ETA。
+
+const STARTUP_STATS_VERSION = 2
 
 /** 最多保留多少次历史样本 */
 export const MAX_STARTUP_SAMPLES = 5
@@ -48,11 +52,13 @@ export function estimateStartupMs(durations: number[]): number | undefined {
   return medianOf(normalized.slice(-ESTIMATE_WINDOW))
 }
 
-/** 解析落盘内容（JSON 字符串） */
+/** 解析落盘内容（JSON 字符串）：只接受当前版本（v2）文件样本，旧 v1 一律当空 */
 export function parseStartupStats(raw: string | null | undefined): number[] {
   if (!raw) return []
   try {
-    return normalizeStartupDurations(JSON.parse(raw))
+    const parsed = JSON.parse(raw) as { version?: unknown; durations?: unknown } | null
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== STARTUP_STATS_VERSION) return []
+    return normalizeStartupDurations(parsed.durations)
   } catch {
     return []
   }
@@ -60,5 +66,5 @@ export function parseStartupStats(raw: string | null | undefined): number[] {
 
 /** 序列化落盘内容 */
 export function serializeStartupStats(durations: number[]): string {
-  return `${JSON.stringify({ version: 1, durations: normalizeStartupDurations(durations) }, null, 2)}\n`
+  return `${JSON.stringify({ version: STARTUP_STATS_VERSION, durations: normalizeStartupDurations(durations) }, null, 2)}\n`
 }

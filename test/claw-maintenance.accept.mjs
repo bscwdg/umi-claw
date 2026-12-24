@@ -14,6 +14,7 @@
 // 用法：node test/claw-maintenance.accept.mjs   （npm run accept:maintenance）
 
 import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
@@ -25,6 +26,7 @@ import {
   Recorder,
   sleep,
   tmpDir,
+  waitFor,
   writeJson
 } from './_lib.mjs'
 
@@ -39,6 +41,9 @@ const clawPath = bundleEntry('electron/main/clawManager.ts', 'claw-maintenance-c
   externals: ['adm-zip']
 })
 const { ClawManager, decideRollback } = await import(pathToFileURL(clawPath).href)
+const probeMod = await import(
+  pathToFileURL(bundleEntry('electron/main/claw/probe.ts', 'claw-maintenance-probe.mjs')).href
+)
 
 // ── 假网关进程 ───────────────────────────────────────────────────────────────
 
@@ -869,6 +874,7 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   // 1) 复用：健康 + 进程存活 → 直接 running/ready，不 spawn
   const cm = makeCm(true)
   cm._fetchHealthOk = async () => true
+  cm._fetchReadyOk = async () => true
   cm._isPidAlive = () => true
   cm._findPidListeningOnPort = async () => 4321
   cm._startGatewayLogTails = () => undefined
@@ -1201,6 +1207,612 @@ await rec.check('qqbot-channel', 'QQ 机器人：渠道状态识别 + 应用侧�
   rmSync(sandbox, { recursive: true, force: true })
   return '状态识别/多账号/安装与配置接线 均正确'
 })
+
+// ── /ready 就绪探针 vs /health 存活探针（2026-12-24） ────────────────────────────
+// 背景实测：OpenClaw 2026.12.18 在 http.bound 后就对 /health 返回 200 {"status":"live"}，
+// 但 plugins.runtime-post-bind 仍在准备插件（本轮实测又持续 6 分钟），期间 models.list /
+// chat.metadata 返回 UNAVAILABLE；官方 /ready 在未就绪时返回 503，就绪后才返回 200。
+
+await rec.check('probe-ready-endpoint', 'probe.ts：fetchReadyOk 按核心就绪 coreReady 判（200 或 503+coreReady:true），核心未就绪判 false', async () => {
+  assertEq(typeof probeMod.fetchReadyOk, 'function', 'probe.ts 必须导出 fetchReadyOk')
+  assertEq(typeof probeMod.fetchHealthOk, 'function', 'probe.ts 保留 fetchHealthOk')
+  let mode = 'starting'
+  const hits = { health: 0, ready: 0 }
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    const url = (req.url || '').split('?')[0]
+    if (url === '/health' || url === '/healthz') {
+      hits.health++
+      res.statusCode = 200
+      res.end(JSON.stringify({ ok: true, status: 'live' }))
+      return
+    }
+    if (url === '/ready' || url === '/readyz') {
+      hits.ready++
+      if (mode === 'starting') {
+        res.statusCode = 503
+        res.end(JSON.stringify({ ready: false, coreReady: false }))
+      } else if (mode === 'core-ready-channel-failing') {
+        // 上游 createReadinessChecker：核心门全过（coreReady=true）但某渠道 terminalDisconnect / 断线超宽限
+        // → HTTP 503 + { ready:false, coreReady:true, failing:[...] }。核心模型/chat 已可用，必须判就绪。
+        res.statusCode = 503
+        res.end(JSON.stringify({ ready: false, coreReady: true, failing: ['qqbot'] }))
+      } else if (mode === 'string-bool') {
+        res.statusCode = 503
+        res.end(JSON.stringify({ ready: false, coreReady: 'true' }))
+      } else if (mode === 'oversize') {
+        res.statusCode = 503
+        res.end('{"coreReady":true,"pad":"' + 'x'.repeat(70 * 1024) + '"}')
+      } else if (mode === 'trickle') {
+        // 慢速 trickle：每 40ms 吐一个合法 JSON 空白刷新 socket 空闲超时，600ms 后才补完 true}
+        res.statusCode = 503
+        res.write('{"coreReady":')
+        const iv = setInterval(() => {
+          if (!res.writableEnded && !res.destroyed) res.write(' ')
+        }, 40)
+        const doneTimer = setTimeout(() => {
+          if (!res.writableEnded && !res.destroyed) res.end('true}')
+        }, 600)
+        res.on('close', () => {
+          clearInterval(iv)
+          clearTimeout(doneTimer)
+        })
+      } else if (mode === 'fallback') {
+        res.statusCode = 200
+        res.end(JSON.stringify({ ok: true, status: 'ready' }))
+      } else {
+        res.statusCode = 200
+        res.end(JSON.stringify({ ready: true, coreReady: true }))
+      }
+      return
+    }
+    res.statusCode = 404
+    res.end('{}')
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const port = server.address().port
+  try {
+    assertEq(await probeMod.fetchHealthOk(port, 800), true, '未就绪时 /health(live) 仍返回 200')
+    assertEq(await probeMod.fetchReadyOk(port, 800), false, '未就绪时 /ready(503) 必须判未就绪')
+    assert(hits.ready >= 1, 'fetchReadyOk 必须请求 /ready 端点而不是 /health')
+
+    mode = 'core-ready-channel-failing'
+    assertEq(await probeMod.fetchReadyOk(port, 800), true, '503 但 coreReady:true（仅渠道异常）必须判核心已就绪')
+
+    mode = 'string-bool'
+    assertEq(await probeMod.fetchReadyOk(port, 800), false, 'coreReady 字符串 "true" 不能当真布尔通过')
+
+    mode = 'oversize'
+    assertEq(await probeMod.fetchReadyOk(port, 800), false, '超大 503 响应体必须拒绝而不是无上限吞内存')
+
+    mode = 'trickle'
+    const trickleStart = Date.now()
+    const trickleResult = await probeMod.fetchReadyOk(port, 250)
+    const trickleElapsed = Date.now() - trickleStart
+    assertEq(trickleResult, false, '慢速 trickle 超过 timeoutMs 总墙钟预算必须判 false')
+    assert(trickleElapsed < 480, `总墙钟超时应约 250ms 返回，实际 ${trickleElapsed}ms（不得被 trickle 拖到 600ms）`)
+
+    mode = 'ready'
+    assertEq(await probeMod.fetchReadyOk(port, 800), true, '就绪后 /ready(200) 判就绪')
+
+    mode = 'fallback'
+    assertEq(await probeMod.fetchReadyOk(port, 800), true, '/ready 兼容回退 200 响应也判就绪')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+  assertEq(await probeMod.fetchReadyOk(port, 400), false, '端口关闭时 fetchReadyOk 返回 false 不挂起')
+  return `请求计数 health=${hits.health}, ready=${hits.ready}`
+})
+
+await rec.check('ready-probe-waits-for-ready', 'spawn 后台探针：/health 通但 /ready 未通时不提前置 ready，单次 emit 且丢弃 v1 旧样本', async () => {
+  const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-ready-probe-'))
+  mkdirSync(join(sandbox, 'cache'), { recursive: true })
+  // 预置 v1 旧 spawn→health（31–79s 假就绪）样本：升级后绝不能拿来估 ETA
+  writeFileSync(
+    join(sandbox, 'cache', 'startup-stats.json'),
+    JSON.stringify({ version: 1, durations: [79000, 46000] })
+  )
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213 })
+  })
+  try {
+    assertEq(cm.getStatus().estimateStartupMs, undefined, 'v1 旧 /health 样本不得混入 /ready 时代的 ETA')
+    cm.process = { pid: 9911 }
+    cm.port = 3213
+    cm.bootPhase = 'loading'
+    cm._probePortOpen = async () => true
+    cm._fetchHealthOk = async () => true
+    let readyFlag = false
+    cm._fetchReadyOk = async () => readyFlag
+
+    const readyEmits = []
+    cm.on('statusChange', (running) => {
+      if (cm.getStatus().ready) readyEmits.push(running)
+    })
+    let waitDone = 0
+    const w1 = cm.waitReady(5000).then((r) => {
+      waitDone++
+      return r
+    })
+    const w2 = cm.waitReady(5000).then((r) => {
+      waitDone++
+      return r
+    })
+    cm._startReadyProbe()
+    await sleep(700)
+    assertEq(cm.getStatus().ready, false, '/ready 未通时不得置 ready=true（即使 /health 200）')
+    assertEq(cm.getStatus().bootPhase, 'loading', '插件加载中保持 loading 阶段')
+    assertEq(waitDone, 0, '并发 waitReady 在核心未就绪前都不得完成')
+
+    readyFlag = true
+    await waitFor(() => cm.getStatus().ready === true, { timeout: 3000, label: '/ready 通过后晋升 ready' })
+    await Promise.all([w1, w2])
+    assertEq(cm.getStatus().bootPhase, 'ready', '就绪后 bootPhase=ready')
+    assertEq(typeof cm.getStatus().readyAt, 'number', '记录 readyAt')
+    assertEq(readyEmits.length, 1, '一次正常晋升只发 1 次 ready=true 的 statusChange（含并发 waitReady）')
+    assertEq(readyEmits[0], true, '就绪事件 running 实参为 true')
+    const stats = JSON.parse(readFileSync(join(sandbox, 'cache', 'startup-stats.json'), 'utf-8'))
+    assertEq(stats.version, 2, '落盘样本格式升级为 v2（区别于旧 /health 口径）')
+    assert(Array.isArray(stats.durations) && stats.durations.length === 1, '只记 1 个真实就绪耗时样本（无 v1 残留）')
+    assert(stats.durations[0] < 60000, '记录的是本次真实就绪耗时而非 v1 的 79s 假样本')
+    assert(existsSync(join(sandbox, 'cache', 'startup-stats.json')))
+  } finally {
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '/ready 门控 + 就绪耗时落盘正确'
+})
+
+await rec.check('stats-v2-version-gate', 'startupStats v2：parseStartupStats 拒绝 v1 旧 /health 文件样本、接受 v2', async () => {
+  assertDeepEq(
+    stats.parseStartupStats(JSON.stringify({ version: 1, durations: [79000, 46000] })),
+    [],
+    'v1 旧样本按空处理'
+  )
+  assertDeepEq(
+    stats.parseStartupStats(JSON.stringify({ version: 2, durations: [450000] })),
+    [450000],
+    'v2 样本正常解析'
+  )
+  assertDeepEq(stats.parseStartupStats('{"durations":[1234]}'), [], '无版本号的裸 JSON 不当作 v2 样本')
+})
+
+await rec.check('core-ready-despite-channel-failing', '端到端真 HTTP：/ready 返回 503 coreReady:true（渠道异常）时 waitReady 判核心就绪', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-core-ready-e2e-'))
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    if ((req.url || '').startsWith('/health')) {
+      res.statusCode = 200
+      res.end(JSON.stringify({ ok: true, status: 'live' }))
+      return
+    }
+    res.statusCode = 503
+    res.setHeader('Retry-After', '1')
+    res.end(JSON.stringify({ ready: false, coreReady: true, failing: ['weixin'], uptimeMs: 1000 }))
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const port = server.address().port
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port })
+  })
+  try {
+    cm.process = { pid: 9921 }
+    cm.port = port
+    cm.startedAt = Date.now()
+    cm.bootPhase = 'loading'
+    cm._probePortOpen = async () => true
+    // 故意不打桩 _fetchReadyOk：走真实 probe.ts fetchReadyOk 请求本地 HTTP 服务
+    const r = await cm.waitReady(3000)
+    assertEq(r.ready, true, '核心 coreReady=true 时 waitReady 不得因渠道 failing 超时')
+    assertEq(cm.getStatus().ready, true, '实例 ready=true')
+  } finally {
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    await new Promise((resolve) => server.close(resolve))
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '真 HTTP 503 + coreReady:true 正确晋升核心就绪'
+})
+
+await rec.check('wait-ready-waits-for-ready', 'waitReady：/health 通但 /ready 未通时不提前返回就绪', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-wait-ready-'))
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213 })
+  })
+  try {
+    cm.process = { pid: 9912 }
+    cm.port = 3213
+    cm.bootPhase = 'loading'
+    cm.startedAt = Date.now()
+    cm._probePortOpen = async () => true
+    cm._fetchHealthOk = async () => true
+    let readyFlag = false
+    cm._fetchReadyOk = async () => readyFlag
+
+    let resolved = false
+    let flagAtResolve = null
+    const pending = cm.waitReady(5000).then((r) => {
+      resolved = true
+      flagAtResolve = readyFlag
+      return r
+    })
+    await sleep(700)
+    assertEq(resolved, false, 'waitReady 在 /ready 未通过前不得 resolve ready=true')
+    readyFlag = true
+    const r = await pending
+    assertEq(r.ready, true, '/ready 通过后 waitReady 返回 ready=true')
+    assertEq(flagAtResolve, true, 'resolve 时刻 /ready 已通过')
+  } finally {
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return 'waitReady 严格等待 /ready'
+})
+
+await rec.check('adopt-loading-gateway', '复用后台网关：仍在加载插件时复用但不误报 ready，也不误杀，/ready 通过后晋升', async () => {
+  const { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-adopt-loading-'))
+  mkdirSync(join(sandbox, 'cache'), { recursive: true })
+  writeFileSync(
+    join(sandbox, 'cache', 'gateway-runtime.json'),
+    JSON.stringify({
+      version: 1,
+      pid: 4321,
+      port: 3213,
+      startedAt: Date.now() - 120_000,
+      detached: true,
+      logFile: join(sandbox, 'gw.log')
+    })
+  )
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213, keepGatewayOnQuit: true })
+  })
+  let readyFlag = false
+  const killed = []
+  try {
+    cm._fetchHealthOk = async () => true
+    cm._fetchReadyOk = async () => readyFlag
+    cm._isPidAlive = () => true
+    cm._findPidListeningOnPort = async () => 4321
+    cm._startGatewayLogTails = () => undefined
+    cm._stopGatewayLogTails = () => undefined
+    cm._startAdoptedHealthWatch = () => undefined
+    cm._stopAdoptedHealthWatch = () => undefined
+    cm._killAdoptedProcess = async (pid) => {
+      killed.push(pid)
+      return true
+    }
+
+    const adopted = await cm.adoptRunningGateway()
+    assertEq(adopted, true, '健康但仍在加载插件的后台网关应被复用')
+    assertEq(killed.length, 0, '复用阶段绝不杀掉健康进程')
+    let st = cm.getStatus()
+    assertEq(st.running, true, '复用后 running=true')
+    assertEq(st.ready, false, '未过 /ready 时 ready=false')
+    assertEq(st.bootPhase, 'loading', '未过 /ready 时 bootPhase=loading')
+
+    const adoptStatusEvents = []
+    cm.on('statusChange', (running) => adoptStatusEvents.push(running))
+    readyFlag = true
+    await waitFor(() => cm.getStatus().ready === true, { timeout: 3000, label: '复用网关 /ready 后晋升' })
+    await sleep(30)
+    assertEq(cm.getStatus().bootPhase, 'ready', '晋升后 bootPhase=ready')
+    assertEq(adoptStatusEvents.length, 1, '复用加载晋升必须推 1 次 statusChange（this.process 为 null 时靠补 emit 通知 UI）')
+    assertEq(adoptStatusEvents[0], true, '复用晋升 statusChange 的 running 实参为 true')
+    assert(!existsSync(join(sandbox, 'cache', 'startup-stats.json')), '复用晋升不污染冷启动 spawn→ready 耗时样本')
+
+    await cm.stop()
+    await sleep(700)
+    st = cm.getStatus()
+    assertEq(st.running, false, 'stop 后 running=false')
+    assertEq(st.ready, false, 'stop 后探针不得把 ready 重新置 true')
+    assertDeepEq(killed, [4321], '只有显式 stop 才终止复用进程')
+  } finally {
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    cm.adoptedPid = undefined
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '复用加载中网关：保留进程 + /ready 门控 + 停止后探针失效'
+})
+
+await rec.check('adopt-entry-guard', 'adoptRunningGateway 入口守卫：已持有本进程子进程时拒绝重复 adopt 覆盖', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-adopt-entry-guard-'))
+  mkdirSync(join(sandbox, 'cache'), { recursive: true })
+  writeFileSync(
+    join(sandbox, 'cache', 'gateway-runtime.json'),
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true })
+  )
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213, keepGatewayOnQuit: true })
+  })
+  try {
+    cm.process = { pid: 7777 }
+    cm._isPidAlive = () => true
+    cm._fetchHealthOk = async () => true
+    cm._fetchReadyOk = async () => true
+    cm._findPidListeningOnPort = async () => 4321
+    let killed = 0
+    cm._killAdoptedProcess = async () => {
+      killed++
+      return true
+    }
+    const r = await cm.adoptRunningGateway()
+    assertEq(r, false, '本进程子进程已存在时不应再 adopt 后台 PID')
+    assertEq(cm.process?.pid, 7777, '原持有子进程引用不被覆盖')
+    assertEq(cm.adoptedPid, undefined, 'adoptedPid 保持未赋值')
+    assertEq(killed, 0, '入口直接拒绝，不杀任何进程')
+  } finally {
+    cm.process = undefined
+    cm.adoptedPid = undefined
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+})
+
+await rec.check('wait-ready-instance-replaced', 'waitReady 在 await 期间被新实例取代时不跨代续等、不把旧 startAt 记到新实例样本', async () => {
+  const { existsSync, mkdtempSync, rmSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-wait-replace-'))
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213 })
+  })
+  try {
+    cm.process = { pid: 101 }
+    cm.port = 3213
+    cm.startedAt = Date.now() - 30 * 60_000 // 旧实例 A 30 分钟前启动
+    cm.bootPhase = 'loading'
+    cm._probePortOpen = async () => true
+    let firstResolve = null
+    let callNo = 0
+    cm._fetchReadyOk = () => {
+      callNo++
+      if (callNo === 1) return new Promise((resolve) => { firstResolve = resolve })
+      return Promise.resolve(true) // 若错误 continue 去探 B，就会拿到 true
+    }
+
+    const pending = cm.waitReady(5000)
+    await waitFor(() => firstResolve !== null, { timeout: 1000, label: '旧 waitReady 进入在途探测' })
+    // 新实例 B 挂载并启动了自己的 _startReadyProbe（递增 readyProbeSeq、替换 process 句柄）
+    cm.process = { pid: 202 }
+    cm.readyProbeSeq++
+    cm.readyProbeStopped = false
+    cm.ready = false
+    cm.bootPhase = 'loading'
+    cm.startedAt = Date.now()
+    firstResolve(false)
+    const r = await pending
+
+    assertEq(r.ready, false, '旧 waitReady 不跨代到新实例 B 继续等/提前宣告 B 就绪')
+    assertEq(cm.getStatus().ready, false, '旧 waitReady 不得替新实例 B 置 ready=true（由 B 自己的探针负责）')
+    assert(!existsSync(join(sandbox, 'cache', 'startup-stats.json')), '不得把 A 的 30 分钟旧 startAt 写成冷启动样本')
+
+    // 第二轮：_probePortOpen 在途期间实例被替换，也不能替 B 切阶段/继续等
+    const cm2 = new ClawManager({
+      getDataDir: () => sandbox,
+      getNodePath: () => process.execPath,
+      getConfig: () => ({ port: 3213 })
+    })
+    cm2.process = { pid: 301 }
+    cm2.port = 3213
+    cm2.startedAt = Date.now() - 30 * 60_000
+    cm2.bootPhase = 'spawning'
+    cm2.ready = false
+    cm2._fetchReadyOk = async () => false
+    let resolveProbe = null
+    cm2._probePortOpen = () => new Promise((resolve) => { resolveProbe = resolve })
+    const pending2 = cm2.waitReady(5000)
+    await waitFor(() => resolveProbe !== null, { timeout: 1000, label: '旧 waitReady 进入端口探测等待' })
+    cm2.process = { pid: 402 }
+    cm2.startedAt = Date.now()
+    cm2.bootPhase = 'spawning'
+    resolveProbe(true)
+    const r2 = await pending2
+    assertEq(r2.ready, false, '端口探测在途期间被替换，旧 waitReady 立即退出')
+    assertEq(cm2.bootPhase, 'spawning', '不得替新实例 B 切换启动阶段')
+    assert(!existsSync(join(sandbox, 'cache', 'startup-stats.json')), '第二轮也不得写冷启动样本')
+    cm2.process = undefined
+  } finally {
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    cm.process = undefined
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '跨实例替换时旧 waitReady 立即按失效退出，不碰 B 状态与样本'
+})
+
+await rec.check('adopt-health-watch-tolerates-stall', '复用健康巡检：PID 活着时多次 /health 超时不摘除复用、不删 runtime 文件；旧 pid 迟到响应不误清新 pid', async () => {
+  const { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-adopt-watch-'))
+  mkdirSync(join(sandbox, 'cache'), { recursive: true })
+  const runtimeFile = join(sandbox, 'cache', 'gateway-runtime.json')
+  writeFileSync(
+    runtimeFile,
+    JSON.stringify({
+      version: 1,
+      pid: 4321,
+      port: 3213,
+      startedAt: Date.now() - 60_000,
+      detached: true,
+      logFile: join(sandbox, 'gw.log')
+    })
+  )
+
+  // 拦截 setInterval/clearInterval：捕获真实健康巡检回调手动触发，不真等 30s、不留真实 interval 挂进程
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  const intervals = []
+  globalThis.setInterval = (cb) => {
+    const handle = { cb, tag: 'fake-interval' }
+    intervals.push(handle)
+    return handle
+  }
+  globalThis.clearInterval = () => undefined
+
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213, keepGatewayOnQuit: true })
+  })
+  let healthMode = 'ok'
+  let deferredResolve = null
+  let pidAlive = true
+  let oldPidAlive = true
+  let readyFlag = false
+  try {
+    cm._fetchHealthOk = () => {
+      if (healthMode === 'ok') return Promise.resolve(true)
+      if (healthMode === 'fail') return Promise.resolve(false)
+      return new Promise((resolve) => {
+        deferredResolve = resolve
+      })
+    }
+    cm._fetchReadyOk = async () => readyFlag
+    cm._isPidAlive = (p) => (p === 4321 ? oldPidAlive : pidAlive)
+    cm._findPidListeningOnPort = async () => 4321
+    cm._startGatewayLogTails = () => undefined
+    cm._stopGatewayLogTails = () => undefined
+
+    const adopted = await cm.adoptRunningGateway()
+    assertEq(adopted, true, '初始 /health 通、/ready 未通时复用成功')
+    assert(intervals.length >= 1, '复用后启动了真实 _startAdoptedHealthWatch 定时器')
+    const firstTick = intervals[0].cb
+
+    // 模拟插件物化主线程 stall：连续 3 次健康巡检超时（1.5s /health false），但进程一直活着
+    healthMode = 'fail'
+    for (let i = 0; i < 3; i++) {
+      firstTick()
+      await sleep(15)
+    }
+    assertEq(cm.getStatus().running, true, '进程仍存活时多次 HTTP 超时不得标为未运行')
+    assertEq(cm.adoptedPid, 4321, 'adoptedPid 不得被清掉')
+    assert(existsSync(runtimeFile), 'gateway-runtime.json 不得在健康但忙碌的复用期被删')
+
+    // 恢复健康并完成插件加载：仍能正常晋升 ready（证明后台 /ready 探针没被错误停掉）
+    healthMode = 'ok'
+    readyFlag = true
+    await waitFor(() => cm.getStatus().ready === true, { timeout: 3000, label: 'stall 恢复后晋升 ready' })
+
+    // 在途旧 pid 巡检迟到响应：adoptedPid 已切到新 pid，旧响应不得清掉新 pid
+    cm._stopAdoptedHealthWatch()
+    healthMode = 'deferred'
+    cm._startAdoptedHealthWatch()
+    const secondTick = intervals.at(-1).cb
+    secondTick()
+    await waitFor(() => deferredResolve !== null, { timeout: 1000, label: '巡检发出在途健康请求' })
+    cm.adoptedPid = 5555
+    // 关键：旧 pid 进程此时已死，但新 pid（5555）仍存活；若没有 pid 归属守卫，
+    // 旧请求的迟到 false 会走到 _isPidAlive(旧 pid)=false 分支把新 adoptedPid=5555 误清掉。
+    oldPidAlive = false
+    deferredResolve(false)
+    await sleep(20)
+    assertEq(cm.adoptedPid, 5555, '旧 pid 的迟到 false 响应不得清新 pid 的 adoptedPid')
+
+    // 进程真的退出（_isPidAlive false + /health false）：正常清理复用状态与 runtime 文件
+    healthMode = 'fail'
+    pidAlive = false
+    cm.adoptedPid = 5555
+    // 重启一次 watch 拿当前 interval 对应的干净回调
+    cm._startAdoptedHealthWatch()
+    const liveTick = intervals.at(-1).cb
+    liveTick()
+    await sleep(20)
+    assertEq(cm.getStatus().running, false, '进程确认死亡后标为未运行')
+    assertEq(cm.adoptedPid, undefined, '进程确认死亡后清 adoptedPid')
+    assert(!existsSync(runtimeFile), '进程确认死亡后清理 runtime 文件')
+  } finally {
+    cm._stopAdoptedHealthWatch()
+    globalThis.setInterval = origSetInterval
+    globalThis.clearInterval = origClearInterval
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    cm.adoptedPid = undefined
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '存活容忍 stall / 迟到响应代际保护 / 死亡正常回收'
+})
+
+await rec.check('wait-ready-stale-after-stop', 'waitReady 跨 stop() 的迟到 true 不晋升、不发 running:true 事件、不写冷启动耗时样本', async () => {
+  const { existsSync, mkdtempSync, rmSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-wait-stale-stop-'))
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213, keepGatewayOnQuit: true })
+  })
+  try {
+    cm.adoptedPid = 4321
+    cm.port = 3213
+    cm.startedAt = Date.now() - 3_600_000 // 1 小时前启动的后台网关
+    cm.bootPhase = 'loading'
+    cm.ready = false
+    cm.readyProbeStopped = false
+    cm._killAdoptedProcess = async () => true
+    cm._stopGatewayLogTails = () => undefined
+    cm._stopAdoptedHealthWatch = () => undefined
+    let resolveReady = null
+    cm._fetchReadyOk = () =>
+      new Promise((resolve) => {
+        resolveReady = resolve
+      })
+
+    let stopped = false
+    const lateRunningTrue = []
+    cm.on('statusChange', (running) => {
+      if (stopped && running === true) lateRunningTrue.push(running)
+    })
+
+    const pending = cm.waitReady(8000)
+    await waitFor(() => resolveReady !== null, { timeout: 2000, label: 'waitReady 已进入在途探测' })
+    await cm.stop()
+    stopped = true
+    resolveReady(true)
+    const r = await pending
+
+    assertEq(r.ready, false, 'stop 完成后迟到的 /ready true 不得让 waitReady 返回 ready=true')
+    assertEq(cm.getStatus().ready, false, '实例 ready 保持 false')
+    assertEq(cm.getStatus().bootPhase, 'idle', 'bootPhase 保持 idle')
+    assert(!existsSync(join(sandbox, 'cache', 'startup-stats.json')), '不得把 1 小时假样本写进 startup-stats.json')
+    assertEq(lateRunningTrue.length, 0, 'stop 之后不得再发 running=true 的 statusChange')
+  } finally {
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    cm.adoptedPid = undefined
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '迟到响应被代际/句柄复核拦截，零状态与样本污染'
+})
+
 // ── 结果 ─────────────────────────────────────────────────────────────────────
 
 const result = rec.toJSON({ entry: clawPath })

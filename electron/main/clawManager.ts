@@ -30,7 +30,7 @@ import type { ClawLogger } from './claw/deps'
 import { buildClawStatus } from './claw/status'
 import { withTimeout, withTimeoutValue } from './claw/timeout'
 import { cleanStalePluginCaptures, killByImageName, killGhostNodeGateways } from './claw/reclaim'
-import { fetchHealthOk, findPidListeningOnPort, probePortOpen } from './claw/probe'
+import { fetchHealthOk, fetchReadyOk, findPidListeningOnPort, probePortOpen } from './claw/probe'
 import {
   clearGatewayRuntime,
   drainGatewayLogTails,
@@ -81,7 +81,7 @@ export class ClawManager extends EventEmitter {
   private startedAt?: number
   private port = 3213
   /**
-   * 网关「真正可用」标记（`GET /health` 返回 200）。
+   * 网关「真正可用」标记（`GET /ready` 核心就绪：200，或 503 且 `coreReady === true`）。
    *
    * 注意：`startedAt` 只表示**进程已 spawn**，此时 openclaw 还要加载插件/渠道/状态库
    * （实测可达数分钟）。前端/UI 必须用 `ready` 判断「能不能开网页」，不能用 `running`。
@@ -94,7 +94,7 @@ export class ClawManager extends EventEmitter {
   private readyProbeSeq = 0
   /** 当前启动阶段（见 BootPhase） */
   private bootPhase: BootPhase = 'idle'
-  /** 最近几次「spawn→health」耗时（毫秒），用于估算 ETA */
+  /** 最近几次「spawn→/ready 核心就绪」耗时（毫秒），用于估算 ETA */
   private startupDurations: number[] = []
   private startupStatsLoaded = false
   /** 本次 spawn 是否已记过耗时（探针与 waitReady 可能同时完成，避免重复记录） */
@@ -263,7 +263,7 @@ export class ClawManager extends EventEmitter {
    * 真正的 spawn 在 _spawnGateway，同一时刻只允许一个 in-flight。
    */
   async start(): Promise<{ success: boolean; error?: string; warning?: string }> {
-    // 复用中的后台网关已就绪：不再 spawn（否则会撞端口/被 ghost 清理误杀）
+    // 复用中的后台网关（可能在加载中，由 /ready 探针等待）：不再 spawn（否则会撞端口/被 ghost 清理误杀）
     if (this.adoptedPid !== undefined) {
       return { success: true }
     }
@@ -643,9 +643,7 @@ export class ClawManager extends EventEmitter {
       const killed = await this._killAdoptedProcess(pid)
       this._clearGatewayRuntime()
       this._stopGatewayLogTails()
-      this.ready = false
-      this.readyAt = undefined
-      this.bootPhase = 'idle'
+      this._markNotReady()
       this.startedAt = undefined
       this.isStopping = false
       this.emit('statusChange', false)
@@ -825,22 +823,38 @@ export class ClawManager extends EventEmitter {
 
   private _startAdoptedHealthWatch(): void {
     this._stopAdoptedHealthWatch()
+    let failures = 0
     this.adoptedHealthTimer = setInterval(() => {
-      if (this.adoptedPid === undefined) return
+      const pid = this.adoptedPid
+      if (pid === undefined) return
       void this._fetchHealthOk(1500).then((ok) => {
-        if (!ok && this.adoptedPid !== undefined) {
-          this._addLog('[gateway] 复用的后台网关失去响应，已标记为未运行（可重新启动）', 'stderr')
-          this.adoptedPid = undefined
-          this.ready = false
-          this.readyAt = undefined
-          this.bootPhase = 'idle'
-          this.startedAt = undefined
-          this._clearGatewayRuntime()
-          this._stopGatewayLogTails()
-          this._stopAdoptedHealthWatch()
-          this.emit('statusChange', false)
+        // 代际/身份核对：在途请求期间可能已 stop 并重新复用另一个 pid，旧响应不得清新实例
+        if (this.adoptedPid !== pid) return
+        if (ok) {
+          failures = 0
+          return
         }
-      })
+        failures++
+        // 进程还活着时绝不因 HTTP 超时摘除复用：插件物化期主线程同步哈希 stall 实测可达 19.8s+，
+        // 1.5s /health 超时必然偶发。保留 adoptedPid、runtime 文件与 /ready 探针，继续等它就绪。
+        if (this._isPidAlive(pid)) {
+          if (failures === 3) {
+            this._addLog(
+              '[gateway] 复用的后台网关进程仍在运行，但健康探测多次超时（可能正忙于加载插件），继续等待',
+              'system'
+            )
+          }
+          return
+        }
+        this._addLog('[gateway] 复用的后台网关进程已退出，标记为未运行（可重新启动）', 'stderr')
+        this.adoptedPid = undefined
+        this._markNotReady()
+        this.startedAt = undefined
+        this._clearGatewayRuntime()
+        this._stopGatewayLogTails()
+        this._stopAdoptedHealthWatch()
+        this.emit('statusChange', !!this.process, this.port)
+      }).catch(() => undefined)
     }, 30_000)
     ;(this.adoptedHealthTimer as { unref?: () => void }).unref?.()
   }
@@ -861,6 +875,8 @@ export class ClawManager extends EventEmitter {
    */
   async adoptRunningGateway(): Promise<boolean> {
     try {
+      // 已有本进程拉起的子进程时不重复 adopt 覆盖（防御启动早期 adopt 与手动 Start 交错）
+      if (this.process) return false
       const cfg = this.configManager.getConfig()
       if (cfg.keepGatewayOnQuit !== true) return false
       this.port = Number(cfg.port) > 0 ? Number(cfg.port) : 3213
@@ -916,11 +932,11 @@ export class ClawManager extends EventEmitter {
         return false
       }
 
+      // 存活（/health）通过后还要确认 /ready：保留的后台网关可能是在插件物化途中退出应用的，
+      // 进程仍活着但还要数分钟才能正常响应 models/chat，不能一上来就亮 ready 绿灯。
+      const readyNow = await this._fetchReadyOk()
       this.adoptedPid = desc.pid
       this.startedAt = typeof desc.startedAt === 'number' ? desc.startedAt : Date.now()
-      this.ready = true
-      this.readyAt = Date.now()
-      this.bootPhase = 'ready'
       this.startupDurationRecorded = true
       if (typeof desc.logFile === 'string') {
         const errFile = desc.logFile.endsWith('.log')
@@ -935,8 +951,24 @@ export class ClawManager extends EventEmitter {
         )
       }
       this._startAdoptedHealthWatch()
-      this._addLog('[gateway] 检测到上次退出时保留的网关，已直接复用（跳过冷启动）', 'system')
-      this.emit('statusChange', true, this.port)
+      if (readyNow) {
+        this.ready = true
+        this.readyAt = Date.now()
+        this.bootPhase = 'ready'
+        this._addLog('[gateway] 检测到上次退出时保留的网关，已直接复用（跳过冷启动）', 'system')
+        this.emit('statusChange', true, this.port)
+      } else {
+        // 复用但不误报就绪：健康进程继续跑，后台探针等 /ready 200 后再置 ready，绝不杀掉重启。
+        this.ready = false
+        this.readyAt = undefined
+        this.bootPhase = 'loading'
+        this._addLog(
+          '[gateway] 已复用上次保留的后台网关，仍在加载插件/渠道，等待 /ready 就绪后再开放使用',
+          'system'
+        )
+        this.emit('statusChange', true, this.port)
+        this._startReadyProbe()
+      }
       return true
     } catch {
       return false
@@ -982,7 +1014,7 @@ export class ClawManager extends EventEmitter {
     }
   }
 
-  /** 记录一次「spawn→health」耗时（同一次 spawn 只记一次），并落盘供 ETA 估算 */
+  /** 记录一次「spawn→/ready 就绪」耗时（同一次 spawn 只记一次），并落盘供 ETA 估算 */
   private _recordStartupDuration(durationMs: number): void {
     if (this.startupDurationRecorded) return
     this.startupDurationRecorded = true
@@ -1011,15 +1043,13 @@ export class ClawManager extends EventEmitter {
     if (this.process || phase === 'idle') this.emit('statusChange', !!this.process, this.port)
   }
 
-  /** TCP 端口是否已监听（HTTP 服务在听、但 /health 还没 200 → 插件/渠道加载中） */
+  /** TCP 端口是否已监听（HTTP 服务在听、但 /ready 还没就绪 → 插件/渠道加载中） */
   private _probePortOpen(timeoutMs = 800): Promise<boolean> {
     return probePortOpen(Number(this.port) || 3213, timeoutMs)
   }
   /**
-   * 探测网关是否真正可用（`GET /health` 200）。
-   *
-   * 用短超时的 http 请求而不是「进程是否存活」：openclaw spawn 后要加载插件/渠道/状态库，
-   * 进程在但端口没监听是常态（实测可达数分钟），只有 /health 通才算能开网页。
+   * 探测网关 HTTP 是否存活（`GET /health` 200，仅用于 liveness / 后台网关健康巡查）。
+   * 判「可正常对话的就绪」一律用 _fetchReadyOk（/ready）：插件物化期间 /health 也是 200。
    */
   private _fetchHealthOk(timeoutMs = 1500): Promise<boolean> {
     // 用 spawn 时的端口：启动窗口内用户可能保存了新的 config.port（保存只改配置、不重启），
@@ -1028,7 +1058,15 @@ export class ClawManager extends EventEmitter {
     return fetchHealthOk(port, timeoutMs)
   }
 
-  /** 进程停止/退出：清 ready 并停掉后台探针（避免旧探针改新实例状态） */
+  /**
+   * 探测网关核心是否就绪（coreReady：/ready 200，或 503 但 coreReady===true 仅渠道异常）：
+   * 不把 /health 的存活 200 误当成就绪，也不因微信/QQ 掉线等渠道故障误判核心不可用。
+   */
+  private _fetchReadyOk(timeoutMs = 1500): Promise<boolean> {
+    const port = Number(this.port) || Number(this.configManager.getConfig().port) || 3213
+    return fetchReadyOk(port, timeoutMs)
+  }
+
   private _markNotReady(): void {
     this.ready = false
     this.readyAt = undefined
@@ -1037,34 +1075,51 @@ export class ClawManager extends EventEmitter {
     this.bootPhase = 'idle'
   }
 
-  /** spawn 成功后启动后台探活：就绪时记 readyAt、写耗时日志、推状态 */
+  /** 统一的就绪晋升出口：只有核心就绪探针通过后才调用（recordDuration 仅本进程 spawn 冷启动为真） */
+  private _markReady(spawnAt: number, recordDuration: boolean): void {
+    this.ready = true
+    this.readyAt = Date.now()
+    // 先记录样本再切阶段：_setBootPhase 的 statusChange 会读 estimateStartupMs，
+    // 若样本还没写入，事件里带的是上一次的旧 ETA（而这里又不再补发第二次事件）。
+    if (recordDuration) {
+      this._recordStartupDuration(this.readyAt - spawnAt)
+    }
+    // _setBootPhase 在阶段变化且持有子进程句柄时已推过一次 statusChange，这里去重避免一次晋升推两次
+    const emittedByPhaseChange = this.bootPhase !== 'ready' && !!this.process
+    this._setBootPhase('ready')
+    if (recordDuration) {
+      this._addLog(
+        `[gateway] 启动耗时 ${((this.readyAt - spawnAt) / 1000).toFixed(1)}s（spawn→核心就绪）`,
+        'system'
+      )
+    } else {
+      this._addLog('[gateway] 网关核心已就绪（/ready 核心就绪探针通过）', 'system')
+    }
+    if (!emittedByPhaseChange) {
+      this.emit('statusChange', !!this.process || this.adoptedPid !== undefined, this.port)
+    }
+  }
+
+  /** spawn 成功后启动后台探活（复用仍在加载的后台网关也复用本探针）：/ready 通过才记 readyAt、写耗时、推状态 */
   private _startReadyProbe(): void {
     this.ready = false
     this.readyAt = undefined
     this.readyProbeStopped = false
     // 代际隔离：stop→start 窗口里旧探针可能还在等 HTTP 响应；恢复后不能拿旧 spawnAt
-    // 给新实例写就绪/耗时日志（旧端口未释放时甚至可能探到旧进程的 /health 200）。
+    // 给新实例写就绪/耗时日志（旧端口未释放时甚至可能探到旧进程的 200 响应）。
     const seq = ++this.readyProbeSeq
     const spawnAt = this.startedAt ?? Date.now()
     const stale = (): boolean =>
-      this.readyProbeStopped || seq !== this.readyProbeSeq || !this.process
+      this.readyProbeStopped || seq !== this.readyProbeSeq || (!this.process && this.adoptedPid === undefined)
     const poll = async (): Promise<void> => {
       if (stale()) return
-      if (await this._fetchHealthOk()) {
+      if (await this._fetchReadyOk()) {
         // 与 waitReady 并发时可能已被对方置 ready：去重，避免重复日志/emit。
         if (stale() || this.ready) return
-        this.ready = true
-        this.readyAt = Date.now()
-        this._setBootPhase('ready')
-        this._recordStartupDuration(this.readyAt - spawnAt)
-        this._addLog(
-          `[gateway] 启动耗时 ${((this.readyAt - spawnAt) / 1000).toFixed(1)}s（spawn→health）`,
-          'system'
-        )
-        this.emit('statusChange', true, this.port)
+        this._markReady(spawnAt, !!this.process)
         return
       }
-      // 端口已监听说明 HTTP 服务起来了，但 /health 还没 200：
+      // 端口已监听说明 HTTP 服务起来了，但 /ready 还没 200（或复用的后台网关已在加载中）：
       // 这段正是 OpenClaw 物化/加载渠道插件的时间（实测可达数分钟），单独标一个阶段。
       if (this.bootPhase === 'spawning' && (await this._probePortOpen())) {
         if (stale()) return
@@ -1094,39 +1149,44 @@ export class ClawManager extends EventEmitter {
     if (this.ready) {
       return { ready: true, elapsedMs: (this.readyAt ?? Date.now()) - startAt }
     }
+    // 固定入口实例：循环内所有 await（含 /ready、端口探测、sleep）期间若发生 stop、
+    // 重启替换或复用切换，都不能把旧 startAt 记到新实例上，也不能替新实例宣告就绪。
+    const procAtEntry = this.process
+    const adoptedAtEntry = this.adoptedPid
+    const isOwnSpawn = procAtEntry !== null && adoptedAtEntry === undefined
+    const instanceChanged = (): boolean =>
+      this.process !== procAtEntry || this.adoptedPid !== adoptedAtEntry
+    const failInstance = (): { ready: boolean; elapsedMs: number; error: string } => ({
+      ready: false,
+      elapsedMs: Date.now() - startAt,
+      error:
+        !this.process && this.adoptedPid === undefined
+          ? 'OpenClaw 进程已退出（启动失败），请查看日志'
+          : '启动已停止或被新的启动实例取代'
+    })
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
-      if (!this.process && this.adoptedPid === undefined) {
-        return {
-          ready: false,
-          elapsedMs: Date.now() - startAt,
-          error: 'OpenClaw 进程已退出（启动失败），请查看日志'
-        }
-      }
+      if (instanceChanged()) return failInstance()
       if (this.ready) {
         return { ready: true, elapsedMs: (this.readyAt ?? Date.now()) - startAt }
       }
-      if (await this._fetchHealthOk()) {
-        if (!this.ready) {
-          this.ready = true
-          this.readyAt = Date.now()
-          this._setBootPhase('ready')
-          this._recordStartupDuration(this.readyAt - startAt)
-          this._addLog(
-            `[gateway] 启动耗时 ${((this.readyAt - startAt) / 1000).toFixed(1)}s（spawn→health）`,
-            'system'
-          )
-          this.emit('statusChange', true, this.port)
-        }
+      // 不用 readyProbeSeq 判实例：_startReadyProbe 自增 seq 只是重排后台轮询循环，
+      // 与「进程实例是否替换」是两回事，否则 waitReady 先于 _startReadyProbe 启动时会被误判。
+      const readyNow = await this._fetchReadyOk()
+      if (instanceChanged()) return failInstance()
+      if (readyNow) {
+        if (!this.ready) this._markReady(startAt, isOwnSpawn)
         return { ready: true, elapsedMs: (this.readyAt ?? Date.now()) - startAt }
       }
       if (this.bootPhase === 'spawning' && (await this._probePortOpen())) {
+        if (instanceChanged()) return failInstance()
         this._setBootPhase(
           'loading',
           '[gateway] HTTP 端口已监听，正在加载插件/渠道（首次或升级后需重建插件包，可能需数分钟）…'
         )
       }
       await new Promise((resolve) => setTimeout(resolve, 500))
+      if (instanceChanged()) return failInstance()
     }
     return {
       ready: false,

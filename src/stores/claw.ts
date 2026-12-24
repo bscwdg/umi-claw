@@ -13,9 +13,9 @@ export interface LogEntry {
  * 关键区分（2026-10-30 启动优化）：
  * - `running`：**进程已 spawn**（`claw:status.running`）。openclaw 此时还要加载插件/渠道，
  *   端口往往还没监听，`running=true` 不代表能打开网页；
- * - `ready`：`GET /health` 返回 200，网关真正可用；
+ * - `ready`：`GET /ready` 核心就绪（200，或 503 但 `coreReady === true`），网关真正可用；
  * - `starting`：启动流程进行中——包含「spawn 之前」的主进程准备阶段
- *   （清理残留 / 配置 patch / doctor），以及「spawn 之后、/health 通之前」的加载阶段。
+ *   （清理残留 / 配置 patch / doctor），以及「spawn 之后、/ready 核心就绪之前」的加载阶段。
  */
 export const useClawStore = defineStore('claw', () => {
   const running = ref(false)
@@ -33,12 +33,12 @@ export const useClawStore = defineStore('claw', () => {
   const etaRemainingSeconds = computed(() => {
     const est = estimatedStartupMs.value
     const spawnAt = spawnedAt.value
-    // 估算的是 spawn→health；准备阶段（还没 spawn）不显示，避免把准备时间重复计入
+    // 估算的是 spawn→/ready 核心就绪；准备阶段（还没 spawn）不显示，避免把准备时间重复计入
     if (!est || !starting.value || !spawnAt) return undefined
     if (phase.value !== 'spawning' && phase.value !== 'loading') return undefined
     return Math.max(0, Math.ceil((est - (now.value - spawnAt)) / 1000))
   })
-  /** main 侧记录的 spawn 时刻（ETA 基准：估算的是 spawn→health） */
+  /** main 侧记录的 spawn 时刻（ETA 基准：估算的是 spawn→/ready 核心就绪） */
   const spawnedAt = ref<number | undefined>()
   /** 启动失败/超时原因（就绪探测结束后仍失败时给出） */
   const startupError = ref('')
