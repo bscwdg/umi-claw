@@ -22,6 +22,9 @@ export interface ApprovalRouteEntry {
   agent: string
   session: string
   severity?: string
+  toolName?: string
+  detail?: string
+  detailTruncated?: boolean
 }
 
 export interface ApprovalRouteStatus {

@@ -66,7 +66,12 @@
             >
               <span class="nav-icon">{{ item.icon }}</span>
               <span class="nav-label">{{ item.label }}</span>
-              <span v-if="item.to === '/logs' && approvalsStore.pendingCount > 0" class="nav-badge">{{ approvalsStore.pendingCount }}</span>
+              <span
+                v-if="item.to === '/logs' && approvalsStore.pendingCount > 0"
+                class="nav-badge"
+                title="点击查看并处理待审批"
+                @click.stop.prevent="openPendingApprovalsDialog()"
+              >{{ approvalsStore.pendingCount }}</span>
             </router-link>
           </template>
         </nav>
@@ -147,6 +152,20 @@
         <span>记住我的选择，不再询问</span>
       </label>
     </ConfirmDialog>
+
+    <!-- 全局审批弹窗（ACP harness / 插件工具权限请求走常驻 plugin.approval 通道到达这里） -->
+    <ApprovalDialog
+      :visible="approvalsStore.dialogOpen"
+      :entry="approvalsStore.currentEntry"
+      :index="approvalsStore.currentIndex"
+      :total="approvalsStore.items.length"
+      :busy="Boolean(approvalsStore.busyId)"
+      :error="approvalsStore.dialogError"
+      :source="approvalsStore.source"
+      @resolve="onApprovalDialogResolve"
+      @later="approvalsStore.dismissDialog()"
+      @step="approvalsStore.stepDialog($event)"
+    />
   </div>
 </template>
 
@@ -158,6 +177,7 @@ import { useConfigStore } from '@/stores/config'
 import { useApprovalsStore } from '@/stores/approvals'
 import { pluginNavGroups, pluginSlots, isPluginEnabled } from '@/renderer/pluginUi'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import ApprovalDialog from '@/views/components/ApprovalDialog.vue'
 import ToastHost from '@/views/components/ToastHost.vue'
 import DiagnosticErrorBar from '@/views/components/DiagnosticErrorBar.vue'
 import UserAgreementModal from '@/views/components/UserAgreementModal.vue'
@@ -371,6 +391,33 @@ function onCloseConfirmTray() {
   api.window.resolveClose('tray', rememberCloseChoice.value)
 }
 
+function onApprovalDialogResolve(id: string, decision: 'allow-once' | 'deny'): void {
+  // 组件发出的是卡片自身的 id；resolveDecision 内部还校验弹窗打开与目标仍在列表，防离场期误触
+  void approvalsStore.resolveDecision(id, decision)
+}
+
+async function openApprovalDialogFromNotice(openId: string): Promise<void> {
+  const opened = await approvalsStore.openDialog(openId || undefined)
+  if (opened) {
+    // 直接弹窗处理，不在 Logs 页留下日后才触发的高亮 focusId
+    approvalsStore.clearFocus()
+    return
+  }
+  // 目标与当前待审批都已不存在（过期兜底通知）：回到运行日志页查看最近处理记录
+  approvalsStore.focus(openId)
+  void router.push('/logs').catch((error) => {
+    diag(`跳运行日志页兜底失败：${(error as Error)?.message ?? error}`)
+  })
+}
+
+function openPendingApprovalsDialog(): void {
+  void approvalsStore.openDialog().then((opened) => {
+    if (!opened) {
+      void router.push('/logs')
+    }
+  })
+}
+
 onMounted(async () => {
   // 桌宠窗口走裸布局：主壳副作用（协议/向导/监听）一律不跑
   if (isPetWindow.value) return
@@ -426,26 +473,22 @@ onMounted(async () => {
   version.value = await api.app.getVersion().catch(() => '')
   cleanup = clawStore.setupListeners()
   diag('claw listeners 就绪')
-  // 待审批：主进程推 pending 数量（侧栏角标）；点系统通知 → 跳运行日志并聚焦
+  // 待审批：主进程推 pending 变化 → 更新角标并按需自动弹全局审批窗；点通知 → 弹窗定位对应条目
   diag('准备订阅 approvals')
-  approvalPushCleanup = api.approvals.onPending((payload) => approvalsStore.setPendingCount(payload?.count ?? 0))
+  approvalPushCleanup = api.approvals.onPending((payload) => {
+    void approvalsStore.handlePendingPush(payload?.count ?? 0)
+  })
   approvalOpenCleanup = api.approvals.onOpen((payload) => {
     const openId = payload?.id ?? ''
     diag(`收到 approvals:open：id=${openId || '(空=过期/兜底)'}`)
-    approvalsStore.focus(openId)
-    void router
-      .push('/logs')
-      .then(() => diag('已跳转 /logs'))
-      .catch((error) => diag(`跳转 /logs 失败：${(error as Error)?.message ?? error}`))
+    void openApprovalDialogFromNotice(openId).then(() => diag('审批弹窗打开流程完成'))
   })
   diag('approvals 订阅完成')
-  // P0-2：订阅完成后再通知主进程 ready，重放启动早期点击通知丢失的 approvals:open
+  // P0-2：订阅完成后再通知主进程 ready，重放启动早期点击通知丢失的 approvals:open 与当前 pending 推送
   api.app.rendererReady()
   diag('rendererReady 已发送')
-  void api.approvals
-    .status()
-    .then((status) => approvalsStore.setPendingCount(status?.pending ?? 0))
-    .catch(() => undefined)
+  // 初始数量与弹窗由 ready 后重放的 approvals:pending 推送驱动（openDialog 内部拉权威列表），
+  // 不再额外发一次可能返回旧快照的 approvals:status 覆盖角标。
   // 主进程请求关闭时弹出确认框
   closeCleanup = api.window.onCloseRequest(() => {
     rememberCloseChoice.value = false

@@ -286,7 +286,7 @@ const api = {
   // 审批面：OpenClaw pending 列表 + allow-once/deny（不做永久放行）
   approvals: {
     list: () =>
-      call<{ approvals: Array<{ id: string; kind: string; summary: string; createdAtMs: number | null; expiresAtMs: number | null; agent: string; session: string }> }>(
+      call<{ approvals: Array<{ id: string; kind: string; summary: string; createdAtMs: number | null; expiresAtMs: number | null; agent: string; session: string; toolName?: string; detail?: string; detailTruncated?: boolean }>; source?: string }>(
         'approvals:list'
       ),
     resolve: (id: string, decision: 'allow-once' | 'deny') => call<{ resolved: boolean }>('approvals:resolve', { id, decision }),
@@ -299,7 +299,7 @@ const api = {
       ipcRenderer.on('approvals:pending', handler)
       return () => ipcRenderer.off('approvals:pending', handler)
     },
-    /** 点击系统通知 → 主进程要求打开运行日志并聚焦某条审批 */
+    /** 点击系统通知 → 主进程要求打开审批弹窗定位对应条目（已过期兜底回退运行日志页） */
     onOpen: (cb: (payload: { id: string }) => void) => {
       const handler = (_: unknown, data: { id: string }) => cb(data)
       ipcRenderer.on('approvals:open', handler)

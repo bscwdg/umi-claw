@@ -16,6 +16,19 @@ export function clipText(value, max = 200) {
   return { text: points.slice(0, max).join(''), truncated: true }
 }
 
+/** detail 详情：保留换行与制表符便于阅读命令/文件内容，去掉其它控制字符、零宽与双向控制字符 */
+const MAX_DETAIL = 4000
+const FORBIDDEN_EXCEPT_WS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\u00ad\ufeff]/g
+
+function clipDetail(value, max = MAX_DETAIL) {
+  const text = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(FORBIDDEN_EXCEPT_WS, ' ')
+    .trim()
+  const points = Array.from(text)
+  return { text: points.slice(0, max).join(''), truncated: points.length > max }
+}
+
 /** 事件/记录 → 统一审批条目；id 非法返回 null（防 UI/命令注入） */
 export function normalizeApproval(raw, kindHint = 'plugin') {
   if (!raw || typeof raw !== 'object') return null
@@ -29,6 +42,18 @@ export function normalizeApproval(raw, kindHint = 'plugin') {
   const kind = typeof raw.approvalKind === 'string' ? raw.approvalKind : typeof raw.kind === 'string' ? raw.kind : kindHint
   const createdAtMs = typeof raw.createdAtMs === 'number' ? raw.createdAtMs : typeof record.createdAtMs === 'number' ? record.createdAtMs : null
   const expiresAtMs = typeof raw.expiresAtMs === 'number' ? raw.expiresAtMs : typeof record.expiresAtMs === 'number' ? record.expiresAtMs : null
+  const toolName = typeof record.toolName === 'string' ? clipText(record.toolName, 64).text : ''
+  // 非字符串对象形式的 detail 也 JSON.stringify 兜底展示，不静默丢弃参数详情
+  let rawDetail = ''
+  if (typeof record.detail === 'string') rawDetail = record.detail
+  else if (record.detail && typeof record.detail === 'object') {
+    try {
+      rawDetail = JSON.stringify(record.detail)
+    } catch {
+      rawDetail = ''
+    }
+  }
+  const detail = rawDetail ? clipDetail(rawDetail) : null
   return {
     id,
     kind: clipText(kind, 32).text,
@@ -38,7 +63,9 @@ export function normalizeApproval(raw, kindHint = 'plugin') {
     expiresAtMs,
     agent: clipText(record.agentId ?? record.agent ?? '', 80).text,
     session: clipText(record.sessionKey ?? record.session ?? '', 120).text,
-    severity: clipText(record.severity ?? 'warning', 16).text
+    severity: clipText(record.severity ?? 'warning', 16).text,
+    ...(toolName ? { toolName } : {}),
+    ...(detail ? { detail: detail.text, detailTruncated: detail.truncated } : {})
   }
 }
 
@@ -65,6 +92,23 @@ export function normalizeResolvedEvent(event) {
     id,
     decision: clipText(payload.decision ?? '', 32).text
   }
+}
+
+/** 允许做 list 对账的审批 kind → 对应网关 list 方法；未知 kind 返回 null（绝不跨命名空间对账误删） */
+export function listMethodForApprovalKind(kind) {
+  const map = {
+    plugin: 'plugin.approval.list',
+    exec: 'exec.approval.list',
+    'system-agent': 'openclaw.approval.list'
+  }
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(map, kind) ? map[kind] : null
+}
+
+/** 严格提取 list 返回的数组；响应形状非预期（非数组且无 approvals 数组）返回 null（绝不当空表触发全量删除） */
+export function extractListItemsStrict(payload) {
+  if (Array.isArray(payload)) return payload
+  if (payload && typeof payload === 'object' && Array.isArray(payload.approvals)) return payload.approvals
+  return null
 }
 
 /** 解析 helper 的 stdin 控制行：{type:'resolve',id,decision} */

@@ -3520,6 +3520,147 @@ await r.check('U49', '弹窗遮罩不得绑定点击关闭（防误触：只走�
   return '遮罩点击关闭已清零，关键 ✕ 入口在位 ✓'
 })
 
+await r.check('U50', '全局审批弹窗 ApprovalDialog：真挂载展示命令详情/排队，按钮行为与默认尺寸规范', async () => {
+  const bundle = compileVuePage('src/views/components/ApprovalDialog.vue', 'ui-approval-dialog', {
+    routerStub: stubs.routerStub
+  })
+  const mod = await import(pathToFileURL(bundle).href)
+  const sampleEntry = {
+    id: 'plugin:acp-1',
+    kind: 'plugin',
+    summary: 'ACP agent permission request — 修改文件',
+    summaryTruncated: false,
+    createdAtMs: Date.now(),
+    expiresAtMs: Date.now() + 120_000,
+    agent: 'main',
+    session: 'agent:main:acp:abc',
+    severity: 'warning',
+    toolName: 'Edit',
+    detail: 'file_path: /repo/src/a.ts\ncontent: console.log("hello-detail-marker")'
+  }
+  const resolved = []
+  const steps = []
+  let laterCount = 0
+  const res = await mountPage(mod.default, {
+    api: {},
+    props: {
+      visible: true,
+      entry: sampleEntry,
+      index: 0,
+      total: 2,
+      busy: false,
+      error: '',
+      onResolve: (id, d) => resolved.push([id, d]),
+      onLater: () => {
+        laterCount += 1
+      },
+      onStep: (delta) => steps.push(delta)
+    }
+  })
+  if (res.mountError) throw new Error('ApprovalDialog 挂载失败：' + res.mountError.message)
+  assertEq(res.warnings.length, 0, '渲染无 Vue 警告：' + res.warnings.join(' | '))
+  const collect = (node, pred, out = []) => {
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) collect(child, pred, out)
+    return out
+  }
+  const dialogNodes = collect(res.root, (n) => n.props?.role === 'dialog')
+  assert(dialogNodes.length === 1 && dialogNodes[0].props['aria-modal'] === 'true', '具备 dialog + aria-modal 语义')
+  assert(res.html.includes('hello-detail-marker'), '展示命令/参数详情内容')
+  assert(res.html.includes('允许一次') && res.html.includes('拒绝') && res.html.includes('暂不决定'), '三个明确动作按钮')
+  assert(res.html.includes('1 / 2'), '多条排队时显示序号与总数')
+
+  const btnText = (n) =>
+    (n.children ?? [])
+      .map((c) => (c.tag === '#text' ? c.text ?? '' : btnText(c)))
+      .join('')
+      .trim()
+  const buttons = collect(res.root, (n) => n.tag === 'button')
+  const findBtn = (text) => buttons.find((b) => btnText(b) === text)
+  const click = (node, name) => {
+    assert(node, `按钮存在：${name}`)
+    assert(typeof node.props?.onClick === 'function', `按钮绑定 click：${name}`)
+    node.props.onClick()
+  }
+  click(findBtn('允许一次'), '允许一次')
+  click(findBtn('拒绝'), '拒绝')
+  assertDeepEq(
+    resolved,
+    [['plugin:acp-1', 'allow-once'], ['plugin:acp-1', 'deny']],
+    '按钮发出「卡片自身 id + allow-once/deny」（防张冠李戴，不发 allow-always）'
+  )
+  click(findBtn('暂不决定'), '暂不决定')
+  assertEq(laterCount, 1, '暂不决定发出 later（不 resolve）')
+  const closeBtn = buttons.find(
+    (b) => typeof b.props?.title === 'string' && b.props.title.startsWith('关闭')
+  )
+  click(closeBtn, '右上角关闭')
+  assertEq(laterCount, 2, '右上角 ✕ 也走暂不决定（不丢审批）')
+  click(findBtn('下一条'), '下一条')
+  assertDeepEq(steps, [1], '下一条发出 step(1)')
+
+  // 底部按钮统一默认 md，仅一个 btn-primary
+  const source = readFileSync(join(repoRoot, 'src', 'views', 'components', 'ApprovalDialog.vue'), 'utf8')
+  const footer = source.match(/<div class="modal-footer">([\s\S]*?)<\/div>/)?.[1] ?? ''
+  assert(footer !== '', '存在 modal-footer')
+  const footerTags = [...footer.matchAll(/<button\b[\s\S]*?>/g)].map((m) => m[0])
+  assert(footerTags.length >= 2, '底部至少 2 个操作按钮')
+  let primaryCount = 0
+  for (const tag of footerTags) {
+    const cls = (tag.match(/class="([^"]*)"/) || ['', ''])[1]
+    assert(/\bbtn\b/.test(cls), '底部按钮挂 .btn：' + cls)
+    assert(!/\bbtn-(?:sm|lg)\b/.test(cls), '底部按钮统一默认 md：' + cls)
+    if (/\bbtn-primary\b/.test(cls)) primaryCount += 1
+  }
+  assertEq(primaryCount, 1, '底部最多一个主按钮 .btn-primary')
+
+  // busy 时底部按钮禁用防连点
+  const busyRes = await mountPage(mod.default, {
+    api: {},
+    props: {
+      visible: true,
+      entry: sampleEntry,
+      index: 0,
+      total: 1,
+      busy: true,
+      onResolve: () => {},
+      onLater: () => {}
+    }
+  })
+  const footerBtnNodes = buttonsInFooter(busyRes.root)
+  assert(footerBtnNodes.length >= 2 && footerBtnNodes.every((b) => b.props.disabled === true), 'busy 时底部按钮全部 disabled')
+  const busyAllButtons = collect(busyRes.root, (n) => n.tag === 'button')
+  assert(busyAllButtons.every((b) => b.props.disabled === true), 'busy 时包括 ✕/上一条/下一条在内的所有按钮全部 disabled')
+  assert(
+    !res.html.includes('可展开下方完整参数') && !source.includes('可展开下方完整参数'),
+    '摘要截断提示不承诺不存在的展开控件'
+  )
+  assert(
+    source.includes("window.addEventListener('keydown', onKeydown, true)") &&
+      source.includes('event.stopImmediatePropagation()') &&
+      source.includes('.approval-dialog-closing') &&
+      source.includes('pointer-events: none'),
+    'Esc 捕获监听拦截双关 + 离场态 pointer-events 禁点静态锁'
+  )
+  res.app.unmount()
+  busyRes.app.unmount()
+
+  // App.vue 接线：挂载 ApprovalDialog、订阅走控制器、通知点击打开弹窗
+  const appSrc = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf8')
+  assert(appSrc.includes('ApprovalDialog') && appSrc.includes('<ApprovalDialog'), 'App.vue 挂载 ApprovalDialog')
+  assert(appSrc.includes('handlePendingPush'), 'pending 推送进入弹窗控制器')
+  assert(appSrc.includes('openApprovalDialogFromNotice') || appSrc.includes('openDialog('), '通知点击触发打开审批弹窗')
+  return '审批弹窗组件与接线 ✓'
+})
+
+function buttonsInFooter(node, inside = false, out = []) {
+  const cls = typeof node?.props?.class === 'string' ? node.props.class : ''
+  const nowInside = inside || cls.split(/\s+/).includes('modal-footer')
+  if (node?.tag === 'button' && nowInside) out.push(node)
+  for (const child of node?.children ?? []) buttonsInFooter(child, nowInside, out)
+  return out
+}
+
 function reAddDir(dir) {
   if (!existsSync(dir)) return []
   return readdirSync(dir).filter((n) => n.endsWith('.vue')).map((n) => join(dir, n))

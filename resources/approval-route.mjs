@@ -12,7 +12,7 @@
 //   - 断线自动重连（1s→2s→5s→10s→30s 上限）；stdin 关闭即退出；
 //   - 依赖 Node 26+ 全局 WebSocket（随包绿色 Node 满足）。
 
-import { normalizeApproval, normalizeRequestedEvent, normalizeResolvedEvent, parseControlLine, clipText } from './approval-route-lib.mjs'
+import { normalizeApproval, normalizeRequestedEvent, normalizeResolvedEvent, parseControlLine, clipText, listMethodForApprovalKind, extractListItemsStrict } from './approval-route-lib.mjs'
 import { resolveGatewayClientVersion } from './gateway-client-version.mjs'
 
 const url = process.env.UMI_APPROVAL_GATEWAY_URL || 'ws://127.0.0.1:3213'
@@ -211,13 +211,42 @@ function scheduleReconnect() {
   }, delay)
 }
 
+/** applied=false 时向网关对账一次该 kind 的真实列表，剔除网关已不存在的本地幽灵项并通知宿主删除 */
+async function reconcileKindPending(kind) {
+  const method = listMethodForApprovalKind(kind)
+  // 未知 kind（如自定义 approvalKind）绝不跨表对账；网关 list 响应形状异常时宁可不对账也不当空表删
+  if (!method) return
+  try {
+    const payload = await send(method, {})
+    const list = extractListItemsStrict(payload)
+    if (!list) return
+    const liveIds = new Set(list.map((item) => (item && typeof item.id === 'string' ? item.id : '')))
+    for (const [localId, localEntry] of [...pending.entries()]) {
+      const localKind = localEntry?.kind ?? 'plugin'
+      if (localKind !== kind || liveIds.has(localId)) continue
+      pending.delete(localId)
+      emit({ type: 'resolved', id: localId, kind, decision: 'reconciled' })
+    }
+  } catch {
+    // 对账失败保留原列表，不制造假删除；下次断线重连或 resolved 事件再同步
+  }
+}
+
 async function resolvePending(id, decision) {
   const entry = pending.get(id)
   const kind = entry?.kind ?? 'plugin'
   try {
     const result = await send('approval.resolve', { id, kind, decision })
-    pending.delete(id)
-    emit({ type: 'resolve-result', id, decision, ok: result?.applied !== false })
+    const applied = result?.applied !== false
+    if (applied) pending.delete(id)
+    emit({
+      type: 'resolve-result',
+      id,
+      decision,
+      ok: applied,
+      ...(applied ? {} : { message: '审批已处理或已过期（可能已超时或已被其它端处理），请核对最新列表' })
+    })
+    if (!applied) await reconcileKindPending(kind)
   } catch (error) {
     emit({ type: 'resolve-result', id, decision, ok: false, message: clipText(error?.message ?? 'resolve failed', 220).text })
   }
