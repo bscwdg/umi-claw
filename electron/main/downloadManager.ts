@@ -11,6 +11,7 @@ import { SkillSyncService } from './skillSyncService'
 import { GATEWAY_TOKEN, openClawPaths } from './openClawPaths'
 import { applyWebhookMigrationMarker, findLegacyWebhookChannels } from './openclawWebhookMarker'
 import { subprocessRegistry } from './subprocessRegistry'
+import { ensureNodeRuntimeIntegrity } from './services/runtimeIntegrity'
 import {
   getChannelPluginPresence,
   isChannelPluginInstalled,
@@ -1553,6 +1554,23 @@ export class DownloadManager extends EventEmitter {
       }
 
       // 切换成功后清理旧版本（失败仅记录，.bak 不影响程序运行）
+      // 新解压的 node.exe 会继承父目录的完整性标签（Low 会让网关/ACP 写不了 ~/.dsh 等目录）；
+      // 切换成功后立即复检并尝试修成 Medium，失败只记录，不把已完成的更新判成失败。
+      try {
+        const integrity = await ensureNodeRuntimeIntegrity(currentNodePath, {
+          expectedDataDir: dataDir,
+          timeoutMs: 2000
+        })
+        if (!integrity.ok) {
+          this._writeDebugLog(
+            `[UpdateNode] 运行时完整性修复失败：${integrity.detail || integrity.level}`
+          )
+        } else if (integrity.changed) {
+          this._writeDebugLog('[UpdateNode] 已将便携 Node 完整性修复为 Medium')
+        }
+      } catch (error: any) {
+        this._writeDebugLog(`[UpdateNode] 运行时完整性检查异常：${error?.message ?? String(error)}`)
+      }
       try {
         if (existsSync(backupDir)) rmSync(backupDir, { recursive: true, force: true })
       } catch (e: any) {
@@ -1787,6 +1805,23 @@ export class DownloadManager extends EventEmitter {
     await this._extractArchive(destFile, join(dataDir, 'runtime'), runtimeDir, fileName)
 
     try { rmSync(destFile) } catch { }
+
+    // 新解压的 node.exe 可能继承 data 目录的 Low 完整性标签；这里复检并尝试修成 Medium。
+    try {
+      const integrity = await ensureNodeRuntimeIntegrity(this.configManager.getNodePath(), {
+        expectedDataDir: dataDir,
+        timeoutMs: 2000
+      })
+      if (!integrity.ok) {
+        this._writeDebugLog(
+          `[DownloadNode] 运行时完整性修复失败：${integrity.detail || integrity.level}`
+        )
+      } else if (integrity.changed) {
+        this._writeDebugLog('[DownloadNode] 已将便携 Node 完整性修复为 Medium')
+      }
+    } catch (error: any) {
+      this._writeDebugLog(`[DownloadNode] 运行时完整性检查异常：${error?.message ?? String(error)}`)
+    }
 
     this._writeDebugLog(`[DownloadNode Success] Node.js 解压配置成功，存在状态: ${existsSync(this.configManager.getNodePath())}`);
     this._progress('Node.js', 'Node.js 运行时环境配置成功', 20)

@@ -25,6 +25,16 @@ export interface GatewayRuntimeDeps {
   isDetached: () => boolean
   readOpenClawVersion: (dataDir: string) => string | undefined
   getDshHome: () => string
+  getNodeIntegrity: () => string
+}
+
+/** Windows 复用旧网关需确认上次记录为 Medium+；非 Windows 没有该完整性概念，不拦。 */
+export function isGatewayRuntimeIntegrityUsable(
+  nodeIntegrity: unknown,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (platform !== 'win32') return true
+  return nodeIntegrity === 'medium' || nodeIntegrity === 'high' || nodeIntegrity === 'system'
 }
 
 /** 运行时描述的固定文件名（data/cache/gateway-runtime.json） */
@@ -49,6 +59,7 @@ export function writeGatewayRuntime(deps: GatewayRuntimeDeps, logFile: string): 
           detached: deps.isDetached(),
           openclawVersion: deps.readOpenClawVersion(dataDir),
           dshHome: deps.getDshHome(),
+          nodeIntegrity: deps.getNodeIntegrity(),
           logFile
         },
         null,

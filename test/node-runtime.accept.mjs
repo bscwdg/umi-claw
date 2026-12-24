@@ -9,7 +9,15 @@
 //
 // 用法：node test/node-runtime.accept.mjs    （npm run accept:node-runtime）
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -379,13 +387,485 @@ try {
     assertEq(timeoutRes.reason, 'timeout', '超时单独报 reason=timeout')
 
     const idx = readFileSync(join(__dirname, '..', 'electron', 'main', 'index.ts'), 'utf-8')
-    assert(idx.includes('probeNodeWritable('), 'index.ts 必须调用探针')
-    assert(idx.includes('.node-write-probe'), '探针写入 dataDir 下临时文件')
-    assert(/便携 Node 写入探针失败/.test(idx), '失败要有明确中文告警')
-    assert(idx.includes('runtime-probe.log'), '告警落 dataDir/logs（GUI 里 console 看不到）')
+    const probeSrc = readFileSync(
+      join(__dirname, '..', 'electron', 'main', 'services', 'runtimeProbe.ts'),
+      'utf-8'
+    )
+    assert(idx.includes('startRuntimeProbe('), 'index.ts 必须调用启动探针编排')
+    assert(probeSrc.includes('startRuntimeProbe('), 'runtimeProbe.ts 提供启动探针编排')
+    assert(probeSrc.includes('ensureNodeRuntimeIntegrity'), '启动探针先修便携 Node 完整性')
+    assert(probeSrc.includes('.node-write-probe'), '探针写入 dataDir 下临时文件')
+    assert(/便携 Node 写入探针失败/.test(probeSrc), '失败要有明确中文告警')
+    assert(probeSrc.includes('runtime-probe.log'), '告警落 dataDir/logs（GUI 里 console 看不到）')
     rmSync(dir, { recursive: true, force: true })
     return '探针 + 告警接线 ✓'
   })
+
+  await r.check('N12', '便携 Node 完整性：Low 自动修 Medium、路径/硬链接拒绝、非 Windows no-op、安装/启动接线', async () => {
+    const integrityPath = bundleEntry(
+      'electron/main/services/runtimeIntegrity.ts',
+      'node-runtime-integrity.mjs'
+    )
+    const { detectNodeIntegrity, ensureNodeRuntimeIntegrity } = await import(
+      pathToFileURL(integrityPath).href
+    )
+    const dir = mkdtempSync(join(tmpdir(), 'umi-node-integrity-'))
+    const runtimeNodeDir = join(dir, 'runtime', `node-win32-${process.arch}`)
+    mkdirSync(runtimeNodeDir, { recursive: true })
+    const nodeFile = join(runtimeNodeDir, 'node.exe')
+    writeFileSync(nodeFile, '')
+    const baseOptions = { expectedDataDir: dir, platform: 'win32' }
+    const lowOut = 'Mandatory Label\\Low Mandatory Level Label S-1-16-4096'
+    const mediumOut = 'Mandatory Label\\Medium Mandatory Level Label S-1-16-8192'
+    const highOut = 'Mandatory Label\\High Mandatory Level Label S-1-16-12288'
+    const makeExec = (detections, setStatus = 'ok') => {
+      let index = 0
+      const calls = []
+      const exec = (bin, argv, opts, callback) => {
+        calls.push({ bin, argv, options: opts })
+        if (argv.includes('/setintegritylevel')) {
+          if (setStatus === 'fail') {
+            callback(Object.assign(new Error('EPERM'), { message: 'EPERM' }), '', 'EPERM: operation not permitted')
+            return
+          }
+          callback(null, '', '')
+          return
+        }
+        const output = detections[Math.min(index, detections.length - 1)] ?? ''
+        index += 1
+        callback(null, output, '')
+      }
+      return { exec, calls }
+    }
+    try {
+      const { exec: detectExec, calls: detectCalls } = makeExec([lowOut])
+      const low = await detectNodeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: detectExec
+      })
+      assertEq(low.ok, true, 'Low 可识别')
+      assertEq(low.level, 'low', '识别出 Low 完整性')
+      assertEq(detectCalls.length, 1, '检测只启一次 node')
+      assertEq(detectCalls[0].bin, nodeFile, '检测必须启动目标便携 Node')
+      assert(detectCalls[0].argv.includes('-e'), '用 node -e 跑完整性探针')
+      assert(
+        detectCalls[0].argv.some((arg) => /whoami\.exe$/i.test(String(arg))),
+        '检测走 whoami.exe 的 SID（不依赖本地化文案）'
+      )
+
+      const medium = await detectNodeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: makeExec([mediumOut]).exec
+      })
+      assertEq(medium.level, 'medium', '识别 Medium')
+      const high = await detectNodeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: makeExec([highOut]).exec
+      })
+      assertEq(high.level, 'high', '识别 High')
+      const unknown = await detectNodeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: makeExec(['not a sid']).exec
+      })
+      assertEq(unknown.ok, false, '无法识别完整性级别时不能假装成功')
+      assertEq(unknown.level, 'unknown', '未知完整性级别')
+
+      const abortController = new AbortController()
+      const signalExec = makeExec([mediumOut])
+      const signalResult = await detectNodeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: signalExec.exec,
+        signal: abortController.signal
+      })
+      assertEq(signalResult.ok, true, '带取消信号的检测仍可完成')
+      assertEq(
+        signalExec.calls[0].options.signal,
+        abortController.signal,
+        '取消信号必须传给底层 execFile'
+      )
+
+      const { exec: highEnsureExec, calls: highEnsureCalls } = makeExec([highOut])
+      const highEnsure = await ensureNodeRuntimeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: highEnsureExec
+      })
+      assertEq(highEnsure.ok, true, 'High 已是 Medium 以上')
+      assertEq(highEnsure.changed, false, 'High 不重复设置')
+      assert(
+        !highEnsureCalls.some((call) => call.argv.includes('/setintegritylevel')),
+        '不得把 High/System 降成 Medium'
+      )
+
+      const { exec: fixExec, calls: fixCalls } = makeExec([lowOut, mediumOut])
+      const fixed = await ensureNodeRuntimeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: fixExec
+      })
+      assertEq(fixed.ok, true, 'Low 修复后 ok')
+      assertEq(fixed.changed, true, 'Low→Medium 记 changed=true（旧网关要重启）')
+      assertEq(fixed.level, 'medium', '修复后复检为 Medium')
+      const setCalls = fixCalls.filter((call) => call.argv.includes('/setintegritylevel'))
+      assertEq(setCalls.length, 1, '只执行一次标签修复')
+      assert(setCalls[0].argv.includes('Medium'), '显式设置 Medium（不用 /T）')
+      assert(!setCalls[0].argv.includes('/T'), '不能递归改整个运行时目录')
+      assert(
+        /icacls\.exe$/i.test(String(setCalls[0].bin)),
+        '修复必须调用系统 icacls.exe'
+      )
+      assertEq(setCalls[0].argv[0], nodeFile, 'icacls 目标必须是被检测的便携 Node')
+
+      const { exec: mediumExec, calls: mediumCalls } = makeExec([mediumOut])
+      const noChange = await ensureNodeRuntimeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: mediumExec
+      })
+      assertEq(noChange.ok, true, '已经是 Medium 时 ok')
+      assertEq(noChange.changed, false, '已经是 Medium 时不重复设置')
+      assertEq(
+        mediumCalls.filter((call) => call.argv.includes('/setintegritylevel')).length,
+        0,
+        'Medium 不执行 icacls 修复'
+      )
+
+      const { exec: failExec } = makeExec([lowOut], 'fail')
+      const failed = await ensureNodeRuntimeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: failExec
+      })
+      assertEq(failed.ok, false, '标签修复失败时 ok=false')
+      assertEq(failed.changed, false, '修复失败 changed=false')
+      assertEq(failed.level, 'low', '保留检测到的 Low')
+      assert(String(failed.detail).includes('EPERM'), '失败原因保留供排障')
+
+      const { exec: stillExec } = makeExec([lowOut, lowOut])
+      const stillLow = await ensureNodeRuntimeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: stillExec
+      })
+      assertEq(stillLow.ok, false, '设置标签后仍为 Low 时不能报成功')
+      assertEq(stillLow.changed, true, '已实际写标签，调用方仍知道环境变过')
+      assertEq(stillLow.level, 'low', '复检仍为 Low')
+      assert(String(stillLow.detail).includes('仍以 Low'), '提示父进程/目录也处于 Low 的可能')
+
+      const outsideNode = join(dir, 'node.exe')
+      writeFileSync(outsideNode, '')
+      let outsideCalls = 0
+      const outside = await detectNodeIntegrity(outsideNode, {
+        ...baseOptions,
+        execFileImpl: () => {
+          outsideCalls += 1
+          throw new Error('不应执行')
+        }
+      })
+      assertEq(outside.ok, false, '不在预期 runtime 目录的 Node 被拒绝')
+      assertEq(outsideCalls, 0, '路径不合法时不执行任何命令')
+
+      const hardlink = join(runtimeNodeDir, 'node-hardlink.exe')
+      linkSync(nodeFile, hardlink)
+      let hardlinkCalls = 0
+      const hard = await detectNodeIntegrity(nodeFile, {
+        ...baseOptions,
+        execFileImpl: () => {
+          hardlinkCalls += 1
+          throw new Error('不应执行')
+        }
+      })
+      assertEq(hard.ok, false, '存在额外硬链接时拒绝修改标签')
+      assertEq(hardlinkCalls, 0, '硬链接场景不执行命令')
+      assert(String(hard.detail).includes('硬链接'), '硬链接拒绝原因可读')
+
+      if (process.platform === 'win32') {
+        const linkBase = mkdtempSync(join(tmpdir(), 'umi-node-junction-'))
+        try {
+          const linkData = join(linkBase, 'data')
+          const targetNodeDir = join(linkBase, 'target', `node-win32-${process.arch}`)
+          const linkRuntime = join(linkData, 'runtime')
+          const linkNodeDir = join(linkRuntime, `node-win32-${process.arch}`)
+          mkdirSync(targetNodeDir, { recursive: true })
+          writeFileSync(join(targetNodeDir, 'node.exe'), '')
+          mkdirSync(linkRuntime, { recursive: true })
+          execFileSync('cmd.exe', ['/c', 'mklink', '/J', linkNodeDir, targetNodeDir], {
+            windowsHide: true
+          })
+          let junctionCalls = 0
+          const junction = await detectNodeIntegrity(join(linkNodeDir, 'node.exe'), {
+            expectedDataDir: linkData,
+            platform: 'win32',
+            execFileImpl: () => {
+              junctionCalls += 1
+              throw new Error('不应执行')
+            }
+          })
+          assertEq(junction.ok, false, '父目录 junction 被拒绝')
+          assertEq(junctionCalls, 0, 'junction 场景不执行命令')
+          assert(String(junction.detail).includes('符号链接'), 'junction 拒绝原因可读')
+        } finally {
+          rmSync(linkBase, { recursive: true, force: true })
+        }
+      }
+
+      let linuxCalled = false
+      const linux = await ensureNodeRuntimeIntegrity(nodeFile, {
+        ...baseOptions,
+        platform: 'linux',
+        execFileImpl: () => {
+          linuxCalled = true
+          throw new Error('non-win32 不应调用命令')
+        }
+      })
+      assertEq(linux.ok, true, '非 Windows no-op 成功')
+      assertEq(linux.changed, false, '非 Windows changed=false')
+      assertEq(linuxCalled, false, '非 Windows 绝不执行 whoami/icacls')
+
+      const dmSrc = readFileSync(
+        join(__dirname, '..', 'electron', 'main', 'downloadManager.ts'),
+        'utf-8'
+      )
+      assert(
+        (dmSrc.match(/ensureNodeRuntimeIntegrity\(/g) || []).length >= 2,
+        'Node 安装与更新两条路径都要接入完整性修复'
+      )
+      assert(
+        (dmSrc.match(/timeoutMs: 2000/g) || []).length >= 2,
+        'Node 安装/更新的完整性检查也有有界超时'
+      )
+      const cmSrc = readFileSync(
+        join(__dirname, '..', 'electron', 'main', 'clawManager.ts'),
+        'utf-8'
+      )
+      assert(
+        cmSrc.includes('ensureNodeRuntimeIntegrity(nodePath, {'),
+        '网关启动前兜底并传入期望数据目录'
+      )
+      assert(cmSrc.includes('expectedDataDir: dataDir'), '网关完整性检查传入期望数据目录')
+      assert(cmSrc.includes('timeoutMs: 2000'), '网关完整性检查有有界超时')
+      assert(
+        cmSrc.includes('this.spawnedNodeIntegrity = integrity.level'),
+        '本次网关的完整性级别要写入运行时描述'
+      )
+      assert(
+        cmSrc.includes('isGatewayRuntimeIntegrityUsable(desc.nodeIntegrity)'),
+        '复用旧网关前必须校验上次记录的完整性（非 Windows 不误伤）'
+      )
+      const prepStart = cmSrc.indexOf('const prepareStartedAt = Date.now()')
+      const ensureIndex = cmSrc.indexOf('ensureNodeRuntimeIntegrity(nodePath, {')
+      const spawnIndex = cmSrc.indexOf('this.process = spawn(nodePath')
+      assert(
+        prepStart >= 0 && ensureIndex > prepStart && ensureIndex < spawnIndex,
+        '完整性检查必须放在长准备之后、spawn 之前（避免早期采样窗口）'
+      )
+      assert(cmSrc.includes('runtimeIntegrityWarning'), '启动警告带上完整性失败原因')
+      assert(
+        /\[peerLinkWarning, syncTransientWarning, runtimeIntegrityWarning\]/.test(cmSrc),
+        '完整性失败原因合并进 start 返回 warning'
+      )
+      const runtimeSrc = readFileSync(
+        join(__dirname, '..', 'electron', 'main', 'claw', 'gatewayRuntime.ts'),
+        'utf-8'
+      )
+      assert(
+        runtimeSrc.includes('nodeIntegrity: deps.getNodeIntegrity()'),
+        'gateway-runtime.json 必须记录网关完整性级别'
+      )
+      const indexSrc = readFileSync(
+        join(__dirname, '..', 'electron', 'main', 'index.ts'),
+        'utf-8'
+      )
+      const probeSrc = readFileSync(
+        join(__dirname, '..', 'electron', 'main', 'services', 'runtimeProbe.ts'),
+        'utf-8'
+      )
+      assert(indexSrc.includes('startRuntimeProbe('), '应用启动先接启动探针编排')
+      assert(probeSrc.includes('ensureNodeRuntimeIntegrity'), '启动探针先修便携 Node 完整性')
+      assert(probeSrc.includes("'low-integrity'"), '完整性失败进入横幅状态')
+      assert(probeSrc.includes("'integrity-check-failed'"), '无法确认完整性有独立横幅状态')
+      const appSrc = readFileSync(join(__dirname, '..', 'src', 'App.vue'), 'utf-8')
+      assert(appSrc.includes('buildRuntimeProbeBanner('), '渲染端用纯函数组装横幅')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return '完整性检测/修复/失败边界 + 接线 ✓'
+  })
+
+  await r.check('N13', '启动探针编排：低完整性/无法确认分流、总超时、成功才更新状态、缺 Node 返回 null', async () => {
+    const probePath = bundleEntry('electron/main/services/runtimeProbe.ts', 'node-probe-startup.mjs')
+    const { startRuntimeProbe } = await import(pathToFileURL(probePath).href)
+    const dir = mkdtempSync(join(tmpdir(), 'umi-runtime-startup-'))
+    try {
+      const states = []
+      const logs = []
+      const appended = []
+      let probeCalls = 0
+      let ensureArgs = null
+      const low = await startRuntimeProbe({
+        nodePath: process.execPath,
+        dataDir: dir,
+        onState: (state) => states.push(state),
+        ensureIntegrity: async (nodePath, options) => {
+          ensureArgs = { nodePath, options }
+          return { ok: false, changed: false, level: 'low', detail: 'low' }
+        },
+        probeWritable: async () => {
+          probeCalls += 1
+          return { ok: true, reason: 'ok' }
+        },
+        logger: (message) => logs.push(message),
+        appendLog: (line) => appended.push(line),
+        now: () => 1234567890
+      })
+      assertEq(low.ok, false, '完整性失败时编排返回失败结果')
+      assertEq(states.length, 1, '立即产出一次状态')
+      assertEq(states[0].reason, 'low-integrity', '完整性失败直接进 low-integrity')
+      assertEq(states[0].at, 1234567890, '状态时间来自 now 注入')
+      assertEq(probeCalls, 0, '完整性失败跳过写探针（避免 dataDir Low 假阳性）')
+      assert(logs.some((message) => message.includes('运行时完整性处理失败')), '完整性失败写可读日志')
+      assert(
+        appended.some((line) => line.includes('运行时完整性处理失败')),
+        '完整性失败落 runtime-probe.log'
+      )
+      assertEq(ensureArgs.nodePath, process.execPath, '完整性检查针对便携 Node')
+      assertEq(ensureArgs.options.expectedDataDir, dir, '完整性检查必须传入期望数据目录')
+      assert(Number(ensureArgs.options.timeoutMs) > 0, '完整性检查有单次超时')
+
+      const unknownStates = []
+      let unknownProbeCalls = 0
+      const unknown = await startRuntimeProbe({
+        nodePath: process.execPath,
+        dataDir: dir,
+        onState: (state) => unknownStates.push(state),
+        ensureIntegrity: async () => ({
+          ok: false,
+          changed: false,
+          level: 'unknown',
+          detail: '无法识别完整性'
+        }),
+        probeWritable: async () => {
+          unknownProbeCalls += 1
+          return { ok: true, reason: 'ok' }
+        },
+        logger: () => undefined,
+        appendLog: () => undefined
+      })
+      assertEq(unknown.ok, false, '无法确认完整性时返回失败结果')
+      assertEq(unknownStates.length, 1, '立即产出一次状态')
+      assertEq(unknownStates[0].reason, 'integrity-check-failed', '无法确认单独进 integrity-check-failed')
+      assertEq(unknownProbeCalls, 0, '无法确认时不跑写探针')
+
+      const timeoutStates = []
+      let timeoutSignal
+      const timedOut = await startRuntimeProbe({
+        nodePath: process.execPath,
+        dataDir: dir,
+        onState: (state) => timeoutStates.push(state),
+        ensureIntegrity: (_nodePath, options) => {
+          timeoutSignal = options.signal
+          return new Promise(() => undefined)
+        },
+        probeWritable: async () => ({ ok: true, reason: 'ok' }),
+        logger: () => undefined,
+        appendLog: () => undefined,
+        integrityTimeoutMs: 20
+      })
+      assertEq(timedOut.ok, false, '完整性检查总超时后返回失败结果')
+      assertEq(timeoutStates.length, 1, '超时立即产出一次状态')
+      assertEq(timeoutStates[0].reason, 'integrity-check-failed', '超时归入无法确认')
+      assert(String(timeoutStates[0].detail).includes('超时'), '超时原因可读')
+      assertEq(timeoutSignal?.aborted, true, '总超时后必须 abort 底层 ensure')
+
+      const probeStates = []
+      const probeLogs = []
+      const probeAppended = []
+      const good = await startRuntimeProbe({
+        nodePath: process.execPath,
+        dataDir: dir,
+        onState: (state) => probeStates.push(state),
+        ensureIntegrity: async () => ({ ok: true, changed: false, level: 'medium' }),
+        probeWritable: async () => ({ ok: false, reason: 'probe-failed', detail: 'EPERM' }),
+        logger: (message) => probeLogs.push(message),
+        appendLog: (line) => probeAppended.push(line)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      assertEq(good.ok, true, '完整性中等时编排返回成功')
+      assertEq(probeStates.length, 1, '写探针结果更新一次状态')
+      assertEq(probeStates[0].reason, 'probe-failed', '写探针失败原样透出')
+      assertEq(probeStates[0].detail, 'EPERM', '写探针 detail 保留')
+      assert(
+        probeLogs.some((message) => message.includes('便携 Node 写入探针失败')),
+        '写探针失败有中文告警'
+      )
+      assert(
+        probeAppended.some((line) => line.includes('便携 Node 写入探针失败')),
+        '写探针失败落日志'
+      )
+
+      let ensureCalls = 0
+      const missing = await startRuntimeProbe({
+        nodePath: join(dir, 'missing-node.exe'),
+        dataDir: dir,
+        onState: () => undefined,
+        ensureIntegrity: async () => {
+          ensureCalls += 1
+          return { ok: true, changed: false, level: 'medium' }
+        },
+        probeWritable: async () => ({ ok: true, reason: 'ok' }),
+        logger: () => undefined,
+        appendLog: () => undefined
+      })
+      assertEq(missing, null, 'Node 不存在时返回 null')
+      assertEq(ensureCalls, 0, 'Node 不存在时不跑完整性检查')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return '启动编排 + 低完整性/无法确认/总超时 + 日志接线 ✓'
+  })
+
+  await r.check('N14', '运行时探针横幅：低完整性/无法确认不显示重装按钮，文案与按钮判定可行为验收', async () => {
+    const bannerPath = bundleEntry('src/runtimeProbeBanner.ts', 'runtime-probe-banner.mjs')
+    const { buildRuntimeProbeBanner } = await import(pathToFileURL(bannerPath).href)
+    const low = buildRuntimeProbeBanner('low-integrity', 'detail')
+    assert(low.message.includes('低完整性'), '低完整性文案')
+    assert(low.message.includes('detail'), 'detail 拼接保留')
+    assertEq(low.canReinstall, false, '低完整性不给重装按钮')
+    const failed = buildRuntimeProbeBanner('integrity-check-failed', 'whoami failed')
+    assert(failed.message.includes('无法确认'), '无法确认完整性文案')
+    assertEq(failed.canReinstall, false, '无法确认不给重装按钮')
+    const probe = buildRuntimeProbeBanner('probe-failed', 'EPERM')
+    assert(probe.message.includes('数据将无法保存'), '普通写入失败保留原口径')
+    assertEq(probe.canReinstall, true, '普通写入失败仍可重装')
+    const timeout = buildRuntimeProbeBanner('timeout')
+    assertEq(timeout.canReinstall, true, '超时仍可重装')
+    const appSrc = readFileSync(join(__dirname, '..', 'src', 'App.vue'), 'utf-8')
+    assert(appSrc.includes('buildRuntimeProbeBanner('), 'App.vue 使用纯函数组装横幅')
+    assert(
+      appSrc.includes('v-if="runtimeProbeBanner.canReinstall"'),
+      '重装按钮按 canReinstall 条件显示'
+    )
+  })
+
+  await r.check('N15', '旧网关复用完整性门槛仅限 Windows：非 Windows 不因 unknown/缺字段永久拒绝', async () => {
+    const runtimePath = bundleEntry(
+      'electron/main/claw/gatewayRuntime.ts',
+      'gateway-runtime-integrity-use.mjs'
+    )
+    const { isGatewayRuntimeIntegrityUsable } = await import(pathToFileURL(runtimePath).href)
+    assertEq(
+      isGatewayRuntimeIntegrityUsable(undefined, 'linux'),
+      true,
+      'Linux 不按 Windows 完整性门槛拒绝'
+    )
+    assertEq(
+      isGatewayRuntimeIntegrityUsable('unknown', 'darwin'),
+      true,
+      'macOS 同样放行'
+    )
+    assertEq(isGatewayRuntimeIntegrityUsable(undefined, 'win32'), false, 'Windows 缺字段拒绝')
+    assertEq(isGatewayRuntimeIntegrityUsable('low', 'win32'), false, 'Windows Low 拒绝')
+    assertEq(isGatewayRuntimeIntegrityUsable('unknown', 'win32'), false, 'Windows unknown 拒绝')
+    assertEq(isGatewayRuntimeIntegrityUsable('medium', 'win32'), true, 'Windows Medium 放行')
+    assertEq(isGatewayRuntimeIntegrityUsable('high', 'win32'), true, 'Windows High 放行')
+    assertEq(isGatewayRuntimeIntegrityUsable('system', 'win32'), true, 'Windows System 放行')
+  })
+
   await r.check('N10', 'OpenClaw 子进程也必须用应用内 npm 缓存（channels login 兜底装插件防 EPERM）', async () => {
     const p = bundleEntry('electron/main/openClawPaths.ts', 'node-runtime-openclaw-paths.mjs')
     const { buildOpenClawEnv } = await import(pathToFileURL(p).href)

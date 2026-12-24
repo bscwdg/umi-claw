@@ -113,7 +113,7 @@ import { createConsentService } from './services/consent'
 import { createAbortRegistry } from './services/abortRegistry'
 import { registerConsentIpc } from './ipc/host/consent'
 import { CharacterKvStore } from './services/characterKv'
-import { probeNodeWritable } from './services/runtimeProbe'
+import { startRuntimeProbe, type RuntimeProbeState } from './services/runtimeProbe'
 import type { CharacterManager } from './character/manager'
 import { AppError, ERROR_CODES } from './services/errors'
 import { resolveConversationKey } from './services/conversationKeyRegistry'
@@ -450,17 +450,12 @@ async function initPlugins(): Promise<void> {
  * 插件库仅在「宿主库无结论 + 无撤销墓碑」时作为一次性迁移来源。
  */
 /**
- * 便携 Node 写入探针结果（4.2 B2）。
+ * 便携 Node 写入探针/完整性结果（4.2 B2）。
  *
  * 4.0.1 只做了「检测 + 写日志」（console 在打包 GUI 里看不到）；
  * 这里把结果存成状态，由 `env:runtimeProbe` 推给渲染端做横幅；null = 还没探过。
  */
-let runtimeProbeState: {
-  ok: boolean
-  reason: 'ok' | 'probe-failed' | 'timeout'
-  detail?: string
-  at: number
-} | null = null
+let runtimeProbeState: RuntimeProbeState | null = null
 
 // 4.2 B3：后台任务中止登记表（插件 activate 时自注册）
 const abortRegistry = createAbortRegistry()
@@ -1481,46 +1476,16 @@ app.whenReady().then(async () => {
   // 首答埋点：gatewayClient 通过桥记一次（整个安装周期只记第一次成功对话）
   setTelemetrySink(telemetry)
 
-  // 便携 Node 写探针（4.0.1 P5）：运行时被标成低完整性/目录只读时，DB worker 会报
-  // readonly database / unable to open，用户只看到「数据存不上」。启动时主动探一次并落日志。
-  // 不 await：探针失败不能拖慢启动；console 在打包 GUI 里看不到，所以同时写 <dataDir>/logs/。
-  {
-    const runtimeNode = configManager.getNodePath()
-    if (existsSync(runtimeNode)) {
-      void probeNodeWritable({
-        nodePath: runtimeNode,
-        probeFile: join(configManager.getDataDir(), '.node-write-probe')
-      })
-        .then((probe) => {
-          // 4.2 B2：无论成败都记状态，渲染端据此决定是否显示横幅
-          runtimeProbeState = {
-            ok: probe.ok,
-            reason: probe.reason,
-            detail: probe.detail,
-            at: Date.now()
-          }
-          if (probe.ok) return
-          const reason =
-            probe.reason === 'timeout'
-              ? '探针超时（8s 内便携 Node 未返回，可能是安全软件/慢盘）'
-              : '运行时可能被标成低完整性或目录只读，数据库将无法写入'
-          const message =
-            `[Main] 便携 Node 写入探针失败：${reason}；` +
-            '请重装运行环境/检查安全软件。' +
-            (probe.detail ? `（${probe.detail}）` : '')
-          console.warn(message)
-          // 打包 GUI 里 console 无人可见：追加到可以排障的日志文件（RUNBOOK 指向这里）
-          try {
-            const logDir = join(configManager.getDataDir(), 'logs')
-            mkdirSync(logDir, { recursive: true })
-            appendFileSync(join(logDir, 'runtime-probe.log'), `[${new Date().toISOString()}] ${message}\n`, 'utf8')
-          } catch {
-            /* 日志写不了也不能影响启动 */
-          }
-        })
-        .catch((e) => console.warn('[Main] 便携 Node 写入探针异常:', e))
+  // 便携 Node 完整性 + 写入探针（4.0.1 P5）：外层目录被标 Low 时网关/acpx 拉起的 DSH 会继承
+  // Low，写 ~/.dsh 等 Medium 目录会 EPERM。先 await 完整性修复（必须在 DB worker/网关前），
+  // 再异步跑写入探针；完整性失败时直接产出 low-integrity 横幅状态，避免 dataDir 自身 Low 假阳性。
+  await startRuntimeProbe({
+    nodePath: configManager.getNodePath(),
+    dataDir: configManager.getDataDir(),
+    onState: (state) => {
+      runtimeProbeState = state
     }
-  }
+  })
 
   // ── work 域：Gateway 单例 + DB Worker + Manager（Commit 01/02）──
   // 合并约定：全应用只有 workGatewayClient 这一个 GatewayClient 实例，marketing 域复用它

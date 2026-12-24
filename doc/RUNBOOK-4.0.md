@@ -161,10 +161,23 @@ node test/one-day.e2e.mjs   # 「一天」端到端
 3. 安全软件拦截 Node 子进程写文件。
 
 **处理**：
-- 看 `<dataDir>/logs/runtime-probe.log` 的 reason：`probe-failed`（EPERM/只读）或 `timeout`（慢盘/安全软件）；
+- 看 `<dataDir>/logs/runtime-probe.log` 的 reason：`probe-failed`（EPERM/只读）或 `timeout`（慢盘/安全软件）；完整性相关为 `low-integrity`（修复失败/仍 Low）或 `integrity-check-failed`（无法确认/超时/路径不合规）；
 - 确认 `data` 目录可写：手动建一个文件再删掉即可（不需要命令行工具）；
 - 重装运行环境（应用内「环境初始化/更新」或删除 `data/runtime` 后重新初始化），并检查安全软件白名单；
 - 测试机若 `npm run accept` 报 SQLite 14/EPERM：验收脚本会自动把便携 Node 复制到系统临时目录规避（`test/_lib.mjs:resolveNodePath`），与产品问题无关，但要在用户终端复跑一次确认。
+
+> 便携 Node 被标成 Low 完整性时，应用启动、Node 安装/更新和网关启动前会自动尝试把
+> `<dataDir>/runtime/node-<platform>-<arch>/node.exe` 修成 Medium；只改这个 Umi 自己管理的
+> 可执行文件，不动用户目录 ACL。若日志仍报「完整性修复失败」，先看 `data` / 仓库根目录
+> 是否继承了 Low 完整性标签（例如被 Codex Windows sandbox 的 workspace ACL 标过）——
+> 这类继承场景单纯「重装运行环境」无效，需要单独修正目录完整性标签（可能需要管理员权限），
+> 或把运行环境换到没有 Low 标签的位置。可用
+> `icacls "<dataDir>\runtime\node-win32-x64\node.exe"` 查看标签；正常应是显式 Medium 或没有 Low。
+>
+> 完整性检查只接受真实的 `<dataDir>/runtime/node-<platform>-<arch>/node.exe`；
+> 如果 `runtime` 或 `node-<platform>-<arch>` 是指向别处的 junction/符号链接，或 `node.exe`
+> 被做成多硬链接，会拒绝跟随并报 `integrity-check-failed`。这是为了避免把完整性标签改到别处，
+> 属于预期行为；请把运行环境放在真实目录（`expectedDataDir` 本身按 Umi 的 dataDir 信任）。
 
 ### 8.1 全量验收的三个环境前提（2026-12-01 实测，均非仓库缺陷）
 

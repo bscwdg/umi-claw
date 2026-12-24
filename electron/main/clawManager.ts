@@ -25,6 +25,10 @@ import {
   serializeStartupStats
 } from './startupStats'
 import { openClawPaths, toPosix, buildOpenClawEnv, resolveDshHome } from './openClawPaths'
+import {
+  ensureNodeRuntimeIntegrity,
+  type NodeIntegrityLevel
+} from './services/runtimeIntegrity'
 import type { BootPhase, ClawStatus, LogEntry } from './claw/types'
 import type { ClawLogger } from './claw/deps'
 import { buildClawStatus } from './claw/status'
@@ -34,6 +38,7 @@ import { fetchHealthOk, fetchReadyOk, findPidListeningOnPort, probePortOpen } fr
 import {
   clearGatewayRuntime,
   drainGatewayLogTails,
+  isGatewayRuntimeIntegrityUsable,
   scheduleNodeCompileCacheCleanup,
   writeGatewayRuntime
 } from './claw/gatewayRuntime'
@@ -103,6 +108,8 @@ export class ClawManager extends EventEmitter {
   private adoptedPid?: number
   /** 本次实例是否以 detached + 文件日志方式启动（退出保留网关的前提） */
   private detachedChild = false
+  /** 本次 spawn 时便携 Node 的完整性级别（写入 gateway-runtime.json，供下次复用前校验） */
+  private spawnedNodeIntegrity: NodeIntegrityLevel = 'unknown'
   /** 文件日志 tail（detached 模式下 stdout/stderr 分别写文件，面板从文件取日志） */
   private logTailTimer?: ReturnType<typeof setInterval>
   private logTails: GatewayLogTail[] = []
@@ -299,6 +306,7 @@ export class ClawManager extends EventEmitter {
     this.maintenanceMarkerSeen = false
     this.voiceFallbackCount = 0
     this.wildVoiceBlockCount = 0
+    this.spawnedNodeIntegrity = 'unknown'
 
     const currentConfig = this.configManager.getConfig()
     this.port = currentConfig.port || 3213
@@ -571,6 +579,30 @@ export class ClawManager extends EventEmitter {
     let gatewayErrFd = gatewayLogs.errFd
     const detached = gatewayLogs.detached
 
+    // 便携 Node 完整性：放在所有长准备步骤之后、真正 spawn 之前，避免准备期间被外部重新标 Low
+    // 却把早期检测的 Medium 写进 gateway-runtime.json。只修 Umi 自己管理的 node.exe；失败不阻断，
+    // 原因并入启动 warning。
+    let runtimeIntegrityWarning: string | undefined
+    try {
+      const integrity = await ensureNodeRuntimeIntegrity(nodePath, {
+        expectedDataDir: dataDir,
+        timeoutMs: 2000
+      })
+      this.spawnedNodeIntegrity = integrity.level
+      if (!integrity.ok) {
+        runtimeIntegrityWarning =
+          `便携 Node 运行时完整性修复失败（${integrity.detail || integrity.level}），` +
+          '网关可能以低完整性运行，DSH/ACP 等外部工具可能无法写入'
+        this._addLog(`[gateway] ${runtimeIntegrityWarning}`, 'stderr')
+      } else if (integrity.changed) {
+        this._addLog('[gateway] 已将便携 Node 完整性修复为 Medium', 'system')
+      }
+    } catch (error) {
+      runtimeIntegrityWarning =
+        `便携 Node 运行时完整性检查异常：${(error as Error)?.message ?? String(error)}，已继续启动`
+      this._addLog(`[gateway] ${runtimeIntegrityWarning}`, 'stderr')
+    }
+
     try {
       this.process = spawn(nodePath, [
         clawJsPath,
@@ -624,7 +656,9 @@ export class ClawManager extends EventEmitter {
         // 持续健康运行 30s 后允许下一次退出码 78 再触发自愈
         if (this.process) this.maintenanceAutoFixUsed = false
       }, 30000)
-      const warning = [peerLinkWarning, syncTransientWarning].filter(Boolean).join('；') || undefined
+      const warning =
+        [peerLinkWarning, syncTransientWarning, runtimeIntegrityWarning].filter(Boolean).join('；') ||
+        undefined
       return { success: true, warning }
     } catch (err: any) {
       closeGatewayLogFds([gatewayLogFd, gatewayErrFd])
@@ -741,7 +775,8 @@ export class ClawManager extends EventEmitter {
         getStartedAt: () => this.startedAt,
         isDetached: () => this.detachedChild,
         readOpenClawVersion: (dataDir) => this._readOpenClawVersion(dataDir),
-        getDshHome: () => this._readDshHome(this.configManager.getDataDir())
+        getDshHome: () => this._readDshHome(this.configManager.getDataDir()),
+        getNodeIntegrity: () => this.spawnedNodeIntegrity
       },
       logFile
     )
@@ -956,6 +991,7 @@ export class ClawManager extends EventEmitter {
         logFile?: string
         openclawVersion?: string
         dshHome?: string
+        nodeIntegrity?: string
       }
       if (!desc || typeof desc.pid !== 'number') return false
       if (Number(desc.port) !== this.port) {
@@ -992,6 +1028,16 @@ export class ClawManager extends EventEmitter {
           : `DSH_HOME 不一致（${desc.dshHome ?? '旧网关未记录'} → ${currentDshHome}）`
         this._addLog(`[gateway] 后台网关${reason}，不复用`, 'stderr')
         // 只有端口 owner 明确仍是该 pid 时才杀；owner 未知时只清描述，避免 pid 复用误杀
+        if (ownerPid === desc.pid) await this._killAdoptedProcess(desc.pid)
+        this._clearGatewayRuntime()
+        return false
+      }
+      if (!isGatewayRuntimeIntegrityUsable(desc.nodeIntegrity)) {
+        this._addLog(
+          `[gateway] 上次后台网关的便携 Node 完整性=${desc.nodeIntegrity ?? '未记录'}（不是 Medium 及以上），不复用`,
+          'stderr'
+        )
+        // 能确认端口 owner 时结束旧进程；owner 不明确时只清描述，避免 pid 复用误杀
         if (ownerPid === desc.pid) await this._killAdoptedProcess(desc.pid)
         this._clearGatewayRuntime()
         return false

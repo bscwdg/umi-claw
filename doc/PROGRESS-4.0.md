@@ -5763,3 +5763,40 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - **测试补强**：Node `_pickNodeVersionFor` 加离线行为断言（索引失败回退/无解 null）、`_markReady` 事件 ETA 断言、`waitReady` probe 在途替换与复用超时/端口 owner/DSH_HOME 不匹配断言、日志合并 helper `src/views/logsMerge.ts` 及行为断言；文档计数同步到 139 文件/138 ACCEPT/144 套。
 - **验收**：gateway 41/41、claw-maintenance 41/41、agents 36/36、model-presets 5/5、node-runtime 15/15、channel-plugins 7/7、openclaw-junction-patch 27/27、startup-log-forwarding 4/4、startup 8 套全绿（含 startup-gateway-port/user-data）、ui 48/48、work-notice 9/9、telemetry 11/11；typecheck node/web/vue、boundary、style-tokens、build 通过。
 - **仍登记接受**：GatewayClient/插件侧的 core-ready 依赖宿主注入回调（无回调时保持 HTTP 口径）；复用网关连续失败上界为 15 分钟（慢启动超过仍会终止）；DSH 全局 `~/.dsh` 不随 Umi 数据清理；DSH dump/凭据 flow 形式与损坏 grant 的解析健壮性；workspace `.env` 只在 service 能解析出主 Agent workspace 时读取；工作流筛选下统计/上下文语义为当前筛选口径。
+
+## 2026-12-24 · 便携 Node 完整性自动修复（DSH ACP EPERM 根因）
+
+**背景**：真机 `sessions_spawn(runtime:"acp", agentId:"dsh")` 在 ACP initialize 前退出，报 `EPERM` 写 `~/.dsh/profiles/acp/cordis.yml`。实测根因不是 `.dsh` 的 ACL，而是便携 Node（`data/runtime/node-win32-x64/node.exe`）继承了仓库根 / `data` 的 Low 完整性标签：Electron 主进程是 Medium，OpenClaw 网关及其子进程（acpx 拉起的 DSH）是 Low，而 `~/.dsh` 是 Medium；Windows No-Write-Up 让写失败。给 `.dsh` 授 `CodexSandboxUsers` 写权限不改变完整性级别，既无效又把凭据/会话暴露为可写。
+
+**实现**
+- 新增 `electron/main/services/runtimeIntegrity.ts`：通过便携 Node 子进程的实际进程完整性（`whoami /groups` 的 SID，不解析本地化文案）识别 Low/Medium/High/System；低于 Medium 时对 Umi 自己管理的 `node.exe` 显式 `icacls /setintegritylevel Medium`（不用 `/T`）并复检；返回 `ok/changed/level/detail`。安全边界：必须传入 `expectedDataDir`，路径必须是 `<expectedDataDir>/runtime/node-<platform>-<arch>/node.exe`，逐级拒绝 junction/符号链接，拒绝 `nlink>1` 硬链接；`system32` 只接受绝对路径且文件存在；非 Windows no-op，检测/修复失败不抛异常。
+- 接线：`index.ts` 启动时 await `startRuntimeProbe`（在 DB worker/网关之前），完整性检查总超时 3000ms（单次子进程 2000ms），超时用 `AbortController` 取消在途 whoami/icacls，超时/无法确认不阻塞启动；`downloadManager` 首次安装与 Node 更新切换成功后各修一次（单次 2000ms）；`clawManager._spawnGateway` 在所有长准备之后、真正 spawn 之前兜底（单次 2000ms）并把失败原因合入启动 warning，避免早期采样后准备期间被重新标 Low 的 TOCTOU 窗口。
+- 后台网关复用：`gateway-runtime.json` 新增 `nodeIntegrity`（spawn 前 ensure 得到的实际进程级别）；`adoptRunningGateway` 只复用记录为 Medium/High/System 的旧网关，缺字段、Low、Unknown 都不复用（升级前遗留描述会因此冷启动一次）；平台判断收在 `isGatewayRuntimeIntegrityUsable`，非 Windows 不按 Windows 完整性门槛拒绝。不再依赖调用方传入“刚修复”口头原因。
+- 诊断：修复启动探针假阳性——完整性失败时不再只写 dataDir 内的探针文件，而是写 `runtime-probe.log`、跳过写探针并进入横幅；`low-integrity`（已知 Low/修过仍 Low）与 `integrity-check-failed`（无法确认/超时）分流；`env:runtimeProbe`、preload、`App.vue` 同步。横幅文案/按钮判定抽到 `src/runtimeProbeBanner.ts`；低完整性/无法确认不显示“重装运行环境”按钮（重装不能改变继承的 Low 标签，且避免成功后清掉仍存在的告警）；普通写入探针失败的重装成功后重新读取 `env:runtimeProbe`，不再仅凭 success 清横幅。
+- 文档：`RUNBOOK-4.0.md §8` 补充“继承自父目录的 Low 完整性，单纯重装运行环境无效”。
+
+**验收（实测）**
+- `node-runtime` **19/19**：N12（Low→Medium、Medium/High 不重复、修复失败/仍 Low/未知、非 Windows no-op、路径外/junction/硬链接拒绝、bin/argv 目标、取消信号透传、安装/更新/网关启动接线与 ensure 位于 spawn 前）；N13（低完整性/无法确认分流、总超时、超时 abort 信号、失败跳过写探针、成功才更新状态并落日志、缺 Node 返回 null）；N14（横幅文案/按钮判定的行为断言）；N15（非 Windows 复用门槛不误伤）。
+- `claw-maintenance` **41/41**（短 TEMP；旧网关 `nodeIntegrity=low` 与缺字段的用例均拒绝复用；`_writeGatewayRuntime` 写入级别断言）。
+- `host-ipc` **34/34**、`ui` **48/48**（ui 套件本身未挂载 App.vue 该横幅分支；横幅文案与 `canReinstall` 行为由 node-runtime N14 覆盖，App.vue 使用纯函数/按 `canReinstall` 显示按钮为源码断言）；typecheck node/web 0 错、vue 45<52、`check:boundary` 0/0/0/0、`check:style-tokens` 通过、`npm run build` 通过。
+- `startup` 8 套全绿（app-protocol 5/5、gateway-config 5/5、gateway-port 7/7、lifecycle 4/4、log-forwarding 4/4、probes 6/6、tray 7/7、user-data 5/5）；`index.ts` 行数 **1911 ≤ 1946**。
+- 改代码前的真机验证：把 `node.exe` 改为 Medium 并重启网关后，`sessions_spawn(runtime:"acp", agentId:"dsh")` 返回 accepted，ACP 会话 `deepseek-harness-acp` 回复 `ACP-OK`，`cordis.yml` 被成功重写。
+
+**对抗审查（base `9cc6ca4`）**
+- 首轮独立子代理 `runtime-review`（scope 12 files，冻结方式：审查期间不改 scope 内文件；scope 外既有 3 个 agent 未提交文件未纳入）。F1–F6 均属实，已修：
+  - F1 旧 Low 网关被静默复用：改为 `gateway-runtime.json` 记录 `nodeIntegrity`，adopt 只接受 Medium 及以上；缺字段/Low 均拒绝并结束 owner 匹配的旧进程；新增 2e/2f 用例。
+  - F2 启动 await 最坏阻塞 8–24s：总超时 3000ms、单次 2000ms；超时归 `integrity-check-failed` 后继续启动。
+  - F3 低完整性横幅的“重装运行环境”按钮无效且会清掉告警：抽纯函数、低完整性/无法确认隐藏按钮；N14 行为断言。
+  - F4 完整性检测失败被误报为 probe-failed/“数据无法保存”：新增独立 `integrity-check-failed`，跳过写探针，文案改为“无法确认”；N13 覆盖。
+  - F5 测试覆盖夸大/仅文本断言：补充 bin/argv、High 不降级、路径外/junction/硬链接、未知/超时、adopt 低/缺字段、横幅纯函数行为测试；修正本段旧“ui 覆盖 App 横幅”表述。
+  - F6 路径归属/硬链接安全加固：`expectedDataDir` 必填 + 路径分量检查 + 硬链接拒绝 + `SystemRoot` 绝对路径/存在性校验；N12 覆盖。
+- 因修复新增 `electron/main/claw/gatewayRuntime.ts` 与 `src/runtimeProbeBanner.ts`，scope 扩为 14 个文件后重新送复核；审查期间未改 scope 内文件（首轮 scope 外既有 3 个文件继续排除）。
+- 第二轮复核 `runtime-review`（scope 14 files，base 同上）新增 N1–N6，均处置；随后再做第三轮复核（结果见提交信息）：
+  - N1 非 Windows 旧网关复用被永久拒绝：属实，新增 `isGatewayRuntimeIntegrityUsable(level, platform)`，非 Windows 放行；N15 覆盖。
+  - N2 完整性采样早于真正 spawn：属实，ensure 已移到所有长准备之后、spawn 之前；N12 锁定顺序。
+  - N3 网关/更新仍 8s×3、总超时不取消底层：属实，网关/安装/更新传入 `timeoutMs: 2000`；启动总超时用 `AbortController` abort 底层 ensure；N12/N13 覆盖信号透传与 abort。
+  - N4 `probe-failed`/`timeout` 重装成功后清横幅：属实，成功后改为重新执行 `refreshRuntimeProbe`，不凭 success 直接清空。
+  - N5 残留源码断言与 N1/N2 测试缺口：属实，补 N15、N13 abort、N12 顺序/信号；接线仍保留少量源码断言（本段已诚实登记）。
+  - N6 runtime 目录 junction 兼容与 SystemRoot 信任边界：属实，RUNBOOK 明确拒绝 junction/硬链接并说明；SystemRoot 只接受绝对路径且存在才用；dataDir 本身作为信任边界登记。
+
+**仍登记接受**：本次只修 Umi 自己管理的 `node.exe`，不改仓库根 / `data` 的完整性标签；如果 Codex sandbox 再次把外层目录标 Low，会在下次应用启动/网关启动时重新修复。若 Electron 主进程本身也是 Low，改 `node.exe` 无法提升（进程 IL 取父与映像的较低值），此时会有明确告警而不是假装修好。本轮未跑全量 144 套 accept。

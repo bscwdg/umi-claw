@@ -862,7 +862,7 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   const runtimeFile = join(runtimeDir, 'gateway-runtime.json')
   writeFileSync(
     runtimeFile,
-    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, logFile: join(sandbox, 'gw.log'), dshHome: 'C:/fake-dsh' })
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, logFile: join(sandbox, 'gw.log'), dshHome: 'C:/fake-dsh', nodeIntegrity: 'medium' })
   )
   const makeCm = (keep) =>
     new ClawManager({
@@ -895,12 +895,14 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   // 运行时描述要带 openclawVersion（adopt 的跨版本校验依赖它）
   cm.detachedChild = true
   cm._readOpenClawVersion = () => '2026.test.1'
+  cm.spawnedNodeIntegrity = 'medium'
   cm._writeGatewayRuntime(join(sandbox, 'gw.log'))
   const runtime = JSON.parse(
     (await import('node:fs')).readFileSync(join(sandbox, 'cache', 'gateway-runtime.json'), 'utf-8')
   )
   assertEq(runtime.openclawVersion, '2026.test.1', '运行时描述必须写 openclawVersion')
   assertEq(runtime.dshHome, 'C:/fake-dsh', '运行时描述必须写 dshHome（跨版本复用校验）')
+  assertEq(runtime.nodeIntegrity, 'medium', '运行时描述必须写便携 Node 完整性')
   await cm.stop()
   assertEq(cm.getStatus().running, false, 'stop 后不再运行')
   assert(!existsSync(runtimeFile), 'stop 后运行时描述应清理')
@@ -959,6 +961,69 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   }
   assertEq(await cmMissingDsh.adoptRunningGateway(), false, '缺 dshHome 的旧描述不复用')
   assertEq(missingDshKilled, 1, 'owner 一致时终止旧网关以对齐 DSH_HOME')
+
+  // 2e) 旧网关记录的是 Low 完整性：即使其他描述匹配也不复用（不依赖本轮是否改过标签）
+  writeFileSync(
+    runtimeFile,
+    JSON.stringify({
+      version: 1,
+      pid: 4321,
+      port: 3213,
+      startedAt: Date.now(),
+      detached: true,
+      logFile: join(sandbox, 'gw.log'),
+      dshHome: 'C:/fake-dsh',
+      nodeIntegrity: 'low'
+    })
+  )
+  const cmIntegrity = makeCm(true)
+  cmIntegrity._fetchHealthOk = async () => true
+  cmIntegrity._isPidAlive = () => true
+  cmIntegrity._findPidListeningOnPort = async () => 4321
+  cmIntegrity._readDshHome = () => 'C:/fake-dsh'
+  cmIntegrity._clearGatewayRuntime = () => undefined
+  let integrityKilled = 0
+  cmIntegrity._killAdoptedProcess = async () => {
+    integrityKilled += 1
+    return true
+  }
+  assertEq(
+    await cmIntegrity.adoptRunningGateway(),
+    false,
+    '旧网关记录 Low 完整性时不得复用'
+  )
+  assertEq(integrityKilled, 1, 'owner 一致时终止 Low 旧网关以冷启动')
+
+  // 2f) 旧版本描述缺 nodeIntegrity：无法证明旧网关是 Medium，按不复用处理
+  writeFileSync(
+    runtimeFile,
+    JSON.stringify({
+      version: 1,
+      pid: 4321,
+      port: 3213,
+      startedAt: Date.now(),
+      detached: true,
+      logFile: join(sandbox, 'gw.log'),
+      dshHome: 'C:/fake-dsh'
+    })
+  )
+  const cmOldIntegrity = makeCm(true)
+  cmOldIntegrity._fetchHealthOk = async () => true
+  cmOldIntegrity._isPidAlive = () => true
+  cmOldIntegrity._findPidListeningOnPort = async () => 4321
+  cmOldIntegrity._readDshHome = () => 'C:/fake-dsh'
+  cmOldIntegrity._clearGatewayRuntime = () => undefined
+  let oldIntegrityKilled = 0
+  cmOldIntegrity._killAdoptedProcess = async () => {
+    oldIntegrityKilled += 1
+    return true
+  }
+  assertEq(
+    await cmOldIntegrity.adoptRunningGateway(),
+    false,
+    '缺 nodeIntegrity 的旧描述不复用'
+  )
+  assertEq(oldIntegrityKilled, 1, 'owner 一致时结束缺完整性记录的旧网关')
 
   // 3) 退出：开启保留时不停网关；关闭时照常 stop
   const cmKeep = makeCm(true)
@@ -1545,6 +1610,7 @@ await rec.check('adopt-loading-gateway', '复用后台网关：仍在加载插�
       startedAt: Date.now() - 120_000,
       detached: true,
       dshHome: 'C:/fake-dsh',
+      nodeIntegrity: 'medium',
       logFile: join(sandbox, 'gw.log')
     })
   )
@@ -1610,7 +1676,7 @@ await rec.check('adopt-entry-guard', 'adoptRunningGateway 入口守卫：已持�
   mkdirSync(join(sandbox, 'cache'), { recursive: true })
   writeFileSync(
     join(sandbox, 'cache', 'gateway-runtime.json'),
-    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, dshHome: 'C:/fake-dsh' })
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, dshHome: 'C:/fake-dsh', nodeIntegrity: 'medium' })
   )
   const cm = new ClawManager({
     getDataDir: () => sandbox,
@@ -1808,6 +1874,7 @@ await rec.check('adopt-health-watch-tolerates-stall', '复用健康巡检：PID 
       startedAt: Date.now() - 60_000,
       detached: true,
       dshHome: 'C:/fake-dsh',
+      nodeIntegrity: 'medium',
       logFile: join(sandbox, 'gw.log')
     })
   )

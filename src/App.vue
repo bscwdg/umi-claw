@@ -109,12 +109,13 @@
       @agreed="onAgreementAgreed"
     />
 
-    <!-- 4.2 B2：便携 Node 写入探针失败横幅（低完整性/目录只读时数据库会写不进去 -->
+    <!-- 4.2 B2：便携 Node 写入探针/完整性修复失败横幅 -->
     <div v-if="runtimeProbeBanner" class="alert alert-warning app-banner">
       <span class="import-banner-text">
         {{ runtimeProbeBanner.message }}
       </span>
       <button
+        v-if="runtimeProbeBanner.canReinstall"
         class="btn btn-sm"
         :disabled="runtimeReinstalling"
         @click="reinstallRuntime"
@@ -163,6 +164,10 @@ import UserAgreementModal from '@/views/components/UserAgreementModal.vue'
 import WizardModal from '@/views/components/WizardModal.vue'
 import { wizardVisible } from '@/composables/useWizardGate'
 import { useToast } from '@/composables/useToast'
+import {
+  buildRuntimeProbeBanner,
+  type RuntimeProbeBannerView
+} from '@/runtimeProbeBanner'
 import {
   agreementVisible,
   agreementBlocking,
@@ -213,7 +218,7 @@ const version = ref('')
 type ImportFailure = { pluginId: string; error?: string; at: number }
 const importFailures = ref<ImportFailure[]>([])
 // 4.2 B2：便携 Node 写入探针失败时的横幅（低完整性 / 目录只读 → 数据库写不进去）
-const runtimeProbeBanner = ref<{ message: string } | null>(null)
+const runtimeProbeBanner = ref<RuntimeProbeBannerView | null>(null)
 const runtimeReinstalling = ref(false)
 
 /** 读一次探针结果；失败才显示横幅（成功静默） */
@@ -224,13 +229,7 @@ async function refreshRuntimeProbe(): Promise<void> {
       runtimeProbeBanner.value = null
       return
     }
-    const reason =
-      probe.reason === 'timeout'
-        ? '运行环境探测超时（可能是安全软件或慢盘）'
-        : '运行环境可能被限制写入（低完整性/目录只读），数据将无法保存'
-    runtimeProbeBanner.value = {
-      message: `${reason}。${probe.detail ? `（${probe.detail}）` : ''}`
-    }
+    runtimeProbeBanner.value = buildRuntimeProbeBanner(probe.reason, probe.detail)
   } catch {
     // 探测本身失败不打扰用户：横幅是增强提示，不是主流程
   }
@@ -244,7 +243,8 @@ async function reinstallRuntime(): Promise<void> {
     const res = await api.env.update({})
     if (res?.success) {
       showToast('运行环境已重装，重启应用后生效', 'success')
-      runtimeProbeBanner.value = null
+      // 重装不一定修得了只读 ACL/慢盘等写入探针原因：重新读取主进程状态，不凭 success 直接清横幅
+      await refreshRuntimeProbe()
     } else {
       showToast(`重装失败：${res?.error ?? '未知错误'}`, 'error')
     }

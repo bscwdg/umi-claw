@@ -423,10 +423,20 @@ const api = {
     update: (options?: any) => ipcRenderer.invoke(HOST_IPC.envUpdate, options),
     checkLatest: (options?: any) => ipcRenderer.invoke(HOST_IPC.envCheckLatest, options),
     getInfo: () => ipcRenderer.invoke(HOST_IPC.envGetInfo),
-    // 4.2 B2：便携 Node 写入探针结果（null = 尚未探过）
+    // 4.2 B2：便携 Node 写入探针/完整性结果（null = 尚未探过）
     runtimeProbe: () =>
       ipcRenderer.invoke(HOST_IPC.envRuntimeProbe) as Promise<
-        | { ok: boolean; reason: 'ok' | 'probe-failed' | 'timeout'; detail?: string; at: number }
+        | {
+            ok: boolean
+            reason:
+              | 'ok'
+              | 'probe-failed'
+              | 'timeout'
+              | 'low-integrity'
+              | 'integrity-check-failed'
+            detail?: string
+            at: number
+          }
         | null
       >,
     getNodeVersions: (options?: any) => ipcRenderer.invoke(HOST_IPC.envNodeVersions, options),

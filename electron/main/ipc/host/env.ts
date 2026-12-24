@@ -61,12 +61,12 @@ export interface EnvIpcDeps {
   /** 回滚判据（纯函数，注入以便本文件保持无 electron 依赖、可做行为测试） */
   decideRollback: (probe: StartupProbeResult, dataMigrated: boolean) => { rollback: boolean; reason: string }
   /**
-   * 便携 Node 写入探针结果（4.2 B2）。
+   * 便携 Node 写入探针/完整性结果（4.2 B2）。
    * null = 尚未探过（启动早期 / 便携 Node 不存在）。
    */
   runtimeProbe?: () => {
     ok: boolean
-    reason: 'ok' | 'probe-failed' | 'timeout'
+    reason: 'ok' | 'probe-failed' | 'timeout' | 'low-integrity' | 'integrity-check-failed'
     detail?: string
     at: number
   } | null
