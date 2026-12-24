@@ -31,6 +31,8 @@ const bundles = {
   chat: 'electron/main/agents/chat.ts',
   acp: 'electron/main/agents/acp.ts',
   harness: 'electron/main/agents/harness.ts',
+  dshHarness: 'electron/main/agents/harnesses/dsh.ts',
+  acpProbe: 'electron/main/agents/harnesses/acpProbe.ts',
   acpHarnessInit: 'src/views/agents/acpHarnessInit.ts',
   openClawPaths: 'electron/main/openClawPaths.ts',
   workflow: 'electron/main/agents/workflow.ts',
@@ -58,15 +60,14 @@ const { buildSessionChain, mapSessionsPayload } = mods.sessions
 const { createAgentsClient } = mods.service
 const { createAgentsChatService } = mods.chat
 const { findExecutableOnPath } = mods.acp
+const { createAcpHarnessClient } = mods.harness
 const {
   applyDshAcpModelPatch,
-  createAcpHarnessClient,
   parseDshApiKeyEnv,
   parseDshConfigDump,
-  parseDshCredentials,
-  probeAcpHarness,
-  redactAcpDiagnosticText
-} = mods.harness
+  parseDshCredentials
+} = mods.dshHarness
+const { probeAcpHarness, redactAcpDiagnosticText } = mods.acpProbe
 const { executeAcpHarnessInit } = mods.acpHarnessInit
 const { buildOpenClawEnv } = mods.openClawPaths
 const {
