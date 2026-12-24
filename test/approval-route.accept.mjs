@@ -9,6 +9,7 @@
 // 注：真实 Gateway 的 pending→allow-once→requester 拿到决定 已手工用两个 WS 客户端验证；
 // accept 不启动网关（CI 无 gateway），因此不在这里跑真连接。
 
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -738,6 +739,159 @@ await r.check('R6', '审批弹窗控制器：自动弹出/暂不决定抑制/允
   assert(f7Items.includes(f7State.items.find((it) => it.id === 'ipc-expired-1')) || f7State.items.some((it) => it.id === 'ipc-expired-1'), '网关对账前 pending 项不被假删')
   assertEq(f7State.busyId, '', '失败后 busyId 复位')
   return '审批弹窗控制器行为 ✓'
+})
+
+// ── R7 reconcileKindPending 真子进程 + 可控 WebSocket 时序测试（防 TOCTOU 误删新到达审批）──
+await r.check('R7', 'applied=false 对账行为：正常剔除网关已消失幽灵；list 慢响应期间新到存活审批不被误删/不广播假 resolved', async () => {
+  const preloadPath = join(TMP, 'fake-ws-preload.mjs')
+  const preloadCode = [
+    "const mkRaw = (id) => ({",
+    "  id, approvalKind: 'plugin', createdAtMs: Date.now(), expiresAtMs: Date.now() + 120000,",
+    "  request: { title: 'tool op ' + id, description: 'desc ' + id, toolName: 'Bash', agentId: 'main', sessionKey: 'agent:main:test:' + id }",
+    "})",
+    "class FakeWebSocket {",
+    "  constructor(url) {",
+    "    this.url = url",
+    "    this.readyState = 1",
+    "    this.handlers = {}",
+    "    this.pluginListCount = 0",
+    "    setTimeout(() => this.emitEvent({ type: 'event', event: 'connect.challenge', payload: {} }), 10)",
+    "  }",
+    "  addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn) }",
+    "  removeEventListener() {}",
+    "  emitEvent(obj) { const data = JSON.stringify(obj); for (const fn of this.handlers.message ?? []) fn({ data }) }",
+    "  respond(id, payload, delay = 5) { setTimeout(() => this.emitEvent({ type: 'res', id, ok: true, payload }), delay) }",
+    "  send(raw) {",
+    "    const msg = JSON.parse(raw)",
+    "    if (msg.method === 'connect') { this.respond(msg.id, { server: { connId: 'conn-1' }, protocol: 4 }, 5); return }",
+    "    if (msg.method === 'plugin.approval.list') {",
+    "      this.pluginListCount += 1",
+    "      if (this.pluginListCount === 1) { this.respond(msg.id, { approvals: [mkRaw('ghost-1')] }, 10); return }",
+    "      if (process.env.FAKE_WS_SCENARIO === 'toctou') {",
+    "        // 模拟 list 请求发出后、响应返回前，网关经 WS 广播了一条新到达且仍存活的审批",
+    "        setTimeout(() => this.emitEvent({ type: 'event', event: 'plugin.approval.requested', payload: mkRaw('live-new-2') }), 15)",
+    "        this.respond(msg.id, { approvals: [] }, 120)",
+    "        return",
+    "      }",
+    "      this.respond(msg.id, { approvals: [] }, 20)",
+    "      return",
+    "    }",
+    "    if (msg.method === 'exec.approval.list' || msg.method === 'openclaw.approval.list') { this.respond(msg.id, { approvals: [] }, 5); return }",
+    "    if (msg.method === 'approval.resolve') { this.respond(msg.id, { applied: false }, 5); return }",
+    "    this.respond(msg.id, {}, 5)",
+    "  }",
+    "  close() { this.readyState = 3; for (const fn of this.handlers.close ?? []) fn({}) }",
+    "}",
+    "Object.defineProperty(globalThis, 'WebSocket', { value: FakeWebSocket, configurable: true, writable: true })"
+  ].join('\n')
+  writeFileSync(preloadPath, preloadCode, 'utf8')
+
+  async function runScenario(mode) {
+    const child = spawn(
+      process.execPath,
+      ['--import', pathToFileURL(preloadPath).href, join(repoRoot, 'resources', 'approval-route.mjs')],
+      {
+        env: {
+          ...process.env,
+          FAKE_WS_SCENARIO: mode,
+          UMI_APPROVAL_GATEWAY_URL: 'ws://fake.invalid/ws',
+          UMI_APPROVAL_GATEWAY_TOKEN: 'fake-token'
+        },
+        stdio: ['pipe', 'pipe', 'pipe']
+      }
+    )
+    const msgs = []
+    let buf = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      buf += chunk
+      let idx = buf.indexOf('\n')
+      while (idx >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (line) {
+          try {
+            msgs.push(JSON.parse(line))
+          } catch {
+            /* 忽略非 JSON 诊断行 */
+          }
+        }
+        idx = buf.indexOf('\n')
+      }
+    })
+    const waitUntil = async (pred, timeoutMs, label) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (pred()) return
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      throw new Error(`${mode} 等待超时：${label}（已收到 ${msgs.map((m) => m.type + ':' + (m.id ?? m.entry?.id ?? '')).join(',')}）`)
+    }
+    const hardTimer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* ignore */
+      }
+    }, 10000)
+    try {
+      await waitUntil(() => msgs.some((m) => m.type === 'ready'), 6000, 'route ready')
+      const baseCount = msgs.length
+      child.stdin.write(`${JSON.stringify({ type: 'resolve', id: 'ghost-1', decision: 'deny' })}\n`)
+      await waitUntil(
+        () => msgs.slice(baseCount).some((m) => m.type === 'resolve-result' && m.id === 'ghost-1'),
+        4000,
+        'resolve-result'
+      )
+      if (mode === 'toctou') {
+        await waitUntil(
+          () => msgs.slice(baseCount).some((m) => m.type === 'requested' && m.entry?.id === 'live-new-2'),
+          4000,
+          '在途新 requested 到达'
+        )
+      }
+      // 给慢 list（120ms）响应回到子进程并执行对账循环充足窗口，若有误删 resolved 必在此窗口内到达
+      await new Promise((r) => setTimeout(r, 800))
+      return msgs.slice(baseCount)
+    } finally {
+      clearTimeout(hardTimer)
+      try {
+        child.stdin.end()
+      } catch {
+        /* ignore */
+      }
+      await new Promise((resolveExit) => {
+        const t = setTimeout(() => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            /* ignore */
+          }
+          resolveExit()
+        }, 2000)
+        child.once('exit', () => {
+          clearTimeout(t)
+          resolveExit()
+        })
+      })
+    }
+  }
+
+  // 1) 正常对账：ghost-1 在网关 list 中已消失 → 子进程本地删除并发 decision='reconciled' 的 resolved
+  const normalMsgs = await runScenario('normal')
+  const normalResolveResult = normalMsgs.find((m) => m.type === 'resolve-result' && m.id === 'ghost-1')
+  assert(normalResolveResult && normalResolveResult.ok === false && normalResolveResult.message.includes('已处理或已过期'), '正常对账：applied=false 给可读原因')
+  const normalResolved = normalMsgs.filter((m) => m.type === 'resolved').map((m) => m.id)
+  assertDeepEq(normalResolved, ['ghost-1'], '正常对账：只剔除网关已不存在的 ghost-1 并通知宿主')
+  assert(normalMsgs.some((m) => m.type === 'resolved' && m.id === 'ghost-1' && m.decision === 'reconciled'), '对账删除标记 decision=reconciled')
+
+  // 2) TOCTOU：list 慢响应在途期间新到 live-new-2（仍存活）→ 只允许清理对账前已存在的幽灵 ghost-1，绝不误删 live-new-2
+  const toctouMsgs = await runScenario('toctou')
+  assert(toctouMsgs.some((m) => m.type === 'requested' && m.entry?.id === 'live-new-2'), 'TOCTOU：live-new-2 确实在对账在途期间到达并通知了宿主')
+  const toctouResolvedIds = toctouMsgs.filter((m) => m.type === 'resolved').map((m) => m.id)
+  assert(!toctouResolvedIds.includes('live-new-2'), `TOCTOU 红线：新到达仍存活的 live-new-2 不得被对账误删（实际 resolved=${JSON.stringify(toctouResolvedIds)}）`)
+  assertDeepEq(toctouResolvedIds, ['ghost-1'], 'TOCTOU：仍只清理对账发起前的幽灵候选 ghost-1')
+  return '对账真子进程时序行为 ✓'
 })
 
 const result = r.toJSON({})

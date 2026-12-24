@@ -1625,6 +1625,11 @@ function mergeConfig(base, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch
   const out = base && typeof base === 'object' && !Array.isArray(base) ? { ...base } : {}
   for (const [key, value] of Object.entries(patch)) {
+    // 模拟 RFC 7396 merge patch：对象属性值为 null 表示删除该键（非保留 null 值）
+    if (value === null) {
+      delete out[key]
+      continue
+    }
     out[key] = mergeConfig(out[key], value)
   }
   return out
@@ -3977,8 +3982,9 @@ await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精�
   const patchClean = buildAcpConfigPatch(dirtyCfg, stDirty)
   assert(patchClean.plugins.entries.acpx.config?.agents, '清理 workbuddy 时输出 agents 补丁')
   assertEq(patchClean.plugins.entries.acpx.config.agents.workbuddy, null, '旧 workbuddy 假配置 patch 写 null 删除')
-  // mergeConfig（非 RFC7396 null 展开 helper 也在 AC2 验证过 applyPatch 走官方 patch）
-  assertEq(patchClean.acp.probeAgent, undefined, 'probeAgent 不在顶层 acp')
+  // 测试 helper mergeConfig 已按 RFC 7396 处理 null 删除（官方 openclaw config patch 先执行 delete 再跑 schema 校验的顺序另经真 CLI dry-run/实写实证）
+  assert(!Object.prototype.hasOwnProperty.call(mergeConfig(dirtyCfg, patchClean).plugins.entries.acpx.config.agents, 'workbuddy'), '经 RFC7396 merge 后 workbuddy 键真正从配置删除')
+  assertDeepEq(mergeConfig({ keep: 1, drop: 2 }, { drop: null }), { keep: 1 }, '测试 mergeConfig 遵循 RFC7396 null 删除语义')
 
   // 用户自己改过的同名 workbuddy 绝不误删：patch 中连 workbuddy 键都不能有（null 在 RFC7396 里就是删除！）
   const customWbCfg = {
@@ -4014,49 +4020,39 @@ await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精�
     '不同 command 的同名 workbuddy 不得删除'
   )
 
-  // 4) probeAgent 默认策略：仅 dsh 已检测且 harness.initialized===true 时才默认写 dsh；
-  //    只有二进制但未确认初始化时不盲写任何 probeAgent（交回 acpx 默认）；显式配置绝不覆盖。
-  const mkHarness = (initialized) => ({
-    id: 'dsh',
-    installed: true,
-    profilePresent: initialized,
-    initialized,
-    authState: 'ready',
-    authDetail: '',
-    accountLoggedIn: true,
-    apiKeyConfigured: true,
-    ready: initialized
-  })
-  const withDshHarness = (detectCmds, initialized) => {
-    const st = readAcpStatus({ plugins: { entries: {} } }, (c) => detectCmds.includes(c))
-    const dshView = st.agents.find((a) => a.id === 'dsh')
-    if (initialized !== undefined) dshView.harness = mkHarness(initialized)
-    return st
+  // 4) probeAgent 生产可达规则（全部经纯 readAcpStatus + 普通 config，不手造 harness 字段，覆盖生产唯一调用路径）：
+  //    仅当用户非空 allowedAgents 的首项命令未检测到、而白名单内有其它已检测命令时写白名单内首个已检测 id；
+  //    首项已检测 / 全白名单都未检测 / allowedAgents 空（默认）均不写 probeAgent（交回 acpx 默认）；显式配置不覆盖。
+  const mkWl = (allowed) => ({ acp: { allowedAgents: allowed }, plugins: { entries: { acpx: { enabled: true } } } })
+  const patchWl = (allowed, detectFn) => buildAcpConfigPatch(mkWl(allowed), readAcpStatus(mkWl(allowed), detectFn))
+  const prWhitelistFallback = patchWl(['not-installed-cli', 'dsh'], (c) => c === 'dsh')
+  assertEq(
+    prWhitelistFallback.plugins.entries.acpx.config.probeAgent,
+    'dsh',
+    '白名单首项未安装但白名单内 dsh 已检测时 probeAgent 指向已检测项（防 acpx 拿未安装首项探针把整个后端判 unavailable）'
+  )
+  const prFirstDetected = patchWl(['dsh', 'claude'], (c) => c === 'dsh')
+  assert(
+    !Object.prototype.hasOwnProperty.call(prFirstDetected.plugins.entries.acpx.config ?? {}, 'probeAgent'),
+    '白名单首项本身已检测时不写 probeAgent（尊重 acpx 白名单首项默认）'
+  )
+  const prAllMissing = patchWl(['claude', 'qoder'], () => false)
+  assert(
+    !Object.prototype.hasOwnProperty.call(prAllMissing.plugins.entries.acpx.config ?? {}, 'probeAgent'),
+    '白名单内全部未检测时不乱写 probeAgent'
+  )
+  const prEmptyWl = patchWl([], (c) => c === 'dsh' || c === 'claude')
+  assert(
+    !Object.prototype.hasOwnProperty.call(prEmptyWl.plugins.entries.acpx.config ?? {}, 'probeAgent'),
+    'allowedAgents 为空时默认不写 probeAgent（回退 acpx 默认本地预装 codex，不盲猜 claude/dsh）'
+  )
+  const explicitProbeCfg = {
+    plugins: { entries: { acpx: { enabled: true, config: { probeAgent: 'codex' } } } }
   }
-  const probeReadyDsh = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['claude', 'dsh'], true))
-  assertEq(probeReadyDsh.plugins.entries.acpx.config.probeAgent, 'dsh', 'dsh 已检测且 profile 已初始化时默认 probeAgent 为 dsh')
-  const probeUnverifiedDsh = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['claude', 'dsh'], undefined))
-  assert(
-    !Object.prototype.hasOwnProperty.call(probeUnverifiedDsh.plugins.entries.acpx.config ?? {}, 'probeAgent'),
-    '仅 PATH 有 dsh/claude 但未确认 profile 初始化时不盲写 probeAgent（防冷启动 >9s 卡健康探针）'
-  )
-  const probeUninitDsh = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['dsh'], false))
-  assert(
-    !Object.prototype.hasOwnProperty.call(probeUninitDsh.plugins.entries.acpx.config ?? {}, 'probeAgent'),
-    'dsh profile initialized=false 时不写 probeAgent=dsh'
-  )
-  const probeClaudeOnly = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['claude'], undefined))
-  assert(
-    !Object.prototype.hasOwnProperty.call(probeClaudeOnly.plugins.entries.acpx.config ?? {}, 'probeAgent'),
-    '只检测到 claude 命令时不盲猜 probeAgent=claude（交回 acpx 默认本地预装探针）'
-  )
-  const probeKeep = buildAcpConfigPatch(
-    { plugins: { entries: { acpx: { enabled: true, config: { probeAgent: 'codex' } } } } },
-    withDshHarness(['dsh'], true)
-  )
+  const probeKeep = buildAcpConfigPatch(explicitProbeCfg, readAcpStatus(explicitProbeCfg, () => false))
   assert(
     !Object.prototype.hasOwnProperty.call(probeKeep.plugins.entries.acpx.config ?? {}, 'probeAgent'),
-    '显式 probeAgent=codex 不被默认 dsh 覆盖（patch 不携带 probeAgent 键）'
+    '显式 probeAgent=codex 不被覆盖（patch 不携带 probeAgent 键）'
   )
 
   // 5) createCommandExists 支持 extraDirs（不在 PATH 的安装目录也能检测到）

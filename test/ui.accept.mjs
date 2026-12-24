@@ -3650,6 +3650,12 @@ await r.check('U50', '全局审批弹窗 ApprovalDialog：真挂载展示命令�
   assert(appSrc.includes('ApprovalDialog') && appSrc.includes('<ApprovalDialog'), 'App.vue 挂载 ApprovalDialog')
   assert(appSrc.includes('handlePendingPush'), 'pending 推送进入弹窗控制器')
   assert(appSrc.includes('openApprovalDialogFromNotice') || appSrc.includes('openDialog('), '通知点击触发打开审批弹窗')
+  assert(
+    appSrc.includes('approvalDialogVisible') &&
+      appSrc.includes('!agreementVisible.value') &&
+      appSrc.includes('!wizardVisible.value'),
+    '协议/向导强制遮罩显示期间不盖审批弹窗（approvalDialogVisible 同时叠加 agreementVisible 与 wizardVisible 判断）'
+  )
   return '审批弹窗组件与接线 ✓'
 })
 
