@@ -218,22 +218,6 @@ const DEFAULT_PROVIDERS: ModelProvider[] = [
   },
 ];
 
-// 上一次内置快照的默认模型（2026-12-23 更新前）。老用户 app.json 里保存的旧默认值
-// 若已从新快照移除，会落入「激活模型不在预设里 → 补最小 8192/4096 元数据」的降级路径；
-// 这里仅在「等于旧默认 + 新预设已没有该模型 + 用户没把它加进 customModels」时迁到新默认。
-const PREVIOUS_DEFAULT_MODELS: Record<string, string> = {
-  DEEPSEEK_DEFAULT_PROVIDERS: 'deepseek-v4-flash',
-  QWEN_DASHSCOPE_PROVIDERS: 'qwen3.7-max',
-  QWEN_BAILIAN_DEFAULT_PROVIDERS: 'qwen3.6-plus',
-  ZHIPU_DEFAULT_PROVIDERS: 'glm-5.2',
-  KIMI_DEFAULT_PROVIDERS: 'kimi-k2.6',
-  MINIMAX_DEFAULT_PROVIDERS: 'MiniMax-M3',
-  SILICONFLOW_DEFAULT_PROVIDERS: 'deepseek-ai/DeepSeek-V4',
-  LONGCAT_DEFAULT_PROVIDERS: 'LongCat-2.0',
-  OPENAI_DEFAULT_PROVIDERS: 'gpt-4o-mini',
-  ANTHROPIC_DEFAULT_PROVIDERS: 'claude-sonnet-4-6'
-}
-
 // 使用深拷贝函数确保默认配置不会被意外修改
 const getDeepCopyDefaultConfig = (): AppConfig => ({
   activeProvider: 'deepseek',
@@ -678,15 +662,29 @@ export class ConfigManager {
     if (!Array.isArray(customModels)) return merged
     for (const rawCm of customModels) {
       if (!rawCm || !rawCm.id) continue
-      const cm = {
-        input: ['text'],
-        contextWindow: 8192,
-        maxTokens: 4096,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        ...rawCm,
-        name: (rawCm.name && String(rawCm.name).trim()) ? rawCm.name : rawCm.id,
+      const idx = merged.findIndex((m: any) => m && m.id === rawCm.id)
+      const existing = idx >= 0 ? merged[idx] : null
+      const overrides: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(rawCm)) {
+        if (value === null || value === undefined) continue
+        if (key === 'input' && Array.isArray(value) && value.length === 0) continue
+        overrides[key] = value
       }
-      const idx = merged.findIndex((m: any) => m && m.id === cm.id)
+      // 同 id 已存在于预设时，未填字段沿用预设元数据；只有全新自定义模型才落最小默认值，
+      // 否则一个只有 { id } 的旧自定义条目会把预设的 1M 上下文覆盖成 8192。
+      const cm = {
+        ...(existing ?? {
+          input: ['text'],
+          contextWindow: 8192,
+          maxTokens: 4096,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        }),
+        ...overrides,
+        name:
+          rawCm.name && String(rawCm.name).trim()
+            ? rawCm.name
+            : (existing?.name ?? rawCm.id),
+      }
       if (idx >= 0) {
         merged[idx] = { ...merged[idx], ...cm }
       } else {
@@ -1051,24 +1049,9 @@ export class ConfigManager {
         const mergedProviders = DEFAULT_PROVIDERS.map((def) => {
           const saved_p = savedProviders.find((p: any) => p && typeof p === 'object' && p.id === def.id)
           // 如果找到保存的配置且是对象，则合并，否则使用默认值
-          if (!saved_p) return def
-          const merged = { ...def, ...saved_p }
-          const legacyDefault = PREVIOUS_DEFAULT_MODELS[def.configName]
-          if (
-            legacyDefault &&
-            merged.configName === def.configName &&
-            merged.model === legacyDefault &&
-            merged.model !== def.model
-          ) {
-            const preset = OFFICIAL_MODEL_PRESETS[def.configName]
-            const presetHasModel =
-              Array.isArray(preset?.models) && preset.models.some((m: any) => m?.id === merged.model)
-            const customHasModel =
-              Array.isArray(saved_p.customModels) &&
-              saved_p.customModels.some((m: any) => m?.id === merged.model)
-            if (!presetHasModel && !customHasModel) merged.model = def.model
-          }
-          return merged
+          // 上一版默认模型（如 deepseek-v4-flash/gpt-4o-mini）保留在快照里，老用户仍能拿到完整
+          // 元数据，不会因默认升级被强制迁移；只有用户主动选新默认才会切换。
+          return saved_p ? { ...def, ...saved_p } : def
         })
         // 追加保存了但不在 DEFAULT_PROVIDERS 里的 provider（例如「拉取最新」带来的
         // 新服务商）：否则重启时会被下面的默认合并静默丢弃，用户已填的 apiKey 随之丢失。

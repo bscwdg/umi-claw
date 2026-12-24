@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-23",
+  "updatedAt": "2026-12-24",
   "providers": {
     "DEEPSEEK_DEFAULT_PROVIDERS": {
       "providerId": "deepseek",
       "label": "DeepSeek",
-      "baseUrl": "https://api.deepseek.com",
+      "baseUrl": "https://api.deepseek.com/v1",
       "apiKey": "sk-你的API密钥",
       "api": "openai-completions",
       "models": [
@@ -29,6 +29,22 @@
         {
           "id": "deepseek-v4-pro",
           "name": "DeepSeek V4 Pro",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 1000000,
+          "maxTokens": 384000,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "name": "DeepSeek V4 Flash",
           "reasoning": true,
           "input": [
             "text"
@@ -1150,9 +1166,9 @@
     "QWEN_BAILIAN_DEFAULT_PROVIDERS": {
       "providerId": "bailian-token-plan",
       "label": "千问百炼 (阿里云)",
-      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
       "apiKey": "YOUR_API_KEY",
-      "api": "openai-completions",
+      "api": "anthropic-messages",
       "models": [
         {
           "id": "qwen4-max",
@@ -1577,6 +1593,22 @@
             "cacheRead": 0,
             "cacheWrite": 0
           }
+        },
+        {
+          "id": "kimi-k2.6",
+          "name": "Kimi K2.6",
+          "contextWindow": 262144,
+          "maxTokens": 262144,
+          "input": [
+            "text",
+            "image"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
         }
       ]
     },
@@ -1777,6 +1809,21 @@
           ],
           "contextWindow": 1048576,
           "maxTokens": 131072,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        },
+        {
+          "id": "deepseek-ai/DeepSeek-V4",
+          "name": "DeepSeek V4",
+          "contextWindow": 1000000,
+          "maxTokens": 16384,
+          "input": [
+            "text"
+          ],
           "cost": {
             "input": 0,
             "output": 0,
@@ -1991,6 +2038,22 @@
           ],
           "contextWindow": 1050000,
           "maxTokens": 128000,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        },
+        {
+          "id": "gpt-4o-mini",
+          "name": "GPT-4o Mini",
+          "contextWindow": 128000,
+          "maxTokens": 16384,
+          "input": [
+            "text",
+            "image"
+          ],
           "cost": {
             "input": 0,
             "output": 0,
@@ -2261,6 +2324,25 @@
           },
           "compat": {
             "maxTokensField": "max_tokens"
+          }
+        },
+        {
+          "id": "LongCat-2.0",
+          "name": "LongCat-2.0",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 1048576,
+          "maxTokens": 131072,
+          "compat": {
+            "maxTokensField": "max_tokens"
+          },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
           }
         }
       ]

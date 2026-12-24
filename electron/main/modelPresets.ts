@@ -75,8 +75,12 @@ export class ModelPresetService {
     this.overlayPath = join(dataDir, OVERLAY_FILE_NAME)
   }
 
-  /** 启动时调用：按 overlay → 内置快照 → 空的顺序加载，失败软降级不抛出 */
+  /**
+   * 启动时调用：overlay 与内置快照都通过校验后取 updatedAt 更新的一份；
+   * 两者都失败时回退空。损坏/失败软降级不抛出。
+   */
   loadLocal(): void {
+    let overlayDoc: RawPresetDoc | null = null
     if (existsSync(this.overlayPath)) {
       try {
         const doc = JSON.parse(readFileSync(this.overlayPath, 'utf-8'))
@@ -85,8 +89,7 @@ export class ModelPresetService {
         // validateDoc——与远程输入共用同一条信任边界；失败按损坏处理（改名留证 + 回退）
         const problem = validateDoc(doc)
         if (problem) throw new Error(`校验失败：${problem}`)
-        this.apply(doc, 'overlay')
-        return
+        overlayDoc = doc
       } catch (err) {
         console.warn('[ModelPresets] 数据目录 overlay 解析/校验失败，回退内置快照:', err)
         // 损坏文件改名留证（对齐 app.json 损坏备份的做法），避免每次启动重复报警
@@ -100,17 +103,37 @@ export class ModelPresetService {
     const bundledPath = app.isPackaged
       ? join(process.resourcesPath, BUNDLED_REL_PATH)
       : join(app.getAppPath(), BUNDLED_REL_PATH)
+    let bundledDoc: RawPresetDoc | null = null
     if (existsSync(bundledPath)) {
       try {
         const doc = JSON.parse(readFileSync(bundledPath, 'utf-8'))
         // 内置快照同样过校验（随包资源只读，不做改名留证）
         const problem = validateDoc(doc)
         if (problem) throw new Error(`校验失败：${problem}`)
-        this.apply(doc, 'bundled')
-        return
+        bundledDoc = doc
       } catch (err) {
         console.warn('[ModelPresets] 内置快照解析/校验失败，预设为空:', err)
       }
+    }
+
+    if (overlayDoc && bundledDoc) {
+      // 应用升级带了更新的内置快照时，不能一直被旧 overlay 遮住（旧 overlay 可能缺新增 provider）。
+      const overlayAt = String(overlayDoc.updatedAt ?? '')
+      const bundledAt = String(bundledDoc.updatedAt ?? '')
+      if (overlayAt >= bundledAt) {
+        this.apply(overlayDoc, 'overlay')
+        return
+      }
+      this.apply(bundledDoc, 'bundled')
+      return
+    }
+    if (overlayDoc) {
+      this.apply(overlayDoc, 'overlay')
+      return
+    }
+    if (bundledDoc) {
+      this.apply(bundledDoc, 'bundled')
+      return
     }
 
     this.info = { source: 'empty', updatedAt: '', providerCount: 0 }
@@ -183,6 +206,16 @@ export class ModelPresetService {
     const problem = validateDoc(doc)
     if (problem) return { success: false, error: `远端数据校验失败：${problem}` }
 
+    const remoteAt = String(doc.updatedAt ?? '')
+    const currentAt = this.info.updatedAt
+    if (currentAt && /^\d{4}-\d{2}-\d{2}$/.test(currentAt) && remoteAt < currentAt) {
+      // 远端落后于当前内置/已应用版本时拒绝回滚（Gitee 同步滞后不能把新模型/协议打回去）。
+      return {
+        success: false,
+        error: `远端预设更新于 ${remoteAt}，早于当前 ${currentAt}，已拒绝覆盖`
+      }
+    }
+
     // 内容与当前一致：跳过写盘
     if (this.rawDoc && JSON.stringify(doc) === JSON.stringify(this.rawDoc)) {
       return { success: true, unchanged: true, updatedAt: this.info.updatedAt, providerCount: this.info.providerCount }
@@ -247,6 +280,9 @@ export class ModelPresetService {
 function validateDoc(doc: RawPresetDoc): string | null {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return '根节点必须是对象'
   if (doc.version !== 1) return `不支持的 version: ${String(doc.version)}`
+  if (typeof doc.updatedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(doc.updatedAt)) {
+    return 'updatedAt 必须是 YYYY-MM-DD'
+  }
   const providers = doc.providers
   if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return 'providers 必须是对象'
   const keys = Object.keys(providers)
