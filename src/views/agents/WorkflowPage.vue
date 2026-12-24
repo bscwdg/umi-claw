@@ -62,12 +62,26 @@
             <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
           </div>
         </div>
+        <div class="workflow-filter-row" aria-label="流程状态筛选">
+          <span class="text-muted text-sm">筛选</span>
+          <label v-for="option in FILTER_OPTIONS" :key="option.value" class="workflow-filter-item">
+            <input v-model="stateFilter" type="checkbox" :value="option.value" />
+            <span>{{ option.label }}</span>
+          </label>
+          <span class="text-muted text-sm">
+            显示 {{ filteredSessions.length }} / {{ sessions.length }}
+          </span>
+        </div>
         <span v-if="snapshotHasMore" class="badge badge-yellow workflow-more-badge">
           快照还有更多会话未展示
         </span>
         <div v-if="!sessions.length" class="workflow-empty">
           <p class="empty-title">暂无会话数据</p>
           <p class="empty-desc">等待 Gateway 的 sessions.subscribe 快照；请确认网关已启动。</p>
+        </div>
+        <div v-else-if="!filteredSessions.length" class="workflow-empty">
+          <p class="empty-title">当前筛选没有会话</p>
+          <p class="empty-desc">默认只显示正在运行的会话；可勾选其他状态或等待会话状态变化。</p>
         </div>
         <div v-else class="workflow-canvas-scroll">
           <div
@@ -98,8 +112,13 @@
                 'workflow-node-selected': item.node.session.key === selectedKey
               }"
               :style="{ left: item.x + 'px', top: item.y + 'px' }"
+              :aria-label="nodeTooltip(item.node.session)"
               role="button"
               tabindex="0"
+              @mouseenter="hoveredKey = item.node.session.key"
+              @mouseleave="hoveredKey = ''"
+              @focus="hoveredKey = item.node.session.key"
+              @blur="hoveredKey = ''"
               @click="selectedKey = item.node.session.key"
               @keydown.enter.prevent="selectedKey = item.node.session.key"
               @keydown.space.prevent="selectedKey = item.node.session.key"
@@ -114,6 +133,45 @@
               </div>
             </div>
           </div>
+        </div>
+        <div v-if="hoveredSession" class="workflow-hover-card" role="tooltip">
+          <div class="workflow-hover-head">
+            <strong>{{ hoveredSession.agentId }}</strong>
+            <span class="workflow-node-status">{{ statusLabel(hoveredSession) }}</span>
+          </div>
+          <p class="workflow-hover-title workflow-break">
+            {{ hoveredSession.label || '未命名会话' }}
+          </p>
+          <p class="workflow-hover-key workflow-break">{{ hoveredSession.key }}</p>
+          <dl class="workflow-fields">
+            <div>
+              <dt>模型</dt>
+              <dd>{{ formatModel(hoveredSession) }}</dd>
+            </div>
+            <div>
+              <dt>Token</dt>
+              <dd>
+                {{ formatTokens(hoveredSession.totalTokens) }}
+                <span class="text-muted text-sm">
+                  （上下文 {{ formatTokens(hoveredSession.contextTokens) }}）
+                </span>
+              </dd>
+            </div>
+            <div>
+              <dt>父会话</dt>
+              <dd class="workflow-break">
+                {{ hoveredSession.parentSessionKey || hoveredSession.spawnedBy || '—' }}
+              </dd>
+            </div>
+            <div>
+              <dt>派生深度</dt>
+              <dd>{{ hoveredSession.spawnDepth ?? 0 }}</dd>
+            </div>
+            <div>
+              <dt>更新时间</dt>
+              <dd>{{ formatDate(hoveredSession.updatedAt) }}</dd>
+            </div>
+          </dl>
         </div>
       </section>
 
@@ -240,7 +298,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   buildWorkflowForest,
   summarizeWorkflow,
@@ -264,16 +322,27 @@ interface PositionedNode {
   y: number
 }
 
-const NODE_WIDTH = 220
-const NODE_HEIGHT = 76
+const NODE_WIDTH = 240
+const NODE_HEIGHT = 96
 const COLUMN_GAP = 56
 const ROW_GAP = 14
 const PADDING = 16
 const MAX_LOGS = 200
+const FILTER_OPTIONS: Array<{
+  value: 'active' | 'done' | 'idle' | 'error'
+  label: string
+}> = [
+  { value: 'active', label: '运行中' },
+  { value: 'done', label: '已完成' },
+  { value: 'idle', label: '待执行' },
+  { value: 'error', label: '异常' }
+]
 
 const sessions = ref<WorkflowSessionView[]>([])
 const logs = ref<WorkflowLogEntry[]>([])
+const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(['active'])
 const selectedKey = ref('')
+const hoveredKey = ref('')
 const error = ref('')
 const connection = ref<'connecting' | 'online' | 'offline'>('connecting')
 const snapshotHasMore = ref(false)
@@ -282,16 +351,22 @@ const logListRef = ref<HTMLOListElement | null>(null)
 let workflowCleanup: (() => void) | null = null
 let logSeq = 0
 
-const forest = computed(() => buildWorkflowForest(sessions.value))
+const filteredSessions = computed(() =>
+  sessions.value.filter((session) => stateFilter.value.includes(nodeState(session)))
+)
+const forest = computed(() => buildWorkflowForest(filteredSessions.value))
 const stats = computed(() => summarizeWorkflow(sessions.value))
 const selected = computed(
-  () => sessions.value.find((session) => session.key === selectedKey.value) ?? null
+  () => filteredSessions.value.find((session) => session.key === selectedKey.value) ?? null
+)
+const hoveredSession = computed(
+  () => filteredSessions.value.find((session) => session.key === hoveredKey.value) ?? null
 )
 const currentSession = computed(
   () =>
     selected.value ??
-    sessions.value.find((session) => isActive(session)) ??
-    sessions.value[0] ??
+    filteredSessions.value.find((session) => isActive(session)) ??
+    filteredSessions.value[0] ??
     null
 )
 const currentAgentLabel = computed(() => currentSession.value?.agentId ?? '—')
@@ -359,6 +434,9 @@ const STATUS_LABELS: Record<string, string> = {
   error: '错误',
   failed: '失败',
   aborted: '已中止',
+  killed: '已终止',
+  timeout: '超时',
+  completed: '已完成',
   paused: '已暂停',
   interrupted: '已中断',
   historical: '历史'
@@ -384,7 +462,15 @@ function isActive(session: WorkflowSessionView): boolean {
 }
 
 function nodeState(session: WorkflowSessionView): 'active' | 'done' | 'error' | 'idle' {
-  if (session.status === 'error' || session.status === 'failed') return 'error'
+  if (
+    session.status === 'error' ||
+    session.status === 'failed' ||
+    session.status === 'timeout' ||
+    session.status === 'killed' ||
+    session.status === 'aborted'
+  ) {
+    return 'error'
+  }
   if (session.subagentRunState === 'interrupted' || session.subagentRunState === 'paused') {
     return 'idle'
   }
@@ -409,6 +495,19 @@ function statusLabel(session: WorkflowSessionView): string {
 
 function sessionLabel(session: WorkflowSessionView): string {
   return session.label || session.key
+}
+
+function nodeTooltip(session: WorkflowSessionView): string {
+  return [
+    `Agent：${session.agentId}`,
+    `状态：${statusLabel(session)}`,
+    `标题/会话：${sessionLabel(session)}`,
+    `会话键：${session.key}`,
+    `模型：${formatModel(session)}`,
+    `Token：${formatTokens(session.totalTokens)}（上下文 ${formatTokens(session.contextTokens)}）`,
+    `父会话：${session.parentSessionKey || session.spawnedBy || '—'}`,
+    `派生深度：${session.spawnDepth ?? 0}`
+  ].join('\n')
 }
 
 function formatModel(session: WorkflowSessionView): string {
@@ -447,12 +546,26 @@ function errorMessage(value: unknown, fallback: string): string {
 }
 
 function selectFirstIfNeeded(): void {
-  if (selectedKey.value && sessions.value.some((session) => session.key === selectedKey.value)) {
+  if (
+    selectedKey.value &&
+    filteredSessions.value.some((session) => session.key === selectedKey.value)
+  ) {
     return
   }
   selectedKey.value =
-    sessions.value.find((session) => isActive(session))?.key ?? sessions.value[0]?.key ?? ''
+    filteredSessions.value.find((session) => isActive(session))?.key ??
+    filteredSessions.value[0]?.key ??
+    ''
 }
+
+watch(
+  stateFilter,
+  () => {
+    hoveredKey.value = ''
+    selectFirstIfNeeded()
+  },
+  { deep: true }
+)
 
 function applySnapshot(snapshot: WorkflowSnapshotView): void {
   sessions.value = snapshot.sessions

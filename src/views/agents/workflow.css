@@ -74,7 +74,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
   gap: var(--space-4);
-  align-items: start;
+  align-items: stretch;
   margin-bottom: var(--space-4);
 }
 
@@ -82,7 +82,7 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-4);
-  align-items: start;
+  align-items: stretch;
 }
 
 .workflow-graph-card,
@@ -90,6 +90,17 @@
 .workflow-logs {
   padding: var(--space-4);
   min-width: 0;
+}
+
+.workflow-graph-card,
+.workflow-logs,
+.workflow-detail {
+  display: flex;
+  flex-direction: column;
+}
+
+.workflow-graph-card {
+  position: relative;
 }
 
 .workflow-card-head {
@@ -128,6 +139,27 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+.workflow-filter-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-2);
+}
+
+.workflow-filter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.workflow-filter-item input {
+  accent-color: var(--accent);
 }
 
 .workflow-dot {
@@ -189,8 +221,8 @@
 
 .workflow-node {
   position: absolute;
-  width: 220px;
-  height: 76px;
+  width: 240px;
+  height: 96px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -202,6 +234,7 @@
   cursor: pointer;
   color: var(--text-primary);
   box-sizing: border-box;
+  overflow: hidden;
 }
 
 .workflow-node:hover {
@@ -236,10 +269,12 @@
   justify-content: space-between;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .workflow-node-agent {
   font-size: var(--text-sm);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -252,11 +287,16 @@
   background: var(--accent);
   border-radius: var(--radius-sm);
   padding: var(--space-1) var(--space-2);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .workflow-node-meta {
   font-size: var(--text-xs);
   color: var(--text-muted);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -267,6 +307,45 @@
   grid-template-columns: 1fr;
   gap: var(--space-2);
   margin: var(--space-3) 0 0;
+}
+
+.workflow-hover-card {
+  position: absolute;
+  top: 112px;
+  right: var(--space-4);
+  z-index: 2;
+  width: min(320px, calc(100% - var(--space-8)));
+  max-height: 360px;
+  overflow-y: auto;
+  padding: var(--space-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+
+.workflow-hover-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.workflow-hover-title {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.workflow-hover-key {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.workflow-hover-card .workflow-fields {
+  margin-top: var(--space-2);
 }
 
 .workflow-fields dt {
@@ -295,6 +374,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 560px;
   overflow-y: auto;
 }
