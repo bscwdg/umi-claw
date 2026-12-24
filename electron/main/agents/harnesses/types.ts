@@ -19,11 +19,25 @@ export interface AcpHarnessClient {
   initialize(target: AcpHarnessTarget): Promise<AcpHarnessInitResultView | null>
 }
 
+export interface AcpPromptReply {
+  stopReason: string | null
+  text: string
+}
+
+export interface AcpProbeExtraOptions {
+  /** 追加覆盖到子进程环境变量的键值（undefined 值忽略不覆盖；绝不写入文件） */
+  env?: Record<string, string | undefined>
+  /** 指定后在 session/new 上执行最小 session/prompt 验证；服务端权限请求一律回 cancelled */
+  prompt?: { text: string }
+}
+
 export interface AcpProbeResult {
   agentInfo: { name?: string; version?: string }
   authMethods: string[]
   current: { provider: string; model: string } | null
   models: Array<{ provider: string; model: string }>
+  /** 仅在传入 extra.prompt 时返回，保证旧调用方返回形状逐字段不变 */
+  promptReply?: AcpPromptReply
 }
 
 export interface AcpHarnessClientOptions {
@@ -34,7 +48,8 @@ export interface AcpHarnessClientOptions {
     command: string,
     args: string[],
     cwd: string,
-    timeoutMs?: number
+    timeoutMs?: number,
+    extra?: AcpProbeExtraOptions
   ) => Promise<AcpProbeResult>
   readText?: (path: string) => string | null
   writeText?: (path: string, content: string) => void
@@ -42,4 +57,16 @@ export interface AcpHarnessClientOptions {
   env?: (name: string) => string | undefined
   homeDir?: () => string
   cwd?: () => string
+  /** 便携 Node 可执行路径（用于直接拉起预装的 ACP adapter entry .js，不依赖 .cmd/PowerShell） */
+  nodePath?: string
+  /** 官方 OpenClaw config patch 写入回调（失败抛错；Manager 不直接写 openclaw.json） */
+  patchOpenClawConfig?: (patch: Record<string, unknown>) => Promise<void>
+  /** 读取当前 openclaw.json 对象（用于判断幂等与回滚） */
+  readOpenClawConfig?: () => unknown
+  fileExists?: (path: string) => boolean
+  /** 创建目录并确保外部 Agent 沙箱子进程可写（Windows 默认设低完整性标签，防 No-Write-Up 拒写/卡死） */
+  ensureSandboxDir?: (dirPath: string) => void
+  now?: () => number
+  /** 测试/显式指定 ACP 适配器入口 .js；string 直接采用，null 视为缺失，undefined 自动从 acpx 依赖树解析 */
+  adapterEntry?: string | null
 }

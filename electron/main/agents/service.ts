@@ -98,7 +98,14 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   const managedAgents = options.managedAgents ?? { [CHARACTER_AGENT_ID]: 'character' }
   const commandExists = options.commandExists ?? createCommandExists()
   const acpHarness =
-    options.acpHarness ?? createAcpHarnessClient({ commandExists, cwd: () => options.dataDir })
+    options.acpHarness ??
+    createAcpHarnessClient({
+      commandExists,
+      cwd: () => options.dataDir,
+      nodePath: options.nodePath,
+      patchOpenClawConfig: (patch) => patchConfig(patch),
+      readOpenClawConfig: () => readConfig().config
+    })
 
   const resolveGatewayPort = (): number | undefined => {
     const value =

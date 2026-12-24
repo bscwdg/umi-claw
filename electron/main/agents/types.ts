@@ -238,9 +238,9 @@ export interface AcpAgentView {
   note?: string
   /** 未安装 CLI 时展示的安装/登录指引（不写入 config.agents） */
   installHint?: string
-  /** 是否支持 Umi 深度 harness 检测与初始化（当前仅 DSH 为 true） */
+  /** 是否支持 Umi 深度 harness 检测与初始化（当前已接入 DSH、Claude、Codex） */
   supportsHarness?: boolean
-  /** 外部 harness 自身状态（当前仅 DSH）；未接入检测的 Agent 不带该字段 */
+  /** 外部 harness 自身状态（已接入 DSH、Claude、Codex）；未接入检测的 Agent 不带该字段 */
   harness?: AcpHarnessStatusView
 }
 
@@ -262,6 +262,10 @@ export interface AcpHarnessStatusView {
   /** 当前 profile 使用的 apiKeyEnv 引用名（只用于读取状态，不含密钥值） */
   apiKeyEnv?: string
   ready: boolean
+  /** 最近一次真实最小对话验证（session/prompt end_turn）通过的时间戳 ms */
+  verifiedAt?: number
+  /** 初始化过程中修改了网关/插件配置或依赖网关 env，初始化流程需停启网关生效 */
+  requiresGatewayRestart?: boolean
   hint?: string
   error?: string
 }

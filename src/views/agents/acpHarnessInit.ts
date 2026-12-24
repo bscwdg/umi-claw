@@ -22,6 +22,35 @@ export interface AcpHarnessInitFlowDeps<
   onBusyChange?: (busy: boolean) => void
   /** 进入初始化时的等待提示（冷启动 + 写后校验可能超过 1 分钟）；空串不弹 */
   pendingHint?: string
+  /** 需要改网关配置/网关 env 的 harness（如 Claude/Codex）用停启网关包装 runInit；不传则原样直跑（DSH 不变） */
+  prepareRun?: (action: () => Promise<TResult>) => Promise<TResult>
+}
+
+/** 初始化按钮文案按 label 泛化：DSH 保持简短「初始化 DSH / 重新初始化 DSH」，其它显示自身 label */
+export function acpHarnessButtonText(
+  agent: { id: string; label: string; harness?: { initialized?: boolean } | null },
+  busy = false
+): string {
+  if (busy) return '初始化中…'
+  const label = typeof agent.label === 'string' ? agent.label.trim() : ''
+  const shortName = agent.id === 'dsh' ? 'DSH' : label || agent.id
+  return agent.harness?.initialized ? `重新初始化 ${shortName}` : `初始化 ${shortName}`
+}
+
+/** 是否有任一 harness 正在初始化（需要停启网关的初始化串行执行，按钮据此全局互斥防并发 stop/start 竞争） */
+export function anyHarnessInitBusy(busyMap: Record<string, boolean | undefined>): boolean {
+  return Object.values(busyMap ?? {}).some(Boolean)
+}
+
+/** harness 模型行文本：provider 可缺省，model 存在时不再因缺 provider 误显「未配置」 */
+export function formatHarnessModelText(h: {
+  model?: string | null
+  provider?: string | null
+}): string {
+  const model = typeof h.model === 'string' ? h.model.trim() : ''
+  if (!model) return '未配置'
+  const provider = typeof h.provider === 'string' ? h.provider.trim() : ''
+  return provider ? `${provider}/${model}` : model
 }
 
 export async function executeAcpHarnessInit<
@@ -32,7 +61,7 @@ export async function executeAcpHarnessInit<
   deps.setBannerError('')
   if (deps.pendingHint) deps.toast(deps.pendingHint, 'info')
   try {
-    const result = await deps.runInit()
+    const result = await (deps.prepareRun ? deps.prepareRun(() => deps.runInit()) : deps.runInit())
     const target = deps.findTarget()
     if (target) target.harness = result.status
     if (result.ok) {

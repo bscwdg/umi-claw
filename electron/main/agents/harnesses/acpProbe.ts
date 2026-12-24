@@ -5,7 +5,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { CliRunResult } from '../../services/openClawCli'
-import type { AcpProbeResult } from './types'
+import type { AcpProbeExtraOptions, AcpProbeResult } from './types'
 
 const DIAGNOSTIC_TEXT_MAX_CHARS = 360
 const STDERR_BUFFER_MAX_BYTES = 32 * 1024
@@ -405,17 +405,30 @@ function collectModelValues(options: unknown, out: Array<{ provider: string; mod
 // 本机 IO 抖动或模型列表请求慢时 30s 偶发不够，放宽到 60s 减少冷启动被超时强杀的假失败。
 export const ACP_PROBE_TIMEOUT_MS = 60_000
 
-// 导出供验收直接用本地 fake ACP 子进程打真探针（短 timeoutMs 测超时分支，不等 60s）
+const MAX_PROMPT_TEXT_CHARS = 16_000
+
+// 导出供验收直接用本地 fake ACP 子进程打真探针（短 timeoutMs 测超时分支，不等 60s）；
+// 可选第 5 参数 extra：注入子进程 env 覆盖、或执行最小 session/prompt 验证（权限请求一律回 cancelled）。
 export function probeAcpHarness(
   command: string,
   args: string[],
   cwd: string,
-  timeoutMs = ACP_PROBE_TIMEOUT_MS
+  timeoutMs = ACP_PROBE_TIMEOUT_MS,
+  extra?: AcpProbeExtraOptions
 ): Promise<AcpProbeResult> {
   return new Promise((resolve, reject) => {
+    const promptText = extra?.prompt && typeof extra.prompt.text === 'string' ? extra.prompt.text.trim() : ''
+    const wantPrompt = Boolean(promptText)
     let child: ChildProcessWithoutNullStreams
     try {
-      child = spawnHarnessCommand(command, args, { cwd })
+      let mergedEnv: NodeJS.ProcessEnv | undefined
+      if (extra?.env) {
+        mergedEnv = { ...process.env }
+        for (const [key, value] of Object.entries(extra.env)) {
+          if (typeof value === 'string') mergedEnv[key] = value
+        }
+      }
+      child = spawnHarnessCommand(command, args, { cwd, ...(mergedEnv ? { env: mergedEnv } : {}) })
     } catch (error) {
       reject(new Error(errorText(error) || '启动 ACP harness 失败'))
       return
@@ -427,6 +440,9 @@ export function probeAcpHarness(
     let stderrTruncated = false
     let settled = false
     let nextId = 1
+    const promptChunks: string[] = []
+    let promptChars = 0
+    let activePromptSessionId: string | undefined
     const pending = new Map<
       number,
       { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -456,14 +472,22 @@ export function probeAcpHarness(
     }
     const timer = setTimeout(() => {
       const summary = summarizeStderrTail(stderrBytes, stderrTruncated)
+      const phase = wantPrompt ? '验证' : '握手'
       fail(
         new Error(
           summary
-            ? `ACP 握手超时（${Math.round(timeoutMs / 1000)}s），stderr 末尾：${summary}`
-            : `ACP 握手超时（${Math.round(timeoutMs / 1000)}s）`
+            ? `ACP ${phase}超时（${Math.round(timeoutMs / 1000)}s），stderr 末尾：${summary}`
+            : `ACP ${phase}超时（${Math.round(timeoutMs / 1000)}s）`
         )
       )
     }, timeoutMs)
+    const writeMessage = (obj: Record<string, unknown>): void => {
+      try {
+        child.stdin.write(`${JSON.stringify(obj)}\n`)
+      } catch {
+        /* stdin 关闭时由 close/error 统一收口 */
+      }
+    }
     const request = (method: string, params: Record<string, unknown>): Promise<unknown> =>
       new Promise((resolveRequest, rejectRequest) => {
         const id = nextId++
@@ -493,7 +517,56 @@ export function probeAcpHarness(
         } catch {
           continue
         }
+        // 先区分「服务端发来的请求/通知（带 method）」与「对我们请求的响应」：
+        // 否则服务端请求恰好与我们的数字 id 同号时会被误当响应 resolve 掉我们的 Promise。
+        if (typeof message.method === 'string') {
+          if (message.method === 'session/update') {
+            const params = asPlainRecord(message.params)
+            const update = asPlainRecord(params?.update)
+            // 非当前 prompt 会话的 update（历史回放/其它会话通知）不计入验证回复文本
+            if (
+              activePromptSessionId &&
+              params?.sessionId === activePromptSessionId &&
+              update &&
+              update.sessionUpdate === 'agent_message_chunk'
+            ) {
+              const content = asPlainRecord(update.content)
+              if (
+                content &&
+                content.type === 'text' &&
+                typeof content.text === 'string' &&
+                promptChars < MAX_PROMPT_TEXT_CHARS
+              ) {
+                const slice = content.text.slice(0, MAX_PROMPT_TEXT_CHARS - promptChars)
+                promptChunks.push(slice)
+                promptChars += slice.length
+              }
+            }
+          }
+          if (
+            (typeof message.id === 'number' || typeof message.id === 'string') &&
+            message.id !== null
+          ) {
+            // 安全红线：探针中收到任何权限请求一律回 cancelled，绝不替用户批准工具执行；
+            // 其它反向请求（terminal/fs 等，clientCapabilities 已声明不支持）回 -32601 防对端挂起。
+            if (message.method === 'session/request_permission') {
+              writeMessage({
+                jsonrpc: '2.0',
+                id: message.id,
+                result: { outcome: { outcome: 'cancelled' } }
+              })
+            } else {
+              writeMessage({
+                jsonrpc: '2.0',
+                id: message.id,
+                error: { code: -32601, message: 'Method not supported in Umi probe' }
+              })
+            }
+          }
+          continue
+        }
         if (typeof message.id !== 'number') continue
+        if (!('result' in message) && !('error' in message)) continue
         const waiter = pending.get(message.id)
         if (!waiter) continue
         pending.delete(message.id)
@@ -579,11 +652,31 @@ export function probeAcpHarness(
               })
               .filter(Boolean)
           : []
+
+        let stopReason: string | null = null
+        if (wantPrompt && sessionId) {
+          activePromptSessionId = sessionId
+          const prompted = (await request('session/prompt', {
+            sessionId,
+            prompt: [{ type: 'text', text: promptText }]
+          })) as { stopReason?: unknown } | null | undefined
+          stopReason =
+            prompted && typeof prompted.stopReason === 'string' ? prompted.stopReason : null
+        }
         if (sessionId) {
+          // session/close 是收尾礼仪：部分适配器不支持或不回包，绝不能让它把已完成的握手/验证拖成超时
+          let closeTimer: ReturnType<typeof setTimeout> | undefined
           try {
-            await request('session/close', { sessionId })
+            await Promise.race([
+              request('session/close', { sessionId }).catch(() => undefined),
+              new Promise((resolveRace) => {
+                closeTimer = setTimeout(resolveRace, 1000)
+              })
+            ])
           } catch {
-            /* 关闭失败不阻断状态读取 */
+            /* 关闭失败不阻断结果返回 */
+          } finally {
+            if (closeTimer) clearTimeout(closeTimer)
           }
         }
         finish({
@@ -597,11 +690,18 @@ export function probeAcpHarness(
           },
           authMethods,
           current,
-          models: uniqueModels
+          models: uniqueModels,
+          ...(wantPrompt ? { promptReply: { stopReason, text: promptChunks.join('') } } : {})
         })
       } catch (error) {
         fail(error instanceof Error ? error : new Error(errorText(error)))
       }
     })()
   })
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
 }

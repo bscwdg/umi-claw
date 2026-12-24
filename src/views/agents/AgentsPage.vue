@@ -84,17 +84,15 @@
                 <button
                   type="button"
                   class="btn btn-sm"
-                  :disabled="harnessBusy[agent.id]"
+                  :disabled="anyHarnessInitBusy(harnessBusy)"
                   @click="initHarness(agent.id)"
                 >
-                  {{ harnessBusy[agent.id] ? '初始化中…' : '初始化 DSH' }}
+                  {{ acpHarnessButtonText(agent, Boolean(harnessBusy[agent.id])) }}
                 </button>
               </div>
               <div class="agents-acp-meta text-muted text-sm">
                 模型：
-                <code v-if="agent.harness.provider && agent.harness.model">
-                  {{ agent.harness.provider }}/{{ agent.harness.model }}
-                </code>
+                <code v-if="agent.harness.model">{{ formatHarnessModelText(agent.harness) }}</code>
                 <span v-else>未配置</span>
               </div>
               <div class="agents-acp-meta text-muted text-sm">
@@ -509,6 +507,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { showToast } from '@/composables/useToast'
 import { executeAcpHarnessInit } from './acpHarnessInit'
+import { acpHarnessButtonText, formatHarnessModelText, anyHarnessInitBusy } from './acpHarnessInit'
 import type {
   AcpStatusView,
   AgentChannelView,
@@ -736,8 +735,16 @@ async function setupAcp(): Promise<void> {
 async function initHarness(agentId: string): Promise<void> {
   if (harnessBusy.value[agentId]) return
   const label = acpStatus.value?.agents.find((agent) => agent.id === agentId)?.label ?? agentId
+  const needsGatewayRestart =
+    acpStatus.value?.agents.find((agent) => agent.id === agentId)?.harness?.requiresGatewayRestart === true
   await executeAcpHarnessInit({
     runInit: () => window.api.agents.acp.initHarness(agentId),
+    ...(needsGatewayRestart
+      ? {
+          prepareRun: (action: () => ReturnType<typeof window.api.agents.acp.initHarness>) =>
+            runWithGatewayStopped(action)
+        }
+      : {}),
     findTarget: () => acpStatus.value?.agents.find((agent) => agent.id === agentId),
     reloadStatus: loadAcpStatus,
     setBannerError: (message) => {

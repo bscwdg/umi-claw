@@ -33,7 +33,7 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     command: null,
     args: [],
     detect: ['claude'],
-    supportsHarness: false,
+    supportsHarness: true,
     note: 'acpx 内置 claude 适配器（首次使用由 npx 自动下载）'
   },
   {
@@ -43,7 +43,7 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     command: null,
     args: [],
     detect: ['codex'],
-    supportsHarness: false,
+    supportsHarness: true,
     note: 'acpx 内置 codex 适配器（Codex 原生 /codex 路由优先，ACP 作为显式后备）'
   },
   {
@@ -257,6 +257,28 @@ export function readAcpStatus(
       allowedAgents.length === 0 || allowedAgents.includes(definition.id.toLowerCase())
     const current = asRecord(configuredAgents[definition.id])
     if (definition.mode === 'builtin') {
+      // 若网关已给 builtin Agent（如 claude/codex）配置了自定义覆盖命令（如 Umi launcher），如实展示已配置命令，
+      // 不误导成「acpx 内置别名」；buildAcpConfigPatch 对该 command/args 原样回写，幂等无副作用。
+      const overrideCommand = asString(current?.command)
+      if (overrideCommand) {
+        const overrideArgs = Array.isArray(current?.args)
+          ? current.args.filter((item): item is string => typeof item === 'string')
+          : []
+        return {
+          id: definition.id,
+          label: definition.label,
+          mode: 'custom',
+          command: overrideCommand,
+          args: overrideArgs,
+          detected: Boolean(detectedCommand),
+          ...(detectedCommand ? { detectedCommand } : {}),
+          configured: true,
+          allowed,
+          supportsHarness: definition.supportsHarness,
+          ...(definition.installHint ? { installHint: definition.installHint } : {}),
+          note: definition.note
+        }
+      }
       return {
         id: definition.id,
         label: definition.label,
