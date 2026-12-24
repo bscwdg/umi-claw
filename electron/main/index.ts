@@ -268,8 +268,8 @@ function createWorkGatewayClient(): GatewayClient {
     // 就绪预算 10 分钟是为慢冷启动留的，但进程已经退出时不该继续空转：
     // 拉起后进程消失 → ensureReady 立即失败。维护模式（doctor 迁移 / 自愈重启）
     // 期间进程句柄为空是预期状态，不能据此判死，所以一并放行。
-    isGatewayProcessAlive: () =>
-      clawManager.getStatus().running || clawManager.isMaintenanceActive(),
+    isGatewayProcessAlive: () => clawManager.getStatus().running || clawManager.isMaintenanceActive(),
+    readiness: () => Boolean(clawManager?.getStatus().ready),
     // ── marketing 域借道（合并点）：只给 projectId 时按 Project 的 conversation_key 派生会话键 ──
     // work 域调用方始终传完整 `conv:` 键，永远不会走到这里（见 gatewayClient.resolveConversationUser）。
     // A3a：宿主不再直读营销插件库；resolver 由插件 activate 时注册到 registry。

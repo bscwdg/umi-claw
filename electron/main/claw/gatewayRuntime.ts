@@ -24,6 +24,7 @@ export interface GatewayRuntimeDeps {
   getStartedAt: () => number | undefined
   isDetached: () => boolean
   readOpenClawVersion: (dataDir: string) => string | undefined
+  getDshHome: () => string
 }
 
 /** 运行时描述的固定文件名（data/cache/gateway-runtime.json） */
@@ -47,6 +48,7 @@ export function writeGatewayRuntime(deps: GatewayRuntimeDeps, logFile: string): 
           startedAt: deps.getStartedAt(),
           detached: deps.isDetached(),
           openclawVersion: deps.readOpenClawVersion(dataDir),
+          dshHome: deps.getDshHome(),
           logFile
         },
         null,

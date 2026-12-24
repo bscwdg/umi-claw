@@ -96,7 +96,9 @@ export const GATEWAY_TIMEOUT_REASONS = {
   endpointDisabled: 'endpoint-disabled',
   startFailed: 'start-failed',
   streamTruncated: 'stream-truncated',
-  upstream: 'upstream-error'
+  upstream: 'upstream-error',
+  /** HTTP /health+/v1/models 已通，但宿主核心就绪探针（/ready）未通过 */
+  coreNotReady: 'core-not-ready'
 } as const
 
 /** §六：SSE 首字 1.27s / 非流式冷启动 80.3s → 默认值按「控制面短、数据面等得起」来定 */
@@ -225,6 +227,11 @@ export interface GatewayClientOptions {
    * 不给 = 不做存活判断（与旧行为一致）。
    */
   isGatewayProcessAlive?: () => boolean
+  /**
+   * 宿主核心就绪判据（如 `clawManager.getStatus().ready`）：HTTP /health 与 /v1/models
+   * 都通过但核心尚未就绪（插件物化中）时仍判未就绪。不给 = 沿用 HTTP 就绪口径。
+   */
+  readiness?: () => boolean | Promise<boolean>
   /**
    * 解析网关实际监听端口（配置端口被占时 OpenClaw 自动退让）；不给 = 只探配置端口。
    * 见 GatewayActualPortResolver。
@@ -583,6 +590,7 @@ export class GatewayClient {
   private readonly modelsResolver?: () => Partial<GatewayModels>
   private readonly starter?: GatewayStarter
   private readonly isGatewayProcessAlive?: () => boolean
+  private readonly readiness?: () => boolean | Promise<boolean>
   private readonly actualPortResolver?: GatewayActualPortResolver
   private readonly conversationKeyResolver?: (conversationKey?: string) => Promise<string> | string
   private readonly logger?: (message: string) => void
@@ -620,6 +628,7 @@ export class GatewayClient {
     this.modelsResolver = options.modelsResolver
     this.starter = options.starter
     this.isGatewayProcessAlive = options.isGatewayProcessAlive
+    this.readiness = options.readiness
     this.actualPortResolver = options.actualPortResolver
     this.conversationKeyResolver = options.conversationKeyResolver
     this.logger = options.logger
@@ -890,11 +899,12 @@ export class GatewayClient {
 
   /**
    * 只读快照（`work:gateway:status`）：**只发 GET /health + GET /v1/models，零 token**，
-   * 绝不触发自动拉起、绝不调 chat。就绪 = 探活通过 **且** 兼容面已开。
+   * 绝不触发自动拉起、绝不调 chat。就绪 = 探活通过 **且** 兼容面已开 **且** 宿主核心就绪回调通过。
    */
   async getStatus(): Promise<GatewayStatusSnapshot> {
     const first = await this.checkReadyAtCurrentPort()
-    if (first.ready) return first
+    // 核心未就绪（/ready 未通过）时端口已确认是对的，不再跟锁文件切端口
+    if (first.ready || first.endpointsEnabled) return first
     // 配置端口不就绪：OpenClaw 可能因端口被占退让到了别的端口（实测 3213→3214），
     // 从锁文件解析实际端口并跟随一次；解析不到则维持配置端口的事实快照
     const actualPort = await this.resolveActualPort()
@@ -913,9 +923,31 @@ export class GatewayClient {
       return this.snapshot(false, false, probe.error)
     }
     const models = await this.listModels()
-    const ready = models.enabled
-    this.lastError = ready ? null : models.error
-    return this.snapshot(ready, models.enabled, models.error)
+    if (!models.enabled) {
+      this.lastError = models.error
+      return this.snapshot(false, false, models.error)
+    }
+    if (!(await this.checkCoreReady())) {
+      const err = new AppError(
+        ERROR_CODES.OPENCLAW_NOT_READY,
+        '网关核心尚未就绪（/health 与 /v1/models 已通，但 /ready 未通过）',
+        { reason: GATEWAY_TIMEOUT_REASONS.coreNotReady }
+      )
+      this.lastError = toEnvelope(err)
+      return this.snapshot(false, true, this.lastError)
+    }
+    this.lastError = null
+    return this.snapshot(true, true, null)
+  }
+
+  /** 核心就绪回调缺失时视为就绪；回调抛错按未就绪处理（fail-closed） */
+  private async checkCoreReady(): Promise<boolean> {
+    if (!this.readiness) return true
+    try {
+      return (await this.readiness()) === true
+    } catch {
+      return false
+    }
   }
 
   /** 读实际端口；解析器缺失/抛错一律视为「解析不到」，绝不阻断调用 */
@@ -976,7 +1008,12 @@ export class GatewayClient {
    *   聊天主路径不经过本方法（chat 自带 120s 请求超时），只有显式「重试/拉起」走这里。
    */
   async ensureReady(opts?: { readyTimeoutMs?: number }): Promise<GatewayStatusSnapshot> {
-    if (this.readyCache?.ready) return this.readyCache
+    if (this.readyCache?.ready) {
+      const cached = this.readyCache
+      const coreOk = await this.checkCoreReady()
+      if (coreOk && this.readyCache === cached) return cached
+      if (this.readyCache === cached) this.readyCache = null
+    }
     if (this.inflightEnsure) return this.inflightEnsure
     const run = this.ensureReadyInternal(opts?.readyTimeoutMs).finally(() => {
       this.inflightEnsure = null

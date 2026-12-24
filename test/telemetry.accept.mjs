@@ -147,6 +147,11 @@ await r.check('T5', 'summary：首启、会话、7 日复启、首答（流式 T
   assertEq(summary.firstChat.totalMs, 9000, '总时长落盘')
   assertEq(summary.firstChat.stream, true, 'stream 标记')
   assertEq(svc.hasFirstChat(), true, 'hasFirstChat 轻量查询为真')
+  svc.record('gateway_ready', { spawnToReadyMs: 79000 })
+  svc.record('gateway_ready', { spawnToReadyMs: 450000, readyMetric: 'core-ready' })
+  summary = svc.summary()
+  assertEq(summary.gateway.samples, 1, '只统计 core-ready 口径样本')
+  assertEq(summary.gateway.p50Ms, 450000, '旧 /health 样本不混入 p50')
   return '1 天用 1 次、第 8 天复启 → returnedAfter7d=true'
 })
 

@@ -64,7 +64,7 @@
       <div class="card metric">
         <div class="metric-label">网关就绪 P50</div>
         <div class="metric-value">{{ summary.gateway ? `${Math.round(summary.gateway.p50Ms)} ms` : '—' }}</div>
-        <div class="metric-hint">{{ summary.gateway ? `样本 ${summary.gateway.samples} 次` : '还没有网关就绪事件' }}</div>
+        <div class="metric-hint">{{ summary.gateway ? `样本 ${summary.gateway.samples} 次` : '还没有 core-ready 统计样本（旧 /health 样本不计）' }}</div>
       </div>
       <div class="card metric">
         <div class="metric-label">插件安装成功率</div>

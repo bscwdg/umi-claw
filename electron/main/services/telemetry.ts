@@ -28,7 +28,7 @@ import { join } from 'node:path'
 export const TELEMETRY_EVENTS = {
   app_first_launch: [],
   session_start: [],
-  gateway_ready: ['spawnToReadyMs'],
+  gateway_ready: ['spawnToReadyMs', 'readyMetric'],
   first_chat_success: ['ttftMs', 'totalMs', 'model', 'stream'],
   /** 模型配置变化：只记 provider/model 与"是否配了 key"，不落 key/baseUrl */
   model_configured: ['provider', 'model', 'source', 'configured'],
@@ -329,8 +329,14 @@ export function createTelemetry(options: TelemetryOptions): TelemetryService {
         }
       }
 
+      // 只统计 core-ready 口径样本：旧版本 spawnToReadyMs 是 /health 假就绪，不能混进 p50
       const boots = events
-        .filter((event) => event.name === 'gateway_ready' && typeof event.spawnToReadyMs === 'number')
+        .filter(
+          (event) =>
+            event.name === 'gateway_ready' &&
+            event.readyMetric === 'core-ready' &&
+            typeof event.spawnToReadyMs === 'number'
+        )
         .map((event) => Number(event.spawnToReadyMs))
       if (boots.length) out.gateway = { samples: boots.length, p50Ms: median(boots) }
 

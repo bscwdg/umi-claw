@@ -54,7 +54,7 @@ export interface EnvIpcDeps {
     runDoctorFix: () => Promise<{ success: boolean; error?: string }>
     probeStartup: (isReady: () => Promise<boolean>) => Promise<StartupProbeResult>
   }
-  /** 只读探测网关是否真正就绪（/health 200），喂给启动探针 */
+  /** 只读探测网关是否真正就绪（GatewayClient 含 /ready 核心就绪口径），喂给启动探针 */
   gatewayReady: () => Promise<boolean>
   /** 更新在途标记：claw:start/restart 与网关自动拉起都会读它 */
   setUpdateInFlight: (value: boolean) => void

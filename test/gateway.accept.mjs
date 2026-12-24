@@ -454,6 +454,49 @@ try {
     return `探活 200 OK（${ok.ms}ms）；死端口 → ${bad.error.code}/${bad.error.details.reason}`
   })
 
+  await r.check('G2b', '核心就绪回调：HTTP 通但 /ready 未通过仍判未就绪；核心就绪后 ensureReady 才返回 ready', async () => {
+    let coreReady = false
+    let readinessCalls = 0
+    let starterCalls = 0
+    const clock = fakeClock(500)
+    const client = makeClientNoTrack(baseUrl, {
+      readiness: () => {
+        readinessCalls += 1
+        return coreReady
+      },
+      starter: () => {
+        starterCalls += 1
+        return { started: true }
+      },
+      now: clock.now,
+      timers: { readyTimeoutMs: 10_000, readyPollIntervalMs: 500 },
+      sleepImpl: async () => {
+        if (readinessCalls >= 2) coreReady = true
+      }
+    })
+    const status = await client.getStatus()
+    assertEq(status.ready, false, 'HTTP 通但核心未就绪不得判 ready')
+    assertEq(status.endpointsEnabled, true, '兼容面已开作为事实回显')
+    assertEq(
+      status.lastError?.details?.reason,
+      GATEWAY_TIMEOUT_REASONS.coreNotReady,
+      '未就绪原因标记 core-not-ready'
+    )
+    const ensured = await client.ensureReady()
+    assertEq(ensured.ready, true, '核心就绪后 ensureReady 返回 ready')
+    coreReady = false
+    const dropped = await client.getStatus()
+    assertEq(dropped.ready, false, '核心就绪回调掉线后 getStatus 立即判未就绪')
+    const starterBeforeReEnsure = starterCalls
+    const reEnsured = await client.ensureReady()
+    assertEq(reEnsured.ready, true, '暖缓存复核 readiness 失败后重新探活就绪')
+    assert(
+      starterCalls > starterBeforeReEnsure,
+      '暖缓存复核失败后必须重新触发 starter/探活，不能直接返回旧缓存'
+    )
+    return '核心就绪回调门控 ✓'
+  })
+
   // ── G3 端点开关判据 ──
   await r.check('G3', '端点开关：/v1/models 200 才算兼容面开启；404 → endpoint-disabled', async () => {
     const client = makeClient(baseUrl)
@@ -1515,6 +1558,7 @@ try {
     assert(/createWorkGatewayClient/.test(mainSrc), 'main/index.ts 应构造 Gateway Client')
     assert(/clawManager\.start\(\)/.test(mainSrc), 'starter 必须复用 clawManager.start（§七 原文）')
     assert(/token:\s*GATEWAY_TOKEN/.test(mainSrc), 'token 应由主进程注入')
+    assert(/readiness:\s*\(\)\s*=>\s*Boolean\(clawManager\??\.getStatus\(\)\.ready\)/.test(mainSrc), 'Gateway Client 必须注入 clawManager 核心就绪')
     assert(!/token:\s*window\./.test(gatewaySrc), '客户端不得从渲染端拿 token')
     return '2 条只读通道 + preload 面 + clawManager 复用 + token 只在主进程'
   })

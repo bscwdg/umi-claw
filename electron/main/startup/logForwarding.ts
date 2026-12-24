@@ -79,7 +79,10 @@ export function createLogForwarding(deps: LogForwardingDeps): LogForwarding {
           telemetryGatewayGeneration !== full.startedAt
         ) {
           telemetryGatewayGeneration = full.startedAt
-          deps.telemetry.record('gateway_ready', { spawnToReadyMs: Math.round(full.startupMs) })
+          deps.telemetry.record('gateway_ready', {
+            spawnToReadyMs: Math.round(full.startupMs),
+            readyMetric: 'core-ready'
+          })
         }
         const win = deps.getWindow()
         if (win && !win.isDestroyed()) {

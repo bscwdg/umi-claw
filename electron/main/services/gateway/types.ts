@@ -119,7 +119,7 @@ export interface GatewayStreamHandle {
 }
 
 export interface GatewayStatusSnapshot {
-  /** 只有「探活通过 **且** OpenAI 兼容面已开启」才算就绪（否则 AI 调用链必失败） */
+  /** 只有「探活通过 **且** OpenAI 兼容面已开启 **且** 宿主核心就绪回调通过」才算就绪（否则 AI 调用链可能未就绪） */
   ready: boolean
   port: number
   baseUrl: string

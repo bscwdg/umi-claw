@@ -24,7 +24,7 @@ import {
   parseStartupStats,
   serializeStartupStats
 } from './startupStats'
-import { openClawPaths, toPosix, buildOpenClawEnv } from './openClawPaths'
+import { openClawPaths, toPosix, buildOpenClawEnv, resolveDshHome } from './openClawPaths'
 import type { BootPhase, ClawStatus, LogEntry } from './claw/types'
 import type { ClawLogger } from './claw/deps'
 import { buildClawStatus } from './claw/status'
@@ -115,6 +115,8 @@ export class ClawManager extends EventEmitter {
   private gatewayPipeErrFd: number | undefined
   /** 复用后台网关后的低频健康巡检 */
   private adoptedHealthTimer?: ReturnType<typeof setInterval>
+  /** 复用网关连续健康探测失败超过该时长视为失联（可在验收中注入更小值） */
+  private adoptedUnhealthyTimeoutMs = 15 * 60_000
   /** 退出处理幂等标记（quitApp 与 before-quit 都会调用 handleAppQuit） */
   private quitHandled = false
   private configManager: ConfigManager
@@ -137,6 +139,8 @@ export class ClawManager extends EventEmitter {
    * 句柄还会被后退出者的 exit 处理清掉 —— 网关实际在跑，App 却显示已停止。
    */
   private startInFlight: Promise<{ success: boolean; error?: string; warning?: string }> | null = null
+  /** 复用后台网关的在途流程：start() 必须等它落定，避免 adopt 与 spawn 交错 */
+  private adoptInFlight: Promise<boolean> | null = null
   /** 进行中的 doctor：并发调用（更新流程 / 退出码 78 自愈）共享同一次执行，绝不并发迁移同一状态库 */
   private doctorInFlight: Promise<{ success: boolean; output?: string; error?: string }> | null = null
   /**
@@ -263,6 +267,11 @@ export class ClawManager extends EventEmitter {
    * 真正的 spawn 在 _spawnGateway，同一时刻只允许一个 in-flight。
    */
   async start(): Promise<{ success: boolean; error?: string; warning?: string }> {
+    // 复用探测在途：等它落定再决定 spawn/复用，避免 adopt 的 await 窗口与手动启动交错
+    if (this.adoptInFlight) {
+      const adopted = await this.adoptInFlight.catch(() => false)
+      if (adopted) return { success: true }
+    }
     // 复用中的后台网关（可能在加载中，由 /ready 探针等待）：不再 spawn（否则会撞端口/被 ghost 清理误杀）
     if (this.adoptedPid !== undefined) {
       return { success: true }
@@ -634,6 +643,10 @@ export class ClawManager extends EventEmitter {
       clearTimeout(this.healthyResetTimer)
       this.healthyResetTimer = undefined
     }
+    // 复用探测在途时先等它落定，否则用户点停止/退出会落空，随后 adopt 又把网关挂回来
+    if (this.adoptInFlight) {
+      await this.adoptInFlight.catch(() => false)
+    }
     // 复用的后台网关不是本实例子进程：用 taskkill 结束并按停止语义清状态。
     if (this.adoptedPid !== undefined) {
       const pid = this.adoptedPid
@@ -727,7 +740,8 @@ export class ClawManager extends EventEmitter {
         getPort: () => this.port,
         getStartedAt: () => this.startedAt,
         isDetached: () => this.detachedChild,
-        readOpenClawVersion: (dataDir) => this._readOpenClawVersion(dataDir)
+        readOpenClawVersion: (dataDir) => this._readOpenClawVersion(dataDir),
+        getDshHome: () => this._readDshHome(this.configManager.getDataDir())
       },
       logFile
     )
@@ -816,6 +830,11 @@ export class ClawManager extends EventEmitter {
     }
   }
 
+  /** 当前网关 env 的 DSH_HOME（与 buildOpenClawEnv 同源；测试可打桩） */
+  private _readDshHome(dataDir: string): string {
+    return resolveDshHome(dataDir)
+  }
+
   /** 端口当前被哪个 PID 监听（实现见 claw/probe.ts；复用前身份校验，避免 pid 复用误认/误杀） */
   private async _findPidListeningOnPort(port: number): Promise<number | undefined> {
     return findPidListeningOnPort(port)
@@ -824,25 +843,61 @@ export class ClawManager extends EventEmitter {
   private _startAdoptedHealthWatch(): void {
     this._stopAdoptedHealthWatch()
     let failures = 0
+    let unhealthySince: number | null = null
     this.adoptedHealthTimer = setInterval(() => {
       const pid = this.adoptedPid
       if (pid === undefined) return
-      void this._fetchHealthOk(1500).then((ok) => {
+      void this._fetchHealthOk(1500).then(async (ok) => {
         // 代际/身份核对：在途请求期间可能已 stop 并重新复用另一个 pid，旧响应不得清新实例
         if (this.adoptedPid !== pid) return
         if (ok) {
           failures = 0
+          unhealthySince = null
           return
         }
         failures++
+        if (unhealthySince === null) unhealthySince = Date.now()
         // 进程还活着时绝不因 HTTP 超时摘除复用：插件物化期主线程同步哈希 stall 实测可达 19.8s+，
         // 1.5s /health 超时必然偶发。保留 adoptedPid、runtime 文件与 /ready 探针，继续等它就绪。
         if (this._isPidAlive(pid)) {
+          // pid 存活但端口已被别的进程监听（pid 复用/被替换）：不能再把它当网关
+          const ownerPid = await this._findPidListeningOnPort(this.port)
+          if (this.adoptedPid !== pid) return
+          if (ownerPid !== undefined && ownerPid !== pid) {
+            this._addLog(
+              `[gateway] 复用的后台网关端口 ${this.port} 已由其它进程监听（${ownerPid} ≠ ${pid}），标记为未运行`,
+              'stderr'
+            )
+            this.adoptedPid = undefined
+            this._markNotReady()
+            this.startedAt = undefined
+            this._clearGatewayRuntime()
+            this._stopGatewayLogTails()
+            this._stopAdoptedHealthWatch()
+            this.emit('statusChange', !!this.process, this.port)
+            return
+          }
           if (failures === 3) {
             this._addLog(
               '[gateway] 复用的后台网关进程仍在运行，但健康探测多次超时（可能正忙于加载插件），继续等待',
               'system'
             )
+          }
+          if (unhealthySince !== null && Date.now() - unhealthySince >= this.adoptedUnhealthyTimeoutMs) {
+            const canKill = ownerPid === pid
+            this._addLog(
+              `[gateway] 复用的后台网关连续 ${Math.round(this.adoptedUnhealthyTimeoutMs / 1000)}s 健康探测失败，${canKill ? '终止复用进程' : '仅清理复用状态（端口 owner 未知，不杀 PID）'}`,
+              'stderr'
+            )
+            if (canKill) await this._killAdoptedProcess(pid)
+            if (this.adoptedPid !== pid) return
+            this.adoptedPid = undefined
+            this._markNotReady()
+            this.startedAt = undefined
+            this._clearGatewayRuntime()
+            this._stopGatewayLogTails()
+            this._stopAdoptedHealthWatch()
+            this.emit('statusChange', !!this.process, this.port)
           }
           return
         }
@@ -874,7 +929,21 @@ export class ClawManager extends EventEmitter {
    * 若网关仍在 loading（pid 活但 /health 未通），最多等 3 分钟，超时才杀掉冷启动。
    */
   async adoptRunningGateway(): Promise<boolean> {
+    if (this.adoptInFlight) return this.adoptInFlight
+    const task = this._adoptRunningGateway().finally(() => {
+      if (this.adoptInFlight === task) this.adoptInFlight = null
+    })
+    this.adoptInFlight = task
+    return task
+  }
+
+  private async _adoptRunningGateway(): Promise<boolean> {
     try {
+      // start 在途（含 ghost 清理/配置同步长 await）时不能被 adopt 抢跑复用旧网关
+      if (this.startInFlight) {
+        await this.startInFlight.catch(() => undefined)
+        if (this.process) return false
+      }
       // 已有本进程拉起的子进程时不重复 adopt 覆盖（防御启动早期 adopt 与手动 Start 交错）
       if (this.process) return false
       const cfg = this.configManager.getConfig()
@@ -886,6 +955,7 @@ export class ClawManager extends EventEmitter {
         startedAt?: number
         logFile?: string
         openclawVersion?: string
+        dshHome?: string
       }
       if (!desc || typeof desc.pid !== 'number') return false
       if (Number(desc.port) !== this.port) {
@@ -894,15 +964,14 @@ export class ClawManager extends EventEmitter {
         return false
       }
       const currentVersion = this._readOpenClawVersion(this.configManager.getDataDir())
-      if (desc.openclawVersion && currentVersion && desc.openclawVersion !== currentVersion) {
-        this._addLog(
-          `[gateway] 后台网关版本不一致（${desc.openclawVersion} → ${currentVersion}），不复用`,
-          'stderr'
-        )
-        if (this._isPidAlive(desc.pid)) await this._killAdoptedProcess(desc.pid)
-        this._clearGatewayRuntime()
-        return false
-      }
+      const versionMismatch = Boolean(
+        desc.openclawVersion && currentVersion && desc.openclawVersion !== currentVersion
+      )
+      const currentDshHome = this._readDshHome(this.configManager.getDataDir())
+      // 旧描述未记录 dshHome：无法确认旧网关实际环境，按不一致处理（owner 校验后最多冷启动一次）
+      const samePath = (a: string, b: string): boolean =>
+        process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+      const dshMismatch = !desc.dshHome || !samePath(desc.dshHome, currentDshHome)
       if (!this._isPidAlive(desc.pid)) {
         this._addLog('[gateway] 上次保留的网关进程已不在，走冷启动', 'system')
         this._clearGatewayRuntime()
@@ -917,6 +986,16 @@ export class ClawManager extends EventEmitter {
         this._clearGatewayRuntime()
         return false
       }
+      if (versionMismatch || dshMismatch) {
+        const reason = versionMismatch
+          ? `版本不一致（${desc.openclawVersion} → ${currentVersion}）`
+          : `DSH_HOME 不一致（${desc.dshHome ?? '旧网关未记录'} → ${currentDshHome}）`
+        this._addLog(`[gateway] 后台网关${reason}，不复用`, 'stderr')
+        // 只有端口 owner 明确仍是该 pid 时才杀；owner 未知时只清描述，避免 pid 复用误杀
+        if (ownerPid === desc.pid) await this._killAdoptedProcess(desc.pid)
+        this._clearGatewayRuntime()
+        return false
+      }
 
       const deadline = Date.now() + 3 * 60_000
       let ok = await this._fetchHealthOk(1500)
@@ -927,7 +1006,16 @@ export class ClawManager extends EventEmitter {
       }
       if (!ok) {
         this._addLog('[gateway] 保留的网关未在预期时间内就绪，将停止它并冷启动', 'stderr')
-        await this._killAdoptedProcess(desc.pid)
+        // health 循环可能持续 3 分钟，kill 前重新确认端口 owner 仍是该 pid，防 pid 复用
+        const ownerNow = await this._findPidListeningOnPort(this.port)
+        if (ownerNow === desc.pid) {
+          await this._killAdoptedProcess(desc.pid)
+        } else {
+          this._addLog(
+            `[gateway] 端口 ${this.port} 的 owner 未知，仅清理旧描述，不按 PID ${desc.pid} 结束进程`,
+            'stderr'
+          )
+        }
         this._clearGatewayRuntime()
         return false
       }
@@ -983,7 +1071,12 @@ export class ClawManager extends EventEmitter {
     if (this.quitHandled) return
     this.quitHandled = true
     const keep = this.configManager.getConfig().keepGatewayOnQuit === true
-    const canKeep = keep && (this.adoptedPid !== undefined || (this.detachedChild && !!this.process))
+    // adopt 在途时 adoptedPid 尚未赋值；keep=true 下应直接保留后台网关，不能等它落定后再 stop 杀掉
+    const canKeep =
+      keep &&
+      (this.adoptedPid !== undefined ||
+        this.adoptInFlight !== null ||
+        (this.detachedChild && !!this.process))
     if (canKeep) {
       this._addLog('[gateway] 已按设置保留网关在后台运行（下次启动直接复用，跳过冷启动）', 'system')
       this._stopGatewayLogTails()

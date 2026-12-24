@@ -102,17 +102,7 @@ export function buildOpenClawEnv(
   const nodeBinDir = dirname(nodePath)
   const pathDelimiter = process.platform === 'win32' ? ';' : ':'
   const isolatedPath = `${nodeBinDir}${pathDelimiter}${process.env.PATH || ''}`
-  // DSH_HOME 统一成绝对路径：acpx 拉起的 dsh 与宿主 harness 各自解析 `~`/相对路径时
-  // 基准不同（网关 HOME 被隔离到 config/），不规范化会让两边再次分叉。
-  const rawDshHome = process.env.DSH_HOME?.trim()
-  const expandedDshHome = rawDshHome
-    ? rawDshHome === '~'
-      ? homedir()
-      : rawDshHome.startsWith('~/') || rawDshHome.startsWith('~\\')
-        ? join(homedir(), rawDshHome.slice(2))
-        : rawDshHome
-    : join(homedir(), '.dsh')
-  const dshHome = resolve(dataDir, expandedDshHome)
+  const dshHome = resolveDshHome(dataDir)
 
   // npm 子进程统一用便携目录里的缓存（与 downloadManager.buildNpmRuntimeEnv 同口径）。
   // 从低权限/沙箱/管理员环境继承来的用户级 %LOCALAPPDATA%\npm-cache 可能不可写：
@@ -141,4 +131,23 @@ export function buildOpenClawEnv(
     NODE_ENV: 'production',
     ...extra
   }
+}
+
+/**
+ * 解析网关/DSH 共用的 DSH_HOME：展开 `~`、相对路径以 dataDir 为基准、统一绝对路径。
+ * 网关 HOME 被隔离到 dataDir/config，不规范化会让 acpx 拉起的 dsh 与宿主 harness 看两份配置。
+ */
+export function resolveDshHome(
+  dataDir: string,
+  envValue: string | undefined = process.env.DSH_HOME
+): string {
+  const raw = (envValue ?? '').trim()
+  const expanded = raw
+    ? raw === '~'
+      ? homedir()
+      : raw.startsWith('~/') || raw.startsWith('~\\')
+        ? join(homedir(), raw.slice(2))
+        : raw
+    : join(homedir(), '.dsh')
+  return resolve(dataDir, expanded)
 }

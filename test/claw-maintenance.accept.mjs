@@ -862,7 +862,7 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   const runtimeFile = join(runtimeDir, 'gateway-runtime.json')
   writeFileSync(
     runtimeFile,
-    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, logFile: join(sandbox, 'gw.log') })
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, logFile: join(sandbox, 'gw.log'), dshHome: 'C:/fake-dsh' })
   )
   const makeCm = (keep) =>
     new ClawManager({
@@ -882,6 +882,7 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   cm._startAdoptedHealthWatch = () => undefined
   cm._stopAdoptedHealthWatch = () => undefined
   cm._killAdoptedProcess = async () => true
+  cm._readDshHome = () => 'C:/fake-dsh'
   const adopted = await cm.adoptRunningGateway()
   assertEq(adopted, true, '应成功复用后台网关')
   const st = cm.getStatus()
@@ -899,12 +900,13 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
     (await import('node:fs')).readFileSync(join(sandbox, 'cache', 'gateway-runtime.json'), 'utf-8')
   )
   assertEq(runtime.openclawVersion, '2026.test.1', '运行时描述必须写 openclawVersion')
+  assertEq(runtime.dshHome, 'C:/fake-dsh', '运行时描述必须写 dshHome（跨版本复用校验）')
   await cm.stop()
   assertEq(cm.getStatus().running, false, 'stop 后不再运行')
   assert(!existsSync(runtimeFile), 'stop 后运行时描述应清理')
 
   // 2) 设置关闭时不复用
-  writeFileSync(runtimeFile, JSON.stringify({ pid: 4321, port: 3213 }))
+  writeFileSync(runtimeFile, JSON.stringify({ pid: 4321, port: 3213, dshHome: 'C:/fake-dsh' }))
   const cmOff = makeCm(false)
   cmOff._fetchHealthOk = async () => true
   assertEq(await cmOff.adoptRunningGateway(), false, '设置关闭时绝不复用')
@@ -915,7 +917,48 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   cmMismatch._isPidAlive = () => true
   cmMismatch._findPidListeningOnPort = async () => 9999
   cmMismatch._clearGatewayRuntime = () => undefined
+  cmMismatch._readDshHome = () => 'C:/new-dsh'
+  let ownerMismatchKilled = 0
+  cmMismatch._killAdoptedProcess = async () => {
+    ownerMismatchKilled += 1
+    return true
+  }
   assertEq(await cmMismatch.adoptRunningGateway(), false, '端口 owner 不一致时不得复用')
+  assertEq(ownerMismatchKilled, 0, 'owner 不一致时即使 DSH_HOME 也不得杀该 PID')
+
+  // 2c) 后台网关 dshHome 与当前不一致（旧网关描述记录的环境不同）→ 不复用并结束旧进程
+  const cmDsh = makeCm(true)
+  cmDsh._fetchHealthOk = async () => true
+  cmDsh._isPidAlive = () => true
+  cmDsh._findPidListeningOnPort = async () => 4321
+  cmDsh._readDshHome = () => 'C:/new-dsh'
+  cmDsh._clearGatewayRuntime = () => undefined
+  let dshKilled = 0
+  cmDsh._killAdoptedProcess = async () => {
+    dshKilled += 1
+    return true
+  }
+  assertEq(await cmDsh.adoptRunningGateway(), false, 'DSH_HOME 不一致时不得复用旧网关')
+  assertEq(dshKilled, 1, 'DSH_HOME 不一致的旧网关被终止以重新拉起')
+
+  // 2d) 旧网关描述缺 dshHome 字段：同样视为不一致，owner 一致才杀
+  writeFileSync(
+    runtimeFile,
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true })
+  )
+  const cmMissingDsh = makeCm(true)
+  cmMissingDsh._fetchHealthOk = async () => true
+  cmMissingDsh._isPidAlive = () => true
+  cmMissingDsh._findPidListeningOnPort = async () => 4321
+  cmMissingDsh._readDshHome = () => 'C:/fake-dsh'
+  cmMissingDsh._clearGatewayRuntime = () => undefined
+  let missingDshKilled = 0
+  cmMissingDsh._killAdoptedProcess = async () => {
+    missingDshKilled += 1
+    return true
+  }
+  assertEq(await cmMissingDsh.adoptRunningGateway(), false, '缺 dshHome 的旧描述不复用')
+  assertEq(missingDshKilled, 1, 'owner 一致时终止旧网关以对齐 DSH_HOME')
 
   // 3) 退出：开启保留时不停网关；关闭时照常 stop
   const cmKeep = makeCm(true)
@@ -926,6 +969,16 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   await cmKeep.handleAppQuit()
   assertEq(keptStopCalled, false, '开启保留时退出不应停止网关')
   assertEq(cmKeep.process, null, '退出后不再持有子进程句柄')
+
+  const cmKeepAdopt = makeCm(true)
+  cmKeepAdopt.adoptInFlight = new Promise(() => undefined)
+  let keepAdoptStopCalled = false
+  cmKeepAdopt.stop = async () => {
+    keepAdoptStopCalled = true
+    return { success: true }
+  }
+  await cmKeepAdopt.handleAppQuit()
+  assertEq(keepAdoptStopCalled, false, 'adopt 在途时 keep=true 退出不得等待后 stop 杀掉网关')
 
   const cmStop = makeCm(false)
   cmStop.detachedChild = true
@@ -1326,6 +1379,7 @@ await rec.check('ready-probe-waits-for-ready', 'spawn 后台探针：/health 通
     assertEq(cm.getStatus().estimateStartupMs, undefined, 'v1 旧 /health 样本不得混入 /ready 时代的 ETA')
     cm.process = { pid: 9911 }
     cm.port = 3213
+    cm.startedAt = Date.now()
     cm.bootPhase = 'loading'
     cm._probePortOpen = async () => true
     cm._fetchHealthOk = async () => true
@@ -1333,8 +1387,12 @@ await rec.check('ready-probe-waits-for-ready', 'spawn 后台探针：/health 通
     cm._fetchReadyOk = async () => readyFlag
 
     const readyEmits = []
+    const readyEstimates = []
     cm.on('statusChange', (running) => {
-      if (cm.getStatus().ready) readyEmits.push(running)
+      if (cm.getStatus().ready) {
+        readyEmits.push(running)
+        readyEstimates.push(cm.getStatus().estimateStartupMs)
+      }
     })
     let waitDone = 0
     const w1 = cm.waitReady(5000).then((r) => {
@@ -1358,6 +1416,10 @@ await rec.check('ready-probe-waits-for-ready', 'spawn 后台探针：/health 通
     assertEq(typeof cm.getStatus().readyAt, 'number', '记录 readyAt')
     assertEq(readyEmits.length, 1, '一次正常晋升只发 1 次 ready=true 的 statusChange（含并发 waitReady）')
     assertEq(readyEmits[0], true, '就绪事件 running 实参为 true')
+    assert(
+      typeof readyEstimates[0] === 'number',
+      'ready 的 statusChange 必须带写入本次样本后的 estimateStartupMs'
+    )
     const stats = JSON.parse(readFileSync(join(sandbox, 'cache', 'startup-stats.json'), 'utf-8'))
     assertEq(stats.version, 2, '落盘样本格式升级为 v2（区别于旧 /health 口径）')
     assert(Array.isArray(stats.durations) && stats.durations.length === 1, '只记 1 个真实就绪耗时样本（无 v1 残留）')
@@ -1482,6 +1544,7 @@ await rec.check('adopt-loading-gateway', '复用后台网关：仍在加载插�
       port: 3213,
       startedAt: Date.now() - 120_000,
       detached: true,
+      dshHome: 'C:/fake-dsh',
       logFile: join(sandbox, 'gw.log')
     })
   )
@@ -1497,6 +1560,7 @@ await rec.check('adopt-loading-gateway', '复用后台网关：仍在加载插�
     cm._fetchReadyOk = async () => readyFlag
     cm._isPidAlive = () => true
     cm._findPidListeningOnPort = async () => 4321
+    cm._readDshHome = () => 'C:/fake-dsh'
     cm._startGatewayLogTails = () => undefined
     cm._stopGatewayLogTails = () => undefined
     cm._startAdoptedHealthWatch = () => undefined
@@ -1546,7 +1610,7 @@ await rec.check('adopt-entry-guard', 'adoptRunningGateway 入口守卫：已持�
   mkdirSync(join(sandbox, 'cache'), { recursive: true })
   writeFileSync(
     join(sandbox, 'cache', 'gateway-runtime.json'),
-    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true })
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, dshHome: 'C:/fake-dsh' })
   )
   const cm = new ClawManager({
     getDataDir: () => sandbox,
@@ -1559,6 +1623,7 @@ await rec.check('adopt-entry-guard', 'adoptRunningGateway 入口守卫：已持�
     cm._fetchHealthOk = async () => true
     cm._fetchReadyOk = async () => true
     cm._findPidListeningOnPort = async () => 4321
+    cm._readDshHome = () => 'C:/fake-dsh'
     let killed = 0
     cm._killAdoptedProcess = async () => {
       killed++
@@ -1569,6 +1634,85 @@ await rec.check('adopt-entry-guard', 'adoptRunningGateway 入口守卫：已持�
     assertEq(cm.process?.pid, 7777, '原持有子进程引用不被覆盖')
     assertEq(cm.adoptedPid, undefined, 'adoptedPid 保持未赋值')
     assertEq(killed, 0, '入口直接拒绝，不杀任何进程')
+
+    // adopt 自身 await（健康探测）期间并发 start()：必须等 adopt 落定并复用成功，不得再 spawn
+    cm.process = undefined
+    let releaseHealth = null
+    let spawnCalls = 0
+    cm._fetchHealthOk = () =>
+      new Promise((resolve) => {
+        releaseHealth = resolve
+      })
+    cm._fetchReadyOk = async () => true
+    cm._startAdoptedHealthWatch = () => undefined
+    cm._stopAdoptedHealthWatch = () => undefined
+    cm._startGatewayLogTails = () => undefined
+    cm._stopGatewayLogTails = () => undefined
+    cm._spawnGateway = async () => {
+      spawnCalls += 1
+      return { success: true }
+    }
+    const adopting = cm.adoptRunningGateway()
+    await waitFor(() => releaseHealth !== null, { timeout: 1000, label: 'adopt 进入健康探测' })
+    const starting = cm.start()
+    releaseHealth(true)
+    const [adoptResult, startResult] = await Promise.all([adopting, starting])
+    assertEq(adoptResult, true, '并发 start 时 adopt 仍成功复用')
+    assertEq(startResult.success, true, 'start 归并到 adopt 成功')
+    assertEq(spawnCalls, 0, 'adopt 在途时 start 不得另行 spawn')
+    assertEq(cm.adoptedPid, 4321, '复用 PID 保持')
+
+    // adopt 在途时 stop 也必须等待它落定，然后按停止语义结束复用的网关
+    cm.process = undefined
+    cm.adoptedPid = undefined
+    let releaseStopHealth = null
+    cm._fetchHealthOk = () =>
+      new Promise((resolve) => {
+        releaseStopHealth = resolve
+      })
+    let stopKills = 0
+    cm._killAdoptedProcess = async () => {
+      stopKills += 1
+      return true
+    }
+    const adopting2 = cm.adoptRunningGateway()
+    await waitFor(() => releaseStopHealth !== null, { timeout: 1000, label: 'adopt 进入第二轮健康探测' })
+    let stopDone = false
+    const stopping = cm.stop().then((result) => {
+      stopDone = true
+      return result
+    })
+    await sleep(20)
+    assertEq(stopDone, false, 'stop 必须等待在途 adopt 落定')
+    releaseStopHealth(true)
+    const [adoptResult2, stopResult] = await Promise.all([adopting2, stopping])
+    assertEq(adoptResult2, true, '第二轮 adopt 成功')
+    assertEq(stopResult.success, true, 'stop 落定后正常停止复用网关')
+    assertEq(stopKills, 1, 'stop 终止了刚复用的网关')
+    assertEq(cm.adoptedPid, undefined, 'stop 后 adoptedPid 清空')
+
+    // start 在途（进程尚未赋值的长准备窗口）→ adopt 必须等待，不能抢跑复用旧后台网关
+    cm.process = undefined
+    cm.adoptedPid = undefined
+    cm.startInFlight = null
+    let releaseStart = null
+    cm.startInFlight = new Promise((resolve) => {
+      releaseStart = resolve
+    }).then(() => {
+      cm.process = { pid: 8888 }
+      return { success: true }
+    })
+    let adoptSettled = false
+    const adoptWhileStarting = cm.adoptRunningGateway().then((result) => {
+      adoptSettled = true
+      return result
+    })
+    await sleep(20)
+    assertEq(adoptSettled, false, 'start 在途时 adopt 必须等待')
+    releaseStart()
+    assertEq(await adoptWhileStarting, false, 'start 落定后 adopt 不得复用旧网关')
+    cm.process = undefined
+    cm.startInFlight = null
   } finally {
     cm.process = undefined
     cm.adoptedPid = undefined
@@ -1663,6 +1807,7 @@ await rec.check('adopt-health-watch-tolerates-stall', '复用健康巡检：PID 
       port: 3213,
       startedAt: Date.now() - 60_000,
       detached: true,
+      dshHome: 'C:/fake-dsh',
       logFile: join(sandbox, 'gw.log')
     })
   )
@@ -1699,6 +1844,7 @@ await rec.check('adopt-health-watch-tolerates-stall', '复用健康巡检：PID 
     cm._fetchReadyOk = async () => readyFlag
     cm._isPidAlive = (p) => (p === 4321 ? oldPidAlive : pidAlive)
     cm._findPidListeningOnPort = async () => 4321
+    cm._readDshHome = () => 'C:/fake-dsh'
     cm._startGatewayLogTails = () => undefined
     cm._stopGatewayLogTails = () => undefined
 
@@ -1759,6 +1905,79 @@ await rec.check('adopt-health-watch-tolerates-stall', '复用健康巡检：PID 
     rmSync(sandbox, { recursive: true, force: true })
   }
   return '存活容忍 stall / 迟到响应代际保护 / 死亡正常回收'
+})
+
+await rec.check('adopt-health-watch-timeout', '复用健康巡检：连续失败超过阈值终止复用；端口 owner 不一致立即标记未运行', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const os = await import('node:os')
+  const sandbox = mkdtempSync(join(os.tmpdir(), 'umi-adopt-timeout-'))
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  const intervals = []
+  globalThis.setInterval = (cb) => {
+    const handle = { cb }
+    intervals.push(handle)
+    return handle
+  }
+  globalThis.clearInterval = () => undefined
+  const cm = new ClawManager({
+    getDataDir: () => sandbox,
+    getNodePath: () => process.execPath,
+    getConfig: () => ({ port: 3213, keepGatewayOnQuit: true })
+  })
+  try {
+    cm.adoptedPid = 4321
+    cm.port = 3213
+    cm._fetchHealthOk = async () => false
+    cm._isPidAlive = () => true
+    let owner = 4321
+    cm._findPidListeningOnPort = async () => owner
+    let killed = 0
+    cm._killAdoptedProcess = async () => {
+      killed += 1
+      return true
+    }
+    cm._startGatewayLogTails = () => undefined
+    cm._stopGatewayLogTails = () => undefined
+    cm._clearGatewayRuntime = () => undefined
+    cm.adoptedUnhealthyTimeoutMs = 0
+    cm._startAdoptedHealthWatch()
+    intervals.at(-1).cb()
+    await sleep(30)
+    assertEq(cm.adoptedPid, undefined, '连续健康失败超阈值后清 adoptedPid')
+    assertEq(cm.getStatus().running, false, '超阈值后标记未运行')
+    assertEq(killed, 1, '失联复用进程被终止一次')
+
+    cm.adoptedPid = 5555
+    cm.adoptedUnhealthyTimeoutMs = 60_000
+    owner = 9999
+    killed = 0
+    cm._startAdoptedHealthWatch()
+    intervals.at(-1).cb()
+    await sleep(30)
+    assertEq(cm.adoptedPid, undefined, '端口 owner 不一致时立即清 adoptedPid')
+    assertEq(killed, 0, '不杀其它进程的 pid')
+
+    // owner 未知（端口空出/解析不到）时超阈值只清状态，不按裸 pid 杀进程
+    cm.adoptedPid = 6666
+    owner = undefined
+    killed = 0
+    cm.adoptedUnhealthyTimeoutMs = 0
+    cm._startAdoptedHealthWatch()
+    intervals.at(-1).cb()
+    await sleep(30)
+    assertEq(cm.adoptedPid, undefined, 'owner 未知时超阈值也清 adoptedPid')
+    assertEq(killed, 0, 'owner 未知时不得按裸 PID 杀进程')
+  } finally {
+    cm._stopAdoptedHealthWatch()
+    globalThis.setInterval = origSetInterval
+    globalThis.clearInterval = origClearInterval
+    cm.readyProbeStopped = true
+    cm.readyProbeSeq++
+    cm.adoptedPid = undefined
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '连续失败上界 / 端口 owner 复核 ✓'
 })
 
 await rec.check('wait-ready-stale-after-stop', 'waitReady 跨 stop() 的迟到 true 不晋升、不发 running:true 事件、不写冷启动耗时样本', async () => {

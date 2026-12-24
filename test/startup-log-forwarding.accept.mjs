@@ -120,7 +120,11 @@ await r.check('L2', '状态：全量字段转发；停止播报；gateway_ready 
   assertEq(status.starting, false, 'starting')
   assertEq(status.startedAt, 100, 'startedAt')
   assertEq(status.startupMs, 1234.6, 'startupMs')
-  assertDeepEq(h.telemetry, [['gateway_ready', { spawnToReadyMs: 1235 }]], 'ready 记录一次且四舍五入')
+  assertDeepEq(
+    h.telemetry,
+    [['gateway_ready', { spawnToReadyMs: 1235, readyMetric: 'core-ready' }]],
+    'ready 记录一次且四舍五入，并标记 core-ready 口径'
+  )
 
   h.handlers.claw.statusChange(true, 3213)
   assertEq(h.telemetry.length, 1, '同一 startedAt 不重复记录')
@@ -132,7 +136,11 @@ await r.check('L2', '状态：全量字段转发；停止播报；gateway_ready 
   // telemetry 与窗口无关：无窗口仍应记录 gateway_ready（现有实现把记点放在窗口判断外）
   const noWin = makeHarness({ noWindow: true, status: { ready: true, startedAt: 7, startupMs: 500 } })
   noWin.handlers.claw.statusChange(true, 1)
-  assertDeepEq(noWin.telemetry, [['gateway_ready', { spawnToReadyMs: 500 }]], '无窗口仍记录 ready')
+  assertDeepEq(
+    noWin.telemetry,
+    [['gateway_ready', { spawnToReadyMs: 500, readyMetric: 'core-ready' }]],
+    '无窗口仍记录 ready'
+  )
   assertEq(noWin.sent.length, 0, '无窗口不推送')
 
   const noTel = makeHarness({ telemetry: false })
