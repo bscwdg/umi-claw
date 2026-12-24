@@ -5977,3 +5977,72 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - `node_modules` 误删事故已恢复并记录教训（见上「环境事故与恢复」）；**提交后如用户在其它窗口重装/清理过依赖，需注意以 `package-lock.json` 为准**。
 - 真实网关 + 重新打包后的 Umi 客户端里在 UI 弹窗点击「允许一次/拒绝」的整条端到端联调，需用户重启/更新正在使用的 Umi 客户端加载新代码后实测（本批已通过真实模型/适配器 + Umi 真实弹窗状态机与官方权限映射真机验证整条决策与执行行为；实际运行中的旧 Umi 进程仍是批次 0 之前代码）。
 - 批次 2（国内 Qoder CN、TRAE CLI、Cline、CodeBuddy 接通）与批次 3（名册入列与编排）待后续按既定路线推进。
+
+## 2026-12-25 · 多 Agent ACP 扩展批次 2（Qoder CN、TRAE CLI、Cline、CodeBuddy 接通与一键安装）
+
+**目标与硬决策**：在批次 1 的通用 harness/探针/验证记录基础上，接通 Qoder 国内版、TRAE 国内版 CLI、Cline、CodeBuddy 官方独立包，并为四者提供应用内一键安装与登录指引。沿用批次 0/1 红线：模型/provider/密钥读用户原生配置，不写死、不复制密钥进配置/日志/状态；Qoder 只认国内版配置根 `~/.qoder-cn` 与国内版命令，TRAE 只认 `traecli` 且不读取/不使用 profile，Cline 只走 `--acp`，CodeBuddy 只接受官方独立包命令并隔离 WorkBuddy 私有 CLI；主会话强制 `--permission-mode default`，拒绝 yolo/auto/bypass/配置根/工作根/profile/agents 覆盖；detect 不 spawn，initialize 真跑 `session/prompt` 拿到 `stopReason='end_turn'` 且文本非空才写验证记录；失败持久化并回滚自身 Agent 项。
+
+**提交（本地 `release/5.0`，基线 `56afbdb`，均未推远端）**：
+
+| commit | 内容 | 文件边界 |
+| --- | --- | --- |
+| `4513d6e` | `feat(agents)` 批次 2 主实现：四家 harness、安全参数/凭据扫描、安装器、网关 env、IPC/preload/UI | 24 个源码文件，0 测试 |
+| `7ac921d` | `test(agents)` 批次 2 断言：H11–H16、IPC8、U51/U52 等 | 仅 `test/agents.accept.mjs`、`test/ui.accept.mjs` |
+| `fcbc957` | `fix(agents)` 收尾整改：Cline Windows shim 版本识别、探针 WorkBuddy auth env 剥离、失败回滚恢复 `allowedAgents`、service 缩进 | 5 个源码文件 |
+| `5a6453c` | `test(agents)` 收尾整改断言：真实 `%dp0%` shim、回滚白名单、探针 env | 仅 `test/agents.accept.mjs` |
+
+- 源码与测试严格按 §9.10/§11.3 拆提交；四条提交体均含 `对抗审查:` 与 `属实` / `前提不成立` 处置。
+- 最终冻结审查增量 patch 为 `D:\t-b2-review11.patch`（SHA256 `396F92BE7591E6B0BEEC4B8D2CD0AE188A44982FCF6C4A6BD91882A85A1765E7`）；主审查 patch 为 `D:\t-b2-review10.patch`（SHA256 `243D89F0D56794805F312E3BE14C22274F65EA939C74E7ECDC7E5563649D2BF0`）。
+
+### 实现与架构要点
+
+- **通用外部 CLI 适配器**（`harnesses/externalCliHarness.ts`）：四家共用 detect（只读文件/环境）、initialize（写最小网关 patch → 真跑 ACP 探针 → 写成功后 `verified.json`）、失败记录持久化/旧成功失效、验证期间配置或凭据变化判失败、回滚只恢复自身 Agent 的命令项；命令解析优先用 `findCommand` 得到的绝对路径，`configured` 旧绝对路径失效时回退 `detectedCommand`，仍解析不到则 fail-closed；支持 `checkAcpxPlugin` 在 initialize 前核验插件包；Qoder/TRAE/Cline/CodeBuddy 的 `readProfile` 均按 `target.workspace` 读取项目级配置/子代理定义。
+- **Qoder 国内版**（`harnesses/qoder.ts`）：根 `~/.qoder-cn`（`QODERCN_CONFIG_DIR` 可覆盖，国际版根冲突 fail-closed）；主读 `qoder_oauth_creds.json` 的 `accounts.cn`/`accounts.global`，兼容 `qoder-cli-cn-credentials.json`、`.auth/user.json`、`.auth/user`；OAuth 所有字符串只进内存脱敏集合，指纹用稳定身份字段（region/userId/userName）+ presence，token 刷新不失效、切换/移除账号失效；TRAE 同类的 `expires_at`/`updated_at` 等易变字段不进入指纹；OAuth/legacy 文件不进 `status`/消息/`verified.json` 明文。
+- **TRAE 国内版**（`harnesses/trae.ts`）：`TRAE_HOME`（默认 `~/.trae`）与 `TRAECLI_HOME`（默认 `<TRAE_HOME>/cli`）；读顶层 `model`、`approval_policy`、`sandbox_mode`、`default_permissions`，以及主 workspace 的 `.trae/traecli.toml`；TOML 解析支持 quoted key、基本/字面字符串、三引号多行、`\u`/`\U` 转义、续行与重复同名赋值；危险值（never/on-failure/danger-full-access）即 fail-closed；`$TRAE_HOME/.env` 与主 workspace `.env` 中出现 profile/配置根变量即 fail-closed；登录态 detect 只做文件快检，initialize 跑 `traecli login status` 严格确认并提示订阅资格。
+- **Cline**（`harnesses/cline.ts`）：`CLINE_DIR`/`CLINE_DATA_DIR`；读 `providers.json`/`globalState.json`/`secrets.json` 与 `CLINE_API_KEY/PROVIDER/MODEL`（仅 3.x）；`--acp`；2.x 要求 `autoApprovalSettings.actions` 显式存在且 8 项全 false、`autoApproveAllToggled/yoloModeToggled` 非 true，否则 fail-closed（已核 2.15 默认 `readFiles/executeSafeCommands/useMcp` 为 true）；3.x 按实际 package/shim 版本识别并忽略持久化自动审批；`resolvedCommand` 存在但无法识别真实版本时按 unknown/2.x 严格 fail-closed；Windows npm `.cmd` 的 `%dp0%`/`%~dp0%`/`$basedir` 展开与同目录 `node_modules/cline` 猜测均支持。
+- **CodeBuddy**（`harnesses/codebuddy.ts`/`codebuddyAuthPath.ts`/`workBuddyPaths.ts`）：只接受 `codebuddy`/`cbc`，路径识别 `WorkBuddy`/`WorkBuddy AI`/`WorkBuddyAI`/`.workbuddy` 等并 realpath 复核；配置根为 `~/.codebuddy`，auth 文件由 `CodeBuddyExtension/Data/Public/auth/*.info` 枚举并跳过 `.logged-out`；显式 `CODEBUDDY_AUTH_FILE_PATH` 也拒绝 WorkBuddy；主会话与 CLI 子代理默认参数均为 `default`；`--agents/--agent/--worktree/--add-dir/--cwd/--permission-mode-before-plan` 等按白名单校验；子代理定义扫描见下。
+- **安全参数与子代理定义**（`acpArgSafety.ts`/`harnesses/agentDefinitions.ts`）：四家统一参数规范化，拒绝 yolo/auto/bypass/危险沙箱/配置根/profile/工作根/agents 覆盖、短选项组合与附着值；`readAcpStatus` 生成 `argsWarning`/`commandWarning`，对命令白名单、WorkBuddy 私有路径、配置旧路径未解析、qoder 排除是否落盘、显式 `probeAgent` 等参与 `ready`；`buildAcpConfigPatch` 对禁止命令有官方可执行路径时改写、无替代才 null，qoder 不可信时显式生成排除 qoder 的 allowlist，显式只允许不可用 qoder 时禁用 ACP 而不放大权限；`agentDefinitions` 只接受 `default/plan/ignore/dontAsk`，对未知值、YAML tag/anchor/alias/显式键、转义/续行键、块标量、超大小/文件数/层级、读取失败、符号链接/目录链接一律 fail-closed。
+- **安装器**（`acpInstaller.ts`）：固定白名单四个 Agent 与官方 npm 包/官方 TRAE 脚本；固定前缀（Windows `%APPDATA%/npm`、非 Windows `~/ .local`），清 `TRAECLI_INSTALL_DIR/TRAEX_INSTALL_DIR/XDG_BIN_HOME`；`exit 0` 但未检测到命令不报成功；`spawnInstallCommand` 超时杀进程树（POSIX 进程组/Windows taskkill）并等待回收；安装后提供重开终端/PATH 提示。
+- **网关 env/隔离**（`openClawPaths.ts`/`acpProbe.ts`）：钉住 `TRAECLI_HOME`/`CLINE_DIR`/`CLINE_DATA_DIR`/`CODEBUDDY_CONFIG_DIR`/合法 `CODEBUDDY_AUTH_FILE_PATH`；清理 ambient WorkBuddy auth、`QODERCN_PERMISSION_MODE`/`QODER_PERMISSION_MODE`、`TRAE_PROFILE`/`TRAECLI_PROFILE`/`TRAEX_PROFILE`；探针合并在宿主 env 上同样剥离（含 `CODEBUDDY_AUTH_FILE_PATH`），再叠加 harness 明确传入的 env。
+- **IPC/preload/UI**：`agents:acp:install` 通道与宿主参数/信封、preload、`AcpInstallResultView`、`argsWarning`/`commandWarning` 展示、安装按钮与 busy 互斥；`executeAcpInstall` 纯流程覆盖成功/无 status 刷新/失败/异常/busy 复位。
+- **公开契约**：`AcpAgentView.argsWarning/commandWarning/resolvedCommand`、`AcpHarnessTarget.detectedCommand/resolvedCommand/checkAcpxPlugin`、`AcpInstallResultView`；`harnessGatewayPatch` 失败回滚同时恢复原 `acp.allowedAgents`；新增环境变量与安装通道已同步 shared/preload。
+
+### 验收与真实 CLI 隔离验证
+
+- **最终 HEAD `5a6453c` 相关自测**（实际执行，短 TEMP/C:\Temp）：`typecheck:node`、`typecheck:web`、`typecheck:vue` 0 错（Vue 45<52）；`npm run build` 通过；`check:boundary` 全 0；`check:style-tokens` 通过；`accept:agents` **51/51**、`accept:ui` **51/51**、`accept:maintenance` 41/41、`accept:host-ipc` 34/34、`accept:gateway` 41/41、`accept:startup-gateway-config` 5/5、`accept:gateway-log` 10/10、`accept:node-runtime` 19/19、`accept:openclaw-junction-patch` 27/27。**全量 `npm run accept` 未跑**（用户机器运行 Umi 且有并行活动；按 §10.0 以相关套件 + 真实隔离 CLI 替代），本文件不宣称全量通过。
+- **测试断言变更（`7ac921d`/`5a6453c`）**：AC1 fallback 仅装国际版 qodercli 时 `ready` 由 true 改为 false（qoder 排除未落盘前不就绪；应用补丁后 true）；H3 fixture 显式列出除 qoder 外 allowlist；H11 新增无 qoder/仅 qoder/排除落盘/probeAgent/回滚白名单断言；Qoder/TRAE 默认参数断言同步加 `--permission-mode default`；U51 互斥计数 2→3（新增一键安装按钮），U52 新增；未删除/放宽既有安全断言（收尾事实核对员逐行核对了 11 条删除行，均属契约收紧或测试夹具同步）。agents 由 44 项增至 51 项，ui 由 50 项增至 51 项。
+- **真实隔离环境**（`D:\t-b2-research`，不读真实用户配置、不改 live `openclaw.json`）：Qoder CN `@qodercn-ai/qoderclicn@1.2.5`、TRAE `traecli 0.226.0`、Cline `2.15.0` 与本地隔离的 `3.0.77`、CodeBuddy `@tencent-ai/codebuddy-code@2.191.9`；`verify-harness.mjs` 覆盖隔离 detect + initialize（含状态检查、写网关 patch、真实 ACP probe、失败回滚）；本机未登录四家账号，四家最终均停在认证/登录失败（Qoder/CodeBuddy/Cline `Authentication required`，TRAE `没有本地 TRAE 登录`），成功记录均为空，**没有拿到任何真实模型 `end_turn`**；Qoder `initRealProbe` 使用状态探针 stub 绕过登录前置后也被真实 probe 的认证要求拒绝。隔离 `verified.json` 的 entries 均为空、各 1 条 failure，收尾事实核对员另行打印 patch 确认 Qoder/CodeBuddy/Cline 的“写入→失败回滚”两条 patch，TRAE 在 login status 前置失败无 patch。该脚本不覆盖一键安装动作；安装器由 H15 mock/命令与真实官方包名/脚本源码核对，四家隔离安装环境为人工准备。Qoder `status --output json` 经 1.2.5 实测可用；TRAE `--permission-mode default acp serve` 顺序经真实 CLI/源码核对；Cline 3.x ACP 源码 `autoApproveTools = t.autoApproveOverride === true` 默认 false（与 2.15 持久化自动审批不同）已核对。
+- **环境事故（如实登记）**：批次 2 调研期间曾运行 `cline config`（TUI）并终止以查看配置，期间全局 npm `cline` 被更新到 `3.0.77` 且 shim 被改名；已用 `npm install -g cline@2.15.0` 恢复，收尾事实核对确认全局 `cline --version` = `2.15.0`、临时隔离环境另有 `cline3-run` 3.0.77；之后未再运行 Cline TUI。
+
+### 对抗审查记录（§12.1，冻结快照与多轮复审）
+
+- 审查员：独立只读子代理 `b2-review-security`/`b2-review-behavior`（首轮）与后续继续复审的 `b2-review-r2-security`/`b2-review-r2-behavior`；每轮均基于 patch+独立 worktree 冻结快照，不在主工作区边审边改。第 1–11 轮共 11 次冻结快照审查；最终 `b2-review-r2-security` 第十轮（patch10）与第十一轮（patch11）均判「可提交」，`b2-review-r2-behavior` 第九轮（patch9）判「可提交」。
+- 主要「属实→已修」P1/P2（跨多轮，均补断言）：TRAE 参数/短选项/工作根/TOML quoted+转义/项目 `.env`/`default_permissions`；Cline 2.15 持久化自动审批缺省 fail-open、3.x/2.15 版本识别与 Windows `%dp0%` shim、env-only 认证仅 3.x；Qoder 登录主文件（`qoder_oauth_creds.json`）、OAuth/legacy/global 账号、token 刷新稳定指纹；CodeBuddy/Qoder 子代理定义与 `--agents/--agent`、WorkBuddy 路径/凭据隔离；安装器假成功/超时杀树/TRAE env 清理；ACP 参数安全/命令白名单/旧路径解析/qoder 排除落盘/probeAgent/ready/allowlist 不扩张；失败回滚恢复 allowedAgents；探针 ambient WorkBuddy auth env 剥离；scanner YAML 转义键/值、tag/anchor/alias/显式键、CR/CRLF/CR-only 续行、flow-root 与大小/链接 fail-closed。每轮审查的 P2/P3 亦逐条给出「属实→已修」或「已登记边界」。
+- **前提不成立/已排除**：Qoder `status --output json` 参数（1.2.5 实际接受）、TRAE `--permission-mode` 位置（全局参数在子命令前，正确）、Cline 3.x ACP 默认自动批准（真实 3.0.77 ACP 分支默认 false；2.15 才读持久化设置）、Qoder `.auth/user` 不是 1.2.5 主登录文件（但旧版兼容已加）、WorkBuddy 路径/凭据“仅靠命令名”假设不成立（已加 realpath/路径段与 env 剥离）。
+- 关键真实源码/CLI 核对：Qoder 1.2.5 bundle 的 `qoder_oauth_creds.json` 主存储与 `accounts.cn/global`；Cline 2.15 `autoApprovalSettings.actions` 默认 readFiles/executeSafeCommands/useMcp=true；Cline 3.0.77 ACP `defaultToolAutoApprove` 与 `t.autoApproveOverride===true`；TRAE 官方 `install_v2.ps1` 的 `%LOCALAPPDATA%/Programs/TraeCLI/bin` 与 `TRAECLI_INSTALL_ASSUME_YES`；CodeBuddy 官方包与 `--subagent-permission-mode` 优先级、工具显式 mode 边界。
+
+### 事实核对（§12.2 第一次独立只读检查，`b2-close-fact`）
+
+- 独立性：独立只读子代理，worktree `D:\t-b2-close-fact`（HEAD `7ac921d`）、专属 TEMP；未改源码/测试、未提交、未访问主工作区；与第二次对抗复核互不可见。
+- 结论：送审的 7 项声称（提交边界、实现目标、安全闸门、测试数字、真实 CLI 隔离验证、断言变更、Cline 环境状态）均成立；未发现数字夸大/假绿/旧安全断言放宽。其独立真跑全部 9 个相关套件与 4 类门禁/构建通过（agents 51/51、ui 51/51、maintenance 41/41、host-ipc 34/34、gateway 41/41、startup 5/5、gateway-log 10/10、node-runtime 19/19、openclaw-junction 27/27；typecheck node/web/vue、build、boundary、style-tokens 通过），并核对两条提交的 24/2 文件边界与 `对抗审查:`。
+- 它如实指出的证据边界：① 检查时 PROGRESS 尚未提交，C3 不能机械通过（本段即为批次 2 入档，C3 由本段补齐）；② “本机无登录账号”因禁止读取真实用户配置，无法独立证明，只能证明隔离运行未使用真实配置且四家无成功 `end_turn`；③ H16 对文件数/层级/读取错误无专门用例（实现已有 fail-closed 分支）；④ `verify-harness.mjs` 不覆盖安装动作，Qoder `initRealProbe` 使用 status stub，不能据此宣称真实状态成功路径或安装/回滚断言；⑤ 全局 Cline 事故历史不能仅凭当前状态反证，但当前 2.15.0 与临时 3.0.77 隔离环境吻合。
+
+### 对抗复核（§12.2 第二次独立只读检查，`b2-close-adv` + 收尾修）
+
+- 独立性：另一独立只读子代理，worktree `D:\t-b2-close-adv`（HEAD `7ac921d`）、专属 TEMP；与事实核对员互不可见。
+- 初始结论：**不可提交**；发现 1 个 P1 + 4 个 P2/P3 观察，均给出可复现证据：P1 Windows npm `%dp0%` shim 使 Cline 3.x 被误判 2.x；P2 探针未剥离 ambient `CODEBUDDY_AUTH_FILE_PATH`；P2 失败回滚未恢复 `acp.allowedAgents`；P2 `verify-harness` 表述不覆盖安装/回滚断言（已按真实覆盖范围收窄本文表述）；P3 服务层缩进等。它同时确认 Cline 3.x ACP 默认不自动批准、CodeBuddy `ignore` 继承父会话、scanner 边界与已接受边界前提，确认 Qoder OAuth/legacy、TRAE TOML/`.env`、Cline 路径、回滚/参数等修复有效。
+- 处置：P1 与两项 P2 判「属实→已修」：`fcbc957` 修 Cline shim 版本识别、探针 env 剥离、回滚恢复 allowedAgents；`5a6453c` 补 H13 真实 `%dp0%` shim、H11 回滚白名单、H16 探针 env 断言。P2 的 `verify-harness` 覆盖范围按上述如实收窄，不宣称安装/回滚/模型成功。P3 缩进在 `fcbc957` 修正；其余 P3（Cline/CodeBuddy 完整 auth/secrets 指纹可能随 token 刷新失效、非 qoder probeAgent 未解析、未知 Windows shim 变体）登记接受/后续。
+- 收尾增量经 `b2-review-r2-security` 第十一轮（worktree `D:\t-b2-review-repo-t`，patch11）独立复核：**可提交**；它真跑 typecheck node/web/vue、agents 51/51、boundary/style-tokens，并验证三项修复均已闭合。最终事实核对/对抗复核与第十一轮复核共同构成本工作包两次独立检查 + 收尾整改复核；审查结束后 scope 内文件未再变更，本文档提交为纯文档。
+
+### 批次 2 仍登记接受的边界与后续
+
+- **Agent 工具显式 mode**：CodeBuddy/Qoder 的 Agent 工具调用显式 `mode` 优先级高于 CLI 级 default，无法静态拦截（CodeBuddy 官方优先级：工具调用 mode > 子代理 frontmatter > `--subagent-permission-mode` > env > settings）；已扫描用户/项目级 subagent 定义，主会话/CLI 子代理默认参数强制 default；产品接受该边界，成功消息/hint/note 已改为「主会话强制 default；子代理定义已扫描；Agent 工具显式 mode 属已知边界」，不再宣称子代理绝对强制。
+- **acpx 插件**：harness detect/status 不 spawn（沿用 detect 纯文件/环境红线）；initialize 已通过 service 注入的 `checkAcpxPlugin` 核验实际插件安装；`getAcpStatus` 在未执行 setup 前仍可按配置显示，但 `ready` 要求 qoder 排除等已落盘，插件缺失场景会在 harness initialize 前置失败；后续可在 status 异步补插件 installed 状态。
+- **显式 allowedAgents 语义**：`ready` 仍要求除 qoder 外全部 catalog Agent 都被允许（原 ACL 语义；AC1 whitelist 断言保留）；只允许不可用 qoder 时禁用 ACP 而非放大权限；qoder 已配置失效旧路径且无官方替代时保留旧 custom 并 `ready=false`（显式配置错误语义）。
+- **项目级配置边界**：TRAE 项目 `.trae/traecli.toml`、Qoder/CodeBuddy `.qoder`/`.codebuddy` 子代理目录只读 service 传入的主 workspace；其它 Agent workspace/独立 cwd 的配置不在扫描范围；TRAE 自定义 `[permissions]` profile 未解析，`--profile` 已拒绝；TRAE `.env`（home/主 workspace）只要出现 profile/配置根变量即 fail-closed。
+- **登录/指纹**：token 过期/撤销在 detect 不 spawn 前提下无法识别，`ready` 是“上次验证通过”而非实时登录态；Qoder/TRAE 的 token/expires 刷新不使指纹失效，Cline `secrets.json`、CodeBuddy auth 文件仍按完整文件内容哈希，token 刷新可能使 ready 失效（P3 接受）；Qoder `.auth/user`（无 `.json`）与部分 cn 身份字段压过 global 仍属边缘。
+- **Cline 版本/环境**：2.x 必须显式关闭全部 8 个默认 action（默认 readFiles/executeSafeCommands/useMcp 为 true），否则初始化失败；3.x ACP 默认不自动批准但 per-session `auto_approve` 协议配置可由客户端开启（已知边界）；4.x 按 `major>=3` 处理；`--zen` 已拒绝；未知 resolvedCommand 按 unknown/2.x fail-closed；Windows shim 覆盖 `%dp0%`/`%~dp0%`/`$basedir` 与同目录/全局前缀猜测，极端 shim 变体可能仍依赖目录猜测。
+- **WorkBuddy/路径**：路径段/realpath 启发式可能误拒名称含 `workbuddy` 的普通目录（fail-closed 安全取舍）；CodeBuddy auth 目录按官方 homedir `AppData/Local`（不使用环境 `LOCALAPPDATA` 重定向）；ambient WorkBuddy auth 路径不进入网关/探针 env。
+- **scanner 保守拒绝**：任何含 YAML anchor/tag/显式键/alias 的合法 subagent 定义也会被拒绝（fail-closed 取舍）；README/说明中的 `permissionMode` 示例可能误报；文件数/层级/读取错误分支实现 fail-closed 但无专门测试；扫描范围为用户/项目级 `agents` 目录，不解析任意 CLI 插件来源的自定义 agent。
+- **真实环境**：四家均无本机登录账号，未验证任何真实模型 `end_turn`/权限弹窗；一键安装未在运行中的 Umi 客户端实际点击验证（H15 mock + 四家隔离包环境/官方包名脚本源码核对）；需用户在重启/更新 Umi 后补测登录与真实模型，以及安装按钮端到端。全量 `npm run accept` 未跑；`D:\t-b2-research`、审查 worktree/临时目录与 `cline` 2.15.0 全局恢复状态见上。
+- **批次 3 待办**：按既定路线做 ACP Agent 名册入列与编排闭环（`agents.entries.<id>.runtime`、`roster.ts` 徽标、Gateway `agent` 直连 ACP、协作 `subagents.allowAgents`、工作流 owner），并补真实登录后的模型/权限端到端验证。
