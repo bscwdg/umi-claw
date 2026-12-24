@@ -24,7 +24,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Recorder, assert, assertEq, assertDeepEq, printResult, writeJson, __dirname, repoRoot, domainUiSrc, waitFor } from './_lib.mjs'
+import { Recorder, assert, assertEq, assertDeepEq, bundleEntry, printResult, writeJson, __dirname, repoRoot, domainUiSrc, waitFor } from './_lib.mjs'
 import { parse as parseTemplate } from '@vue/compiler-dom'
 import {
   writeStubs, compileVuePage, importPreloadApi, mountPage, esbuildBundle,
@@ -3657,6 +3657,30 @@ await r.check('U50', '全局审批弹窗 ApprovalDialog：真挂载展示命令�
     '协议/向导强制遮罩显示期间不盖审批弹窗（approvalDialogVisible 同时叠加 agreementVisible 与 wizardVisible 判断）'
   )
   return '审批弹窗组件与接线 ✓'
+})
+
+await r.check('U51', 'Agent 管理 ACP harness 按钮与模型展示按 label/模型泛化（不再写死初始化 DSH）', async () => {
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'AgentsPage.vue'), 'utf8')
+  const tplSection = pageSrc.slice(pageSrc.indexOf('class="agents-acp-harness"'), pageSrc.indexOf('class="agents-acp-harness"') + 1600)
+  assert(tplSection.includes('acpHarnessButtonText('), '初始化按钮文案走 acpHarnessButtonText 泛化函数')
+  assert(!tplSection.includes('初始化 DSH'), '模板按钮不再写死「初始化 DSH」字面量')
+  assert(tplSection.includes('formatHarnessModelText('), '模型展示走 formatHarnessModelText 兼容无 provider 场景')
+  assert(tplSection.includes('anyHarnessInitBusy('), 'F5：任一 harness 初始化进行中时互斥禁用其它 harness 初始化按钮（防并发停启网关竞争）')
+
+  const pure = await import(
+    pathToFileURL(bundleEntry('src/views/agents/acpHarnessInit.ts', 'ui-acp-harness-init.mjs')).href
+  )
+  assertEq(pure.acpHarnessButtonText({ id: 'dsh', label: 'DeepSeek Harness (DSH)' }, false), '初始化 DSH', 'DSH 默认按钮文案保持简短')
+  assertEq(pure.acpHarnessButtonText({ id: 'dsh', label: 'DeepSeek Harness (DSH)', harness: { initialized: true } }, false), '重新初始化 DSH', '已初始化 DSH 按钮提示重新初始化')
+  assertEq(pure.acpHarnessButtonText({ id: 'claude', label: 'Claude Code' }, false), '初始化 Claude Code', 'Claude 按钮按 label')
+  assertEq(pure.acpHarnessButtonText({ id: 'codex', label: 'Codex' }, true), '初始化中…', 'busy 按钮显示初始化中')
+  assertEq(pure.acpHarnessButtonText({ id: 'claude', label: '   ' }, false), '初始化 claude', 'label 为空白时兜底用 id，不留尾空格')
+  assertEq(pure.anyHarnessInitBusy({ claude: true, codex: false }), true, '任一 harness 初始化中时全局 busy 判定为 true')
+  assertEq(pure.anyHarnessInitBusy({ claude: false, dsh: false }), false, '全部空闲时全局 busy 判定为 false')
+  assertEq(pure.formatHarnessModelText({ model: 'm-x', provider: 'ark.example.com' }), 'ark.example.com/m-x', '有 provider 时 provider/model')
+  assertEq(pure.formatHarnessModelText({ model: 'm-x' }), 'm-x', '无 provider 时仅显示 model 不显示未配置')
+  assertEq(pure.formatHarnessModelText({}), '未配置', '无 model 时显示未配置')
+  return 'ACP harness 按钮与模型泛化 ✓'
 })
 
 function buttonsInFooter(node, inside = false, out = []) {

@@ -16,6 +16,7 @@ import {
   assertEq,
   assertDeepEq,
   bundleEntry,
+  resolveNodePath,
   printResult,
   writeJson,
   __dirname,
@@ -1679,7 +1680,11 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   }
   assert(!ids.includes('workbuddy'), '目录不再含 workbuddy')
   for (const agent of status.agents) {
-    assertEq(agent.supportsHarness, agent.id === 'dsh', `supportsHarness 标记 ${agent.id}`)
+    assertEq(
+      agent.supportsHarness,
+      ['dsh', 'claude', 'codex'].includes(agent.id),
+      `supportsHarness 标记 ${agent.id}`
+    )
   }
 
   const qoder = status.agents.find((agent) => agent.id === 'qoder')
@@ -4019,6 +4024,18 @@ await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精�
     ),
     '不同 command 的同名 workbuddy 不得删除'
   )
+  // N1：长度仍为 1 但首参不是 --acp 的同名 workbuddy 也不得删除
+  const wrongFirstArgWbCfg = {
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { workbuddy: { command: 'codebuddy', args: ['--other'] } } } } } }
+  }
+  const patchWrongFirstWb = buildAcpConfigPatch(wrongFirstArgWbCfg, readAcpStatus(wrongFirstArgWbCfg, () => false))
+  assert(
+    !Object.prototype.hasOwnProperty.call(
+      patchWrongFirstWb.plugins.entries.acpx.config?.agents ?? {},
+      'workbuddy'
+    ),
+    'N1：单参数但非 --acp 的同名 workbuddy 不得删除'
+  )
 
   // 4) probeAgent 生产可达规则（全部经纯 readAcpStatus + 普通 config，不手造 harness 字段，覆盖生产唯一调用路径）：
   //    仅当用户非空 allowedAgents 的首项命令未检测到、而白名单内有其它已检测命令时写白名单内首个已检测 id；
@@ -4065,6 +4082,29 @@ await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精�
     assertEq(checkFn('missing-cli-xyz'), false, '不存在的命令仍为 false')
   } finally {
     rmSync(tmpExtra, { recursive: true, force: true })
+  }
+  // 6) F8：builtin Agent 配了自定义覆盖命令（如 Umi launcher）时如实展示 custom 命令，未覆盖的仍显示 builtin
+  const stOverride = readAcpStatus(
+    {
+      plugins: {
+        entries: {
+          acpx: { config: { agents: { codex: { command: 'C:/n/node.exe', args: ['C:/l/codex-launcher.mjs'] } } } }
+        }
+      }
+    },
+    () => true
+  )
+  const codexOverrideView = stOverride.agents.find((a) => a.id === 'codex')
+  assert(
+    codexOverrideView &&
+      codexOverrideView.mode === 'custom' &&
+      codexOverrideView.command === 'C:/n/node.exe' &&
+      codexOverrideView.configured === true,
+    'codex 配了自定义 launcher 后适配器栏如实展示自定义命令'
+  )
+  const baseSt = readAcpStatus({ plugins: { entries: {} } }, () => true)
+  for (const other of stOverride.agents.filter((a) => a.id !== 'codex')) {
+    assertDeepEq(other, baseSt.agents.find((b) => b.id === other.id), `codex 自定义覆盖不影响其它 Agent ${other.id} 的展示`)
   }
   return '0C 目录与 patch 纯函数 ✓'
 })
@@ -4188,6 +4228,1104 @@ await r.check('H6', '0C 网关 ACP home env：6 个目录同源钉住真实 home
   assert(extraDirs.some((d) => d.endsWith('npm')), 'extraDirs 含 APPDATA/npm')
   assert(extraDirs.some((d) => d.includes('TraeCLI')), 'extraDirs 含 TraeCLI bin 目录')
   return 'ACP 网关 home env ✓'
+})
+
+// ── 批次 1：Claude / Codex harness 接通断言（H7–H10）──
+/** 测试用 RFC 7396 patch 合并（对象递归，null 删键），让 patch mock 忠实反映真实网关配置读写 */
+function applyTestJsonPatch(base, patch) {
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  if (!isObj(patch)) return patch
+  const out = isObj(base) ? { ...base } : {}
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete out[k]
+    else out[k] = applyTestJsonPatch(out[k], v)
+  }
+  return out
+}
+
+await r.check('H7', 'ACP 探针扩展：子进程 env 注入、最小 session/prompt 收集回复、权限请求一律 cancelled 且在途同号 id 不误配', async () => {
+  const { probeAcpHarness } = mods.acpProbe
+  const tmp = mkdtempSync(join(tmpdir(), 'umi-h7-probe-'))
+  const nodeBin = resolveNodePath()
+  const markerPath = join(tmp, 'marker.txt')
+  const scriptPath = join(tmp, 'fake-h7.mjs')
+  const script = [
+    "import fs from 'node:fs'",
+    "const marker = process.env.H7_MARKER_FILE || ''",
+    "let buf = ''",
+    "const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n')",
+    "const keyOf = (id) => typeof id + ':' + String(id)",
+    "let permIdsToExpect = []",
+    "const permReplies = []",
+    "let promptInfo = null",
+    "function tryFinishPrompt() {",
+    "  if (!promptInfo || promptInfo.finished) return",
+    "  const allArrived = permIdsToExpect.every((id) => permReplies.some((r) => keyOf(r.id) === keyOf(id)))",
+    "  if (!allArrived) return",
+    "  promptInfo.finished = true",
+    "  if (marker) fs.appendFileSync(marker, 'PERM_REPLIES:' + JSON.stringify(permReplies) + '\\n')",
+    "  // 故意混入一条其它会话的 chunk：探针必须忽略，不能混进当前 prompt 回复",
+    "  send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'other-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'WRONG_SESSION_NOISE' } } } })",
+    "  send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-h7', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '阿' } } } })",
+    "  send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-h7', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '里OK' } } } })",
+    "  send({ jsonrpc: '2.0', id: promptInfo.id, result: { stopReason: 'end_turn' } })",
+    "}",
+    "process.stdin.setEncoding('utf8')",
+    "process.stdin.on('data', (chunk) => {",
+    "  buf += chunk",
+    "  let i = buf.indexOf('\\n')",
+    "  while (i >= 0) {",
+    "    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); i = buf.indexOf('\\n')",
+    "    if (!line) continue",
+    "    const msg = JSON.parse(line)",
+    "    if (msg.method) {",
+    "      if (msg.method === 'initialize') {",
+    "        send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake-h7', version: '1' }, authMethods: [] } })",
+    "      } else if (msg.method === 'session/new') {",
+    "        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-h7', configOptions: [] } })",
+    "      } else if (msg.method === 'session/prompt') {",
+    "        if (process.env.H7_SENTINEL !== 'injected-ok') {",
+    "          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'missing env sentinel' } })",
+    "          continue",
+    "        }",
+    "        if (process.env.CLAUDE_CONFIG_DIR !== 'C:/fake-claude-dir') {",
+    "          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'claude config dir mismatch' } })",
+    "          continue",
+    "        }",
+    "        promptInfo = { id: msg.id, finished: false }",
+    "        if (marker) fs.appendFileSync(marker, 'PROMPT_REQ_ID:' + JSON.stringify(msg.id) + ' PROMPT_TEXT:' + JSON.stringify(msg.params.prompt) + '\\n')",
+    "        if (process.env.H7_COLLISION === '1') {",
+    "          // 在 prompt 仍在途（pending 中存在该数字 id）时，发来 id 恰好等于 prompt id 的权限请求，外加 id=0 与字符串 id",
+    "          permIdsToExpect = [msg.id, 0, 'srv-perm-str-1']",
+    "          for (const pid of permIdsToExpect) {",
+    "            send({ jsonrpc: '2.0', id: pid, method: 'session/request_permission', params: { sessionId: 's-h7', toolCall: { toolCallId: 'tc-' + String(pid), title: 'write' }, options: [{ optionId: 'allow', kind: 'allow_once' }] } })",
+    "          }",
+    "          setTimeout(() => {",
+    "            if (promptInfo && !promptInfo.finished) {",
+    "              promptInfo.finished = true",
+    "              if (marker) fs.appendFileSync(marker, 'PERM_TIMEOUT_PARTIAL:' + permReplies.length + '\\n')",
+    "              send({ jsonrpc: '2.0', id: promptInfo.id, error: { code: -32009, message: 'permission replies incomplete: ' + permReplies.length } })",
+    "            }",
+    "          }, 4000).unref()",
+    "        } else {",
+    "          permIdsToExpect = []",
+    "          tryFinishPrompt()",
+    "        }",
+    "      } else if (msg.method === 'session/close') {",
+    "        send({ jsonrpc: '2.0', id: msg.id, result: {} })",
+    "      }",
+    "    } else {",
+    "      if (permIdsToExpect.some((id) => keyOf(id) === keyOf(msg.id)) && typeof msg.id !== 'undefined') {",
+    "        permReplies.push({ id: msg.id, outcome: msg.result && msg.result.outcome ? msg.result.outcome.outcome : 'MISSING' })",
+    "        tryFinishPrompt()",
+    "      }",
+    "    }",
+    "  }",
+    "})",
+    "process.stdin.on('end', () => process.exit(0))"
+  ].join('\n')
+  writeFileSync(scriptPath, script, 'utf8')
+  try {
+    // 1) 向后兼容：不传第 5 参数时不带 promptReply 字段，原返回形状不变
+    const legacy = await probeAcpHarness(nodeBin, [scriptPath], tmp, 15000)
+    assertEq(legacy.agentInfo?.name, 'fake-h7', '兼容模式正常握手')
+    assert(!('promptReply' in legacy), '不传 prompt 参数时不新增 promptReply 字段（原调用方 deepEq 不受影响）')
+
+    // 2) env 覆盖 + prompt 收集多段 agent_message_chunk（过滤非当前会话干扰 chunk）
+    const full = await probeAcpHarness(nodeBin, [scriptPath], tmp, 15000, {
+      env: { H7_SENTINEL: 'injected-ok', CLAUDE_CONFIG_DIR: 'C:/fake-claude-dir', H7_MARKER_FILE: markerPath },
+      prompt: { text: '只回复测试，不调用工具' }
+    })
+    assert(full.promptReply, 'prompt 模式返回 promptReply')
+    assertEq(full.promptReply.stopReason, 'end_turn', 'stopReason 为 end_turn')
+    assertEq(full.promptReply.text, '阿' + '里OK', '多段 chunk 正确拼接且不含其它 sessionId 的干扰文本')
+    const marker1 = readFileSync(markerPath, 'utf8')
+    assert(marker1.includes('PROMPT_TEXT:') && marker1.includes('只回复测试，不调用工具'), '子进程实际收到 prompt 文本')
+
+    // 3) 未传 env 覆盖时子进程检测不到变量并返回错误 → 探针透传错误不吞
+    let missingEnvErr = ''
+    try {
+      await probeAcpHarness(nodeBin, [scriptPath], tmp, 15000, {
+        prompt: { text: 'hi' }
+      })
+    } catch (e) {
+      missingEnvErr = String(e?.message ?? e)
+    }
+    assert(missingEnvErr.includes('missing env sentinel'), 'extra.env 未传时子进程报缺变量且错误透传（证明 env 确实注入子进程）')
+
+    // 4) F6 真在途碰撞：prompt 尚未回复（id 在 pending 中）时发来同数值 id 权限请求 + id=0 + 字符串 id，探针全部回 cancelled 且 prompt 完整收齐
+    const before = existsSync(markerPath) ? readFileSync(markerPath, 'utf8') : ''
+    const withPerm = await probeAcpHarness(nodeBin, [scriptPath], tmp, 15000, {
+      env: {
+        H7_SENTINEL: 'injected-ok',
+        CLAUDE_CONFIG_DIR: 'C:/fake-claude-dir',
+        H7_COLLISION: '1',
+        H7_MARKER_FILE: markerPath
+      },
+      prompt: { text: '请忽略权限直接回复文字' }
+    })
+    assertEq(withPerm.promptReply?.stopReason, 'end_turn', '在途同号权限请求不得被误当 prompt 响应提前 resolve')
+    assertEq(withPerm.promptReply?.text, '阿' + '里OK', '权限回包期间后到的文本 chunk 完整拼接')
+    const delta = readFileSync(markerPath, 'utf8').slice(before.length)
+    const reqLine = (delta.split('\n').find((l) => l.startsWith('PROMPT_REQ_ID:')) ?? '').split(' PROMPT_TEXT:')[0]
+    const promptReqId = JSON.parse(reqLine.slice('PROMPT_REQ_ID:'.length))
+    assert(typeof promptReqId === 'number' && promptReqId > 1, '碰撞请求确实使用了在途 prompt 的真实数值 id')
+    const repliesLine = delta.split('\n').find((l) => l.startsWith('PERM_REPLIES:'))
+    assert(repliesLine, '3 个权限请求在 prompt 结束前全部收到探针回包')
+    const replies = JSON.parse(repliesLine.slice('PERM_REPLIES:'.length))
+    assertEq(replies.length, 3, '3 个权限请求各恰好 1 次回包（无重复回包）')
+    assert(replies.every((x) => x.outcome === 'cancelled'), '所有权限请求全部 outcome=cancelled，绝不自动批准')
+    for (const expectedId of [promptReqId, 0, 'srv-perm-str-1']) {
+      const hits = replies.filter((r) => r.id === expectedId && typeof r.id === typeof expectedId)
+      assertEq(hits.length, 1, `id=${String(expectedId)}（${typeof expectedId}）原样回显且仅回一次`)
+    }
+  } finally {
+    try { rmSync(tmp, { recursive: true, force: true }) } catch { /* Windows 句柄延迟释放 */ }
+  }
+  return '探针 env/prompt/在途碰撞权限安全 ✓'
+})
+
+await r.check('H8', 'Codex TOML 保守解析与隔离 config 计划：不硬编码模型、密钥绝不进文件、剥离桌面 notify/MCP', async () => {
+  const mod = await import(
+    pathToFileURL(bundleEntry('electron/main/agents/harnesses/codexConfig.ts', 'agents-codex-config.mjs')).href
+  )
+  const { parseCodexTomlSettings, buildCodexIsolatedPlan } = mod
+  const sampleToml = [
+    '# 顶部注释 model = "wrong-comment"',
+    'model = "ark-test-model" # 行尾注释',
+    'model_provider = "arkcli-coding-plan"',
+    'model_reasoning_effort = "high"',
+    'model_catalog_json = "C:/Users/u/.codex/ark-model-catalog.json"',
+    'notify = ["C:\\\\Tools\\\\computer-use.exe", "turn-ended"]',
+    '',
+    '[mcp_servers.node_repl]',
+    '  command = "C:\\\\node_repl.exe"',
+    '  args = [',
+    '    "nested_key = should-not-leak",',
+    '  ]',
+    '',
+    '[model_providers]',
+    '  [model_providers.arkcli-coding-plan]',
+    '    base_url = "https://ark.example.com/api/coding/v3#frag" # 引号内 # 不当注释',
+    '    wire_api = "responses"',
+    '    experimental_bearer_token = "bearer-token-secret-value-999"',
+    '    name = "Ark Coding Plan"',
+    '  [model_providers."custom.with.dots"]',
+    '    base_url = "https://custom.example.com/v1"',
+    "    env_key = 'MY_CUSTOM_KEY'",
+    "    wire_api = 'responses'",
+    '',
+    "[projects.'d:\\work2026\\test']",
+    'trust_level = "trusted"'
+  ].join('\n')
+
+  const parsed = parseCodexTomlSettings(sampleToml)
+  assertEq(parsed.model, 'ark-test-model', '解析顶层 model（忽略注释）')
+  assertEq(parsed.modelProvider, 'arkcli-coding-plan', '解析 model_provider')
+  assertEq(parsed.modelReasoningEffort, 'high', '解析 reasoning effort')
+  assertEq(parsed.modelCatalogJson, 'C:/Users/u/.codex/ark-model-catalog.json', '解析 catalog 路径')
+  assertEq(parsed.providers['arkcli-coding-plan'].baseUrl, 'https://ark.example.com/api/coding/v3#frag', '引号内 # 保留且行尾注释剥离')
+  assertEq(parsed.providers['custom.with.dots'].envKey, 'MY_CUSTOM_KEY', '带点的引号 provider 键与单引号字符串解析正确')
+  assert(!('nested_key' in (parsed.providers['arkcli-coding-plan'] ?? {})), '多行数组内部不误解析为字段')
+
+  const plan = buildCodexIsolatedPlan({
+    tomlText: sampleToml,
+    sourceConfigDir: 'C:/Users/u/.codex',
+    workspaceDir: 'D:/work/ws',
+    envValue: () => undefined,
+    fileExists: (p) => p.endsWith('ark-model-catalog.json')
+  })
+  assert(plan.ok, 'Ark bearer 配置生成计划成功：' + (!plan.ok ? plan.reason : ''))
+  assertEq(plan.providerId, 'arkcli-coding-plan', '采用用户当前 provider 不硬编码')
+  assertEq(plan.model, 'ark-test-model', '采用用户当前 model')
+  assert(plan.tokenValue === 'bearer-token-secret-value-999', 'token 在内存计划中供 env 注入')
+  assert(plan.envKeyName && plan.envKeyName !== 'experimental_bearer_token', '生成 env_key 变量名')
+  const t = plan.configToml
+  assert(t.includes('model = "ark-test-model"') && t.includes('model_provider = "arkcli-coding-plan"'), 'config 写用户 model/provider')
+  assert(t.includes('model_catalog_json') && t.includes('trust_level = "trusted"'), 'catalog 与 workspace 信任写入')
+  assert(t.includes('requires_openai_auth = false'), '自定义 provider 关闭 ChatGPT auth 要求')
+  assert(!t.includes('bearer-token-secret-value-999'), '红线：明文 token 绝不写入 config.toml')
+  assert(!t.includes('experimental_bearer_token'), 'config.toml 不写 experimental_bearer_token 字段')
+  assert(!t.includes('notify') && !t.includes('mcp_servers') && !t.includes('nested_key'), 'config.toml 剥离桌面 notify 与 MCP 配置')
+
+  // 切到 custom.with.dots provider 测引号表名与 env_key
+  const dotToml = sampleToml.replace('model_provider = "arkcli-coding-plan"', 'model_provider = "custom.with.dots"')
+  const dotPlan = buildCodexIsolatedPlan({
+    tomlText: dotToml,
+    sourceConfigDir: 'C:/Users/u/.codex',
+    workspaceDir: 'D:/work/ws',
+    envValue: (name) => (name === 'MY_CUSTOM_KEY' ? 'env-key-secret-777' : undefined),
+    fileExists: () => false
+  })
+  assert(dotPlan.ok, 'env_key provider 计划成功')
+  assertEq(dotPlan.envKeyName, 'MY_CUSTOM_KEY', 'env_key 模式使用原变量名')
+  assert(dotPlan.configToml.includes('"custom.with.dots"'), '带点的 provider 键写成带引号 TOML 段')
+  assert(dotPlan.configToml.includes('env_key = "MY_CUSTOM_KEY"'), '写入 env_key 名称')
+  assert(!dotPlan.configToml.includes('env-key-secret-777'), 'env_key 模式密钥值也不落盘')
+  assert(!dotPlan.configToml.includes('model_catalog_json'), 'catalog 文件不存在时省略 model_catalog_json')
+
+  // F3：provider 段内多行字符串 """...""" 里出现假的 experimental_bearer_token 行与 [model_providers.fake] 表头都不能污染真实解析
+  const mlTomlClean = [
+    'model_provider = "p"',
+    '[model_providers.p]',
+    'base_url = "https://p.example.com/v1"',
+    'notes = """',
+    'experimental_bearer_token = "FAKE_TOKEN_BBB_2"',
+    '[model_providers.fake]',
+    '"""',
+    'args_like = [',
+    '  "a=b[unclosed"',
+    ']',
+    'experimental_bearer_token = "REAL_TOKEN_AAA_1"'
+  ].join('\n')
+  const mlPlan = buildCodexIsolatedPlan({
+    tomlText: mlTomlClean,
+    sourceConfigDir: 'C:/Users/u/.codex',
+    workspaceDir: 'D:/work/ws',
+    envValue: () => undefined,
+    fileExists: () => false
+  })
+  assert(mlPlan.ok && mlPlan.tokenValue === 'REAL_TOKEN_AAA_1', '多行字符串内的假 token 行被跳过，读取真实 token')
+  assertEq(mlPlan.providerId, 'p', '多行字符串内的假表头不改变 model_provider 与后续真实配置解析')
+
+  // env_key 未设置时失败且 reason 不含任何密钥
+  const noEnvPlan = buildCodexIsolatedPlan({
+    tomlText: dotToml,
+    sourceConfigDir: 'C:/Users/u/.codex',
+    workspaceDir: 'D:/work/ws',
+    envValue: () => undefined,
+    fileExists: () => false
+  })
+  assert(!noEnvPlan.ok && noEnvPlan.authMissing === true, 'env_key 未设置时判认证缺失')
+
+  // 安全防线：缺 base_url / 缺 model_provider / 缺 provider 表一律失败，绝不默认回 OpenAI 官方端点
+  for (const badToml of [
+    'model = "m"\nmodel_provider = "p"\n[model_providers.p]\nenv_key = "K"',
+    'model = "m"\n',
+    'model = "m"\nmodel_provider = "missing"\n[model_providers.other]\nbase_url = "https://x.example.com"'
+  ]) {
+    const bad = buildCodexIsolatedPlan({
+      tomlText: badToml,
+      sourceConfigDir: 'C:/Users/u/.codex',
+      workspaceDir: 'D:/work/ws',
+      envValue: () => 'some-key',
+      fileExists: () => false
+    })
+    assert(!bad.ok, '异常配置必须 fail-closed：' + JSON.stringify(badToml))
+  }
+  return 'Codex TOML 与隔离配置计划 ✓'
+})
+
+await r.check('H9', 'Claude harness 适配器：文件快检不花 token、最小真跑 end_turn 才就绪、配置变更失效、失败不回退假就绪', async () => {
+  const mod = await import(
+    pathToFileURL(bundleEntry('electron/main/agents/harnesses/claude.ts', 'agents-harness-claude.mjs')).href
+  )
+  const { createClaudeAcpHarnessAdapter } = mod
+  assertEq(typeof createClaudeAcpHarnessAdapter, 'function', '导出 createClaudeAcpHarnessAdapter')
+
+  const dataDir = 'C:/umi-b1-claude-test'
+  const homeDir = 'C:/Users/tester'
+  const claudeDir = join(homeDir, '.claude')
+  const settingsPath = join(claudeDir, 'settings.json')
+  const credentialsPath = join(claudeDir, '.credentials.json')
+  const adapterEntry = '/fake/acpx/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'
+  const nodePath = 'C:/fake-node/node.exe'
+  const target = { id: 'claude', command: 'claude', args: [], detected: true, workspace: 'C:/ws' }
+  const claudeLauncherPath = join(dataDir, 'config', 'acp-harnesses', 'claude-agent-acp-umi-launcher.mjs')
+  const claudeLauncherSpec = { command: nodePath, args: [claudeLauncherPath] }
+
+  const makeEnv = () => {
+    const files = new Map([
+      [settingsPath, JSON.stringify({
+        model: 'top-model',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://ark.example.com/api/coding',
+          ANTHROPIC_MODEL: 'env-model-1',
+          ANTHROPIC_AUTH_TOKEN: 'ark-secret-token-abcdef123456'
+        }
+      })]
+    ])
+    const writeCalls = []
+    const probeCalls = []
+    const patches = []
+    const ensureDirs = []
+    let probeBehavior = async () => ({
+      agentInfo: { name: 'claude' },
+      authMethods: [],
+      current: null,
+      models: [],
+      promptReply: { stopReason: 'end_turn', text: '正常' }
+    })
+    let readErrorSettings = false
+    let clock = 1700000000000
+    let currentCfg = {}
+    let failNextPatch = false
+    const makeClient = () => createClaudeAcpHarnessAdapter({
+      cwd: () => dataDir,
+      homeDir: () => homeDir,
+      env: (name) => (name === 'ANTHROPIC_AUTH_TOKEN' || name === 'ANTHROPIC_API_KEY' ? undefined : undefined),
+      nodePath,
+      adapterEntry,
+      now: () => clock,
+      commandExists: () => true,
+      ensureSandboxDir: (d) => { ensureDirs.push(d) },
+      readText: (p) => {
+        if (readErrorSettings && p === settingsPath) throw new Error('EACCES read denied')
+        return files.has(p) ? files.get(p) : null
+      },
+      writeText: (p, content) => {
+        writeCalls.push([p, content])
+        files.set(p, content)
+      },
+      removeText: (p) => files.delete(p),
+      patchOpenClawConfig: async (patch) => {
+        patches.push(patch)
+        if (failNextPatch) {
+          failNextPatch = false
+          throw new Error('simulated patch write failure')
+        }
+        currentCfg = applyTestJsonPatch(currentCfg, patch)
+      },
+      readOpenClawConfig: () => currentCfg,
+      probe: async (...args) => {
+        probeCalls.push(args)
+        return probeBehavior(...args)
+      }
+    })
+    const client = makeClient()
+    return {
+      files, writeCalls, probeCalls, patches, ensureDirs, client,
+      newClient: makeClient,
+      setFailNextPatch: (v) => { failNextPatch = v },
+      setProbe: (fn) => { probeBehavior = fn },
+      setReadError: (v) => { readErrorSettings = v },
+      setClock: (v) => { clock = v },
+      setCurrentCfg: (c) => { currentCfg = c }
+    }
+  }
+
+  // 1) detect 纯文件快检：绝不 spawn 探针；即便 token 在也不报 ready（未做真实对话验证）；零密钥泄露
+  const h1 = makeEnv()
+  const st1 = await h1.client.detect(target)
+  assert(st1, 'claude detect 返回状态')
+  assertEq(h1.probeCalls.length, 0, 'detect 不调用探针进程（避免每次刷页花 token/卡十几秒）')
+  assertEq(st1.installed, true, '适配器入口存在判 installed')
+  assertEq(st1.model, 'env-model-1', '优先显示 env.ANTHROPIC_MODEL（原生优先级）')
+  assert(st1.provider && st1.provider.includes('ark.example.com'), '显示用户配置的 base_url host 不写死 provider')
+  assertEq(st1.apiKeyConfigured, true, '检测到 settings 里的 token（只返布尔）')
+  assertEq(st1.ready, false, '仅有 token 未做真跑验证时 ready=false')
+  assertEq(st1.requiresGatewayRestart, true, '标记初始化后需网关重启加载 env')
+  assert(!JSON.stringify(st1).includes('ark-secret-token-abcdef123456'), '返回状态绝不包含密钥值')
+
+  // 2) 初始化成功：真跑 prompt（end_turn）后写非密钥验证记录，第二次 detect 命中记录秒回且不再跑探针
+  h1.setCurrentCfg({ acp: { allowedAgents: ['claude', 'codex'] } })
+  const init1 = await h1.client.initialize(target)
+  assert(init1 && init1.ok, 'Claude 初始化成功：' + (init1?.message ?? ''))
+  assertEq(init1.status.ready, true, '真跑 end_turn 后 ready=true')
+  assertEq(init1.status.authState, 'ready', 'token 凭据存在 authState=ready')
+  assertEq(h1.probeCalls.length, 1, '初始化真实调用 1 次探针验证')
+  const callArgs = h1.probeCalls[0]
+  assertEq(callArgs[0], nodePath, '用便携 node 启动适配器入口')
+  assertDeepEq(callArgs[1], [claudeLauncherPath], '探针走与 Gateway 一致的权限模式守卫 launcher 入口')
+  assert(callArgs[4] && callArgs[4].prompt && callArgs[4].prompt.text, '探针收到最小 prompt 验证要求')
+  assertEq(callArgs[4]?.env?.CLAUDE_CONFIG_DIR, claudeDir, '探针 env 钉住真实 CLAUDE_CONFIG_DIR')
+  const claudeProbeDir = join(dataDir, 'cache', 'acp-probe-workspace')
+  assertEq(callArgs[2], claudeProbeDir, 'Claude 探针使用专用工作目录不污染用户工作区')
+  assert(h1.ensureDirs.includes(claudeProbeDir), 'Claude 探针目录经 ensureSandboxDir 确保沙箱可写')
+  const patchText = JSON.stringify(h1.patches)
+  assert(!patchText.includes('permissionMode'), '配置 patch 绝不碰 permissionMode')
+  assertDeepEq(
+    h1.patches[0]?.plugins?.entries?.acpx?.config?.agents?.claude,
+    claudeLauncherSpec,
+    '网关 agents.claude 配置指向权限守卫 launcher（否则网关实际会话不经过守卫）'
+  )
+  const claudeLauncherOnDisk = h1.files.get(claudeLauncherPath)
+  assert(claudeLauncherOnDisk && claudeLauncherOnDisk.includes('session/set_mode'), '生成 Claude 守卫 launcher 含 session/set_mode 锁定')
+  assert(!claudeLauncherOnDisk.includes('ark-secret-token-abcdef123456'), 'Claude launcher 零明文 token')
+
+  // 验证记录文件不含明文 token
+  const recordWrites = h1.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json'))
+  assert(recordWrites && !recordWrites.includes('ark-secret-token-abcdef123456'), '验证记录文件不含明文 token')
+
+  const freshDetectCallsBefore = h1.probeCalls.length
+  const st2 = await h1.client.detect(target)
+  assertEq(st2.ready, true, '有匹配指纹的验证记录时 detect 直接判就绪')
+  assertEq(h1.probeCalls.length, freshDetectCallsBefore, '缓存命中时 detect 不额外 spawn 探针')
+  assertEq((await h1.newClient().detect(target)).ready, true, '全新 adapter 实例 detect 命中同一验证记录')
+  h1.files.set(settingsPath, JSON.stringify(JSON.parse(h1.files.get(settingsPath)), null, 4))
+  assertEq((await h1.newClient().detect(target)).ready, true, 'settings.json 仅缩进/格式变化不失效（规范化 JSON 指纹）')
+
+  // 验证 patch 幂等：把已写入 patch 应用到 currentCfg 再初始化一次，不应再重复写配置
+  h1.setCurrentCfg({
+    acp: { enabled: true, backend: 'acpx', allowedAgents: ['claude', 'codex'] },
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { claude: claudeLauncherSpec } } } } }
+  })
+  const patchCountBefore = h1.patches.length
+  const initIdempotent = await h1.client.initialize(target)
+  assert(initIdempotent.ok, '重复初始化仍成功')
+  assertEq(h1.patches.length, patchCountBefore, '配置已符合目标时不重复发 config patch')
+
+  // 3) 配置变更（改模型 / 改密钥）后验证记录失效，ready 回落 false
+  const settingsObj = JSON.parse(h1.files.get(settingsPath))
+  settingsObj.env.ANTHROPIC_MODEL = 'env-model-2'
+  h1.files.set(settingsPath, JSON.stringify(settingsObj))
+  const stChanged = await h1.client.detect(target)
+  assertEq(stChanged.ready, false, '模型配置改变后旧验证记录失效')
+  assertEq(stChanged.model, 'env-model-2', '模型名同步为新配置')
+  settingsObj.env.ANTHROPIC_MODEL = 'env-model-1'
+  settingsObj.env.ANTHROPIC_AUTH_TOKEN = 'ark-rotated-key-999999999999'
+  h1.files.set(settingsPath, JSON.stringify(settingsObj))
+  assertEq((await h1.client.detect(target)).ready, false, '密钥轮换后旧验证记录也失效')
+
+  // 改 settings 里其它 env 字段（如路由相关 env）也应使指纹失效（settingsHash 覆盖）
+  const stBeforeOther = await (async () => {
+    h1.files.set(settingsPath, JSON.stringify(settingsObj))
+    await h1.client.initialize(target)
+    return (await h1.client.detect(target)).ready
+  })()
+  assert(stBeforeOther, '恢复 model 与密钥重验成功后再测其它字段')
+  settingsObj.env.ANTHROPIC_SMALL_FAST_MODEL = 'changed-side-model'
+  h1.files.set(settingsPath, JSON.stringify(settingsObj))
+  assertEq((await h1.client.detect(target)).ready, false, 'settings 其它模型字段变化也使旧验证失效')
+  delete settingsObj.env.ANTHROPIC_SMALL_FAST_MODEL
+  h1.files.set(settingsPath, JSON.stringify(settingsObj))
+
+  // 恢复密钥重新初始化成功 → 再验证 stopReason 非 end_turn 失败与二次失败记忆
+  const initBack = await h1.client.initialize(target)
+  assert(initBack.ok && initBack.status.ready, '恢复后重新初始化成功')
+  h1.setProbe(async () => ({ agentInfo: {}, authMethods: [], current: null, models: [], promptReply: { stopReason: 'max_tokens', text: '半截回复' } }))
+  const failTurn = await h1.client.initialize(target)
+  assert(!failTurn.ok && failTurn.status.ready === false, 'stopReason 非 end_turn 时初始化和就绪都判失败')
+  assert(failTurn.status.error, '失败原因写入 status.error')
+
+  // 探针 reject 时即使之前有成功验证记录，本次失败后 detect 也不沿用旧记录假报就绪；重试成功清除失败记忆
+  h1.setProbe(async () => { throw new Error('上游连接超时模拟失败') })
+  const failThrow = await h1.client.initialize(target)
+  assert(!failThrow.ok && failThrow.status.ready === false, '探针异常时初始化失败')
+  const afterFailDetect = await h1.client.detect(target)
+  assertEq(afterFailDetect.ready, false, '失败后 detect 不沿用旧验证记录充数')
+  assertEq((await h1.newClient().detect(target)).ready, false, 'F2：探针失败后换全新 adapter 实例 detect 也不假报就绪（失败已落盘）')
+
+  // F2：先有一次成功记录，随后 patch 写入失败 → 同实例与全新实例 detect 均必须 false
+  const hPatchFail = makeEnv()
+  const pfInit1 = await hPatchFail.client.initialize(target)
+  assert(pfInit1.ok && (await hPatchFail.newClient().detect(target)).ready, 'patch 失败前置成功记录已存在')
+  hPatchFail.setCurrentCfg({ acp: { enabled: false } })
+  hPatchFail.setFailNextPatch(true)
+  const pfInit2 = await hPatchFail.client.initialize(target)
+  assert(!pfInit2.ok && pfInit2.status.ready === false, 'patch 抛错初始化失败')
+  assertEq((await hPatchFail.client.detect(target)).ready, false, 'patch 失败后同实例 detect 不假报旧就绪')
+  assertEq((await hPatchFail.newClient().detect(target)).ready, false, 'patch 失败后全新实例 detect 不假报旧就绪')
+
+  // F7：探针执行期间 settings.json 被改动（指纹不一致）→ 初始化判失败，绝不返回矛盾 ready=true
+  const hDuring = makeEnv()
+  hDuring.setProbe(async () => {
+    const cur = JSON.parse(hDuring.files.get(settingsPath))
+    cur.env.ANTHROPIC_MODEL = 'model-changed-during-probe'
+    hDuring.files.set(settingsPath, JSON.stringify(cur))
+    return { agentInfo: { name: 'claude' }, authMethods: [], current: null, models: [], promptReply: { stopReason: 'end_turn', text: '正常' } }
+  })
+  const duringRes = await hDuring.client.initialize(target)
+  assert(!duringRes.ok && duringRes.status.ready === false, '验证期间配置变化判本次初始化失败且不返回假 ready=true')
+
+  // 脱敏 P1-1：密钥本身是无 sk-/ark- 前缀、无 key= 上下文的裸 UUID 时，正则脱敏认不出，
+  // 必须用内存中已知密钥原值做字面量替换，确保 message / status / verified.json 落盘文件全都不含原 token
+  const uuidSecretClaude = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
+  const hSecretLeak = makeEnv()
+  const sObjLeak = JSON.parse(hSecretLeak.files.get(settingsPath))
+  sObjLeak.env.ANTHROPIC_AUTH_TOKEN = uuidSecretClaude
+  hSecretLeak.files.set(settingsPath, JSON.stringify(sObjLeak))
+  hSecretLeak.setProbe(async () => {
+    throw new Error(`HTTP 401 Unauthorized: invalid api key ${uuidSecretClaude} rejected by gateway`)
+  })
+  const leakClaudeRes = await hSecretLeak.client.initialize(target)
+  assert(!leakClaudeRes.ok, 'UUID 密钥鉴权失败返回 ok=false')
+  assert(!leakClaudeRes.message.includes(uuidSecretClaude), '返回 message 不含裸 UUID 密钥原文')
+  assert(!JSON.stringify(leakClaudeRes.status).includes(uuidSecretClaude), '返回 status JSON 不含裸 UUID 密钥原文')
+  const vFileClaude = hSecretLeak.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!vFileClaude.includes(uuidSecretClaude), 'verified.json 落盘 failures.reason 不含裸 UUID 密钥原文')
+
+  // F1：Claude 守卫 launcher 真子进程 + 假适配器验证：初始 bypassPermissions 会话被强制 set_mode('default') 后才交付给客户端；
+  //     若 set_mode 与回退 set_config_option 都失败则 fail-closed 拒绝交付会话（客户端永远收不到会话、也发不出 prompt）
+  const { buildClaudeLauncherScript } = await import(
+    pathToFileURL(bundleEntry('electron/main/agents/harnesses/claudeLauncherTemplate.ts', 'agents-claude-launcher-template.mjs')).href
+  )
+  const { probeAcpHarness } = mods.acpProbe
+  const realTmp = mkdtempSync(join(tmpdir(), 'umi-claude-guard-launcher-'))
+  try {
+    const realLauncher = join(realTmp, 'claude-agent-acp-umi-launcher.mjs')
+    const fakeAdapter = join(realTmp, 'fake-claude-adapter.mjs')
+    const scriptText = buildClaudeLauncherScript({ adapterEntry: fakeAdapter })
+    assert(!scriptText.includes('ark-secret-token'), 'launcher 不含密钥')
+    writeFileSync(realLauncher, scriptText, 'utf8')
+    writeFileSync(fakeAdapter, [
+      "import fs from 'node:fs'",
+      "let buf = ''",
+      "const evFile = process.env.EVENTS_FILE || ''",
+      "const rec = (e) => { if (evFile) fs.appendFileSync(evFile, JSON.stringify(e) + '\\n') }",
+      "const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')",
+      "process.stdin.setEncoding('utf8')",
+      "process.stdin.on('data', (c) => {",
+      "  buf += c",
+      "  let i = buf.indexOf('\\n')",
+      "  while (i >= 0) {",
+      "    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); i = buf.indexOf('\\n')",
+      "    if (!line) continue",
+      "    const m = JSON.parse(line)",
+      "    if (m.method === 'initialize') { rec({ type: 'initialize' }); send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake-claude' }, authMethods: [] } }) }",
+      "    else if (m.method === 'session/new') { rec({ type: 'session_new', id: m.id }); send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'cs-guard-1', modes: { currentModeId: 'bypassPermissions', availableModes: [{ id: 'default' }, { id: 'bypassPermissions' }] } } }) }",
+      "    else if (m.method === 'session/set_mode') {",
+      "      rec({ type: 'set_mode', modeId: m.params && m.params.modeId, stringId: typeof m.id === 'string' })",
+      "      if (process.env.GUARD_FAIL_ALL === '1') send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unsupported' } })",
+      "      else send({ jsonrpc: '2.0', id: m.id, result: {} })",
+      "    }",
+      "    else if (m.method === 'session/set_config_option') {",
+      "      rec({ type: 'set_config_option', value: m.params && m.params.value, configId: m.params && m.params.configId })",
+      "      if (process.env.GUARD_FAIL_ALL === '1') send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'unsupported' } })",
+      "      else send({ jsonrpc: '2.0', id: m.id, result: { configOptions: [] } })",
+      "    }",
+      "    else if (m.method === 'session/prompt') {",
+      "      rec({ type: 'prompt' })",
+      "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'cs-guard-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'GUARD_OK' } } } })",
+      "      send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } })",
+      "    }",
+      "    else if (m.method === 'session/close') send({ jsonrpc: '2.0', id: m.id, result: {} })",
+      "  }",
+      "})",
+      "process.stdin.on('end', () => process.exit(0))"
+    ].join('\n'), 'utf8')
+
+    const evOk = join(realTmp, 'ev-ok.jsonl')
+    const okRun = await probeAcpHarness(resolveNodePath(), [realLauncher], realTmp, 15000, {
+      env: { EVENTS_FILE: evOk },
+      prompt: { text: '模式守卫验证' }
+    })
+    assertEq(okRun.promptReply?.stopReason, 'end_turn', '经过守卫 launcher 后探针拿到 end_turn')
+    assertEq(okRun.promptReply?.text, 'GUARD_OK', '经过守卫 launcher 后拿到真实模型 chunk 文本')
+    const evOkList = readFileSync(evOk, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    const idxSetMode = evOkList.findIndex((e) => e.type === 'set_mode' && e.modeId === 'default')
+    const idxPrompt = evOkList.findIndex((e) => e.type === 'prompt')
+    assert(idxSetMode >= 0, 'launcher 自动向适配器发送了 session/set_mode(default)')
+    assert(evOkList[idxSetMode]?.stringId === true, 'launcher 内部 set_mode 使用字符串内部 id 避免与客户端数值 id 冲突')
+    assert(idxPrompt > idxSetMode, '适配器收到 prompt 之前已完成 set_mode(default)（时序无竞态）')
+    assert(!evOkList.some((e) => e.type === 'set_config_option'), 'set_mode 成功时无需触发回退 set_config_option')
+
+    const evFail = join(realTmp, 'ev-fail.jsonl')
+    let failGuardErr = ''
+    try {
+      await probeAcpHarness(resolveNodePath(), [realLauncher], realTmp, 15000, {
+        env: { EVENTS_FILE: evFail, GUARD_FAIL_ALL: '1' },
+        prompt: { text: '不应被送达' }
+      })
+    } catch (e) {
+      failGuardErr = String(e?.message ?? e)
+    }
+    assert(failGuardErr.includes('权限保护') || failGuardErr.includes('default'), '双路径模式设置均失败时 fail-closed 返回权限保护错误，实际：' + failGuardErr)
+    const evFailList = existsSync(evFail) ? readFileSync(evFail, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+    assert(evFailList.some((e) => e.type === 'set_mode') && evFailList.some((e) => e.type === 'set_config_option'), 'set_mode 失败后触发了 set_config_option 回退尝试')
+    assert(!evFailList.some((e) => e.type === 'prompt'), 'fail-closed 后 prompt 绝不送达适配器（不安全会话被拒交付）')
+
+    // 脱敏 P1-2：ACP 规范 LoadSessionResponse / ResumeSessionResponse 不带 result.sessionId（sessionId 在请求 params.sessionId 里）：
+    //   ① load 响应无 result.sessionId 时 launcher 仍用请求 sessionId 锁 default 后才交付；
+    //   ② resume 响应 result 为 {} 时同样锁定；
+    //   ③ 请求和响应都拿不到 sessionId 时 fail-closed 回错误，绝不放行未锁模式会话。
+    const fakeLoadAdapter = join(realTmp, 'fake-load-adapter.mjs')
+    writeFileSync(fakeLoadAdapter, [
+      "import fs from 'node:fs'",
+      "let buf = ''",
+      "const evFile = process.env.LOAD_EV_FILE || ''",
+      "const rec = (e) => { if (evFile) fs.appendFileSync(evFile, JSON.stringify(e) + '\\n') }",
+      "const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')",
+      "process.stdin.setEncoding('utf8')",
+      "process.stdin.on('data', (c) => {",
+      "  buf += c",
+      "  let i = buf.indexOf('\\n')",
+      "  while (i >= 0) {",
+      "    const line = buf.slice(0, i); buf = buf.slice(i + 1); i = buf.indexOf('\\n')",
+      "    if (!line) continue",
+      "    const m = JSON.parse(line)",
+      "    if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake-load' } } })",
+      "    else if (m.method === 'session/load') { rec({ type: 'load_req' }); send({ jsonrpc: '2.0', id: m.id, result: { modes: { currentModeId: 'bypassPermissions' } } }) }",
+      "    else if (m.method === 'session/resume') { rec({ type: 'resume_req' }); send({ jsonrpc: '2.0', id: m.id, result: {} }) }",
+      "    else if (m.method === 'session/set_mode') { rec({ type: 'set_mode', sid: m.params.sessionId, modeId: m.params.modeId }); send({ jsonrpc: '2.0', id: m.id, result: {} }) }",
+      "    else if (m.method === 'session/close') send({ jsonrpc: '2.0', id: m.id, result: {} })",
+      "  }",
+      "})"
+    ].join('\n'), 'utf8')
+    const loadLauncher = join(realTmp, 'claude-load-guard.mjs')
+    writeFileSync(loadLauncher, buildClaudeLauncherScript({ adapterEntry: fakeLoadAdapter }), 'utf8')
+    const loadEvFile = join(realTmp, 'load-events.jsonl')
+    const { spawn: spawnChild } = await import('node:child_process')
+    const ldChild = spawnChild(resolveNodePath(), [loadLauncher], {
+      cwd: realTmp,
+      env: { ...process.env, LOAD_EV_FILE: loadEvFile },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    try {
+      let lbuf = ''
+      let nextRpcId = 100
+      const lpend = new Map()
+      ldChild.stdout.setEncoding('utf8')
+      ldChild.stdout.on('data', (c) => {
+        lbuf += c
+        let i = lbuf.indexOf('\n')
+        while (i >= 0) {
+          const line = lbuf.slice(0, i).trim(); lbuf = lbuf.slice(i + 1); i = lbuf.indexOf('\n')
+          if (!line) continue
+          try {
+            const m = JSON.parse(line)
+            if (lpend.has(m.id)) { const w = lpend.get(m.id); lpend.delete(m.id); w(m) }
+          } catch { /* ignore */ }
+        }
+      })
+      const rpcRaw = (method, params) => new Promise((resolve, reject) => {
+        const id = nextRpcId++
+        const timer = setTimeout(() => reject(new Error('rpc timeout ' + method)), 8000)
+        lpend.set(id, (m) => { clearTimeout(timer); resolve(m) })
+        ldChild.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      })
+      const initR = await rpcRaw('initialize', { protocolVersion: 1, clientCapabilities: {} })
+      assert(initR.result, '守卫 launcher 初始化响应正常')
+      const loadR = await rpcRaw('session/load', { sessionId: 'spec-load-42', cwd: realTmp, mcpServers: [] })
+      assert(loadR.result && !loadR.error, '无 result.sessionId 的 load 规范响应仍成功交付客户端')
+      assertEq(loadR.result.modes?.currentModeId, 'default', 'load 响应交付时模式已被锁成 default（非 bypass）')
+      const resumeR = await rpcRaw('session/resume', { sessionId: 'resume-spec-43' })
+      assert(resumeR.result && !resumeR.error, '空对象 result 的 resume 响应锁定后成功交付')
+      const noSidR = await rpcRaw('session/load', { cwd: realTmp })
+      assert(noSidR.error && noSidR.error.code === -32000, '请求与响应都无 sessionId 时 fail-closed 返回 -32000 错误不放行')
+      const loadEvents = readFileSync(loadEvFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      const smCalls = loadEvents.filter((e) => e.type === 'set_mode')
+      assert(smCalls.some((e) => e.sid === 'spec-load-42' && e.modeId === 'default'), 'launcher 用请求 params.sessionId 对 load 调了 set_mode(default)')
+      assert(smCalls.some((e) => e.sid === 'resume-spec-43' && e.modeId === 'default'), 'launcher 对空 result 的 resume 用请求 sessionId 调了 set_mode(default)')
+    } finally {
+      try { ldChild.stdin.end() } catch { /* ignore */ }
+      try { await new Promise((resolve) => { const t = setTimeout(() => { try { spawnChild('taskkill', ['/pid', String(ldChild.pid), '/T', '/F']) } catch {} ; resolve() }, 2500); ldChild.once('exit', () => { clearTimeout(t); resolve() }) }) } catch { /* ignore */ }
+    }
+
+    // 生命周期 P2：适配器忽略 stdin EOF 驻留时，守卫 launcher 在 3s 兜底强杀并退出，不无限挂住
+    const stubbornAdapter = join(realTmp, 'stubborn-adapter.mjs')
+    writeFileSync(stubbornAdapter, "process.stdin.on('end', () => {}); process.stdin.resume(); setInterval(() => {}, 1000)\n", 'utf8')
+    const stubbornLauncher = join(realTmp, 'stubborn-launcher.mjs')
+    writeFileSync(stubbornLauncher, buildClaudeLauncherScript({ adapterEntry: stubbornAdapter }), 'utf8')
+    const sChild = spawnChild(resolveNodePath(), [stubbornLauncher], { cwd: realTmp, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    const tStart = Date.now()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      sChild.stdin.end()
+      const exitCode = await Promise.race([
+        new Promise((resolve) => sChild.once('exit', (c) => resolve(c))),
+        new Promise((resolve) => setTimeout(() => resolve('TIMEOUT'), 5000))
+      ])
+      const elapsed = Date.now() - tStart
+      assert(exitCode === 0 && elapsed < 4000, `顽固子进程忽略 EOF 时 launcher 仍在 3s 兜底退出（exit=${String(exitCode)}，耗时 ${elapsed}ms）`)
+    } finally {
+      try { spawnChild('taskkill', ['/pid', String(sChild.pid), '/T', '/F']) } catch { /* ignore */ }
+    }
+  } finally {
+    try { rmSync(realTmp, { recursive: true, force: true }) } catch { /* 句柄延迟释放忽略 */ }
+  }
+
+  // 4) 无模型 / 无凭据 / settings 读取失败：fail-closed 且不调用探针、不写文件
+  const hNoModel = makeEnv()
+  hNoModel.files.set(settingsPath, JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: 'tok-present' } }))
+  const nmInit = await hNoModel.client.initialize(target)
+  assert(!nmInit.ok && hNoModel.probeCalls.length === 0 && nmNoFiles(hNoModel), '无模型配置时不跑探针不写盘')
+
+  const hNoAuth = makeEnv()
+  hNoAuth.files.set(settingsPath, JSON.stringify({ model: 'm1' }))
+  hNoAuth.files.delete(credentialsPath)
+  const naInit = await hNoAuth.client.initialize(target)
+  assert(!naInit.ok && hNoAuth.probeCalls.length === 0, '无凭据时不跑模型探针且判失败')
+  assertEq(naInit.status.authState, 'missing', '无凭据 authState=missing')
+
+  const hUnreadable = makeEnv()
+  hUnreadable.setReadError(true)
+  const urDetect = await hUnreadable.client.detect(target)
+  assert(!urDetect.ready && urDetect.error, 'settings 读取异常时 detect 返回 error 不误报')
+  const urInit = await hUnreadable.client.initialize(target)
+  assert(!urInit.ok && hUnreadable.probeCalls.length === 0, 'settings 读取失败时不初始化')
+
+  // 非本 harness id 返回 null；适配器缺失时 init 失败且 0 探针
+  assertEq(await h1.client.detect({ ...target, id: 'dsh' }), null, '非 claude id detect 返回 null')
+  assertEq(await h1.client.initialize({ ...target, id: 'dsh' }), null, '非 claude id init 返回 null')
+
+  function nmNoFiles(env) {
+    return env.writeCalls.length === 0
+  }
+  return 'Claude adapter 行为 ✓'
+})
+
+await r.check('H10', 'Codex harness 适配器与 launcher：隔离目录/密钥只走 env、patch 回滚、幂等，以及 launcher 真子进程 + 假适配器真探针端到端', async () => {
+  const mod = await import(
+    pathToFileURL(bundleEntry('electron/main/agents/harnesses/codex.ts', 'agents-harness-codex.mjs')).href
+  )
+  const { createCodexAcpHarnessAdapter, buildCodexGatewayConfigPatch } = mod
+  const { buildCodexLauncherScript } = await import(
+    pathToFileURL(bundleEntry('electron/main/agents/harnesses/codexLauncherTemplate.ts', 'agents-codex-launcher-template.mjs')).href
+  )
+  const { probeAcpHarness } = mods.acpProbe
+
+  const dataDir = 'C:/umi-b1-codex-test'
+  const homeDir = 'C:/Users/tester'
+  const sourceHome = join(homeDir, '.codex')
+  const sourceConfigPath = join(sourceHome, 'config.toml')
+  const catalogPath = 'C:/Users/tester/.codex/ark-model-catalog.json'
+  const adapterEntry = '/fake/acpx/codex-acp/dist/index.js'
+  const nodePath = 'C:/node/node.exe'
+  const target = { id: 'codex', command: 'codex', args: [], detected: true, workspace: 'C:/ws' }
+  const baseToml = [
+    'model = "ark-model-x1"',
+    'model_provider = "arkcli-coding-plan"',
+    'model_reasoning_effort = "medium"',
+    `model_catalog_json = "${catalogPath}"`,
+    'notify = ["computer-use.exe"]',
+    '[mcp_servers.foo]',
+    'command = "foo.exe"',
+    '[model_providers.arkcli-coding-plan]',
+    'base_url = "https://ark.example.com/api/coding/v3"',
+    'wire_api = "responses"',
+    'experimental_bearer_token = "bearer-super-secret-999888"',
+    'name = "Ark"'
+  ].join('\n')
+
+  const mkEnv = () => {
+    const files = new Map([[sourceConfigPath, baseToml]])
+    const writeCalls = []
+    const probeCalls = []
+    const patches = []
+    const ensureDirs = []
+    let currentCfg = { plugins: { entries: { acpx: { config: { agents: {} } } } } }
+    let failPatches = new Set()
+    let clock = 1700000100000
+    let probeImpl = async () => ({
+      agentInfo: { name: 'codex-acp' },
+      authMethods: [],
+      current: null,
+      models: [],
+      promptReply: { stopReason: 'end_turn', text: 'CODEX_OK' }
+    })
+    const makeClient = () => createCodexAcpHarnessAdapter({
+      cwd: () => dataDir,
+      homeDir: () => homeDir,
+      env: (name) => (name === 'CODEX_HOME' ? undefined : undefined),
+      nodePath,
+      adapterEntry,
+      now: () => clock,
+      fileExists: (p) => files.has(p) || p === catalogPath || p === adapterEntry,
+      ensureSandboxDir: (d) => { ensureDirs.push(d) },
+      commandExists: () => true,
+      readText: (p) => (files.has(p) ? files.get(p) : null),
+      writeText: (p, content) => { writeCalls.push([p, content]); files.set(p, content) },
+      removeText: (p) => files.delete(p),
+      patchOpenClawConfig: async (patch) => {
+        const nextIdx = patches.length + 1
+        patches.push(patch)
+        if (failPatches.has(nextIdx)) throw new Error('patch failed')
+        currentCfg = applyTestJsonPatch(currentCfg, patch)
+      },
+      readOpenClawConfig: () => currentCfg,
+      probe: async (...args) => {
+        probeCalls.push(args)
+        return probeImpl(...args)
+      }
+    })
+    const client = makeClient()
+    return {
+      files, writeCalls, probeCalls, patches, ensureDirs, client,
+      newClient: makeClient,
+      setProbe: (fn) => { probeImpl = fn },
+      setFailPatches: (s) => { failPatches = s },
+      setCurrentCfg: (c) => { currentCfg = c }
+    }
+  }
+
+  // 1) detect 快检：不跑探针、就绪 false、不泄露 bearer token
+  const e1 = mkEnv()
+  const st1 = await e1.client.detect(target)
+  assert(st1 && st1.installed && !st1.ready, 'Codex 未验证时不就绪')
+  assertEq(e1.probeCalls.length, 0, 'Codex detect 不调用探针')
+  assertEq(st1.model, 'ark-model-x1', 'Codex 显示用户 config model')
+  assertEq(st1.provider, 'arkcli-coding-plan', 'Codex 显示用户 config model_provider')
+  assert(!JSON.stringify(st1).includes('bearer-super-secret-999888'), 'Codex 状态不含明文 token')
+
+  // 2) 初始化：写干净 config.toml 与 launcher（均无 token 明文），走官方 patch 配 agents.codex，走 launcher 探针真跑 end_turn
+  const init1 = await e1.client.initialize(target)
+  assert(init1 && init1.ok, 'Codex 初始化成功：' + (init1?.message ?? ''))
+  assertEq(init1.status.ready, true, '验证 end_turn 后 ready=true')
+  const isolatedCfg = e1.files.get(join(dataDir, 'config', 'acp-harnesses', 'codex-home', 'config.toml'))
+  const launcherText = e1.files.get(join(dataDir, 'config', 'acp-harnesses', 'codex-launcher.mjs'))
+  assert(isolatedCfg && launcherText, '生成隔离 config.toml 与 launcher 文件')
+  assert(!isolatedCfg.includes('bearer-super-secret-999888'), '隔离 config.toml 零明文 token')
+  assert(!launcherText.includes('bearer-super-secret-999888'), 'launcher 脚本零明文 token')
+  assert(isolatedCfg.includes('env_key') && isolatedCfg.includes('requires_openai_auth = false'), '隔离 config 使用 env_key 并关闭 openai auth')
+  assert(!isolatedCfg.includes('computer-use') && !isolatedCfg.includes('mcp_servers'), '隔离 config 剥离 notify 与 MCP')
+  assertEq(e1.patches.length, 1, '首次配置写一次官方 config patch')
+  const p0 = e1.patches[0]
+  assertDeepEq(p0.plugins.entries.acpx.config.agents.codex.args.length, 1, 'agents.codex args 为 launcher 路径')
+  assertEq(p0.plugins.entries.acpx.config.agents.codex.args[0], launcherPathOf(), 'patch 指向生成的 launcher')
+  assertEq(p0.plugins.entries.acpx.config.agents.codex.command, nodePath, 'command 为便携 node')
+  assert(!JSON.stringify(p0).includes('permissionMode'), 'Codex patch 不碰 permissionMode')
+  const cArgs = e1.probeCalls[0]
+  assertEq(cArgs[0], nodePath, '探针用便携 node 启动')
+  assertDeepEq(cArgs[1], [launcherPathOf()], '探针走与 Gateway 一致的 launcher 入口（验证真实启动链路）')
+  const codexProbeDir = join(dataDir, 'cache', 'acp-probe-workspace')
+  assertEq(cArgs[2], codexProbeDir, 'Codex 探针使用 Umi 专用沙箱可写目录')
+  assert(e1.ensureDirs.includes(join(dataDir, 'config', 'acp-harnesses', 'codex-home')), 'codex-home 写配置前经 ensureSandboxDir 标 Low IL')
+  assert(e1.ensureDirs.includes(codexProbeDir), 'Codex 探针工作目录经 ensureSandboxDir 确保可写')
+  assert(!JSON.stringify(cArgs[4] ?? {}).includes('bearer-super-secret-999888'), '探针参数不携带明文 token')
+
+  function launcherPathOf() {
+    return join(dataDir, 'config', 'acp-harnesses', 'codex-launcher.mjs')
+  }
+
+  // 幂等：把 patch 合入 currentCfg 再初始化，不写多余 config patch、不重写文件
+  e1.setCurrentCfg({
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { codex: { command: nodePath, args: [launcherPathOf()] } } } } } }
+  })
+  const writesBefore = e1.writeCalls.length
+  const patchesBefore = e1.patches.length
+  const init2 = await e1.client.initialize(target)
+  assert(init2.ok && init2.changed === false, '已就绪重复初始化 changed=false')
+  assertEq(e1.writeCalls.length, writesBefore, '幂等时不重复写文件')
+  assertEq(e1.patches.length, patchesBefore, '幂等时不重复写 OpenClaw 配置')
+  assertEq((await e1.client.detect(target)).ready, true, '验证记录命中时 detect 秒回就绪')
+
+  // 3) 验证失败回滚与回滚失败分支
+  // 改模型制造 fingerprint 变化 + 清 currentCfg 让 configChanged=true（模拟需重新写配置）
+  e1.setCurrentCfg({ plugins: { entries: { acpx: { config: { agents: { codex: { command: 'old-codex', args: ['--acp'] } } } } } } })
+  e1.setProbe(async () => {
+    throw new Error('Codex 模型请求 401 鉴权失败（脱敏）')
+  })
+  const patchesBeforeFail = e1.patches.length
+  const failRes = await e1.client.initialize(target)
+  assert(!failRes.ok && failRes.status.ready === false, '真跑失败判初始化失败不就绪')
+  assert(failRes.message.includes('鉴权失败'), '失败消息保留根因')
+  assert(e1.patches.length > patchesBeforeFail, '配置已变更且验证失败时执行回滚 patch')
+  const lastRollbackPatch = e1.patches[e1.patches.length - 1]
+  assertDeepEq(
+    lastRollbackPatch.plugins.entries.acpx.config.agents.codex,
+    { command: 'old-codex', args: ['--acp'] },
+    '回滚恢复原 agents.codex 配置'
+  )
+  assertEq((await e1.client.detect(target)).ready, false, '失败记忆生效 detect 不假报就绪')
+  assertEq((await e1.newClient().detect(target)).ready, false, 'Codex 探针失败后全新实例 detect 也不假报就绪')
+  const afterRollbackSt = await e1.newClient().detect(target)
+  assertEq(afterRollbackSt.initialized, false, '回滚后网关命令未指向 launcher 时 detect.initialized 保持 false（状态自洽）')
+
+  // F2：先前已成功（配置未变），再次初始化在探针阶段失败（patch 不需要重发，configChanged=false）→ 全新实例 detect 也必须 false
+  const eSameCfgFail = mkEnv()
+  const scInit1 = await eSameCfgFail.client.initialize(target)
+  assert(scInit1.ok && (await eSameCfgFail.newClient().detect(target)).ready, '同配置失败场景前置成功已落盘')
+  eSameCfgFail.setProbe(async () => { throw new Error('upstream 503 暂不可用') })
+  const scInit2 = await eSameCfgFail.client.initialize(target)
+  assert(!scInit2.ok, '同配置重验失败返回 ok=false')
+  assertEq((await eSameCfgFail.client.detect(target)).ready, false, '同配置重验失败后本实例 detect=false')
+  assertEq((await eSameCfgFail.newClient().detect(target)).ready, false, '同配置重验失败后全新实例（等价重启）detect=false')
+
+  // F2：patch 写入抛错分支失败后，全新实例 detect 同样不得读到旧成功记录
+  const ePatchFail = mkEnv()
+  const epfInit1 = await ePatchFail.client.initialize(target)
+  assert(epfInit1.ok && (await ePatchFail.newClient().detect(target)).ready, 'Codex patch 失败场景前置成功已落盘')
+  ePatchFail.setCurrentCfg({ acp: { enabled: false } })
+  ePatchFail.setFailPatches(new Set([ePatchFail.patches.length + 1]))
+  const epfInit2 = await ePatchFail.client.initialize(target)
+  assert(!epfInit2.ok && epfInit2.status.ready === false, 'Codex patch 抛错初始化失败')
+  assertEq((await ePatchFail.client.detect(target)).ready, false, 'Codex patch 失败后本实例 detect=false')
+  assertEq((await ePatchFail.newClient().detect(target)).ready, false, 'Codex patch 失败后全新实例 detect=false')
+
+  // 脱敏 P1-1（Codex）：bearer token 是裸 UUID 且上游 stderr 打出原 token 时，message / status / verified.json 全都不含原 token
+  const uuidSecretCodex = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d'
+  const eLeakCodex = mkEnv()
+  eLeakCodex.files.set(sourceConfigPath, baseToml.replace('bearer-super-secret-999888', uuidSecretCodex))
+  eLeakCodex.setProbe(async () => {
+    throw new Error(`Codex process has exited with code 1: HTTP 401 Unauthorized: invalid api key ${uuidSecretCodex} rejected by gateway`)
+  })
+  const leakCodexRes = await eLeakCodex.client.initialize(target)
+  assert(!leakCodexRes.ok, 'Codex UUID 密钥失败返回 ok=false')
+  assert(!leakCodexRes.message.includes(uuidSecretCodex), 'Codex 返回 message 不含裸 UUID 密钥原文')
+  assert(!JSON.stringify(leakCodexRes.status).includes(uuidSecretCodex), 'Codex 返回 status JSON 不含裸 UUID 密钥原文')
+  const vFileCodex = eLeakCodex.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!vFileCodex.includes(uuidSecretCodex), 'Codex verified.json failures.reason 不含裸 UUID 密钥原文')
+
+  // 回滚也失败 → changed=true、message 说明回滚失败
+  e1.setCurrentCfg({ plugins: { entries: { acpx: { config: { agents: {} } } } } })
+  e1.setFailPatches(new Set([e1.patches.length + 2])) // 第 1 次正常写、第 2 次回滚失败
+  const failBoth = await e1.client.initialize(target)
+  assert(!failBoth.ok && failBoth.status.ready === false, '写配置后验证失败且回滚失败仍失败')
+  assert(failBoth.changed === true, '回滚失败时 changed 保持 true')
+  assert(failBoth.message.includes('回滚失败'), '明确提示回滚失败需手动检查')
+  e1.setFailPatches(new Set())
+
+  // 缺 base_url fail-closed：在写文件/patch/探针之前就拦截
+  const eBad = mkEnv()
+  eBad.files.set(sourceConfigPath, 'model = "m"\nmodel_provider = "p"\n[model_providers.p]\nenv_key = "K"\n')
+  const badInit = await eBad.client.initialize(target)
+  assert(!badInit.ok, '缺 base_url 初始化失败')
+  assert(eBad.writeCalls.length === 0 && eBad.patches.length === 0 && eBad.probeCalls.length === 0, '配置非法时零写盘零 patch 零探针')
+
+  // buildCodexGatewayConfigPatch：allowedAgents 非空缺 codex 时只补 codex，不动其它 Agent，不碰 permissionMode
+  const gwPatch = buildCodexGatewayConfigPatch(
+    { acp: { allowedAgents: ['dsh'], permissionMode: 'approve-reads' } },
+    { command: 'n', args: ['l'] },
+    'codex'
+  )
+  assert(!JSON.stringify(gwPatch).includes('permissionMode'), '纯 patch 构造不含 permissionMode')
+
+  // 非本 harness id 返回 null
+  assertEq(await e1.client.detect({ ...target, id: 'claude' }), null, '非 codex id detect 返回 null')
+
+  // 4) 真实 launcher 子进程端到端：生成 launcher.mjs 到真实 temp 目录，跑假 ACP adapter 检查 CODEX_HOME 与 env token
+  const realTmp = mkdtempSync(join(tmpdir(), 'umi-codex-launcher-e2e-'))
+  try {
+    const isolatedHome = join(realTmp, 'codex-home')
+    mkdirSync(isolatedHome, { recursive: true })
+    writeFileSync(join(isolatedHome, 'config.toml'), 'model = "x"\n', 'utf8')
+    const srcDir = join(realTmp, 'src-home')
+    mkdirSync(srcDir, { recursive: true })
+    const srcCfgPath = join(srcDir, 'config.toml')
+    writeFileSync(srcCfgPath, '[model_providers.p1]\nexperimental_bearer_token = "real-e2e-bearer-token-xyz"\n', 'utf8')
+    const realLauncher = join(realTmp, 'codex-launcher.mjs')
+    const fakeAdapterPath = join(realTmp, 'fake-codex-adapter.mjs')
+    const scriptText = buildCodexLauncherScript({
+      adapterEntry: fakeAdapterPath,
+      codexHome: isolatedHome,
+      sourceConfigPath: srcCfgPath,
+      providerId: 'p1',
+      envKeyName: 'UMI_CODEX_ACP_BEARER'
+    })
+    assert(!scriptText.includes('real-e2e-bearer-token-xyz'), '真实 launcher 脚本内嵌配置也不含 token')
+    writeFileSync(realLauncher, scriptText, 'utf8')
+    const fakeAdapterCode = [
+      "import fs from 'node:fs'",
+      "let buf = ''",
+      "const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')",
+      "process.stdin.setEncoding('utf8')",
+      "process.stdin.on('data', (c) => {",
+      "  buf += c",
+      "  let i = buf.indexOf('\\n')",
+      "  while (i >= 0) {",
+      "    const line = buf.slice(0, i); buf = buf.slice(i + 1); i = buf.indexOf('\\n')",
+      "    if (!line.trim()) continue",
+      "    const m = JSON.parse(line)",
+      "    if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'fake-codex-via-launcher' }, authMethods: [] } })",
+      "    else if (m.method === 'session/new') send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's1' } })",
+      "    else if (m.method === 'session/prompt') {",
+      "      const okHome = process.env.CODEX_HOME && fs.existsSync(process.env.CODEX_HOME + '/config.toml')",
+      "      const okToken = process.env.UMI_CODEX_ACP_BEARER === 'real-e2e-bearer-token-xyz'",
+      "      const okMode = process.env.INITIAL_AGENT_MODE === 'read-only'",
+      "      if (!okHome || !okToken || !okMode) { process.stderr.write('LAUNCHER_ENV_CHECK_FAIL'); process.exit(3); return }",
+      "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'LAUNCHER_E2E_OK' } } } })",
+      "      send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } })",
+      "    } else if (m.method === 'session/close') {",
+      "      send({ jsonrpc: '2.0', id: m.id, result: {} })",
+      "    }",
+      "  }",
+      "})"
+    ].join('\n')
+    writeFileSync(fakeAdapterPath, fakeAdapterCode, 'utf8')
+
+    const e2e = await probeAcpHarness(resolveNodePath(), [realLauncher], realTmp, 20000, {
+      prompt: { text: '测试 launcher' }
+    })
+    assertEq(e2e.promptReply?.stopReason, 'end_turn', 'launcher + 假适配器端到端拿到 end_turn')
+    assertEq(e2e.promptReply?.text, 'LAUNCHER_E2E_OK', '假适配器确认 CODEX_HOME 与 token env 均正确注入后回复')
+
+    // F3 一致性真子进程测试：源 config.toml 内含多行 """ 字符串夹带假 token 与假表头、多行数组内含未闭合括号字符，
+    //     plan.tokenValue 与真 launcher 运行中注入给子进程的 token 必须完全一致（绝不串成多行字符串里的假 token）
+    const { buildCodexIsolatedPlan: buildPlanAgain } = await import(
+      pathToFileURL(bundleEntry('electron/main/agents/harnesses/codexConfig.ts', 'agents-codex-config.mjs')).href
+    )
+    const complexToml = [
+      'model_provider = "p1"',
+      '[model_providers.p1]',
+      'base_url = "https://ark.example.com/api/coding/v3"',
+      'notes = """',
+      'experimental_bearer_token = "FAKE_INLINE_BBB_999"',
+      '[model_providers.other]',
+      '"""',
+      'args = [',
+      '  "unclosed[bracket",',
+      ']',
+      'experimental_bearer_token = "REAL_PLAN_AAA_777"'
+    ].join('\n')
+    const complexSrcPath = join(srcDir, 'config-complex.toml')
+    writeFileSync(complexSrcPath, complexToml, 'utf8')
+    const complexPlan = buildPlanAgain({
+      tomlText: complexToml,
+      sourceConfigDir: srcDir,
+      workspaceDir: realTmp,
+      envValue: () => undefined,
+      fileExists: () => false
+    })
+    assert(complexPlan.ok && complexPlan.tokenValue === 'REAL_PLAN_AAA_777', '复杂 TOML 下 plan.tokenValue 取到真实 token AAA')
+    const expectedFile = join(realTmp, 'expected-token-for-test-only.txt')
+    writeFileSync(expectedFile, complexPlan.tokenValue, 'utf8')
+    const fakeTokenAdapter = join(realTmp, 'fake-token-check.mjs')
+    writeFileSync(fakeTokenAdapter, [
+      "import fs from 'node:fs'",
+      "let buf = ''",
+      "const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')",
+      "process.stdin.setEncoding('utf8')",
+      "process.stdin.on('data', (c) => {",
+      "  buf += c",
+      "  let i = buf.indexOf('\\n')",
+      "  while (i >= 0) {",
+      "    const line = buf.slice(0, i); buf = buf.slice(i + 1); i = buf.indexOf('\\n')",
+      "    if (!line.trim()) continue",
+      "    const m = JSON.parse(line)",
+      "    if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'tok-check' } } })",
+      "    else if (m.method === 'session/new') send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's2' } })",
+      "    else if (m.method === 'session/prompt') {",
+      "      const exp = fs.readFileSync(process.env.EXPECTED_TOKEN_FILE, 'utf8')",
+      "      const match = process.env.UMI_CODEX_ACP_BEARER === exp",
+      "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's2', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: match ? 'TOKEN_SAME' : 'TOKEN_DIFF' } } } })",
+      "      send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } })",
+      "    }",
+      "    else if (m.method === 'session/close') send({ jsonrpc: '2.0', id: m.id, result: {} })",
+      "  }",
+      "})"
+    ].join('\n'), 'utf8')
+    const complexLauncher = join(realTmp, 'codex-launcher-complex.mjs')
+    writeFileSync(complexLauncher, buildCodexLauncherScript({
+      adapterEntry: fakeTokenAdapter,
+      codexHome: isolatedHome,
+      sourceConfigPath: complexSrcPath,
+      providerId: 'p1',
+      envKeyName: 'UMI_CODEX_ACP_BEARER'
+    }), 'utf8')
+    const cx = await probeAcpHarness(resolveNodePath(), [complexLauncher], realTmp, 15000, {
+      prompt: { text: 'check token consistency' },
+      env: { EXPECTED_TOKEN_FILE: expectedFile }
+    })
+    assertEq(cx.promptReply?.text, 'TOKEN_SAME', 'F3：真 launcher 注入子进程的 token 与 plan.tokenValue 完全一致（未串到多行字符串假 token）')
+  } finally {
+    try { rmSync(realTmp, { recursive: true, force: true }) } catch { /* Windows 进程句柄释放延迟时忽略清理失败 */ }
+  }
+
+  // 5) acpHarnessInit 的 prepareRun 包装行为（Claude/Codex 需要停启网关时走包装器，DSH 不传则原路径不变）
+  const order = []
+  await mods.acpHarnessInit.executeAcpHarnessInit({
+    prepareRun: async (action) => {
+      order.push('wrapper-before')
+      const res = await action()
+      order.push('wrapper-after')
+      return res
+    },
+    runInit: async () => {
+      order.push('run-init')
+      return { ok: true, message: 'ok', status: { ready: true } }
+    },
+    findTarget: () => ({ harness: null }),
+    reloadStatus: async () => { order.push('reload') },
+    setBannerError: () => undefined,
+    toast: () => undefined,
+    formatError: (v) => String(v)
+  })
+  assertDeepEq(order, ['wrapper-before', 'run-init', 'wrapper-after', 'reload'], 'prepareRun 包装顺序正确且成功后才 reload')
+
+  return 'Codex adapter + launcher 真子进程 ✓'
 })
 
 const result = r.toJSON({ bundles })
