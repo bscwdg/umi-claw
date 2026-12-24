@@ -24,6 +24,8 @@ export interface AcpHarnessTarget {
   command: string
   args: string[]
   detected: boolean
+  /** acpx 运行时 DSH 的 invocation cwd（agent workspace），用于读 <cwd>/.env 与探针 cwd */
+  workspace?: string
 }
 
 export interface AcpHarnessClient {
@@ -80,7 +82,35 @@ function stripQuotes(value: string): string {
 }
 
 function stripInlineComment(value: string): string {
+  if (value.trim().startsWith('#')) return ''
   return value.replace(/\s+#.*$/, '')
+}
+
+/** 引号感知的标量解析：引号内 # 不当注释，未加引号才按「空白+#」截断 */
+function parseYamlScalar(raw: string): string {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    const quote = trimmed[0]
+    let out = ''
+    for (let i = 1; i < trimmed.length; i += 1) {
+      const ch = trimmed[i]
+      if (ch === '\\' && quote === '"' && i + 1 < trimmed.length) {
+        out += trimmed[i + 1]
+        i += 1
+        continue
+      }
+      if (quote === "'" && ch === "'" && trimmed[i + 1] === "'") {
+        out += "'"
+        i += 1
+        continue
+      }
+      if (ch === quote) return out
+      out += ch
+    }
+    return stripInlineComment(trimmed).trim()
+  }
+  return stripInlineComment(trimmed).trim()
 }
 
 interface ParsedDshEntry {
@@ -93,60 +123,92 @@ interface ParsedDshEntry {
 /** 解析 dump 中指定 id 的 config 字段（acp / llm-deepseek）。 */
 function parseDshEntryFields(text: string, targetId: string): ParsedDshEntry {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
-  let inEntry = false
-  let entryIndent = -1
-  let inConfig = false
-  let configIndent = -1
-  let provider: string | undefined
-  let model: string | undefined
-  let apiKeyEnv: string | undefined
-  let disabled: boolean | undefined
+  interface EntryState extends ParsedDshEntry {
+    id: string
+    entryIndent: number
+    entryFieldIndent: number | null
+    inConfig: boolean
+    configIndent: number
+    configFieldIndent: number | null
+  }
+  let current: EntryState | null = null
+  const matched: EntryState[] = []
+  const finish = (): void => {
+    if (current && current.id === targetId) matched.push(current)
+    current = null
+  }
   for (const line of lines) {
-    const idMatch = line.match(/^(\s*)-\s+id:\s*(.+?)\s*$/)
-    if (idMatch) {
-      const indent = idMatch[1].length
-      if (inEntry && indent > entryIndent) continue
-      const rawId = stripQuotes(stripInlineComment(idMatch[2]))
-      inEntry = rawId === targetId
-      entryIndent = indent
-      inConfig = false
-      configIndent = -1
-      continue
-    }
-    if (!inEntry) continue
     const trimmed = line.trim()
     if (!trimmed || trimmed.startsWith('#')) continue
     const indent = line.length - line.trimStart().length
-    const disabledMatch = trimmed.match(/^disabled:\s*(.+)$/)
-    if (disabledMatch) {
-      const value = stripQuotes(stripInlineComment(disabledMatch[1]))
-      if (value === 'true') disabled = true
-      else if (value === 'false') disabled = false
+    const idMatch = line.match(/^(\s*)-\s+id:\s*(.+?)\s*$/)
+    if (idMatch && (!current || indent <= current.entryIndent)) {
+      finish()
+      current = {
+        id: parseYamlScalar(idMatch[2]),
+        entryIndent: indent,
+        entryFieldIndent: null,
+        inConfig: false,
+        configIndent: -1,
+        configFieldIndent: null
+      }
       continue
     }
-    if (/^config:\s*(?:#.*)?$/.test(trimmed)) {
-      inConfig = true
-      configIndent = indent
+    // 其它字段开头的列表项（例如 `- name:`）同样是新条目边界，避免把下一条的 config 漏进当前条目
+    if (current && indent <= current.entryIndent && /^\s*-\s+/.test(line)) {
+      finish()
       continue
     }
-    if (!inConfig) continue
-    if (indent <= configIndent) {
-      inConfig = false
+    if (!current) continue
+    if (indent <= current.entryIndent) continue
+    if (current.entryFieldIndent === null) {
+      current.entryFieldIndent = indent
+    }
+    if (indent === current.entryFieldIndent) {
+      const entryField = trimmed.match(/^([A-Za-z0-9_-]+):\s*(.*)$/)
+      if (!entryField) continue
+      if (entryField[1] === 'disabled') {
+        const value = parseYamlScalar(entryField[2])
+        if (value === 'true') current.disabled = true
+        else if (value === 'false') current.disabled = false
+        else if (value.startsWith('!!js')) {
+          // DSH 的 !!js 表达式可能嵌套在 dump 里；无法求值时按禁用处理（fail-closed，不自动改配置）
+          const literal = value.match(/^!!js\s+['"]?(true|false)['"]?$/)
+          current.disabled = literal ? literal[1] === 'true' : true
+        }
+        current.inConfig = false
+        continue
+      }
+      if (entryField[1] === 'config' && /^(?:#.*)?$/.test(entryField[2].trim())) {
+        current.inConfig = true
+        current.configIndent = indent
+        current.configFieldIndent = null
+        continue
+      }
+      current.inConfig = false
       continue
     }
-    const field = trimmed.match(/^(provider|model|apiKeyEnv):\s*(.+)$/)
+    if (!current.inConfig || indent <= current.configIndent) continue
+    if (current.configFieldIndent === null) {
+      current.configFieldIndent = indent
+    }
+    if (indent !== current.configFieldIndent) continue
+    const field = trimmed.match(/^(provider|model|apiKeyEnv):\s*(.*)$/)
     if (!field) continue
-    const value = stripQuotes(stripInlineComment(field[2]))
+    const value = parseYamlScalar(field[2])
     if (!value) continue
-    if (field[1] === 'provider') provider = value
-    else if (field[1] === 'model') model = value
-    else apiKeyEnv = value
+    if (field[1] === 'provider') current.provider = value
+    else if (field[1] === 'model') current.model = value
+    else current.apiKeyEnv = value
   }
+  finish()
+  const entry = matched.at(-1)
+  if (!entry) return {}
   return {
-    ...(provider ? { provider } : {}),
-    ...(model ? { model } : {}),
-    ...(apiKeyEnv ? { apiKeyEnv } : {}),
-    ...(disabled === true ? { disabled: true } : {})
+    ...(entry.provider ? { provider: entry.provider } : {}),
+    ...(entry.model ? { model: entry.model } : {}),
+    ...(entry.apiKeyEnv ? { apiKeyEnv: entry.apiKeyEnv } : {}),
+    ...(entry.disabled === true ? { disabled: true } : {})
   }
 }
 
@@ -248,15 +310,18 @@ export function parseDshCredentials(
   return { account, apiKey }
 }
 
-function dotenvHasKey(text: string, key: string): boolean {
+type DotenvKeyState = 'absent' | 'empty' | 'set'
+
+function dotenvKeyState(text: string, key: string): DotenvKeyState {
+  let state: DotenvKeyState = 'absent'
   for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
     const trimmed = line.trim()
     if (!trimmed || trimmed.startsWith('#')) continue
     const match = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/)
     if (!match || match[1] !== key) continue
-    if (isNonEmptyScalar(stripInlineComment(match[2]).trim())) return true
+    state = isNonEmptyScalar(stripInlineComment(match[2]).trim()) ? 'set' : 'empty'
   }
-  return false
+  return state
 }
 
 function yamlScalar(value: string): string {
@@ -813,24 +878,36 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
     join(profileDir(profileName), 'cordis.patch.yml')
   const credentialsPath = (): string => join(dshHomeFor(), '.credentials.yaml')
 
-  const readAuth = (apiKeyName = 'DEEPSEEK_API_KEY'): DshCredentialsState => {
+  const readAuth = (
+    apiKeyName = 'DEEPSEEK_API_KEY',
+    workspace?: string
+  ): DshCredentialsState => {
     const parsed = parseDshCredentials(readText(credentialsPath()) ?? '', apiKeyName)
-    const envKey = (env(apiKeyName) ?? '').trim()
-    const dotenvHome = dotenvHasKey(readText(join(dshHomeFor(), '.env')) ?? '', apiKeyName)
+    const processEnv = env(apiKeyName)
+    // DSH 的 loadLayeredEnv 优先级：process.env > 调用 cwd .env > DSH_HOME/.env（后层不覆盖前层，
+    // 空值也会锁住该变量）；不能简单 OR 各层，否则 workspace 空值 + home 有值会误报已配置。
+    const workspaceState = workspace
+      ? dotenvKeyState(readText(join(workspace, '.env')) ?? '', apiKeyName)
+      : 'absent'
+    const homeState = dotenvKeyState(readText(join(dshHomeFor(), '.env')) ?? '', apiKeyName)
+    let envKeyConfigured: boolean
+    if (processEnv !== undefined && processEnv.length > 0) envKeyConfigured = true
+    else if (workspaceState !== 'absent') envKeyConfigured = workspaceState === 'set'
+    else envKeyConfigured = homeState === 'set'
     return {
       account: parsed.account,
-      // 不读 dataDir/.env：acpx 运行时 dsh 的 cwd 是 agent workspace，那里才是它认的
-      // <cwd>/.env；宿主按 dataDir 读会把运行时看不到的 Key 误判成已配置。
-      apiKey: parsed.apiKey || envKey.length > 0 || dotenvHome
+      // 只读 acpx 实际使用的 workspace 的 .env（与运行时 cwd 同源），不再把 dataDir/.env 算进来。
+      apiKey: parsed.apiKey || envKeyConfigured
     }
   }
 
   const targetDetails = (
     target: AcpHarnessTarget
-  ): { command: string; args: string[]; profileName: string } => {
+  ): { command: string; args: string[]; profileName: string; workspace: string } => {
     const command = target.command.trim() || 'dsh'
     const args = target.args.length ? target.args : ['--profile', 'acp']
-    return { command, args, profileName: profileNameFromArgs(args) }
+    const workspace = target.workspace?.trim() || cwd()
+    return { command, args, profileName: profileNameFromArgs(args), workspace }
   }
   const executableFor = (command: string): string => findCommand(command) ?? command
 
@@ -852,7 +929,8 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
       }
     }
     const profilePresent = readText(profileJsonPath(profileName)) !== null
-    let auth = readAuth()
+    const dotenvWorkspace = target.workspace?.trim() || undefined
+    let auth = readAuth(undefined, dotenvWorkspace)
     const base = (
       currentAuth: DshCredentialsState,
       apiKeyEnv = 'DEEPSEEK_API_KEY'
@@ -890,7 +968,7 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
     }
     const dumpText = String(dump.stdout ?? '')
     const apiKeyEnv = parseDshApiKeyEnv(dumpText) ?? 'DEEPSEEK_API_KEY'
-    if (apiKeyEnv !== 'DEEPSEEK_API_KEY') auth = readAuth(apiKeyEnv)
+    if (apiKeyEnv !== 'DEEPSEEK_API_KEY') auth = readAuth(apiKeyEnv, dotenvWorkspace)
     const config = parseDshConfigDump(dumpText)
     const initialized = Boolean(config.provider && config.model) && !config.disabled
     if (!config.provider || !config.model) {
@@ -947,7 +1025,7 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
   const initializeDsh = async (
     target: AcpHarnessTarget
   ): Promise<AcpHarnessInitResultView> => {
-    const { command, args, profileName } = targetDetails(target)
+    const { command, args, profileName, workspace } = targetDetails(target)
     let status = await detectDsh(target)
     if (!status.installed) {
       return failed(status, false, '未检测到 dsh；请先安装 @deepseek-ai/dsh 后重试')
@@ -995,12 +1073,15 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
     }
     let probeResult: AcpProbeResult
     try {
-      probeResult = await probe(executableFor(command), args, cwd(), ACP_PROBE_TIMEOUT_MS)
+      probeResult = await probe(executableFor(command), args, workspace, ACP_PROBE_TIMEOUT_MS)
     } catch (error) {
       const message = `DSH ACP 握手失败：${errorText(error) || '未知错误'}`
       return failed({ ...status, ready: false, error: message }, changed, message)
     }
-    const auth = readAuth(status.apiKeyEnv ?? 'DEEPSEEK_API_KEY')
+    const auth = readAuth(
+      status.apiKeyEnv ?? 'DEEPSEEK_API_KEY',
+      target.workspace?.trim() || undefined
+    )
     const targetModel = selectTargetModel(probeResult, auth)
     if (!targetModel) {
       return failed(
@@ -1056,7 +1137,7 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
     }
     let verify: AcpProbeResult
     try {
-      verify = await probe(executableFor(command), args, cwd(), ACP_PROBE_TIMEOUT_MS)
+      verify = await probe(executableFor(command), args, workspace, ACP_PROBE_TIMEOUT_MS)
     } catch (error) {
       const restored = rollback()
       verificationFailures.add(failedKey)

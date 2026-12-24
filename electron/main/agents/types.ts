@@ -286,6 +286,8 @@ export interface AcpStatusView {
 export interface AcpSetupResultView {
   status: AcpStatusView
   installedPlugin: boolean
+  /** 配置已写入但插件 registry 等非致命步骤失败时的告警 */
+  warning?: string
 }
 
 export interface WorkboardEnableResultView {

@@ -4,7 +4,7 @@
 // applyOpenClawConfigPatch（串行队列 + schema 校验），不直接写 openclaw.json，也不动 SQLite。
 // IPC 层只依赖 AgentsClient 接口，验收可注入假 runner / configText / applyPatch。
 
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { CHARACTER_AGENT_ID } from '../character/agentConfig'
 import {
@@ -523,6 +523,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       : !statusBefore.pluginEntryPresent
 
     let installedPlugin = false
+    let setupWarning: string | undefined
     if (needInstall) {
       const installAcpx = async (): Promise<CliRunResult> => {
         try {
@@ -560,21 +561,32 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       try {
         refreshed = await installCli.run(['plugins', 'registry', '--refresh'])
       } catch {
-        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '刷新插件 registry 失败')
+        refreshed = { code: -1, stdout: '', stderr: 'registry refresh threw' }
       }
       if (refreshed.code !== 0 && isTransientPluginFailure(refreshed)) {
         await wait(1500)
         try {
           refreshed = await installCli.run(['plugins', 'registry', '--refresh'])
         } catch {
-          throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '刷新插件 registry 失败')
+          refreshed = { code: -1, stdout: '', stderr: 'registry refresh threw' }
         }
       }
       if (refreshed.code !== 0) {
+        // registry 只是本地索引；刷新失败不应把已经装好的 acpx 和 ACP 配置一起判死。
+        setupWarning = 'acpx 已安装/配置，但刷新插件 registry 失败；如网关未加载 acpx，请稍后重试或重启网关'
+      }
+    }
+    if (needInstall) {
+      const finalPresence = await listAcpxPlugin(cli)
+      if (finalPresence.checked && !finalPresence.installed) {
         throw new AppError(
           ERROR_CODES.PLUGIN_OPERATION_FAILED,
-          '刷新插件 registry 失败，请检查 OpenClaw 日志'
+          '安装 acpx 插件失败：plugins install 已完成但 plugins list 未发现 acpx'
         )
+      }
+      if (!finalPresence.checked) {
+        setupWarning =
+          setupWarning ?? 'acpx 已安装/配置，但 plugins list 无法复核安装状态'
       }
     }
     const current = readConfig()
@@ -586,8 +598,54 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     await patchConfig(buildAcpConfigPatch(config, status))
     return {
       status: readAcpStatus(readConfig().config, commandExists),
-      installedPlugin
+      installedPlugin,
+      ...(setupWarning ? { warning: setupWarning } : {})
     }
+  }
+
+  const resolveMainWorkspace = (): string | undefined => {
+    const { config } = readConfig()
+    const root = asRecord(config)
+    const agents = asRecord(root?.agents)
+    const defaults = asRecord(agents?.defaults)
+    const entries = asRecord(agents?.entries)
+    const main = asRecord(entries?.main)
+    const gatewayEnv = buildOpenClawEnv(options.dataDir, options.nodePath)
+    const cwdBase = openClawPaths.installDir(options.dataDir)
+    const osHome =
+      gatewayEnv.HOME?.trim() || gatewayEnv.USERPROFILE?.trim() || options.dataDir
+    const rawOpenClawHome = gatewayEnv.OPENCLAW_HOME?.trim()
+    const homeBase = rawOpenClawHome
+      ? rawOpenClawHome === '~'
+        ? osHome
+        : rawOpenClawHome.startsWith('~/') || rawOpenClawHome.startsWith('~\\')
+          ? resolve(osHome, rawOpenClawHome.slice(2))
+          : resolve(cwdBase, rawOpenClawHome)
+      : osHome
+    // 对齐 OpenClaw resolveAgentWorkspaceDir(main)：entry.workspace 优先；只有 legacy 单 main
+    // roster 时用 defaults.workspace；出现其它 agent（如 feiyu）后主 Agent 落在 defaults.workspace/main。
+    const entryIds = Object.keys(entries ?? {}).map((id) => id.toLowerCase())
+    const hasOtherAgents = entryIds.some((id) => id !== 'main')
+    const entryWorkspace = asString(main?.workspace)?.trim()
+    const defaultsWorkspace = asString(defaults?.workspace)?.trim()
+    const raw =
+      entryWorkspace ??
+      (defaultsWorkspace
+        ? hasOtherAgents
+          ? join(defaultsWorkspace, 'main')
+          : defaultsWorkspace
+        : undefined)
+    const value = raw?.trim()
+    if (!value) return undefined
+    const expanded =
+      value === '~'
+        ? homeBase
+        : value.startsWith('~/') || value.startsWith('~\\')
+          ? resolve(homeBase, value.slice(2))
+          : isAbsolute(value)
+            ? value
+            : resolve(cwdBase, value)
+    return existsSync(expanded) ? expanded : undefined
   }
 
   const acpHarnessTarget = (agent: {
@@ -600,7 +658,8 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     id: agent.id,
     command: agent.command ?? agent.detectedCommand ?? '',
     args: agent.args,
-    detected: agent.detected
+    detected: agent.detected,
+    workspace: resolveMainWorkspace()
   })
 
   // harness 检测只补充状态，不因本机 DSH 配置缺失拖垮整个 ACP 检测。

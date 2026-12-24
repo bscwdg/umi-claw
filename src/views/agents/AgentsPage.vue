@@ -708,12 +708,16 @@ async function setupAcp(): Promise<void> {
     const result = await runWithGatewayStopped(() => window.api.agents.acp.setup())
     acpStatus.value = result.status
     await loadAcpStatus()
-    showToast(
-      result.installedPlugin
-        ? '已安装 acpx 插件并写入 ACP 配置；网关运行中会自动重启生效'
-        : 'ACP 配置已写入；网关运行中会自动重启生效',
-      'success'
-    )
+    if (result.warning) {
+      showToast(result.warning, 'warning')
+    } else {
+      showToast(
+        result.installedPlugin
+          ? '已安装 acpx 插件并写入 ACP 配置；网关运行中会自动重启生效'
+          : 'ACP 配置已写入；网关运行中会自动重启生效',
+        'success'
+      )
+    }
   } catch (value) {
     acpError.value = errorMessage(value, '配置 ACP Agent 失败')
     showToast(acpError.value, 'error')

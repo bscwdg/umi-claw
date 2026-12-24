@@ -6,7 +6,7 @@
 //   3) IPC 用 fake registrar 验证通道/信封/参数校验。
 
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -1714,13 +1714,19 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   let config = { plugins: { entries: {} } }
   const calls = []
   const patches = []
+  let acpxInstalled = false
   const runner = {
     async run(args) {
       calls.push(args)
       if (args[0] === 'plugins' && args[1] === 'list') {
-        return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+        return {
+          code: 0,
+          stdout: JSON.stringify({ plugins: acpxInstalled ? [{ id: 'acpx' }] : [] }),
+          stderr: ''
+        }
       }
       if (args[0] === 'plugins' && args[1] === 'install') {
+        acpxInstalled = true
         return { code: 0, stdout: '{}', stderr: '' }
       }
       if (args[0] === 'plugins' && args[1] === 'registry') {
@@ -1746,6 +1752,7 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   assertDeepEq(calls[0], ['plugins', 'list', '--json'], '先核验插件列表')
   assertDeepEq(calls[1], ['plugins', 'install', 'npm:@openclaw/acpx', '--force'], '安装参数')
   assertDeepEq(calls[2], ['plugins', 'registry', '--refresh'], '安装后刷新 registry')
+  assertDeepEq(calls[3], ['plugins', 'list', '--json'], '安装完成后用 plugins list 复核')
   assertDeepEq(
     patches[0],
     {
@@ -1805,6 +1812,7 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
 
   // 条目存在但 plugins list 表明实际未安装：仍需安装（F2）
   const entryOnly = []
+  let entryOnlyInstalled = false
   const entryOnlyClient = createAgentsClient({
     dataDir: 'C:/fake-umi',
     nodePath: 'C:/fake-node',
@@ -1812,7 +1820,14 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
       async run(args) {
         entryOnly.push(args)
         if (args[0] === 'plugins' && args[1] === 'list') {
-          return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+          return {
+            code: 0,
+            stdout: JSON.stringify({ plugins: entryOnlyInstalled ? [{ id: 'acpx' }] : [] }),
+            stderr: ''
+          }
+        }
+        if (args[0] === 'plugins' && args[1] === 'install') {
+          entryOnlyInstalled = true
         }
         return { code: 0, stdout: '{}', stderr: '' }
       }
@@ -1866,7 +1881,7 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   })
   const verified = await verifiedClient.setupAcp()
   assertEq(verified.installedPlugin, true, 'install 返回失败但已落盘时仍视为安装成功')
-  assertEq(verifiedListCalls, 2, '失败后二次核验 plugins list')
+  assertEq(verifiedListCalls, 3, '失败后二次核验 + 最终复核 plugins list')
   assert(
     verifiedCalls.some((call) => call[0] === 'plugins' && call[1] === 'registry'),
     '二次核验成功后继续刷新 registry'
@@ -1877,6 +1892,7 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   const retryCalls = []
   const retryPatches = []
   let retryInstallCount = 0
+  let retryInstalled = false
   const retryClient = createAgentsClient({
     dataDir: 'C:/fake-umi',
     nodePath: 'C:/fake-node',
@@ -1884,7 +1900,11 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
       async run(args) {
         retryCalls.push(args)
         if (args[0] === 'plugins' && args[1] === 'list') {
-          return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+          return {
+            code: 0,
+            stdout: JSON.stringify({ plugins: retryInstalled ? [{ id: 'acpx' }] : [] }),
+            stderr: ''
+          }
         }
         if (args[0] === 'plugins' && args[1] === 'install') {
           retryInstallCount += 1
@@ -1895,6 +1915,7 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
               stderr: 'Another plugin or config operation is already running'
             }
           }
+          retryInstalled = true
           return { code: 0, stdout: '{}', stderr: '' }
         }
         return { code: 0, stdout: '{}', stderr: '' }
@@ -1939,6 +1960,55 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
     'PLUGIN_OPERATION_FAILED',
     '确认未安装时仍报安装失败'
   )
+
+  // F2e：install 返回 0 但 plugins list 仍找不到 acpx → 必须判失败，不能假成功
+  const zeroButMissing = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify({ plugins: { entries: {} } }),
+    applyPatch: async () => ({ ok: true }),
+    commandExists: () => false
+  })
+  await assertReject(
+    () => zeroButMissing.setupAcp(),
+    'PLUGIN_OPERATION_FAILED',
+    'install 成功但最终核验缺失仍判失败'
+  )
+
+  // registry 刷新失败只告警，不阻断已安装插件继续写 ACP 配置
+  const registryWarnPatches = []
+  const registryWarnClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [{ id: 'acpx' }] }), stderr: '' }
+        }
+        if (args[0] === 'plugins' && args[1] === 'registry') {
+          return { code: 1, stdout: '', stderr: 'registry locked' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify({ plugins: { entries: {} } }),
+    applyPatch: async (patch) => {
+      registryWarnPatches.push(patch)
+      return { ok: true }
+    },
+    commandExists: () => false
+  })
+  const registryWarn = await registryWarnClient.setupAcp()
+  assert(/registry/.test(registryWarn.warning ?? ''), 'registry 刷新失败以 warning 返回')
+  assertEq(registryWarnPatches.length, 1, 'registry 失败仍继续写 ACP 配置')
 
   // 已有 allowedAgents：patch 追加 5 个外部 Agent，保留原顺序
   const whitelistPatches = []
@@ -2117,6 +2187,39 @@ await r.check('H1', 'DSH harness 解析：dump config / 凭据键 / acp profile 
     ),
     'CUSTOM_DEEPSEEK_KEY',
     '读取 llm-deepseek 的 apiKeyEnv'
+  )
+  assertDeepEq(
+    parseDshConfigDump(
+      '- id: acp\n  config:\n    routes:\n      provider: evil\n      model: evil\n    provider: deepseek-account\n    model: deepseek-flash\n'
+    ),
+    { provider: 'deepseek-account', model: 'deepseek-flash' },
+    '只认 config 直接子字段，嵌套 provider/model 不覆盖'
+  )
+  assertDeepEq(
+    parseDshConfigDump(
+      '- id: acp\n  disabled: !!js "true"\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n'
+    ),
+    { provider: 'deepseek-account', model: 'deepseek-flash', disabled: true },
+    '!!js 布尔表达式按禁用处理（fail-closed）'
+  )
+  assertEq(
+    parseDshApiKeyEnv(
+      '- id: llm-deepseek\n  config:\n    apiKeyEnv: "A # B"\n'
+    ),
+    'A # B',
+    '引号内 # 不当作行内注释'
+  )
+  assertDeepEq(
+    parseDshConfigDump(
+      '- id: acp\n  config:\n    provider: a\n    model: b\n- name: other\n  config:\n    provider: evil\n    model: evil\n'
+    ),
+    { provider: 'a', model: 'b' },
+    '非 -id 开头的下一个条目不得把 config 漏进 acp'
+  )
+  assertEq(
+    parseDshApiKeyEnv("- id: llm-deepseek\n  config:\n    apiKeyEnv: 'it''s'\n"),
+    "it's",
+    '单引号 YAML 的 \'\' 转义可解析'
   )
   const fresh = applyDshAcpModelPatch('# header\n[]\n', 'deepseek-account', 'deepseek-flash')
   assert(fresh.includes('provider: deepseek-account'), '写入 provider')
@@ -2456,6 +2559,66 @@ await r.check('H2', 'DSH harness 状态与初始化：创建 profile、按认证
   assertEq(dotenvStatus.apiKeyConfigured, true, 'DSH_HOME/.env 生效')
   assertEq(dotenvStatus.ready, true, 'official 模型就绪')
 
+  // 10b) acpx 运行时 cwd=agent workspace：只认 workspace/.env，不拿 dataDir/cwd 的 .env
+  const workspaceDir = join(dshHome, 'workspace')
+  const workspaceDotenv = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n'],
+      [join(workspaceDir, '.env'), 'DEEPSEEK_API_KEY=sk-workspace\n']
+    ]
+  })
+  const workspaceStatus = await workspaceDotenv.client.detect({ ...target, workspace: workspaceDir })
+  assertEq(workspaceStatus.apiKeyConfigured, true, 'workspace/.env 的 Key 生效')
+  assertEq(workspaceStatus.ready, true, 'workspace 认证就绪')
+  const workspaceEmpty = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n'],
+      [join(workspaceDir, '.env'), 'DEEPSEEK_API_KEY=\n'],
+      [join(dshHome, '.env'), 'DEEPSEEK_API_KEY=sk-home-valid\n']
+    ]
+  })
+  const workspaceEmptyStatus = await workspaceEmpty.client.detect({ ...target, workspace: workspaceDir })
+  assertEq(workspaceEmptyStatus.apiKeyConfigured, false, 'workspace 空值锁住变量，home 层不能覆盖')
+  const workspaceComment = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n'],
+      [join(workspaceDir, '.env'), 'DEEPSEEK_API_KEY= # comment\n'],
+      [join(dshHome, '.env'), 'DEEPSEEK_API_KEY=sk-home-valid\n']
+    ]
+  })
+  const workspaceCommentStatus = await workspaceComment.client.detect({ ...target, workspace: workspaceDir })
+  assertEq(workspaceCommentStatus.apiKeyConfigured, false, '注释掉的值不算 Key，且锁住 home 回退')
+  const workspaceEnvEmpty = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n'],
+      [join(workspaceDir, '.env'), 'DEEPSEEK_API_KEY=sk-workspace\n']
+    ],
+    envExtra: { DEEPSEEK_API_KEY: '' }
+  })
+  const workspaceEnvEmptyStatus = await workspaceEnvEmpty.client.detect({
+    ...target,
+    workspace: workspaceDir
+  })
+  assertEq(workspaceEnvEmptyStatus.apiKeyConfigured, true, 'process.env 空值视为未配置，回退 workspace .env')
+  const cwdDotenv = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n'],
+      [join(resolve(tmpdir(), 'umi-fake-cwd'), '.env'), 'DEEPSEEK_API_KEY=sk-cwd\n']
+    ]
+  })
+  const cwdStatus = await cwdDotenv.client.detect(target)
+  assertEq(cwdStatus.apiKeyConfigured, false, '不再把 dataDir/cwd 的 .env 当 Key')
+
   // 11) 自定义 apiKeyEnv：按 dump 中的引用名读取环境变量
   const customKeyEnv = makeScenario({
     files: [
@@ -2523,6 +2686,11 @@ await r.check('H3', 'service：ACP 状态补 harness、初始化并发去重、�
     hint: '当前模型需要 DEEPSEEK_API_KEY'
   }
   let initCalls = 0
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'umi-workspace-'))
+  mkdirSync(join(workspaceDir, 'main'), { recursive: true })
+  let expectedWorkspace = workspaceDir
+  let multiAgent = false
+  let multiWorkspaceChecked = false
   let release
   const gate = new Promise((resolve) => {
     release = resolve
