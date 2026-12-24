@@ -638,7 +638,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     }
     await patchConfig(buildAcpConfigPatch(config, status))
     return {
-    status: readAcpStatus(readConfig().config, commandExists, findCommand),
+      status: readAcpStatus(readConfig().config, commandExists, findCommand),
       installedPlugin,
       ...(setupWarning ? { warning: setupWarning } : {})
     }
@@ -1096,7 +1096,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     async getAcpStatus(): Promise<AcpStatusView> {
       if (!acpStatusInFlight) {
         const task = enrichAcpHarnessStatus(
-      readAcpStatus(readConfig().config, commandExists, findCommand)
+          readAcpStatus(readConfig().config, commandExists, findCommand)
         ).finally(() => {
           if (acpStatusInFlight === task) acpStatusInFlight = null
         })
@@ -1122,7 +1122,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       if (!id) {
         throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 不合法')
       }
-    const status = readAcpStatus(readConfig().config, commandExists, findCommand)
+      const status = readAcpStatus(readConfig().config, commandExists, findCommand)
       const agent = status.agents.find((item) => item.id === id)
       if (!agent) {
         throw new AppError(ERROR_CODES.NOT_FOUND, '未知的 ACP Agent')
@@ -1175,7 +1175,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
           acpStatusInFlight = null
           try {
             const next = await enrichAcpHarnessStatus(
-      readAcpStatus(readConfig().config, commandExists, findCommand)
+              readAcpStatus(readConfig().config, commandExists, findCommand)
             )
             return { ...result, status: next }
           } catch {

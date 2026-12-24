@@ -118,9 +118,15 @@ export function needsCodexGatewayPatch(
 /** 失败回滚：只恢复指定 Agent 的命令项；原来没有则输出 RFC 7396 null 删除，不碰其它 Agent/ACP 开关 */
 export function buildAgentRollbackPatch(
   agentId: string,
-  previousEntry: { command: string; args: string[] } | null
+  previousEntry: { command: string; args: string[] } | null,
+  previousConfig?: unknown
 ): Record<string, unknown> {
+  const previousAllowed = asRecord(asRecord(previousConfig)?.acp)?.allowedAgents
+  const allowedAgents = Array.isArray(previousAllowed)
+    ? previousAllowed.filter((item): item is string => typeof item === 'string')
+    : undefined
   return {
+    ...(allowedAgents ? { acp: { allowedAgents } } : {}),
     plugins: {
       entries: {
         acpx: {

@@ -15,10 +15,11 @@ const STRIPPED_HOST_ENV_KEYS = [
   'QODER_PERMISSION_MODE',
   'TRAE_PROFILE',
   'TRAECLI_PROFILE',
-  'TRAEX_PROFILE'
+  'TRAEX_PROFILE',
+  'CODEBUDDY_AUTH_FILE_PATH'
 ]
 
-function stripHostDangerousEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function stripHostDangerousEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const key of Object.keys(env)) {
     if (STRIPPED_HOST_ENV_KEYS.includes(key.toUpperCase())) delete env[key]
   }

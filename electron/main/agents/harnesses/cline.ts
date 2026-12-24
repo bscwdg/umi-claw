@@ -7,7 +7,7 @@
 // 3.x ACP 默认不自动批准（会话内 auto_approve 配置项仍属已知边界）。
 
 import { realpathSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { AcpHarnessClient, AcpHarnessClientOptions } from './types'
 import {
   canonicalJsonString,
@@ -98,6 +98,16 @@ function detectClineMajor(
         const major = versionMajor(pkg?.version)
         if (major) return major
       }
+      const candidateDir = dirname(candidate)
+      for (const guessedRoot of [
+        join(candidateDir, 'node_modules', 'cline'),
+        join(candidateDir, '..', 'lib', 'node_modules', 'cline'),
+        join(candidateDir, '..', 'cline')
+      ]) {
+        const pkg = parseJsonObject(ctx.readText(join(guessedRoot, 'package.json')))
+        const major = versionMajor(pkg?.version)
+        if (major) return major
+      }
       if (/node_modules[\\/]@cline[\\/]cli(?:[\\/]|[.-])/i.test(candidate)) return 3
       if (/\.(exe|bin)$/i.test(candidate)) continue
       const shimText = ctx.readText(candidate)
@@ -106,7 +116,8 @@ function detectClineMajor(
           /([^\s"']*node_modules[\\/](?:@[^\\/\s"']+[\\/])?[^\\/\s"']+)/
         )
         if (match) {
-          const shimRoot = packageRootFromCommandPath(match[1])
+          const expanded = match[1].replace(/%dp0%|%~dp0%|\$basedir/gi, dirname(candidate))
+          const shimRoot = packageRootFromCommandPath(expanded)
           if (shimRoot) {
             const pkg = parseJsonObject(ctx.readText(join(shimRoot, 'package.json')))
             const major = versionMajor(pkg?.version)

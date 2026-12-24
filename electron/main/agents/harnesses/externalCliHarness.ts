@@ -552,8 +552,9 @@ export function createExternalCliHarnessAdapter(
 
     const fullFingerprint = fingerprintFor(profile, resolution)
     const previousProfile = profile
-    const previousEntry = options.readOpenClawConfig
-      ? currentAgentCommandEntry(options.readOpenClawConfig(), target.id)
+    const previousConfig = options.readOpenClawConfig ? options.readOpenClawConfig() : null
+    const previousEntry = previousConfig
+      ? currentAgentCommandEntry(previousConfig, target.id)
       : null
 
     const failExec = async (
@@ -576,7 +577,7 @@ export function createExternalCliHarnessAdapter(
       if (opts?.configChanged && options.patchOpenClawConfig) {
         try {
           await options.patchOpenClawConfig(
-            buildAgentRollbackPatch(target.id, previousEntry)
+            buildAgentRollbackPatch(target.id, previousEntry, previousConfig)
           )
           rollbackNote = '（已回滚网关启动命令项；ACP 启用开关保留）'
         } catch {
