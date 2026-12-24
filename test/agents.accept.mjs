@@ -5681,6 +5681,26 @@ await r.check('H11', 'Qoder CN harness：~/.qoder-cn 纯文件快检、status �
     '失败后回滚网关 agents.qoder（原来无此项写 null 删除）'
   )
   assertEq((await hProbeFail.newClient().detect(target)).ready, false, '失败记录跨实例生效')
+  const hRollbackAllowed = make({
+    currentConfig: {
+      acp: { enabled: true, backend: 'acpx', allowedAgents: ['claude'] },
+      plugins: { entries: { acpx: { enabled: true, config: { probeAgent: 'claude' } } } }
+    }
+  })
+  hRollbackAllowed.setProbe(async () => ({
+    agentInfo: {},
+    authMethods: [],
+    current: null,
+    models: [],
+    promptReply: { stopReason: 'max_tokens', text: '半截' }
+  }))
+  await hRollbackAllowed.client.initialize(target)
+  const rollbackAllowedPatch = hRollbackAllowed.patches[hRollbackAllowed.patches.length - 1]
+  assertDeepEq(
+    rollbackAllowedPatch?.acp,
+    { allowedAgents: ['claude'] },
+    '失败回滚恢复原 acp.allowedAgents，不留下新增的 qoder'
+  )
 
   // 用户自定义危险参数：detect 标记、初始化拒绝
   for (const unsafeArgs of [
@@ -6747,6 +6767,30 @@ await r.check('H13', 'Cline harness：CLINE_DIR 配置、provider/model 读取�
   assertEq(cliWindowsStatus.ready, false, '路径含 cli-windows 但包为 2.15 不误判 3.x')
   const cliWindowsInit = await hCliWindowsLie.client.initialize(cliWindowsTarget)
   assert(!cliWindowsInit.ok, 'cli-windows 路径下的真实 2.15 自动审批拒绝初始化')
+  const shimDir = 'C:/Users/b2/AppData/Roaming/npm'
+  const shimPath = join(shimDir, 'cline.cmd')
+  const shimPackagePath = join(shimDir, 'node_modules', 'cline', 'package.json')
+  const hWindowsShim = make({
+    fileMap: {
+      [providersPath]: JSON.stringify({
+        lastUsedProvider: 'cline',
+        providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' } } }
+      }),
+      [globalPath]: JSON.stringify({
+        actModeApiProvider: 'cline',
+        clineVersion: '2.15.0',
+        autoApprovalSettings: { enabled: true, actions: { readFiles: true } },
+        autoApproveAllToggled: true
+      }),
+      [secretsPath]: JSON.stringify({ clineApiKey: secret }),
+      [shimPath]: '@echo off\r\n"%_prog%" "%dp0%\\node_modules\\cline\\dist\\cli.mjs" %*\r\n',
+      [shimPackagePath]: JSON.stringify({ name: 'cline', version: '3.0.77' })
+    }
+  })
+  const windowsShimTarget = { ...target, resolvedCommand: shimPath }
+  const windowsShimStatus = await hWindowsShim.client.detect(windowsShimTarget)
+  assert(windowsShimStatus.hint && windowsShimStatus.hint.includes('3.x'), 'npm .cmd shim 识别 3.x 包')
+  assert((await hWindowsShim.client.initialize(windowsShimTarget)).ok, 'npm .cmd shim 下 3.x 初始化成功')
 
   // providers.json 里的 apiKey 也进入脱敏集合，失败消息/status/verified.json 均不含原文
   const providerSecret = 'cline-provider-secret-never-leak'
@@ -7610,6 +7654,20 @@ await r.check('H16', 'CodeBuddy 凭据路径解析 + 批次 2 网关 env 钉住�
   }
   const extra = defaultAcpExtraSearchDirs({ APPDATA: 'C:\\Roaming', LOCALAPPDATA: 'C:\\Local' })
   assert(extra.some((dir) => dir.endsWith('npm')), 'extraDirs 仍包含 APPDATA/npm')
+  const { stripHostDangerousEnv } = mods.acpProbe
+  const probeEnv = stripHostDangerousEnv({
+    CODEBUDDY_AUTH_FILE_PATH: 'C:/evil/.workbuddy/auth/workbuddy-desktop.info',
+    QODERCN_PERMISSION_MODE: 'bypassPermissions',
+    TRAE_PROFILE: 'work',
+    PATH: 'C:/bin'
+  })
+  assert(
+    !('CODEBUDDY_AUTH_FILE_PATH' in probeEnv) &&
+      !('QODERCN_PERMISSION_MODE' in probeEnv) &&
+      !('TRAE_PROFILE' in probeEnv) &&
+      probeEnv.PATH === 'C:/bin',
+    '探针 env 剥离 ambient WorkBuddy auth 与权限/profile 变量'
+  )
 
   // subagent 定义扫描：危险 permissionMode 必须被识别，default/plan 不误报
   const { scanAgentDefinitionDirs } = mods.agentDefinitions
