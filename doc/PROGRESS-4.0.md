@@ -5800,3 +5800,105 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
   - N6 runtime 目录 junction 兼容与 SystemRoot 信任边界：属实，RUNBOOK 明确拒绝 junction/硬链接并说明；SystemRoot 只接受绝对路径且存在才用；dataDir 本身作为信任边界登记。
 
 **仍登记接受**：本次只修 Umi 自己管理的 `node.exe`，不改仓库根 / `data` 的完整性标签；如果 Codex sandbox 再次把外层目录标 Low，会在下次应用启动/网关启动时重新修复。若 Electron 主进程本身也是 Low，改 `node.exe` 无法提升（进程 IL 取父与映像的较低值），此时会有明确告警而不是假装修好。本轮未跑全量 144 套 accept。
+
+## 2026-12-24 · 多 Agent ACP 扩展批次 0（探针加固、harness 模块化、全局审批弹窗、声明式目录与网关 home env）
+
+**目标与产品拍板前提**：为把 ACP 派发从 DSH 扩展到 Claude / Codex / 国内 Qoder CN / 国内 TRAE CLI / Cline / CodeBuddy 等做底座收口。用户拍板三项硬决策：
+1. **模型与路由用各台电脑用户自己配好的**：Claude、Codex 走该电脑用户已配置的 Ark Coding Plan，包括其它电脑也一律读本机用户自己的模型与配置；代码**绝不写死模型名、provider 名、base_url 或用户路径**；密钥只在内存/env，不落配置文件。
+2. **版本选国内版**：Qoder 用国内版 Qoder CN（`qoderclicn`/`qodercn`，`QODERCN_CONFIG_DIR`），TRAE 用国内版 TRAE CLI（`traecli` 而非 `trae`，`TRAE_HOME`）。
+3. **权限审批不偷开自动放行**：不启用 `approve-all`，不写 `permissionMode: 'approve-all'`，harness 参数严禁 `--yolo`/`auto`/`bypass_permissions`/`--dangerously-skip-permissions`；ACP 写/执行权限请求走 Umi 的**全局审批弹窗**，按钮只有「允许一次」(`allow-once`) 和「拒绝」(`deny`)（以及「暂不决定」，不代替用户做决定）。
+
+**背景说明**：`7fecf85`（便携 Node 低完整性自动修复）已由并行会话在本批开工前提交入库；当时特意留下的 3 个探针加固未提交文件由本会话整理审查后提交为 `cc9c3a5`。本批从 `7fecf85` 到 HEAD `4cdf057` 共 7 个 commit：
+
+| commit | 内容 | 测试文件边界 |
+| --- | --- | --- |
+| `cc9c3a5` | `fix(agents)` DSH ACP 探针加固（60s 预算、32KB 字节环形缓冲、先整段脱敏后截尾、`redactAcpDiagnosticText` 线性扫描脱敏与 UTF-8/CP936 逐行回退、错误保尾 360 字且二次脱敏幂等；前端抽 `src/views/agents/acpHarnessInit.ts` 纯流程 DI，初始化失败保留 `status`/`acpError` 不盲调 `reloadStatus`） | 含 `test/agents.accept.mjs`（+598/-2，删 2 行均为 import/解构行；H5/H5b 为纯新增） |
+| `488626d` | `refactor(agents)` 0A 纯搬家：`harnesses/{types,acpProbe,dsh}.ts` + `harness.ts` 按 `target.id` 的 `Map` 薄组合器（防 `__proto__`/`constructor` 原型键误命中），`service.ts` 零改动 | `test/agents.accept.mjs` +6/-5 仅改顶部 `bundles` 映射与解构来源模块名，断言零改动 |
+| `0960d62` | `feat(agents)` 0B 全局审批弹窗（详见下） | 含 `test/approval-route.accept.mjs`、`test/ui.accept.mjs` 纯新增 R1c/R6/U50（既有断言行 0 删改） |
+| `f02f0d7` | `feat(agents)` 0C 声明式目录 + 网关 ACP home env + 复用指纹（6 个源码文件） | 0 测试文件（§9.10 严格分离） |
+| `e425209` | `test(agents)` 单独同步 0C 契约断言（2 个测试文件） | 仅 `test/agents.accept.mjs`、`test/claw-maintenance.accept.mjs` |
+| `462076c` | `fix(agents)` 收口对抗复核 A1–A3 修复（对账 TOCTOU、`probeAgent` 生产可达规则、审批弹窗不盖协议/向导遮罩） | 3 个源码文件，0 测试文件 |
+| `4cdf057` | `test(agents)` 单独同步收口断言（R7 真子进程时序测试、AC5 生产可达探针断言、RFC7396 `mergeConfig`、U50 协议锁） | 3 个测试文件，0 源码文件 |
+
+0C 与收口修复两对提交均满足「两提交合并后的树与审查冻结快照逐字节一致」（提交前全部 scope 文件 SHA256 逐一比对通过）。
+
+### 实现与审查记录（各 commit 均先自测 + 独立冻结快照对抗审查）
+
+- **`cc9c3a5` 探针加固**：4 轮对抗审查（`h5-probe-review` / `h5-probe-review-r2`）后提交。已登记非阻断 P2 边界：N3 组件接线子串锁（纯函数行为已测）、N5 单行内混编罕见误转、N8 右边界 `_` 保护 `token_count` 致 `_2`/`_PROD` 后缀与相邻引号拼接窄形态、三重及以上 JSON 套娃转义且值含字面 `\"`（真实形态 20 万+ 随机 fuzz 0 泄漏）、R4-P2a `bearer : x` 空格在冒号前漏遮、R4-P2b 无引号值含 `,`/`;` 分段的幂等取舍、R4-P3 孤儿引号非幂等、初始化无取消按钮。
+- **0A `488626d` 纯搬家**（审查 `b0a-review`，base `cc9c3a5`，patch SHA256 `1A422760…E64`）：原 `harness.ts` 拆前基线（`cc9c3a5` 后、`488626d` 拆前）物理 **1,477** 行（其第 22–1477 行区间共 1,404 个非空代码/注释行）；作为对照，`7fecf85` 版本物理 1,221 行 / 非空 1,178 行（行数均按 LF / `Get-Content` 口径）。拆分后 1,404 非空行中 **1,400 行逐字一致**、4 行属允许词法差异（1 处工厂改名 `createDshAcpHarnessAdapter`、3 处补 `export`）；5 组场景返回对象与注入 trace 与 base 深比较一致；`harness.ts` 缩为 30 物理行（非空 28 行）组合器。观察 O1（带副作用 getter 的 `target.id` 被读两次）判「前提不成立」登记（生产 `service.ts` 传普通字符串字面量对象）。
+- **0B `0960d62` 全局审批弹窗**（3 轮对抗审查 `b0b-review`）：
+  - 链路（源码级核实）：acpx `permissionMode` 默认 `approve-reads` 下非只读权限请求经 `plugin.approval.request`（`pluginId:'acpx'`）进入 OpenClaw plugin 审批注册表并广播 `plugin.approval.requested`、入 `plugin.approval.list`；Umi 常驻 `approval-route.mjs`（不依赖 `umi-approval` 插件开关，无条件启动）已订阅并经 kind-agnostic 的 `approval.resolve({ id, kind, decision })` 做 first-answer-wins 决议。Umi 侧不设置 `permissionMode`（仓内 `permissionMode`/`approve-all` 命中均为 0），上游默认 `const DEFAULT_PERMISSION_MODE = "approve-reads"` 已在 `@openclaw/acpx` `config-*.mjs` 核实，本机 `openclaw.json` 也未覆盖 `permissionMode`。
+  - 新增纯 TS 控制器/格式化（`src/approvalDialogState.ts`、`src/approvalDialogFormat.ts`）+ 纯 props/emits 展示组件 `src/views/components/ApprovalDialog.vue`（无 Pinia 依赖可 Node 真挂载）+ Pinia `src/stores/approvals.ts` + `src/App.vue` 挂载；`normalizeApproval` 补 `toolName`/`detail`/`detailTruncated` 与 `source`（CLI 回退提示参数可能不完整）。
+  - 安全边界：只发 `allow-once`/`deny`（IPC `DECISIONS` 白名单与控制行 `parseControlLine` 也拒 `allow-always`，三层纵深）；「暂不决定」/✕/Esc 绝不触发 `resolveItem`；`detail` 只在本机内存经 IPC 给弹窗展示（不进日志、不进系统通知正文、不进 `supportBundle` 诊断导出——经两轮静态与套件核查，含 `support-bundle` 7/7）；详情格式化优先提取 ACP `rawInput`，`command`/`file_path` 等关键字段排前并给宽预算。
+  - 审查闭环：首轮无 P0/P1，对 F1–F8（离场 200ms 误点批准、busy 队列污染、在途 `openDialog` 复活已关弹窗、Esc 与 ModalShell 双关/IME `isComposing` 误关、resolve 尾部覆盖 `pendingCount`、详情截断提示与清洗边界、对账幽灵 pending、常驻 interval/focusId 残留）全部判「属实」修复，并加变异验证；第 2 轮 R1（对账畸形响应误删/跨表误删）与 R2（切条残留旧报错）属实修复；第 3 轮判可提交（patch SHA256 `A1AB89AA…D03A`）。0B 内部对账在后续收口对抗复核中又发现 TOCTOU 竞态，已在本批收口修复（见 `462076c`）。
+  - 0B 登记 P3 备注：Vue `<transition>` 离场复用旧 vnode 导致基于 `!visible` 的 `:disabled`/class 不在离场 vnode 重算（框架机制；控制器 `!dialogOpen` 守卫使离场点击为无害 no-op，已实测离场强制点按钮 `resolve` 增量为 0）。
+- **0C `f02f0d7` + `e425209` 声明式目录与网关 home env**（2 轮对抗审查 `b0c-review`）：
+  - 声明式目录 13 项（唯一 id，无 `workbuddy`）：`claude`/`codex`（builtin）、`qoder`（国内版，恒 custom `qoderclicn` 备选 `qodercn --acp`，detect 只含 `['qoderclicn','qodercn']`，绝不回退国际版 `qodercli` 内置别名）、`trae`（国内版 TRAE CLI，custom `traecli acp serve`，note/installHint 写明 Lite/Pro/Pro+/Ultra 或企业版资格门槛、`trae.cn` 安装与 TUI `/login`、`traecli login status`）、`dsh`（唯一 `supportsHarness: true`）、`cline`（`cline --acp`）、`codebuddy`（官方独立包 `@tencent-ai/codebuddy-code`，detect `codebuddy`/`cbc`，不用 WorkBuddy 私有精简包）、6 个候选 builtin（`gemini`/`opencode`/`qwen`/`kimi`/`iflow`/`copilot`，未安装只展示安装指引绝不写 `config.agents`）。所有目录 `args` 均无 `auto`/审批跳过参数；`createCommandExists` 支持 `extraDirs`，`buildOpenClawEnv` 把存在的 `APPDATA/npm` 与 `TraeCLI/bin` 补到 `PATH` 尾部（便携 Node bin 仍最前）。
+  - `buildAcpConfigPatch`：未配置且未检测的 custom 不写假配置；旧 Umi 写入的精确签名 `workbuddy`（`command==='codebuddy'` 且 `args` 严格为 `['--acp']`）输出 RFC 7396 `null` 删除，用户改过 command/args 的同名项绝不输出删除键。非空 `allowedAgents` 只追加已检测 Agent id（只增不减）。`probeAgent` 最终规则（经收口 A2 修正）：未显式配置且 `allowedAgents` 非空时，仅当首项未检测而白名单内有其它已检测 Agent 才写白名单内首个已检测 id（防 acpx 默认拿未安装首项探针使整个 ACP 后端判 unavailable），其余不写交回 acpx 默认；显式 `probeAgent` 永不覆盖。
+  - 网关 env：`HOME`/`USERPROFILE` 仍为 `<dataDir>/config` 便携隔离；同时注入 `DSH_HOME`/`CODEX_HOME`/`CLAUDE_CONFIG_DIR`/`QODER_CONFIG_DIR`/`QODERCN_CONFIG_DIR`/`TRAE_HOME` 六个真实用户目录（支持 `~` 展开与相对路径按 `dataDir` 解析；只含目录路径无密钥；`CODEX_HOME` 指向源 `~/.codex` 供 OpenClaw `prepareIsolatedCodexHome` 读源配置）。Qoder 国际版与国内版配置根同指、互指对方默认根或经 junction/symlink realpath 别名串根时强制回退各自默认并给告警。`gateway-runtime.json` 记录 `acpHomeEnv`，adopt 不一致/缺失拒绝复用，严格在 `ownerPid === desc.pid` 时才杀旧进程。
+  - 审查与变异证据：第 1 轮抓出测试假绿（`_readDshHome` 未对齐打桩使 `dshMismatch` 恒真遮蔽 `acpHomeMismatch` 与 `nodeIntegrity` 分支；`!workbuddy` falsy 断言把 RFC 7396 `null` 删除当未删）及 `probeAgent` 冷启动风险（实测全新 `DSH_HOME` `initialize` 耗时 9.15s、15s 探针曾超时），均判「属实」修复；第 2 轮审查者独立复跑基线三套件全绿 + **13 个变异全部变红被杀**（patch SHA256 `247158F6…BB3`）。C 源码 commit 判可提交，2 个 P3 测试余格（N1/N2，见下）登记随批次 1 补。
+  - **官方 CLI 真实删键实证**（由第二次独立对抗复核实测）：Umi 走 `openclaw config patch --stdin`；OpenClaw `config-cli-input` 遇到 patch 叶子 `null` 直接生成 `delete` 操作，`config-cli-runner` **先执行 `unsetAtPath` 删键再跑 `validateConfigMutation` schema 校验**（不会触发 `agents.<id>.command` 必填报错）。复核者在本机真实便携 Node 跑 `openclaw dist/index.js config patch --stdin --dry-run --json`（`ok:true, checks.schema:true` 且原文件 SHA256 不变）与 temp 副本实写（写后 `workbuddy` 键确实不存在、`codebuddy` 保留）双重验证通过。
+- **收口修复 `462076c` + `4cdf057`**（A1–A3/A5 修复，patch SHA256 `A823361F…856` 经 `b0-adv-check` 复核可提交）：见下「对抗复核」段逐条记录。
+
+### §9.10 / §11.3 断言单独提交与原断言变更说明（如实登记，不掩饰偏差）
+
+- **按 §9.10 严格执行的部分**：0C（`f02f0d7` 纯 6 源码 + `e425209` 纯 2 测试）与收口修复（`462076c` 纯 3 源码 + `4cdf057` 纯 3 测试）严格把测试改动拆成紧随的独立 `test` 提交。代价是中间源码提交单独 checkout 时旧 AC1/AC2 或对应 AC5/R7/U50 断言会红（这是拆分顺序的必然短暂态，两提交 body 均已事先披露，最终 HEAD 全绿）。
+- **未严格按 §9.10 字面拆分的历史中间提交（部分达成，登记为流程偏差）**：
+  - `cc9c3a5` 把纯新增 H5/H5b（约 598 行）与探针源码放在同一 `fix` 提交（未删任何旧断言调用行，只删 2 行 import/解构）；`0960d62` 把纯新增 R1c/R6/U50 与弹窗源码放在同一 `feat` 提交（既有断言行 0 删改，只删 1 行 `_lib` import 扩充）；`488626d` 在 `refactor` 提交内改了 `test/agents.accept.mjs` 6 行映射/解构来源（无任何断言逻辑改动，纯搬家寻址适配）。
+  - **处置与理由**：本批 0C 及收口修复已全面纠正为拆 `test` 单独提交并说明理由；对前面三个已完成审查且测试全绿的 commit **不返工改写 git 历史**，理由：它们各自已经过独立对抗审查、无断言被删改放松，改写本地提交哈希链收益低且使审查记录里引用的 SHA 失效。后续多 Agent 批次凡涉及测试断言新增或修改，一律沿用「测试先行红→绿自测 → 同一冻结快照审查 → 源码与测试拆连续两提交」的合规做法。
+- **§11.3 原断言口径变更对照（属产品拍板契约更新，非为掩盖 bug 改测试；也在对应 `test` 提交 body 写明）**：
+  - AC1 原断言「外部 Agent 共 5 个」「`qoder` 优先 `qodercn`、只有国际版 `qodercli` 时回退 `mode:'builtin'`/`command:null`/`detectedCommand:'qodercli'`」：过期在于把 5 项固定目录与国际版回退当永久契约，与用户拍板「只用国内版 Qoder CN、绝不混国际版 `qodercli`、扩到 13 项含国内 TRAE/Cline/独立 CodeBuddy 与候选目录」冲突。新断言更严（13 项唯一且指定 id 齐、无 `workbuddy`、仅 `dsh` `supportsHarness:true`；`qoderclicn` 优先于 `qodercn`；同时装 `qodercli` 时 Qoder 卡片仍 `detected:false` 且 patch `agents` 无 `qoder` 键）。
+  - AC2 原断言「patch 写 `workbuddy:{command:'codebuddy'}`、`probeAgent:'qoder'`（盲取首个 detected）」「非空 `allowedAgents` 无条件追加全部 5 个目录 id」：对应旧 `workbuddy` 假映射、盲猜探针与把未安装命令塞进白名单的行为。新断言只写已检测的 `codebuddy` 等、不盲写 `probeAgent`；`allowedAgents` 只补已检测项，未检测时不写 patch 保留用户原白名单（原白名单不被清空）。
+  - 收口 AC5 原（0C 中间版）断言「`dsh.harness.initialized===true` → `probeAgent:'dsh'`」：用手工给 `status.agents` 塞 `harness` 字段的假输入测了生产不可达分支（收口对抗复核 A2 实证生产 `runSetupAcp` 只传纯 `readAcpStatus` 无 `harness`）。改为全部用 `readAcpStatus(config, commandExists)` 普通输入测白名单首项未检测兜底等真实可达分支。`test/agents.accept.mjs` 原 `mergeConfig` 对 `null` 保留键而非删除（非 RFC 7396），且 AC5 注释误称它在 AC2 验证了官方 patch，已一并修正并加行为断言。
+
+### 验收实测汇总（真实数字，标明对应快照）
+
+- **批次扩展回归（30 步全绿）**：在独立 worktree `D:\t-b0-check-reg`（HEAD `e425209`，独立短 TEMP）顺序执行 3 项 typecheck + 27 个相关验收套件，结果 `total=30 pass=30 fail=0`：`typecheck:node` 0 错、`typecheck:web` 0 错、`typecheck:vue`（45<52）、`boundary` 5/5、`style-tokens` 11/11、`theme-contrast` 9/9、`agents` 40/40、`claw-maintenance` 41/41、`node-runtime` 19/19、`gateway` 41/41、`gateway-log-files` 10/10、`openclaw-junction-patch` 27/27、`openclaw-config-writer` 21/21（node:test）、`openclaw-summary` 16/16、startup 8 套全绿（log-forwarding 4/4、user-data 5/5、gateway-port 7/7、gateway-config 5/5、probes 6/6、app-protocol、tray 7/7、lifecycle 4/4）、审批 5 套件（gate 10/10、surface 6/6、route 8/8、notify 7/7、lifecycle 5/5）、`support-bundle` 7/7、`host-ipc` 34/34（80 通道）、`ui` 49/49。
+- **收口修复后最终 HEAD（`4cdf057`）复跑与对应自测**：`approval-route` **9/9**（含新 R7 真子进程 TOCTOU 测试）、`agents` **40/40**、`ui` **49/49**；`462076c` 提交前同一源码树上实测 `approval-lifecycle` 5/5、`approval-notify` 7/7、`approval-surface` 6/6、`approval-gate` 10/10、`claw-maintenance` 41/41、`host-ipc` 34/34、`check:boundary` 0、`check:style-tokens` 通过、`npm run build` 通过、三项 typecheck 0 错（pre-commit 每次提交均通过 node/web typecheck/boundary/style-tokens）。
+- **未跑全量 144 套 `npm run accept`**：按 §10.0 分档如实登记。原因：`run-all-accept.mjs` 为串行且首败即停，全量含 5 个 e2e 与 packaged smoke 约 40–50 分钟，部分 e2e/启动套件需起停本地网关/占用默认端口；当前用户机器正在运行 Umi Claw，跑全量 e2e 有干扰用户正在使用的网关/窗口的风险。本批以 30 步相关套件扩展回归（含全部 startup 8 套、5 审批、网关、maintenance、node-runtime、UI、IPC、脱敏导出）替代覆盖并全部通过。
+- 密钥检查：生产 `electron/`/`src/` 无真实明文密钥（§10.1 ⑤ 正则唯一命中是历史既有 `src/views/Config.vue:86` 的输入框占位文案 `"sk-xxxxxxxxxxxxxxxx"`，非本批新增也非密钥）；diff 中 15 处 `sk-`/`ghp_`/`Bearer` 等正则命中全部是 `test/agents.accept.mjs` H5/H5b 用来验证脱敏的合成假 token 字面量（断言运行结果不含原 token）。
+
+### 事实核对（§12.2 第一次独立只读检查，`b0-fact-check`）
+
+- **独立性说明**：专属 detached worktree `D:\t-b0-check-fact`（HEAD `e425209`）与专属 temp `D:\t-b0-check-fact-temp`；与第二次「对抗复核」子代理**互不可见**（明确禁止访问对方目录、禁止互相发消息，各自独立上下文运行）。为不在 repo 内写任何测试产物，其在 temp 下解 `git archive` 同快照 shadow 树跑验收、直接在 worktree 跑 `npm run typecheck:*` 与门禁并核对 `git status` 为空。
+- **结论**：所有功能/行为判据**达成**；自跑 6 个验收套件共 **177/177** 全绿（`agents` 40/40、`claw-maintenance` 41/41、`approval-route` 8/8、`ui` 49/49、`approval-lifecycle` 5/5、`host-ipc` 34/34）及 5 项 typecheck/boundary/style-tokens 门禁全过。
+  - git/C1/C2：5 个 commit（当时 HEAD `e425209`）顺序与文件边界核实一致，每个 commit `%b` 均含 `对抗审查:` 与 `属实` 或 `前提不成立`（逐个布尔核验通过）；`.accept.mjs` 文件数 139、run-all `ACCEPT` 项 138 与 `7fecf85` 完全相同（集合序列一致）。
+  - 行为 bundle 实测：`harness` 组合器对 `'dsh'` 真进适配器内部，对 `'claude'`/`'__proto__'`/`'constructor'`/`'toString'` 全返回 `null` 且 `Object.prototype` 零污染；`buildOpenClawEnv` 8 键实跑确认 `HOME`/`USERPROFILE` 在 `<dataDir>/config` 而其余 6 键在真实用户 home；13 项目录与 Qoder 三冲突回退实跑符合预期。
+  - 未采纳/补充说明其 5 条观察：
+    1. **§9.10 部分达成**：属实（即上文如实登记的流程偏差，已记录不粉饰）。
+    2. 上游 `approve-reads` 默认在隔离快照内未直读运行时包：**已补充取证**——主工作区 `data/config/.openclaw/npm/.../@openclaw/acpx/dist/.setup/config-*.mjs` 实读 `const DEFAULT_PERMISSION_MODE = "approve-reads";`，且本机 `openclaw.json` 未设置 `permissionMode`，Umi 源码 0 覆盖，链路闭合。
+    3. 密钥正则 15 处测试假 token 命中：**属实非密钥**，已在本段单列说明避免复核误读。
+    4. `harness.ts` 行数非空（1178→28）与物理行（1221→30）口径差异：**属实**，已两种口径并列注明（另注 `cc9c3a5` 后拆前基线物理行数为 **1,477**（LF 口径），避免把 `7fecf85` 的 1,221 与拆前基线时点混为一个）。
+    5. `f02f0d7` 中间树 AC1/AC2 短暂红：**已知披露项**，最终 HEAD 全绿。
+
+### 对抗复核（§12.2 第二次独立只读检查，`b0-adv-check`）
+
+- **独立性说明**：另一专属 detached worktree `D:\t-b0-check-adv` 与 temp `D:\t-b0-check-adv-temp`，与第一次「事实核对」完全隔离、互不通信（复核者全程未读取其它 `t-b0-check-*` 目录、未向任何 agent 发消息）。复核者除跑 4 个验收套件（`agents` 40/40、`approval-route` 8/8、`ui` 49/49、`claw-maintenance` 41/41）外，还做了 OpenClaw 官方 CLI 真 dry-run/实写、FakeWebSocket 子进程时序复现、`gateway-runtime` 重启 adopt 闭环与多组变异实验。
+- **发现与处置（三态：属实已修 / 前提不成立附证 / P3 未采纳登记附理由）**：
+  - **A1（P1，批次 0 新引入，`reconcileKindPending` TOCTOU 误删）—— 属实 → 已修（`462076c`）并补 R7 行为测试（`4cdf057`）**：原对账在 `await list` 回来后遍历 `pending` 全集，list 慢响应在途新到的存活审批不在旧快照里会被误删并广播 `reconciled` `resolved`（复核者真子进程复现，导致宿主删 pending、关通知）。修复：发起请求前固定 `startConnId` 与候选 `candidates`，回来后先比 `connId` 再只遍历候选并复核条目 kind。新增 R7 真子进程时序测试在修复前精确复现 `resolved=["ghost-1","live-new-2"]`，修复后绿；复核者独立重跑自建 TOCTOU（含 `keep-1` 存活保留）与「在途换连接 `conn-1`→`conn-2`」场景均零误删，回退 `candidates` 变异使 R7 端到端变红。
+  - **A2（P2，`probeAgent` `harness.initialized` 分支生产不可达 + `allowedAgents` 默认探针首项风险）—— 属实 → 已修（`462076c`）**：删掉不可达死分支，改为纯 `readAcpStatus` 输入即可判定的白名单首项未检测兜底规则。复核者用真 `runSetupAcp`（spy 抓 `applyPatch`）实测 5+2 场景（含 `'DSH'` 大小写与白名单内全未检测）全部符合预期且函数体无 `harness` 引用；AC5 反转变异被当场抓住。
+  - **A3（P3，审批弹窗 z-index 2000 高于协议/向导遮罩 `--z-banner` 1900）—— 属实 → 已修（`462076c`）**：`App.vue` 用 `approvalDialogVisible = dialogOpen && !agreementVisible.value && !wizardVisible.value`，协议/向导打开时不渲染审批弹窗 DOM、不拦 Esc，关闭后自动恢复且角标不丢；复核者用真 Vue `ref`/`computed` 验证状态序列正确。
+  - **A5（P3，`mergeConfig` 非 RFC 7396 且注释失实）—— 属实 → 已修（`4cdf057`）**：补 `null` 删键分支、修注释并加合并后 `workbuddy` 键不存在断言；AC2 既有断言不受影响全绿。
+  - **A4a（Esc `stopImmediatePropagation` 拦截面）—— 未采纳修改，P3 登记接受**：理由：0B 首轮 F4 验证过 `ModalShell` 在 window bubble 监听且不查 `defaultPrevented`，捕获 `stopImmediatePropagation` 是避免一次 Esc 双关下层弹窗的有效手段；复核者自己也 grep 实测当前无可复现的误关其它弹窗故障，A3 修复后协议/向导显示期间 `props.visible` 已为 false 拦截面进一步收窄。残余仅未来叠加弹窗的理论边界。
+  - **A4b（`Logs.vue` 本地列表调 `setPendingCount` 与 `state.items` 短暂不一致）—— 未采纳修改，P3 登记接受**：理由：仅下次 push/`refreshPending` 前的短暂计数差或重复点一次已处理项，拿到 `applied:false` 后 catch 立即 refresh 自愈，无错误放行风险（`resolveDecision` 失败不本地删项）；不为小瞬态改 scope 外 `Logs.vue`。
+  - **A6（少量薄包装导出与 `supportsHarness` 暂未在 UI 消费）—— 未采纳删除，P3 登记接受**：理由：`formatApprovalDetail`/`inspectQoderHomeConflict` 是清晰的纯函数公共包装 API，供测试与外部调用直接使用；`supportsHarness` 是声明式目录元数据，批次 1 打开 Claude/Codex harness 时即由 UI 泛化消费。
+  - 复核者补充的 2 条 P3 测试加固（`prAllMissing` 用目录内真实 id 锁 `agent.detected` 子条件、U50 补 `!wizardVisible.value`）：**已采纳**并经其 diff 复核确认只收紧不改松。
+- **复核排除/验证成立的重要结论（留档备查）**：
+  - `dismissedIds` 永为 `items` id 子集（有界不泄漏），「空态早退致 `dismissedIds` 残留」假设排除；`detail` 含换行经 `JSON.stringify` 转义后宿主按 `\n` 切行不会拆协议（已核 `emit`/`handleLine` 往返）。
+  - `gateway-runtime.json`「写描述 → 重启 adopt」闭环经真 `ClawManager` 原型 `_readAcpHomeEnv` 写盘后连续 3 个新实例 `adopt` 全部 `true`（不会每次启动冷启动）；`resolveAcpHarnessHomeEnv` 的 `DSH_HOME` 与 `resolveDshHome`/`dshHomeFor` 在 7 种取值下完全一致。
+  - 全量核对 `git diff 7fecf85..HEAD` 测试改动：**无旧断言被改松**（`cc9c3a5` 的 H5 为纯新增，`7fecf85` 只有 H1–H4）；对 AC5 签名/R6 `dismissSeq` 防复活/R1c 限长做变异均被杀红。
+  - 非本批历史小瑕疵登记（不在本批改）：`handleConnectResponse` 的 `await refreshPending()` 期间若断线重连，完成时 `ready` 行 `connId` 为闭包外最新变量值/时序短暂偏差，`capable=false` 时宿主判 `connected:false` 并可自愈（`7fecf85` 即存在，影响轻微）。
+
+### 批次 0 仍登记接受的边界与后续批次计划
+
+- **批次 0 遗留边界汇总**：
+  - 全量 144 套 `npm run accept` 未跑（原因与替代 30 步回归见上）；真实 ACP 会话写文件触发网关 `plugin.approval` 并在 Umi 弹窗点「允许一次」/`拒绝` 的端到端真机联调，安排在批次 1 打通 Claude/Codex 时一并做实机验收（当前验证覆盖到：归一化与协议行为单测、真子进程对账时序、组件真挂载点击、上游 `plugin.approval` 机制源码核实）。
+  - 本机 `openclaw.json` 已有显式 `probeAgent: 'claude'`（历史自动写入），按「显式配置不覆盖」原则保留未改；UI 已明示「健康探针目标：…（仅测 ACP 握手，不代表模型已认证可用）」。
+  - 0C 审查登记的两条 P3 测试余格 **N1**（`workbuddy` `args` 长度为 1 但 `args[0] !== '--acp'` 负例）与 **N2**（`harness.initialized=true` 而 `detected=false` 的合成态，若相关条件仍在）**已排入批次 1 必做项**（届时改 `acp.ts`/`agents.accept.mjs` 一并补断言）。
+  - 协议弹窗 `ApprovalDialog` 与手配 `qodercli` 时的卡片文案一致性、Qoder 配置目录若被刻意交叉硬链接（非软链）等极端边界按 P3 登记接受。
+- **批次 1（Claude + Codex harness 检测/初始化与真机验证）已完成的只读源码预备结论**（后续实现依据）：
+  - **Claude 直接复用 acpx 内置 wrapper，无需自造 launcher**：OpenClaw `buildClaudeAcpWrapperScript` 的 `envSetup` 就是 `{ ...process.env }` 原样透传；0C 已把网关 `CLAUDE_CONFIG_DIR` 钉到真实 `~/.claude`。Claude Code 原生读取 `~/.claude/settings.json`（本机实测含 `env.ANTHROPIC_BASE_URL` 指向 Ark Coding Plan、`env.ANTHROPIC_MODEL` 与顶层 `model` 并存、`env.ANTHROPIC_AUTH_TOKEN`——**全部由 Claude Code 按原生优先级自行决定，代码不写死模型或覆盖 provider**）。批次 1 只需在 `harnesses/claude.ts` 做 `supportsHarness: true` 的检测/初始化与网关配置打通，并在 `acpProbe` 扩展子进程 `env` 覆盖与最小 `session/prompt` 真跑（就绪判据必须拿到 `end_turn`，不能只看握手或登录态）。
+  - **Codex 用 Umi 自管隔离 `codex-home`，不用 OpenClaw 默认 `codex-home` 裸跑**：实测 OpenClaw `INHERITED_MODEL_PROVIDER_CONFIG_KEYS` 不含 `experimental_bearer_token`、`INHERITED_TOP_LEVEL_CODEX_CONFIG_KEYS` 不含 `model_catalog_json`（本机 OpenClaw 生成的 `codex-home/config.toml` 仅含 projects 段）；而用户 `~/.codex/config.toml` 的活动 provider `arkcli-coding-plan` 正是用 `experimental_bearer_token`（另一 provider 用 `env_key`），且源配置还带桌面 `notify`（computer-use）与大量桌面 `mcp_servers`/`plugins`。因此生成 Umi 隔离 `<dataDir>/config/acp-harnesses/codex-home/config.toml`：保守解析并只写 `model`/`model_provider`/`model_reasoning_effort`/`model_catalog_json`（绝对路径透传）与活动 provider 的 `name`/`base_url`/`wire_api` 及 `env_key`（`experimental_bearer_token` 映射为合成 `env_key` 名，token 值只在子进程 env 注入，**绝不写进生成的 `config.toml` 明文**），不带 `notify`/`mcp_servers`/`plugins`；`codex-acp` 入口用 `createRequire` 从 acpx 插件依赖树解析 `@agentclientprotocol/codex-acp`，不写死用户路径。权限审批继续走批次 0 的全局弹窗（实机验收写文件弹窗 →「允许一次」执行 /「拒绝」不执行）。
+  - UI `AgentsPage` 的 harness 按钮改为按 `supportsHarness` 泛化（按钮文案按 label，不写死「初始化 DSH」），顺手补 N1/N2 测试余格。
+- **批次 2（国内 Qoder CN、国内 TRAE CLI、Cline、CodeBuddy）**：Qoder CN 严格校验配置根为 `~/.qoder-cn`（绝不指国际版）并读登录态与模型目录；TRAE 钉 `TRAE_HOME`（核实 `TRAECLI_HOME` 派生）、`traecli login status` 与订阅资格提示；Cline 本机已装（2.15.0 支持 `--acp`）可优先实测；CodeBuddy 仅接受官方独立包命令（排除 WorkBuddy 私有目录）。需要用户安装/登录时给出官方指引（Qoder CN `qoderclicn login`；TRAE 官方 `install_v2.ps1` + TUI `/login`）。
+- **批次 3（名册入列与编排闭环）**：ACP Agent 写入 `agents.entries.<id>.runtime = { type:'acp', acp:{ agent, backend:'acpx', mode:'persistent', cwd } }`（走官方 `config patch`，注意 `openclaw agents add` 带 `--role`/`--bind` 时官方要求本地网关停止，且 `openclaw`/`crestodian` 是保留 agent id 勿撞名）；`roster.ts` 解析 `runtime` 显示徽标；直接对话对 ACP 名册 Agent 走 Gateway `agent` 方法（不传显式 model 覆盖、请求方需非沙箱 + Full access，验收必须断言会话确为 ACP runtime，防「内置模型冒充 ACP 回答」）；协作 `subagents.allowAgents` 纳入 ACP Agent；工作流按 owner 展示。
