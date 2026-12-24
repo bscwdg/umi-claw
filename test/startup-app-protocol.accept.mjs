@@ -109,7 +109,7 @@ await r.check('A5', 'index 接线：单次注册、旧实现移出、行数继�
   const plan = read('doc/PLAN-5.0-EXTENSIBILITY.md')
   assert(/第六刀/.test(plan) && /startup\/appProtocol\.ts/.test(plan), 'PLAN 记录第六刀 + 模块名')
   const agents = read('AGENTS.md')
-  assert(agents.includes('1,945 行'), 'AGENTS 行数 1,945')
+  assert(agents.includes('1,946 行'), 'AGENTS 行数 1,946')
   const readyAt = index.indexOf('app.whenReady()')
   const registerAt = index.indexOf('registerAppProtocol({')
   assert(readyAt > 0 && registerAt > readyAt, '注册在 whenReady 内')
@@ -119,8 +119,9 @@ await r.check('A5', 'index 接线：单次注册、旧实现移出、行数继�
   const lines = index.replace(/\n$/, '').split('\n').length
   // A 方案新增 umi-plugin 协议（scheme + handler 接线），index 从 1943 → 1943；
   // 多 Agent（P1a–P2）接线先拆到 startup/agents.ts，index 因 import+调用 +2 → 1945；
-  // 仍低于 §2 的 2000 行目标。继续下降的要求在后续拆分中恢复。
-  assert(lines <= 1945, `index 不超过 A 方案基线（${lines} <= 1945）`)
+  // 路由握手版本实时读取注入 +1 → 1946；仍低于 §2 的 2000 行目标。
+  // 继续下降的要求在后续拆分中恢复。
+  assert(lines <= 1946, `index 不超过最新基线（${lines} <= 1946）`)
   return `index 第六刀（${lines} 行）✓`
 })
 
