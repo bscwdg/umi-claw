@@ -36,7 +36,8 @@ const {
   satisfiesOpenClawNodeRange,
   pickPreferredNodeVersion,
   parseRequiredNodeRange,
-  buildNpmRuntimeEnv
+  buildNpmRuntimeEnv,
+  DownloadManager
 } = dl
 
 const r = new Recorder('node-runtime')
@@ -115,6 +116,61 @@ try {
     return '初始化选择稳定版 + 离线兜底 ✓'
   })
 
+  await r.check('N1d', '_pickNodeVersionFor 行为：索引失败回退 NODE_VERSION，区间无解返回 null', async () => {
+    const originalFetch = globalThis.fetch
+    const dir = mkdtempSync(join(tmpdir(), 'umi-node-pick-'))
+    try {
+      globalThis.fetch = async () => {
+        throw new Error('offline')
+      }
+      const dm = new DownloadManager({
+        getDataDir: () => dir,
+        getNodePath: () => ''
+      })
+      assertEq(
+        await dm._pickNodeVersionFor(OPENCLAW_NODE_RANGE, true),
+        NODE_VERSION,
+        '索引不可用时回退内置默认版本'
+      )
+      assertEq(
+        await dm._pickNodeVersionFor('>=99.0.0', true),
+        null,
+        '内置默认版本也不满足区间时返回 null'
+      )
+    } finally {
+      globalThis.fetch = originalFetch
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return '选版回退行为 ✓'
+  })
+
+  await r.check('N1e', 'initEnvironment 行为：无兼容 Node 版本时中止且不调用下载（以行为锁 guard）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'umi-node-init-'))
+    try {
+      const dm = new DownloadManager({
+        getDataDir: () => dir,
+        getNodePath: () => join(dir, 'missing-node')
+      })
+      let downloads = 0
+      dm.checkEnvironment = async () => ({
+        nodeInstalled: false,
+        openClawInstalled: true,
+        channelsInstalled: true
+      })
+      dm._pickNodeVersionFor = async () => null
+      dm._downloadNode = async () => {
+        downloads += 1
+      }
+      const result = await dm.initEnvironment({ useMirror: false })
+      assertEq(result.success, false, '无兼容版本时初始化失败')
+      assertEq(downloads, 0, '无兼容版本时不得调用 _downloadNode')
+      assert(/Node/.test(result.error || ''), '错误信息说明找不到兼容 Node 版本')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return '无兼容版本中止行为 ✓'
+  })
+
   await r.check('N2', '引擎区间边界：24.21.0 / 24.22.0 不满足，24.22.1 满足', () => {
     const bad = ['v24.21.0', 'v24.22.0', 'v24.0.0', 'v25.0.0', 'v25.9.0', 'v26.12.0', 'v26.0.0']
     const good = ['v24.22.1', 'v24.23.0', 'v24.99.0', 'v26.12.1', 'v26.13.0', 'v27.0.0']
@@ -160,10 +216,11 @@ try {
       assertEq(uiCheck(v), satisfiesOpenClawNodeRange(v), `Setup.vue 与主进程判据不一致：${v}`)
     }
     assert(vue.includes(`如 ${NODE_VERSION}`), `Setup 示例版本与 NODE_VERSION 一致（${NODE_VERSION}）`)
-    assert(
-      vue.includes(`customNodeVersion.value = "${NODE_VERSION}"`),
-      'Setup 自定义版本兜底与 NODE_VERSION 一致'
+    const fallbackMatches = vue.match(
+      new RegExp(`customNodeVersion\\.value = "${NODE_VERSION.replace(/\./g, '\\.')}"`, 'g')
     )
+    assertEq(fallbackMatches?.length ?? 0, 3, 'Setup 三处自定义版本兜底都与 NODE_VERSION 一致')
+    assert(!vue.includes('customNodeVersion.value = "v24.22.1"'), 'Setup 不得残留旧默认版本')
     return `${samples.length} 个样本两端判据一致`
   })
 

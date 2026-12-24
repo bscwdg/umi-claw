@@ -1795,8 +1795,8 @@ export class DownloadManager extends EventEmitter {
   /**
    * 确保便携 Node 满足给定引擎区间，不满足则自动升级内置运行时。
    *
-   * 目标版本优先用内置默认版本；它也不满足时（上游骨架又抬高了）从镜像索引里
-   * 挑满足区间的最新补丁版本，避免用户被“请手动升级 Node”卡死。
+   * 目标版本优先从镜像索引挑满足区间的最新 LTS；索引不可用或无兼容版本时回退内置
+   * 默认版本（仅在它自身也满足区间时有效），避免用户被“请手动升级 Node”卡死。
    */
   private async _ensureNodeRuntimeFor(
     range: string,
@@ -1847,8 +1847,8 @@ export class DownloadManager extends EventEmitter {
   }
 
   /**
-   * 为给定引擎区间挑选可下载的 Node 版本：最新兼容 LTS 优先；
-   * 索引不可用时回退到内置默认版本（它本身也必须满足该区间）。
+   * 为给定引擎区间挑选可下载的 Node 版本：最新兼容 LTS 优先；索引不可用或没有
+   * 兼容版本时回退到内置默认版本（它本身也必须满足该区间，否则返回 null）。
    */
   private async _pickNodeVersionFor(range: string, useMirror: boolean): Promise<string | null> {
     const bases = useMirror ? MIRRORS.nodeBase : [MIRRORS.nodeBase[1]]
