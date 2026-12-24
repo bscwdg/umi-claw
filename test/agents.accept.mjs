@@ -4487,6 +4487,15 @@ await r.check('H8', 'Codex TOML 保守解析与隔离 config 计划：不硬编�
   })
   assert(mlPlan.ok && mlPlan.tokenValue === 'REAL_TOKEN_AAA_1', '多行字符串内的假 token 行被跳过，读取真实 token')
   assertEq(mlPlan.providerId, 'p', '多行字符串内的假表头不改变 model_provider 与后续真实配置解析')
+  // P3-3：宿主环境同名 MODEL_PROVIDER 变量不隐式覆盖 config.toml 的 model_provider（防环境串值误指其它 provider）
+  const ambientProvPlan = buildCodexIsolatedPlan({
+    tomlText: 'model = "m"\nmodel_provider = "p"\n[model_providers.p]\nbase_url = "https://p.example.com/v1"\nenv_key = "K"\n',
+    sourceConfigDir: 'C:/Users/u/.codex',
+    workspaceDir: 'D:/work/ws',
+    envValue: (name) => (name === 'MODEL_PROVIDER' ? 'ambient-unrelated-provider' : name === 'K' ? 'k-secret-val' : undefined),
+    fileExists: () => false
+  })
+  assert(ambientProvPlan.ok && ambientProvPlan.providerId === 'p', 'providerId 以 config.toml model_provider 为准不受宿主 MODEL_PROVIDER 干扰')
 
   // env_key 未设置时失败且 reason 不含任何密钥
   const noEnvPlan = buildCodexIsolatedPlan({
@@ -4560,6 +4569,7 @@ await r.check('H9', 'Claude harness 适配器：文件快检不花 token、最�
     let clock = 1700000000000
     let currentCfg = {}
     let failNextPatch = false
+    let failPatchCalls = new Set()
     const makeClient = () => createClaudeAcpHarnessAdapter({
       cwd: () => dataDir,
       homeDir: () => homeDir,
@@ -4579,8 +4589,9 @@ await r.check('H9', 'Claude harness 适配器：文件快检不花 token、最�
       },
       removeText: (p) => files.delete(p),
       patchOpenClawConfig: async (patch) => {
+        const nextIdx = patches.length + 1
         patches.push(patch)
-        if (failNextPatch) {
+        if (failNextPatch || failPatchCalls.has(nextIdx)) {
           failNextPatch = false
           throw new Error('simulated patch write failure')
         }
@@ -4597,6 +4608,7 @@ await r.check('H9', 'Claude harness 适配器：文件快检不花 token、最�
       files, writeCalls, probeCalls, patches, ensureDirs, client,
       newClient: makeClient,
       setFailNextPatch: (v) => { failNextPatch = v },
+      setFailPatchCalls: (s) => { failPatchCalls = s },
       setProbe: (fn) => { probeBehavior = fn },
       setReadError: (v) => { readErrorSettings = v },
       setClock: (v) => { clock = v },
@@ -4744,6 +4756,53 @@ await r.check('H9', 'Claude harness 适配器：文件快检不花 token、最�
   assert(!JSON.stringify(leakClaudeRes.status).includes(uuidSecretClaude), '返回 status JSON 不含裸 UUID 密钥原文')
   const vFileClaude = hSecretLeak.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
   assert(!vFileClaude.includes(uuidSecretClaude), 'verified.json 落盘 failures.reason 不含裸 UUID 密钥原文')
+
+  // 收尾复核 P2-1：网关原本有用户自定义 agents.claude 时，初始化 patch 覆盖后验证失败 → 必须回滚恢复原命令并明示文案
+  const userClaudeEntry = { command: 'user-own-claude-wrapper', args: ['--acp'] }
+  const hRoll = makeEnv()
+  hRoll.setCurrentCfg({
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { claude: userClaudeEntry } } } } }
+  })
+  hRoll.setProbe(async () => { throw new Error('模型 401 未授权') })
+  const rRoll = await hRoll.client.initialize(target)
+  assert(!rRoll.ok && rRoll.status.ready === false, '覆盖自定义 agents.claude 后验证失败判失败')
+  const lastClaudePatch = hRoll.patches[hRoll.patches.length - 1]
+  assertDeepEq(lastClaudePatch?.plugins?.entries?.acpx?.config?.agents?.claude, userClaudeEntry, '验证失败自动回滚恢复用户原 agents.claude 命令')
+  assert(rRoll.message.includes('已回滚 agents.claude') && rRoll.message.includes('401'), '失败消息明示已回滚且保留根因')
+  assertEq(rRoll.status.initialized, false, '回滚后 status.initialized=false（网关不再指向 launcher）')
+  const rRollFresh = await hRoll.newClient().detect(target)
+  assert(!rRollFresh.ready && !rRollFresh.initialized, '回滚后全新实例 detect 不就绪且 initialized=false')
+  assertEq(
+    mods.acpHarnessInit.acpHarnessButtonText({ id: 'claude', label: 'Claude Code', harness: rRoll.status }, false),
+    '初始化 Claude Code',
+    '失败回滚后按钮文案回到「初始化」而非误导性的「重新初始化」'
+  )
+  // 回滚本身也失败：消息含「回滚失败」，changed=true，状态不就绪
+  const hRollBad = makeEnv()
+  hRollBad.setCurrentCfg({
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { claude: userClaudeEntry } } } } }
+  })
+  hRollBad.setFailPatchCalls(new Set([2]))
+  hRollBad.setProbe(async () => { throw new Error('网络超时') })
+  const rRollBad = await hRollBad.client.initialize(target)
+  assert(!rRollBad.ok && rRollBad.changed === true && rRollBad.status.ready === false, '回滚失败仍判失败且 changed=true')
+  assert(rRollBad.message.includes('回滚失败'), '回滚失败时 message 明确提示回滚失败')
+
+  // 收尾复核 P3-2：纯 OAuth 凭据（.credentials.json）换账号后凭据内容哈希变化使旧验证记录失效，且 token 内容绝不落盘
+  const hOauth = makeEnv()
+  const noTokSettings = JSON.parse(hOauth.files.get(settingsPath))
+  delete noTokSettings.env.ANTHROPIC_AUTH_TOKEN
+  hOauth.files.set(settingsPath, JSON.stringify(noTokSettings))
+  hOauth.files.set(credentialsPath, JSON.stringify({ claudeAiOauth: { accessToken: 'oauth-access-AAA-111', refreshToken: 'oauth-refresh-AAA-222' } }))
+  const oauthInit = await hOauth.client.initialize(target)
+  assert(oauthInit.ok && oauthInit.status.ready && oauthInit.status.accountLoggedIn, 'OAuth 凭据登录场景真跑通过并识别登录态')
+  const oVerText = hOauth.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!oVerText.includes('oauth-access-AAA-111') && !oVerText.includes('oauth-refresh-AAA-222'), 'OAuth 凭据 token 不落 verified.json')
+  assert(!JSON.stringify(oauthInit).includes('oauth-access-AAA-111'), 'OAuth 凭据 token 不进返回状态')
+  hOauth.files.set(credentialsPath, JSON.stringify({ claudeAiOauth: { accessToken: 'oauth-access-BBB-999', refreshToken: 'oauth-refresh-BBB-888' } }))
+  assertEq((await hOauth.newClient().detect(target)).ready, false, 'OAuth 换账号/换凭据内容后旧验证指纹失效 ready=false')
 
   // F1：Claude 守卫 launcher 真子进程 + 假适配器验证：初始 bypassPermissions 会话被强制 set_mode('default') 后才交付给客户端；
   //     若 set_mode 与回退 set_config_option 都失败则 fail-closed 拒绝交付会话（客户端永远收不到会话、也发不出 prompt）
@@ -4960,7 +5019,10 @@ await r.check('H10', 'Codex harness 适配器与 launcher：隔离目录/密钥�
   const mod = await import(
     pathToFileURL(bundleEntry('electron/main/agents/harnesses/codex.ts', 'agents-harness-codex.mjs')).href
   )
-  const { createCodexAcpHarnessAdapter, buildCodexGatewayConfigPatch } = mod
+  const { createCodexAcpHarnessAdapter } = mod
+  const { buildCodexGatewayConfigPatch } = await import(
+    pathToFileURL(bundleEntry('electron/main/agents/harnesses/harnessGatewayPatch.ts', 'agents-harness-gateway-patch.mjs')).href
+  )
   const { buildCodexLauncherScript } = await import(
     pathToFileURL(bundleEntry('electron/main/agents/harnesses/codexLauncherTemplate.ts', 'agents-codex-launcher-template.mjs')).href
   )
@@ -5215,7 +5277,8 @@ await r.check('H10', 'Codex harness 适配器与 launcher：隔离目录/密钥�
       "      const okHome = process.env.CODEX_HOME && fs.existsSync(process.env.CODEX_HOME + '/config.toml')",
       "      const okToken = process.env.UMI_CODEX_ACP_BEARER === 'real-e2e-bearer-token-xyz'",
       "      const okMode = process.env.INITIAL_AGENT_MODE === 'read-only'",
-      "      if (!okHome || !okToken || !okMode) { process.stderr.write('LAUNCHER_ENV_CHECK_FAIL'); process.exit(3); return }",
+      "      const okProvider = process.env.MODEL_PROVIDER === 'p1'",
+      "      if (!okHome || !okToken || !okMode || !okProvider) { process.stderr.write('LAUNCHER_ENV_CHECK_FAIL'); process.exit(3); return }",
       "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'LAUNCHER_E2E_OK' } } } })",
       "      send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } })",
       "    } else if (m.method === 'session/close') {",

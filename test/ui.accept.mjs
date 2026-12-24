@@ -3666,6 +3666,8 @@ await r.check('U51', 'Agent 管理 ACP harness 按钮与模型展示按 label/�
   assert(!tplSection.includes('初始化 DSH'), '模板按钮不再写死「初始化 DSH」字面量')
   assert(tplSection.includes('formatHarnessModelText('), '模型展示走 formatHarnessModelText 兼容无 provider 场景')
   assert(tplSection.includes('anyHarnessInitBusy('), 'F5：任一 harness 初始化进行中时互斥禁用其它 harness 初始化按钮（防并发停启网关竞争）')
+  const crossBusyGuardCount = (pageSrc.match(/acpBusy \|\| anyHarnessInitBusy\(harnessBusy\)/g) || []).length
+  assertEq(crossBusyGuardCount, 2, '「初始化 ACP」与 harness 初始化两个入口按钮在对方 busy 时互相禁用（防跨入口并发停启网关）')
 
   const pure = await import(
     pathToFileURL(bundleEntry('src/views/agents/acpHarnessInit.ts', 'ui-acp-harness-init.mjs')).href
