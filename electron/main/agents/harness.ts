@@ -8,12 +8,7 @@ import { createClaudeAcpHarnessAdapter } from './harnesses/claude'
 import { createCodexAcpHarnessAdapter } from './harnesses/codex'
 import type { AcpHarnessClient, AcpHarnessClientOptions } from './harnesses/types'
 
-export type {
-  AcpHarnessClient,
-  AcpHarnessClientOptions,
-  AcpHarnessTarget,
-  AcpProbeResult
-} from './harnesses/types'
+export type { AcpHarnessClient, AcpHarnessTarget } from './harnesses/types'
 
 export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): AcpHarnessClient {
   const adapters = new Map<string, AcpHarnessClient>([

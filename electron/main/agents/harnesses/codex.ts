@@ -21,8 +21,6 @@ import {
 import type { AcpHarnessClient, AcpHarnessClientOptions } from './types'
 import type { AcpHarnessInitResultView, AcpHarnessStatusView } from '../types'
 
-export { buildCodexGatewayConfigPatch } from './harnessGatewayPatch'
-
 const CODEX_ADAPTER_PACKAGE = '@agentclientprotocol/codex-acp'
 const CODEX_ADAPTER_BIN = 'codex-acp'
 const CODEX_VERIFY_TIMEOUT_MS = 150_000

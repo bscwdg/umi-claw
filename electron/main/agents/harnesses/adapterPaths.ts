@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { openClawPaths } from '../../openClawPaths'
 
-export function pickAdapterBinRelativePath(binField: unknown, binName: string): string | null {
+function pickAdapterBinRelativePath(binField: unknown, binName: string): string | null {
   if (typeof binField === 'string' && binField.trim()) return binField.trim()
   if (binField && typeof binField === 'object' && !Array.isArray(binField)) {
     const rec = binField as Record<string, unknown>
@@ -20,14 +20,14 @@ export function pickAdapterBinRelativePath(binField: unknown, binName: string): 
   return null
 }
 
-export interface AdapterResolveDeps {
+interface AdapterResolveDeps {
   readdirNames: (dirPath: string) => string[]
   fileExists: (path: string) => boolean
   readJson: (path: string) => unknown
   resolveFromAnchor: (anchorFile: string, request: string) => string
 }
 
-export function defaultAdapterResolveDeps(): AdapterResolveDeps {
+function defaultAdapterResolveDeps(): AdapterResolveDeps {
   return {
     readdirNames: (dirPath) => {
       try {
@@ -62,7 +62,7 @@ export function defaultAdapterResolveDeps(): AdapterResolveDeps {
   }
 }
 
-export function findAcpxPackageJson(
+function findAcpxPackageJson(
   dataDir: string,
   deps: Pick<AdapterResolveDeps, 'readdirNames' | 'fileExists'>
 ): string | null {
@@ -79,7 +79,7 @@ export function findAcpxPackageJson(
   return null
 }
 
-export function resolveAdapterBinEntry(
+function resolveAdapterBinEntry(
   acpxPkgJsonPath: string | null,
   packageName: string,
   binName: string,

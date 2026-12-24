@@ -15,7 +15,7 @@ import { parseClaudeSettings, describeClaudeAuth, type ClaudeSettingsSummary } f
 import { buildClaudeLauncherScript, CLAUDE_LAUNCHER_TEMPLATE_VERSION } from './claudeLauncherTemplate'
 import { defaultResolveAdapterForDataDir } from './adapterPaths'
 import { parseVerificationStore, writeVerificationEntry, writeVerificationFailure, type VerificationFileShape } from './verificationStore'
-import { buildClaudeGatewayPatch, needsClaudeGatewayPatch } from './harnessGatewayPatch'
+import { buildClaudeGatewayPatch, currentAgentCommandEntry, needsClaudeGatewayPatch } from './harnessGatewayPatch'
 import type { AcpHarnessClient, AcpHarnessClientOptions } from './types'
 import type { AcpHarnessInitResultView, AcpHarnessStatusView } from '../types'
 
@@ -33,6 +33,7 @@ interface ClaudeInputs {
   tokenHashInput: string
   secretLiterals: string[]
   oauthPresent: boolean
+  oauthContentHash: string
   envTokenPresent: boolean
   envApiKeyPresent: boolean
 }
@@ -106,11 +107,25 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
       parsedSettings = null
     }
     let oauthPresent = false
+    let oauthContentHash = ''
+    let oauthTokenA = ''
+    let oauthTokenB = ''
     try {
       const cred = io.readText(join(claudeDir, '.credentials.json'))
-      if (cred && cred.trim() && asRecord(JSON.parse(cred))) oauthPresent = true
+      if (cred && cred.trim()) {
+        // 凭据内容单向哈希进指纹（换账号/凭据刷新使旧验证失效），原值绝不落盘；其中 token 加入内存脱敏字面量集合
+        oauthContentHash = sha256Short(cred)
+        const parsedCred = asRecord(JSON.parse(cred))
+        if (parsedCred) oauthPresent = true
+        const oauthRec = asRecord(parsedCred?.claudeAiOauth)
+        if (typeof oauthRec?.accessToken === 'string') oauthTokenA = oauthRec.accessToken
+        if (typeof oauthRec?.refreshToken === 'string') oauthTokenB = oauthRec.refreshToken
+      }
     } catch {
       oauthPresent = false
+      oauthContentHash = ''
+      oauthTokenA = ''
+      oauthTokenB = ''
     }
     let tokenForHash = ''
     const rawEnv = asRecord(asRecord(parsedSettings)?.env) ?? {}
@@ -122,7 +137,7 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
       tokenForHash = io.env('ANTHROPIC_AUTH_TOKEN') || io.env('ANTHROPIC_API_KEY') || ''
     }
     const secretSet = new Set<string>()
-    for (const candidate of [t, k, io.env('ANTHROPIC_AUTH_TOKEN'), io.env('ANTHROPIC_API_KEY'), tokenForHash]) {
+    for (const candidate of [t, k, io.env('ANTHROPIC_AUTH_TOKEN'), io.env('ANTHROPIC_API_KEY'), tokenForHash, oauthTokenA, oauthTokenB]) {
       if (typeof candidate === 'string' && candidate.trim().length >= 4) secretSet.add(candidate)
     }
     const secretLiterals = Array.from(secretSet)
@@ -136,6 +151,7 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
       tokenHashInput: tokenForHash,
       secretLiterals,
       oauthPresent,
+      oauthContentHash,
       envTokenPresent: Boolean(io.env('ANTHROPIC_AUTH_TOKEN')?.trim()),
       envApiKeyPresent: Boolean(io.env('ANTHROPIC_API_KEY')?.trim())
     }
@@ -150,7 +166,7 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
         baseUrl: inputs.summary.baseUrl ?? '',
         settingsHash: sha256Short(inputs.settingsCanonical),
         tokenHash: sha256Short(inputs.tokenHashInput),
-        oauth: inputs.oauthPresent,
+        oauthHash: inputs.oauthContentHash,
         launcherHash: sha256Short(launcherText)
       })
     )
@@ -231,11 +247,19 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
   }
 
   // 执行期失败（前置通过后的写盘/patch/探针/验证期间配置变更）：持久化失败并删除旧成功记录，跨实例/跨重启均不假报就绪
-  const failExec = (message: string, launcherText: string, statusError?: string): AcpHarnessInitResultView => {
+  const failExec = async (
+    message: string,
+    launcherText: string,
+    opts?: {
+      statusError?: string
+      previousEntry?: { command: string; args: string[] } | null
+      configChanged?: boolean
+    }
+  ): Promise<AcpHarnessInitResultView> => {
     const inputs = readInputs()
     const safeMsg = redactedMessageWithSecrets(message, inputs.secretLiterals)
-    const safeErr = statusError
-      ? redactedMessageWithSecrets(statusError, inputs.secretLiterals)
+    const safeErr = opts?.statusError
+      ? redactedMessageWithSecrets(opts.statusError, inputs.secretLiterals)
       : safeMsg
     const fp = fingerprintFor(inputs, launcherText)
     verificationFailures.add(fp)
@@ -248,14 +272,38 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
     } catch {
       /* 落盘失败时本实例内存失败集合仍兜底 */
     }
+    // 与 Codex 对齐：验证失败若本次改过网关 agents.claude 则回滚命令项，并明示回滚结果（回滚失败也如实提示）
+    let rollbackNote = '（本次未改动网关 agents.claude 命令项）'
+    if (opts?.configChanged && options.patchOpenClawConfig) {
+      const prev = opts.previousEntry
+      const rollbackPatch = {
+        plugins: {
+          entries: {
+            acpx: {
+              config: {
+                agents: {
+                  claude: prev ? { command: prev.command, args: [...prev.args] } : null
+                }
+              }
+            }
+          }
+        }
+      }
+      try {
+        await options.patchOpenClawConfig(rollbackPatch)
+        rollbackNote = '（已回滚 agents.claude 命令项；ACP 启用开关保留）'
+      } catch {
+        rollbackNote = '，且回滚失败（agents.claude 配置已变更未恢复，请检查网关配置）'
+      }
+    }
     const status = buildStatus({
       inputs,
       adapterEntry: adapterEntryFor(),
       launcherText,
-      errorMsg: safeErr
+      errorMsg: `${safeErr}${rollbackNote}`
     })
     status.ready = false
-    return { status, changed: true, ok: false, message: safeMsg }
+    return { status, changed: true, ok: false, message: `${safeMsg}${rollbackNote}` }
   }
 
   const detectClaude = async (target: { id: string }): Promise<AcpHarnessStatusView | null> => {
@@ -300,18 +348,17 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
     }
 
     let configChanged = false
+    let previousEntry: { command: string; args: string[] } | null = null
     if (options.patchOpenClawConfig) {
       try {
         const currentConfig = options.readOpenClawConfig ? options.readOpenClawConfig() : null
+        previousEntry = currentAgentCommandEntry(currentConfig, 'claude')
         if (needsClaudeGatewayPatch(currentConfig, launcherSpec(), 'claude')) {
           await options.patchOpenClawConfig(buildClaudeGatewayPatch(currentConfig, launcherSpec(), 'claude'))
           configChanged = true
         }
       } catch (error) {
-        return failExec(
-          `Claude 初始化未完成：写入 ACP 启动配置失败（${redactedMessage(error)}）`,
-          launcherText
-        )
+        return failExec(`Claude 初始化未完成：写入 ACP 启动配置失败（${redactedMessage(error)}）`, launcherText)
       }
     }
 
@@ -332,13 +379,20 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
       const okTurn = reply?.stopReason === 'end_turn' && Boolean(reply.text && reply.text.trim())
       if (!okTurn) {
         const reason = `模型最小对话验证未通过（stopReason=${reply?.stopReason ?? '无返回'}，回复长度 ${reply?.text?.trim().length ?? 0}）`
-        return failExec(`Claude 初始化未完成：${reason}`, launcherText, reason)
+        return failExec(`Claude 初始化未完成：${reason}`, launcherText, {
+          statusError: reason,
+          previousEntry,
+          configChanged
+        })
       }
       const fingerprint = fingerprintFor(inputs, launcherText)
       // 写入验证记录前先复核探针前后配置指纹：若验证期间用户改了配置，旧指纹记录作废并判本次失败
       const afterInputs = readInputs()
       if (fingerprintFor(afterInputs, launcherText) !== fingerprint) {
-        return failExec('Claude 初始化未完成：验证期间 settings.json 配置发生变化，请重新初始化', launcherText)
+        return failExec('Claude 初始化未完成：验证期间 settings.json 配置发生变化，请重新初始化', launcherText, {
+          previousEntry,
+          configChanged
+        })
       }
       writeVerificationEntry(io.readText, io.writeText, verificationFile(), 'claude', {
         verifiedAt: io.now(),
@@ -349,7 +403,10 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
       verificationFailures.delete(fingerprint)
       const status = buildStatus({ inputs: readInputs(), adapterEntry, launcherText })
       if (!status.ready) {
-        return failExec('Claude 初始化未完成：验证后状态核对未就绪（网关配置可能未同步）', launcherText)
+        return failExec('Claude 初始化未完成：验证后状态核对未就绪（网关配置可能未同步）', launcherText, {
+          previousEntry,
+          configChanged
+        })
       }
       const hadMatchingRecord = Boolean(prevRecord && prevRecord.fingerprint === fingerprint)
       return {
@@ -360,7 +417,11 @@ export function createClaudeAcpHarnessAdapter(options: AcpHarnessClientOptions =
       }
     } catch (error) {
       const reason = redactedMessage(error) || '探针执行失败'
-      return failExec(`Claude 初始化未完成：真实对话验证失败（${reason}）`, launcherText, reason)
+      return failExec(`Claude 初始化未完成：真实对话验证失败（${reason}）`, launcherText, {
+        statusError: reason,
+        previousEntry,
+        configChanged
+      })
     }
   }
 

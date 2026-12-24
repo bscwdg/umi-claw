@@ -11,7 +11,7 @@ function allowedListFor(currentConfig: unknown): string[] {
   return raw.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
 }
 
-export function computeAllowedAgentsToWrite(currentConfig: unknown, agentId: string): string[] | undefined {
+function computeAllowedAgentsToWrite(currentConfig: unknown, agentId: string): string[] | undefined {
   const current = allowedListFor(currentConfig)
   if (current.length === 0) return undefined
   const lower = new Set(current.map((s) => s.trim().toLowerCase()))
@@ -19,7 +19,7 @@ export function computeAllowedAgentsToWrite(currentConfig: unknown, agentId: str
   return [...current, agentId]
 }
 
-export function needsGatewayBasePatch(currentConfig: unknown, agentId: string): boolean {
+function needsGatewayBasePatch(currentConfig: unknown, agentId: string): boolean {
   const root = asRecord(currentConfig)
   const acp = asRecord(root?.acp)
   const plugins = asRecord(root?.plugins)

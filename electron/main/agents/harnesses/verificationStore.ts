@@ -89,30 +89,6 @@ function persistStore(
   writeText(filePath, nextText)
 }
 
-export function readVerificationEntry(
-  readText: (path: string) => string | null,
-  filePath: string,
-  id: string
-): HarnessVerificationEntry | null {
-  try {
-    return parseVerificationStore(readText(filePath)).entries[id] ?? null
-  } catch {
-    return null
-  }
-}
-
-export function readVerificationFailure(
-  readText: (path: string) => string | null,
-  filePath: string,
-  id: string
-): HarnessFailureRecord | null {
-  try {
-    return parseVerificationStore(readText(filePath)).failures[id] ?? null
-  } catch {
-    return null
-  }
-}
-
 /** 成功落盘：写新验证记录并清除同 id 的失败记录 */
 export function writeVerificationEntry(
   readText: (path: string) => string | null,

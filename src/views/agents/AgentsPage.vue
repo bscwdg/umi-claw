@@ -39,7 +39,7 @@
             type="button"
             class="btn btn-sm"
             :class="{ 'btn-primary': !acpReady }"
-            :disabled="acpBusy"
+            :disabled="acpBusy || anyHarnessInitBusy(harnessBusy)"
             @click="setupAcp"
           >
             {{ acpBusy ? '处理中…' : acpButtonLabel }}
@@ -84,7 +84,7 @@
                 <button
                   type="button"
                   class="btn btn-sm"
-                  :disabled="anyHarnessInitBusy(harnessBusy)"
+                  :disabled="acpBusy || anyHarnessInitBusy(harnessBusy)"
                   @click="initHarness(agent.id)"
                 >
                   {{ acpHarnessButtonText(agent, Boolean(harnessBusy[agent.id])) }}

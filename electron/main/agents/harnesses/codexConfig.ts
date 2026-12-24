@@ -262,7 +262,9 @@ export function buildCodexIsolatedPlan(input: {
   }
   const parsed = parseCodexTomlSettings(input.tomlText)
   const model = parsed.model?.trim()
-  const providerId = (input.envValue('MODEL_PROVIDER')?.trim() || parsed.modelProvider || '').trim()
+  // 以用户 config.toml 的 model_provider 为准：不隐式吃宿主环境变量 MODEL_PROVIDER（非 Codex CLI 标准覆盖项，
+  // 防宿主环境同名变量把 provider 误指到其它表）。launcher 会显式给适配器子进程设置与隔离配置一致的 MODEL_PROVIDER。
+  const providerId = (parsed.modelProvider ?? '').trim()
   if (!providerId) {
     return {
       ok: false,
