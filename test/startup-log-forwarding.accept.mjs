@@ -72,6 +72,12 @@ await r.check('L1', '转发：claw/channel 日志、download 进度都进窗口�
   assertEq(h.sent[1].payload.type, 'stderr', 'channel 日志类型')
   assertEq(h.sent[2].channel, 'env:progress', '下载进度通道')
   assertDeepEq(h.sent[2].payload, { percent: 42 }, '下载进度内容')
+  h.handlers.claw.log('line-c', 'stdout', 123456)
+  assertEq(
+    h.sent[3].payload.time,
+    123456,
+    'claw 日志沿用环形缓冲同一时间戳（历史/实时去重不依赖各自 Date.now()）'
+  )
 
   const noWin = makeHarness({ noWindow: true, status: { ready: false } })
   noWin.handlers.claw.log('x', 'stdout')
@@ -80,6 +86,13 @@ await r.check('L1', '转发：claw/channel 日志、download 进度都进窗口�
   noWin.handlers.claw.statusChange(false, undefined)
   assertEq(noWin.sent.length, 0, '无窗口不发送')
   assertEq(noWin.voice.length, 0, '无窗口不播报')
+  const clawSource = read('electron/main/clawManager.ts')
+  const emitCalls = clawSource.match(/this\.emit\('log'[^\n]*/g) ?? []
+  assertEq(emitCalls.length, 4, 'clawManager 共 4 处日志 emit')
+  assert(
+    emitCalls.every((line) => line.includes('entry.time')),
+    '每处日志 emit 都带环形缓冲 entry.time（否则历史/实时去重回归测试抓不到）'
+  )
   return '日志/进度转发 ✓'
 })
 

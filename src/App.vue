@@ -720,6 +720,11 @@ async function onAgreementAgreed(): Promise<void> {
   overflow-y: auto;
   padding: var(--space-6);
 }
+/* 仅 Logs 页需要确定高度基准做内部滚动（顶部横幅出现时随 .content 自动收缩）；
+   不给所有页面设 100% 高度，避免长页面溢出时丢掉 .content 的底部 padding。 */
+.content-view:has(.logs-page) {
+  height: 100%;
+}
 
 /* 4.0.2 P2：全局横幅吃 .alert.alert-warning；.app-banner 仅补「贴边全宽、无圆角」形态 */
 .app-banner {

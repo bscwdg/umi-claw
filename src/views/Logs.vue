@@ -358,9 +358,25 @@ async function exportDiagnostics() {
 }
 
 onMounted(async () => {
-  // 初次加载历史日志
+  // 初次加载历史日志：主进程环形缓冲与 IPC 实时订阅是同一批数据，直接追加会把重合段
+  // 重复塞进 store（每次进入本页都叠一遍）。按 type+time+line（含同键出现序号）去重后
+  // 再按时间合并；实时日志沿用环缓冲的 time，正常重合段能稳定折叠。
   const logs = await window.api.log.getLogs()
-  logs.forEach((l) => clawStore.addLog(l))
+  const merged = new Map<string, (typeof logs)[number]>()
+  // 每个来源各自计数：同一 base 在历史与实时各出现一次 → 都是 #1，合并后折叠；
+  // 真重复（同毫秒同文案）在任一来源出现 N 次 → 保留 #1..#N。
+  for (const source of [logs, clawStore.logs]) {
+    const occurrences = new Map<string, number>()
+    for (const l of source) {
+      const base = `${l.type}|${l.time}|${l.line}`
+      const nth = (occurrences.get(base) ?? 0) + 1
+      occurrences.set(base, nth)
+      merged.set(`${base}#${nth}`, l)
+    }
+  }
+  const ordered = [...merged.values()].sort((a, b) => a.time - b.time)
+  clawStore.clearLogs()
+  ordered.forEach((l) => clawStore.addLog(l))
   nextTick(() => {
     if (logViewerRef.value) {
       logViewerRef.value.scrollTop = logViewerRef.value.scrollHeight
@@ -384,12 +400,20 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.logs-page { display: flex; flex-direction: column; gap: var(--space-4); height: 100%; }
+/* .content-view 在 App.vue 中已设为 100% 高度基准，这里吃满它，日志盒子才能在内部滚动；
+   不再用 100vh 硬算，顶部横幅/错误条出现时也不会产生外层滚动。 */
+.logs-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  height: 100%;
+}
 .toggle-wrap { display: flex; align-items: center; gap: var(--space-2); }
 .stats-bar { display: flex; gap: var(--space-2); flex-shrink: 0; }
 
-/* 待审批卡片：只显示 pending，空态/错误都要可读 */
-.approval-card { flex-shrink: 0; }
+/* 待审批卡片：只显示 pending，空态/错误都要可读；自身限高并内部滚动，
+   避免 pending 较多时把不可压缩的卡片撑满、把日志盒压到 0。 */
+.approval-card { flex-shrink: 0; max-height: 40%; overflow-y: auto; }
 .approval-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
 /* 提示条吃全局 .alert.*；本地类只补块间距 */
 .approval-warn,

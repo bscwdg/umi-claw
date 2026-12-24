@@ -774,8 +774,8 @@ export class ClawManager extends EventEmitter {
   /** 增量读取文件日志（实现见 claw/gatewayRuntime.ts；addLog→emit 仍在 per-tail try 内） */
   private _drainGatewayLogTails(): void {
     drainGatewayLogTails(this.logTails, (text, type) => {
-      this._addLog(text, type)
-      this.emit('log', text, type)
+      const entry = this._addLog(text, type)
+      this.emit('log', text, type, entry.time)
       // detached 模式（stdio 直写文件、父进程无 data 事件）走这条入口，
       // 与管道模式的 stderr data 事件互斥，marker 两边都要能观测到
       if (type === 'stderr') this._noteGatewayVoiceMarker(text)
@@ -1569,8 +1569,8 @@ export class ClawManager extends EventEmitter {
 
       const lines = rawChunk.split('\n').filter(Boolean)
       lines.forEach((line) => {
-        this._addLog(line, 'stdout')
-        this.emit('log', line, 'stdout')
+        const entry = this._addLog(line, 'stdout')
+        this.emit('log', line, 'stdout', entry.time)
       })
     })
 
@@ -1578,8 +1578,8 @@ export class ClawManager extends EventEmitter {
       if (this.process === proc) writeGatewayLogChunk(this.gatewayPipeErrFd, data)
       const lines = data.toString().split('\n').filter(Boolean)
       lines.forEach((line) => {
-        this._addLog(line, 'stderr')
-        this.emit('log', line, 'stderr')
+        const entry = this._addLog(line, 'stderr')
+        this.emit('log', line, 'stderr', entry.time)
         // 旧实例输出的迁移提示不能污染当前实例的判断
         if (
           this.process === proc &&
@@ -1639,8 +1639,9 @@ export class ClawManager extends EventEmitter {
     })
 
     proc.on('error', (err) => {
-      this._addLog(`进程错误: ${err.message}`, 'stderr')
-      this.emit('log', `进程错误: ${err.message}`, 'stderr')
+      const errorLine = `进程错误: ${err.message}`
+      const entry = this._addLog(errorLine, 'stderr')
+      this.emit('log', errorLine, 'stderr', entry.time)
       if (this.process === proc) {
         this.process = null
         this.startedAt = undefined
@@ -1658,12 +1659,13 @@ export class ClawManager extends EventEmitter {
     this.gatewayPipeErrFd = undefined
   }
 
-  private _addLog(line: string, type: LogEntry['type']): void {
+  private _addLog(line: string, type: LogEntry['type']): LogEntry {
     const entry: LogEntry = { line, type, time: Date.now() }
     this.logs.push(entry)
     if (this.logs.length > this.maxLogs) {
       this.logs = this.logs.slice(-this.maxLogs)
     }
+    return entry
   }
 
   /**

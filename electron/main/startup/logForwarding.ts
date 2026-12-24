@@ -57,8 +57,14 @@ export function createLogForwarding(deps: LogForwardingDeps): LogForwarding {
 
   return {
     setup(): void {
-      const logHandler = (line: string, type: 'stdout' | 'stderr') => {
-        send(HOST_IPC.clawLog, { line, type, time: Date.now() })
+      // clawManager 发日志时带上写入环形缓冲的同一 time，前端才能按 type+time+line
+      // 稳定去重历史日志与实时日志（各自 Date.now() 会跨毫秒产生重复条目）。
+      const logHandler = (line: string, type: 'stdout' | 'stderr', time?: number) => {
+        send(HOST_IPC.clawLog, {
+          line,
+          type,
+          time: typeof time === 'number' ? time : Date.now()
+        })
       }
 
       const statusHandler = (running: boolean, port?: number) => {
