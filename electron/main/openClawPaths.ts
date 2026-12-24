@@ -1,4 +1,5 @@
-import { join, dirname, resolve } from 'path'
+import { existsSync, realpathSync } from 'fs'
+import { delimiter, join, dirname, resolve } from 'path'
 import { homedir } from 'os'
 
 /**
@@ -100,9 +101,31 @@ export function buildOpenClawEnv(
   const openClawData = toPosix(openClawPaths.openClawData(dataDir))
 
   const nodeBinDir = dirname(nodePath)
-  const pathDelimiter = process.platform === 'win32' ? ';' : ':'
-  const isolatedPath = `${nodeBinDir}${pathDelimiter}${process.env.PATH || ''}`
-  const dshHome = resolveDshHome(dataDir)
+  const pathDelimiter = delimiter
+  // 常见 CLI 安装目录（npm 全局目录、TraeCLI bin）补到 PATH 尾部（仅磁盘存在且不在原 PATH 时追加，
+  // 保持便携 Node 仍在最前）：Electron 快捷方式启动时主进程 PATH 可能未刷新新装目录。
+  const existingPathKeys = new Set(
+    String(process.env.PATH || '')
+      .split(pathDelimiter)
+      .map((entry) => (process.platform === 'win32' ? entry.trim().toLowerCase() : entry.trim()))
+      .filter(Boolean)
+  )
+  const appendedExtraDirs: string[] = []
+  for (const dir of defaultAcpExtraSearchDirs(process.env)) {
+    try {
+      if (!existsSync(dir)) continue
+    } catch {
+      continue
+    }
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir
+    if (existingPathKeys.has(key)) continue
+    existingPathKeys.add(key)
+    appendedExtraDirs.push(dir)
+  }
+  const isolatedPath = [nodeBinDir, process.env.PATH || '', ...appendedExtraDirs]
+    .filter(Boolean)
+    .join(pathDelimiter)
+  const acpHomeEnv = resolveAcpHarnessHomeEnv({ dataDir })
 
   // npm 子进程统一用便携目录里的缓存（与 downloadManager.buildNpmRuntimeEnv 同口径）。
   // 从低权限/沙箱/管理员环境继承来的用户级 %LOCALAPPDATA%\npm-cache 可能不可写：
@@ -124,7 +147,9 @@ export function buildOpenClawEnv(
     // 网关 HOME 被隔离到 dataDir/config；但外部 dsh CLI 登录态/配置在用户真实 home。
     // acpx 拉起的 dsh 继承网关 env，这里显式钉住 DSH_HOME，保证与宿主 harness 检测
     // 读的是同一份 ~/.dsh（否则两边分别看 config/.dsh 与真实 home，状态永远对不上）。
-    DSH_HOME: dshHome,
+    // CODEX_HOME/CLAUDE_CONFIG_DIR/QODER*/TRAE_HOME 同理：由 resolveAcpHarnessHomeEnv 钉到用户真实目录，
+    // 其中 CODEX_HOME 指向源配置根供 OpenClaw prepareIsolatedCodexHome 复制配置，Codex wrapper 子进程会自行覆盖隔离。
+    ...acpHomeEnv,
     OPENCLAW_CONFIG_DIR: configDir,
     OPENCLAW_DATA_DIR: openClawData,
     npm_config_cache: toPosix(join(dataDir, 'config', '.npm-cache')),
@@ -150,4 +175,108 @@ export function resolveDshHome(
         : raw
     : join(homedir(), '.dsh')
   return resolve(dataDir, expanded)
+}
+
+/** 常见 ACP CLI 额外安装/查找目录（从给定 env 派生，不直接修改 PATH） */
+export function defaultAcpExtraSearchDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+  const dirs: string[] = []
+  const appData = env.APPDATA?.trim()
+  if (appData) dirs.push(join(appData, 'npm'))
+  const localAppData = env.LOCALAPPDATA?.trim()
+  if (localAppData) dirs.push(join(localAppData, 'Programs', 'TraeCLI', 'bin'))
+  return dirs
+}
+
+function normalizeHomePathForCompare(value: string, platform: NodeJS.Platform): string {
+  const slashed = value.replace(/\\/g, '/').replace(/\/+$/, '')
+  return platform === 'win32' ? slashed.toLowerCase() : slashed
+}
+
+/** 已存在的目录先解真实路径（防 junction/符号链接别名让两配置根串到同一物理目录），不存在再回退原路径 */
+function canonicalDirForCompare(value: string): string {
+  try {
+    return realpathSync(value)
+  } catch {
+    return value
+  }
+}
+
+function resolveHomeDirValue(
+  raw: string | undefined,
+  dataDir: string,
+  homeDir: string,
+  defaultSubdir: string
+): string {
+  const value = (raw ?? '').trim()
+  const expanded = value
+    ? value === '~'
+      ? homeDir
+      : value.startsWith('~/') || value.startsWith('~\\')
+        ? join(homeDir, value.slice(2))
+        : value
+    : join(homeDir, defaultSubdir)
+  return resolve(dataDir, expanded)
+}
+
+function findQoderConflictText(
+  env: Record<string, string>,
+  homeDir: string,
+  platform: NodeJS.Platform
+): string | null {
+  const qGlobal = env.QODER_CONFIG_DIR ?? ''
+  const qCn = env.QODERCN_CONFIG_DIR ?? ''
+  if (!qGlobal || !qCn) return 'Qoder 国际版/国内版配置目录缺失'
+  const norm = (v: string) => normalizeHomePathForCompare(canonicalDirForCompare(v), platform)
+  const globalDefault = norm(resolve(homeDir, '.qoder'))
+  const cnDefault = norm(resolve(homeDir, '.qoder-cn'))
+  if (norm(qGlobal) === norm(qCn)) {
+    return 'Qoder 国际版与国内版配置目录指向同一目录（凭据互不兼容，禁止共用）'
+  }
+  if (norm(qCn) === globalDefault) {
+    return 'Qoder 国内版（qoderclicn）配置目录指向了国际版 ~/.qoder（读到国际版凭据可能被清），已回退 ~/.qoder-cn'
+  }
+  if (norm(qGlobal) === cnDefault) {
+    return 'Qoder 国际版配置目录指向了国内版 ~/.qoder-cn（凭据可能互清），已回退各自默认目录'
+  }
+  return null
+}
+
+/**
+ * 检查 Qoder 国际版（QODER_CONFIG_DIR）与国内版（QODERCN_CONFIG_DIR）目录是否串根/同根。
+ * 红线：Qoder CN 二进制若读到国际版凭据目录可能清空凭据，两个变量必须各自独立且互不指向对方默认根。
+ */
+export function inspectQoderHomeConflict(
+  env: Record<string, string>,
+  homeDir: string,
+  platform: NodeJS.Platform = process.platform
+): string | null {
+  return findQoderConflictText(env, homeDir, platform)
+}
+
+/**
+ * 解析网关侧各外部 ACP harness 的真实 home 环境变量（HOME/USERPROFILE 被隔离到便携目录后仍读用户配置）。
+ * 只解析目录路径，绝不包含任何密钥/token 值；检测到 Qoder 两版目录冲突时强制回退各自安全默认。
+ */
+export function resolveAcpHarnessHomeEnv(options: {
+  dataDir: string
+  homeDir?: string
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+}): Record<string, string> {
+  const homeDir = options.homeDir ?? homedir()
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const result: Record<string, string> = {
+    DSH_HOME: resolveHomeDirValue(env.DSH_HOME, options.dataDir, homeDir, '.dsh'),
+    CODEX_HOME: resolveHomeDirValue(env.CODEX_HOME, options.dataDir, homeDir, '.codex'),
+    CLAUDE_CONFIG_DIR: resolveHomeDirValue(env.CLAUDE_CONFIG_DIR, options.dataDir, homeDir, '.claude'),
+    QODER_CONFIG_DIR: resolveHomeDirValue(env.QODER_CONFIG_DIR, options.dataDir, homeDir, '.qoder'),
+    QODERCN_CONFIG_DIR: resolveHomeDirValue(env.QODERCN_CONFIG_DIR, options.dataDir, homeDir, '.qoder-cn'),
+    TRAE_HOME: resolveHomeDirValue(env.TRAE_HOME, options.dataDir, homeDir, '.trae')
+  }
+  if (findQoderConflictText(result, homeDir, platform)) {
+    result.QODER_CONFIG_DIR = resolve(homeDir, '.qoder')
+    result.QODERCN_CONFIG_DIR = resolve(homeDir, '.qoder-cn')
+  }
+  return result
 }

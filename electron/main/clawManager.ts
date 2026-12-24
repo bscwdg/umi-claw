@@ -24,7 +24,7 @@ import {
   parseStartupStats,
   serializeStartupStats
 } from './startupStats'
-import { openClawPaths, toPosix, buildOpenClawEnv, resolveDshHome } from './openClawPaths'
+import { openClawPaths, toPosix, buildOpenClawEnv, resolveDshHome, resolveAcpHarnessHomeEnv } from './openClawPaths'
 import {
   ensureNodeRuntimeIntegrity,
   type NodeIntegrityLevel
@@ -39,6 +39,7 @@ import {
   clearGatewayRuntime,
   drainGatewayLogTails,
   isGatewayRuntimeIntegrityUsable,
+  isSameAcpHomeEnv,
   scheduleNodeCompileCacheCleanup,
   writeGatewayRuntime
 } from './claw/gatewayRuntime'
@@ -776,7 +777,8 @@ export class ClawManager extends EventEmitter {
         isDetached: () => this.detachedChild,
         readOpenClawVersion: (dataDir) => this._readOpenClawVersion(dataDir),
         getDshHome: () => this._readDshHome(this.configManager.getDataDir()),
-        getNodeIntegrity: () => this.spawnedNodeIntegrity
+        getNodeIntegrity: () => this.spawnedNodeIntegrity,
+        getAcpHomeEnv: () => this._readAcpHomeEnv(this.configManager.getDataDir())
       },
       logFile
     )
@@ -868,6 +870,11 @@ export class ClawManager extends EventEmitter {
   /** 当前网关 env 的 DSH_HOME（与 buildOpenClawEnv 同源；测试可打桩） */
   private _readDshHome(dataDir: string): string {
     return resolveDshHome(dataDir)
+  }
+
+  /** 当前网关 env 的各 ACP harness home 目录指纹（与 buildOpenClawEnv 同函数同源；测试可打桩） */
+  private _readAcpHomeEnv(dataDir: string): Record<string, string> {
+    return resolveAcpHarnessHomeEnv({ dataDir })
   }
 
   /** 端口当前被哪个 PID 监听（实现见 claw/probe.ts；复用前身份校验，避免 pid 复用误认/误杀） */
@@ -992,6 +999,7 @@ export class ClawManager extends EventEmitter {
         openclawVersion?: string
         dshHome?: string
         nodeIntegrity?: string
+        acpHomeEnv?: Record<string, string>
       }
       if (!desc || typeof desc.pid !== 'number') return false
       if (Number(desc.port) !== this.port) {
@@ -1008,6 +1016,8 @@ export class ClawManager extends EventEmitter {
       const samePath = (a: string, b: string): boolean =>
         process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
       const dshMismatch = !desc.dshHome || !samePath(desc.dshHome, currentDshHome)
+      const currentAcpHomeEnv = this._readAcpHomeEnv(this.configManager.getDataDir())
+      const acpHomeMismatch = !isSameAcpHomeEnv(desc.acpHomeEnv, currentAcpHomeEnv)
       if (!this._isPidAlive(desc.pid)) {
         this._addLog('[gateway] 上次保留的网关进程已不在，走冷启动', 'system')
         this._clearGatewayRuntime()
@@ -1022,10 +1032,12 @@ export class ClawManager extends EventEmitter {
         this._clearGatewayRuntime()
         return false
       }
-      if (versionMismatch || dshMismatch) {
+      if (versionMismatch || dshMismatch || acpHomeMismatch) {
         const reason = versionMismatch
           ? `版本不一致（${desc.openclawVersion} → ${currentVersion}）`
-          : `DSH_HOME 不一致（${desc.dshHome ?? '旧网关未记录'} → ${currentDshHome}）`
+          : dshMismatch
+            ? `DSH_HOME 不一致（${desc.dshHome ?? '旧网关未记录'} → ${currentDshHome}）`
+            : 'ACP_HOME 环境目录不一致（网关需重启以继承新的外部 Agent 配置根）'
         this._addLog(`[gateway] 后台网关${reason}，不复用`, 'stderr')
         // 只有端口 owner 明确仍是该 pid 时才杀；owner 未知时只清描述，避免 pid 复用误杀
         if (ownerPid === desc.pid) await this._killAdoptedProcess(desc.pid)

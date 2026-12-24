@@ -26,6 +26,7 @@ export interface GatewayRuntimeDeps {
   readOpenClawVersion: (dataDir: string) => string | undefined
   getDshHome: () => string
   getNodeIntegrity: () => string
+  getAcpHomeEnv: () => Record<string, string>
 }
 
 /** Windows 复用旧网关需确认上次记录为 Medium+；非 Windows 没有该完整性概念，不拦。 */
@@ -59,6 +60,7 @@ export function writeGatewayRuntime(deps: GatewayRuntimeDeps, logFile: string): 
           detached: deps.isDetached(),
           openclawVersion: deps.readOpenClawVersion(dataDir),
           dshHome: deps.getDshHome(),
+          acpHomeEnv: deps.getAcpHomeEnv(),
           nodeIntegrity: deps.getNodeIntegrity(),
           logFile
         },
@@ -70,6 +72,35 @@ export function writeGatewayRuntime(deps: GatewayRuntimeDeps, logFile: string): 
   } catch {
     /* 运行时描述只是便利文件，失败不影响启动 */
   }
+}
+
+function normalizeHomeEnvValue(value: string, platform: NodeJS.Platform): string {
+  const slashed = value.replace(/\\/g, '/').replace(/\/+$/, '')
+  return platform === 'win32' ? slashed.toLowerCase() : slashed
+}
+
+/**
+ * 比较旧后台网关描述里的 acpHomeEnv 与当前要注入的 ACP home env 是否一致。
+ * 缺失字段、非对象、键集不同或任一目录不一致都判 false（防旧网关带着隔离 HOME 下的错目录复用）。
+ */
+export function isSameAcpHomeEnv(
+  recorded: unknown,
+  current: Record<string, string>,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (!recorded || typeof recorded !== 'object' || Array.isArray(recorded)) return false
+  const recordedMap = recorded as Record<string, unknown>
+  const currentKeys = Object.keys(current)
+  const recordedKeys = Object.keys(recordedMap)
+  if (recordedKeys.length !== currentKeys.length) return false
+  for (const key of currentKeys) {
+    if (!Object.prototype.hasOwnProperty.call(recordedMap, key)) return false
+    const rVal = recordedMap[key]
+    const cVal = current[key]
+    if (typeof rVal !== 'string' || typeof cVal !== 'string') return false
+    if (normalizeHomeEnvValue(rVal, platform) !== normalizeHomeEnvValue(cVal, platform)) return false
+  }
+  return true
 }
 
 /** 清掉运行时描述（停止/冷启动前） */

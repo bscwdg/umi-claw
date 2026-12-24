@@ -6,6 +6,7 @@
 
 import { existsSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { defaultAcpExtraSearchDirs } from '../openClawPaths'
 import { asRecord, asString } from './parse'
 import type { AcpAgentView, AcpStatusView } from './types'
 
@@ -17,9 +18,13 @@ export interface AcpAgentDefinition {
   command: string | null
   args: string[]
   detect: string[]
+  supportsHarness: boolean
+  installHint?: string
   note: string
 }
 
+// 声明式目录：移除 workbuddy（改用独立 codebuddy）；qoder 直接定位国内版 Qoder CN（不回退国际版 qodercli 别名）；
+// 第二梯队候选（gemini/opencode/qwen/kimi/iflow/copilot）用 acpx 内置别名，未安装只展示安装指引绝不写入 config.agents。
 export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
   {
     id: 'claude',
@@ -28,6 +33,7 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     command: null,
     args: [],
     detect: ['claude'],
+    supportsHarness: false,
     note: 'acpx 内置 claude 适配器（首次使用由 npx 自动下载）'
   },
   {
@@ -37,16 +43,30 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     command: null,
     args: [],
     detect: ['codex'],
+    supportsHarness: false,
     note: 'acpx 内置 codex 适配器（Codex 原生 /codex 路由优先，ACP 作为显式后备）'
   },
   {
     id: 'qoder',
-    label: 'Qoder',
-    mode: 'builtin',
-    command: null,
+    label: 'Qoder（国内版）',
+    mode: 'custom',
+    command: 'qoderclicn',
     args: ['--acp'],
-    detect: ['qodercn', 'qodercli', 'qoder', 'qoderclicn'],
-    note: '检测到 qodercn 时写入 qodercn --acp；否则使用 acpx 内置 qoder（qodercli --acp）'
+    detect: ['qoderclicn', 'qodercn'],
+    supportsHarness: false,
+    installHint: '安装国内版 Qoder CLI：https://qoder.com.cn/install.ps1 ；安装后运行 qoderclicn login 登录',
+    note: '国内版 Qoder CLI（qoderclicn / qodercn），配置根 ~/.qoder-cn 与国际版隔离；不用 acpx 内置 qoder（国际版 qodercli）别名'
+  },
+  {
+    id: 'trae',
+    label: 'TRAE CLI（国内版）',
+    mode: 'custom',
+    command: 'traecli',
+    args: ['acp', 'serve'],
+    detect: ['traecli'],
+    supportsHarness: false,
+    installHint: '官方安装：irm https://trae.cn/trae-cli/install_v2.ps1 | iex ；装后运行 traecli 进入 TUI 用 /login 登录（traecli login status 查状态）',
+    note: '国内版 TRAE CLI 2.0（命令为 traecli 而非 trae）；需个人 Lite/Pro/Pro+/Ultra 订阅或企业版资格；权限保持默认（不加 auto）'
   },
   {
     id: 'dsh',
@@ -55,16 +75,96 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     command: 'dsh',
     args: ['--profile', 'acp'],
     detect: ['dsh'],
+    supportsHarness: true,
     note: '需本机安装可执行 dsh 并支持 --profile acp（或改用独立 ACP 适配器命令）'
   },
   {
-    id: 'workbuddy',
-    label: 'WorkBuddy / CodeBuddy',
+    id: 'cline',
+    label: 'Cline',
+    mode: 'custom',
+    command: 'cline',
+    args: ['--acp'],
+    detect: ['cline'],
+    supportsHarness: false,
+    installHint: 'npm i -g cline ；安装后先按 cline 指引完成模型配置',
+    note: '需本机 Cline CLI 支持 --acp 并已完成模型认证配置'
+  },
+  {
+    id: 'codebuddy',
+    label: 'CodeBuddy Code',
     mode: 'custom',
     command: 'codebuddy',
     args: ['--acp'],
-    detect: ['codebuddy'],
-    note: '需本机安装 WorkBuddy/CodeBuddy CLI 并提供 codebuddy --acp'
+    detect: ['codebuddy', 'cbc'],
+    supportsHarness: false,
+    installHint: 'npm i -g @tencent-ai/codebuddy-code （官方独立 CodeBuddy Code，非 WorkBuddy 桌面内置精简包）',
+    note: '官方独立 CodeBuddy Code CLI（codebuddy 或 cbc）；不使用 WorkBuddy 桌面应用内置的私有精简 CLI'
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini CLI',
+    mode: 'builtin',
+    command: null,
+    args: [],
+    detect: ['gemini'],
+    supportsHarness: false,
+    installHint: 'npm i -g @google/gemini-cli',
+    note: 'acpx 内置 gemini 别名；未安装时仅展示指引，不写入配置'
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    mode: 'builtin',
+    command: null,
+    args: [],
+    detect: ['opencode'],
+    supportsHarness: false,
+    installHint: 'npm i -g opencode-ai',
+    note: 'acpx 内置 opencode 别名；未安装时仅展示指引，不写入配置'
+  },
+  {
+    id: 'qwen',
+    label: 'Qwen Code',
+    mode: 'builtin',
+    command: null,
+    args: [],
+    detect: ['qwen'],
+    supportsHarness: false,
+    installHint: 'npm i -g @qwen-code/qwen-code',
+    note: 'acpx 内置 qwen 别名；未安装时仅展示指引，不写入配置'
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi CLI',
+    mode: 'builtin',
+    command: null,
+    args: [],
+    detect: ['kimi'],
+    supportsHarness: false,
+    installHint: '安装支持 kimi acp 的官方 Kimi Code CLI',
+    note: 'acpx 内置 kimi 别名；未安装时仅展示指引，不写入配置'
+  },
+  {
+    id: 'iflow',
+    label: 'iFlow CLI',
+    mode: 'builtin',
+    command: null,
+    args: [],
+    detect: ['iflow'],
+    supportsHarness: false,
+    installHint: '安装官方 iFlow CLI（acpx 内置别名处理 ACP 启动参数）',
+    note: 'acpx 内置 iflow 别名；未安装时仅展示指引，不写入配置'
+  },
+  {
+    id: 'copilot',
+    label: 'GitHub Copilot CLI',
+    mode: 'builtin',
+    command: null,
+    args: [],
+    detect: ['copilot'],
+    supportsHarness: false,
+    installHint: 'npm i -g @github/copilot',
+    note: 'acpx 内置 copilot 别名；未安装时仅展示指引，不写入配置'
   }
 ]
 
@@ -98,8 +198,17 @@ export function findExecutableOnPath(
   return null
 }
 
-export function createCommandExists(): (command: string) => boolean {
-  return (command) => Boolean(findExecutableOnPath(command, process.env.PATH ?? ''))
+export function createCommandExists(options?: {
+  pathEnv?: string
+  extraDirs?: string[]
+}): (command: string) => boolean {
+  const searchPath = [
+    options?.pathEnv ?? process.env.PATH ?? '',
+    ...(options?.extraDirs ?? defaultAcpExtraSearchDirs(process.env))
+  ]
+    .filter(Boolean)
+    .join(delimiter)
+  return (command) => Boolean(findExecutableOnPath(command, searchPath))
 }
 
 function readPluginFlags(config: unknown) {
@@ -147,24 +256,6 @@ export function readAcpStatus(
     const allowed =
       allowedAgents.length === 0 || allowedAgents.includes(definition.id.toLowerCase())
     const current = asRecord(configuredAgents[definition.id])
-    if (definition.id === 'qoder') {
-      const configuredCommand = asString(current?.command)
-      // 只对已证实的 qodercn --acp 写自定义命令；其余回退 acpx 内置 qoder（qodercli --acp）
-      const qoderCn = commandExists('qodercn')
-      const command = configuredCommand ?? (qoderCn ? 'qodercn' : null)
-      return {
-        id: definition.id,
-        label: definition.label,
-        mode: command ? 'custom' : 'builtin',
-        command,
-        args: command ? (Array.isArray(current?.args) ? current.args.map(String) : ['--acp']) : [],
-        detected: Boolean(detectedCommand),
-        ...(detectedCommand ? { detectedCommand } : {}),
-        configured: configuredCommand ? true : !command,
-        allowed,
-        note: definition.note
-      }
-    }
     if (definition.mode === 'builtin') {
       return {
         id: definition.id,
@@ -176,11 +267,13 @@ export function readAcpStatus(
         ...(detectedCommand ? { detectedCommand } : {}),
         configured: true,
         allowed,
+        supportsHarness: definition.supportsHarness,
+        ...(definition.installHint ? { installHint: definition.installHint } : {}),
         note: definition.note
       }
     }
     const configuredCommand = asString(current?.command)
-    const command = configuredCommand ?? definition.command
+    const command = configuredCommand ?? detectedCommand ?? definition.command
     const args = Array.isArray(current?.args)
       ? current.args.filter((item): item is string => typeof item === 'string')
       : definition.args
@@ -194,6 +287,8 @@ export function readAcpStatus(
       ...(detectedCommand ? { detectedCommand } : {}),
       configured: Boolean(configuredCommand),
       allowed,
+      supportsHarness: definition.supportsHarness,
+      ...(definition.installHint ? { installHint: definition.installHint } : {}),
       note: definition.note
     }
   })
@@ -217,11 +312,12 @@ export function readAcpStatus(
     pluginDenied: flags.pluginDenied,
     pluginAllowed: flags.pluginAllowed,
     ready,
+    probeAgent: asString(flags.acpxConfig.probeAgent) ?? '',
     agents
   }
 }
 
-/** 生成最小 RFC 7396 patch：打开 ACP/acpx、补齐自定义适配器与 allow 白名单 */
+/** 生成最小 RFC 7396 patch：打开 ACP/acpx、补齐已检测/已配置自定义适配器与 allow 白名单 */
 export function buildAcpConfigPatch(
   config: unknown,
   status: AcpStatusView
@@ -230,17 +326,34 @@ export function buildAcpConfigPatch(
   const acp = asRecord(flags.root.acp) ?? {}
   const agents: Record<string, unknown> = {}
   for (const agent of status.agents) {
-    if (!agent.command) continue
-    if (agent.mode !== 'custom' && agent.id !== 'qoder') continue
+    if (agent.mode !== 'custom' || !agent.command) continue
+    // 没写进配置且本机也没检测到命令的 custom Agent 不写假配置
+    if (!agent.configured && !agent.detected) continue
     agents[agent.id] = { command: agent.command, args: agent.args }
+  }
+  // 只清理 Umi 历史误写的旧 workbuddy（签名完全匹配 codebuddy --acp 才输出 RFC 7396 null 删除，用户改过的同名项不动）
+  const legacyWorkbuddy = asRecord(asRecord(flags.acpxConfig.agents)?.workbuddy)
+  if (
+    legacyWorkbuddy &&
+    asString(legacyWorkbuddy.command) === 'codebuddy' &&
+    Array.isArray(legacyWorkbuddy.args) &&
+    legacyWorkbuddy.args.length === 1 &&
+    legacyWorkbuddy.args[0] === '--acp'
+  ) {
+    agents.workbuddy = null
   }
   const entry: Record<string, unknown> = { enabled: true }
   const acpxConfig: Record<string, unknown> = {}
   if (Object.keys(agents).length) acpxConfig.agents = agents
-  // acpx 健康探测默认取 allowedAgents 第一个，否则 codex；明确改用第一个检测到的外部 Agent
-  const probeAgent = status.agents.find((agent) => agent.detected)
-  if (probeAgent && !asString(flags.acpxConfig.probeAgent)) {
-    acpxConfig.probeAgent = probeAgent.id
+  // acpx 健康探测未配置时回退 allowedAgents[0] 或本地预装 'codex' wrapper（快）。
+  // 未初始化的 dsh profile 首次冷启动建目录实测 >9s（15s 探针预算也曾超时），盲猜其它 CLI 也有冷下载风险：
+  // 只在 dsh 已检测且已确认 harness profile 已初始化（status 经 harness 检测填充）时才默认写 probeAgent='dsh'，
+  // 否则不写 probeAgent 交回 acpx 默认。显式配置绝不覆盖。
+  if (!asString(flags.acpxConfig.probeAgent)) {
+    const readyDsh = status.agents.find(
+      (agent) => agent.id === 'dsh' && agent.detected && agent.harness?.initialized === true
+    )
+    if (readyDsh) acpxConfig.probeAgent = readyDsh.id
   }
   if (Object.keys(acpxConfig).length) entry.config = acpxConfig
   const pluginsPatch: Record<string, unknown> = { entries: { acpx: entry } }
@@ -256,7 +369,9 @@ export function buildAcpConfigPatch(
   const acpPatch: Record<string, unknown> = { enabled: true, backend: 'acpx' }
   if (allowed.length > 0) {
     const lower = new Set(allowed.map((item) => item.trim().toLowerCase()))
-    const missing = status.agents.map((agent) => agent.id).filter((id) => !lower.has(id.toLowerCase()))
+    const missing = status.agents
+      .filter((agent) => agent.detected && !lower.has(agent.id.toLowerCase()))
+      .map((agent) => agent.id)
     if (missing.length) acpPatch.allowedAgents = [...allowed, ...missing]
   }
   return {

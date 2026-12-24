@@ -236,6 +236,10 @@ export interface AcpAgentView {
   /** acp.allowedAgents 为空时不限制；非空时必须在名单里 */
   allowed: boolean
   note?: string
+  /** 未安装 CLI 时展示的安装/登录指引（不写入 config.agents） */
+  installHint?: string
+  /** 是否支持 Umi 深度 harness 检测与初始化（当前仅 DSH 为 true） */
+  supportsHarness?: boolean
   /** 外部 harness 自身状态（当前仅 DSH）；未接入检测的 Agent 不带该字段 */
   harness?: AcpHarnessStatusView
 }
@@ -280,6 +284,8 @@ export interface AcpStatusView {
   /** null = 没有 plugins.allow 白名单 */
   pluginAllowed: boolean | null
   ready: boolean
+  /** acpx 健康探针目标 Agent id（空串表示未配置，由 acpx 自行决定）；注意探针只测 ACP 握手 */
+  probeAgent: string
   agents: AcpAgentView[]
 }
 

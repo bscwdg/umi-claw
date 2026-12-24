@@ -56,6 +56,9 @@
           <span v-if="acpStatus.pluginDenied"> · acpx 被 plugins.deny 拦截</span>
           <span v-if="acpStatus.pluginAllowed === false"> · acpx 不在 plugins.allow 白名单</span>
         </p>
+        <p class="text-muted text-sm agents-acp-status">
+          健康探针目标：{{ acpStatus.probeAgent || 'acpx 默认' }}（仅测 ACP 握手，不代表模型已认证可用）
+        </p>
         <div class="agents-acp-list">
           <div v-for="agent in acpStatus.agents" :key="agent.id" class="agents-acp-item">
             <div class="agents-acp-head">
@@ -105,6 +108,9 @@
               </p>
             </div>
             <p v-if="agent.note" class="text-muted text-sm agents-acp-note">{{ agent.note }}</p>
+            <p v-if="agent.installHint && !agent.detected" class="text-muted text-sm agents-acp-note">
+              安装 / 登录指引：{{ agent.installHint }}
+            </p>
           </div>
         </div>
       </template>
