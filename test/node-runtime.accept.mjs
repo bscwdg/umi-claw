@@ -34,6 +34,7 @@ const {
   NODE_VERSION,
   satisfiesNodeRange,
   satisfiesOpenClawNodeRange,
+  pickPreferredNodeVersion,
   parseRequiredNodeRange,
   buildNpmRuntimeEnv
 } = dl
@@ -47,6 +48,71 @@ try {
       `NODE_VERSION=${NODE_VERSION} 不满足 ${OPENCLAW_NODE_RANGE}（新装环境会直接装出跑不起来的核心）`
     )
     return `${NODE_VERSION} ∈ ${OPENCLAW_NODE_RANGE}`
+  })
+
+  await r.check('N1b', '默认 Node 选择：最新兼容 LTS 优先，没有 LTS 才退回最新兼容版', () => {
+    const index = [
+      { version: 'v26.15.1', lts: 'Lithium' },
+      { version: 'v26.16.0', lts: false },
+      { version: 'v27.0.0', lts: false },
+      { version: 'v24.24.0', lts: 'Krypton' },
+      { version: 'v25.9.0', lts: 'bad' }
+    ]
+    assertEq(
+      pickPreferredNodeVersion(index, OPENCLAW_NODE_RANGE),
+      'v26.15.1',
+      '最新兼容 LTS 优先于更新但非 LTS 的版本'
+    )
+    assertEq(
+      pickPreferredNodeVersion(
+        [{ version: 'v27.1.0', lts: false }, { version: 'v25.9.0', lts: false }],
+        OPENCLAW_NODE_RANGE
+      ),
+      'v27.1.0',
+      '没有兼容 LTS 时取最新兼容版'
+    )
+    assertEq(
+      pickPreferredNodeVersion([{ version: 'v25.9.0', lts: 'bad' }], OPENCLAW_NODE_RANGE),
+      null,
+      '全不兼容返回 null'
+    )
+    assertEq(
+      pickPreferredNodeVersion([{ version: 'v27.0.0-alpha.1', lts: false }], OPENCLAW_NODE_RANGE),
+      null,
+      '预发布版本不选'
+    )
+    return 'LTS / 兼容 / 预发布 选择规则 ✓'
+  })
+
+  await r.check('N1c', '首次初始化先选最新 LTS，索引失败回退内置默认版本', () => {
+    const src = readFileSync(join(__dirname, '..', 'electron', 'main', 'downloadManager.ts'), 'utf-8')
+    const start = src.indexOf('async initEnvironment(')
+    const end = src.indexOf('private async _ensureJunctionPatchBeforeCoreCommand(', start)
+    assert(start >= 0 && end > start, '找到 initEnvironment 代码块')
+    const initBlock = src.slice(start, end)
+    assert(
+      initBlock.includes('this._pickNodeVersionFor(OPENCLAW_NODE_RANGE, useMirror)'),
+      '首次安装前查询满足区间的最新 Node 版本'
+    )
+    assert(
+      initBlock.includes('if (!targetNode)'),
+      '索引无可用版本时显式中止而不是下载不兼容版本'
+    )
+    assert(
+      initBlock.includes('this._downloadNode(useMirror, targetNode)'),
+      '下载的是索引选出的兼容版本'
+    )
+    assert(
+      !initBlock.includes('targetNode ?? NODE_VERSION'),
+      '不得在无兼容版本时回退到可能不满足区间的内置版本'
+    )
+    const pickStart = src.indexOf('private async _pickNodeVersionFor(')
+    assert(pickStart > 0, '找到 _pickNodeVersionFor 定义')
+    assert(
+      src.slice(pickStart).includes('signal: AbortSignal.timeout(15_000)'),
+      '版本索引请求带 15s 总超时'
+    )
+    return '初始化选择稳定版 + 离线兜底 ✓'
   })
 
   await r.check('N2', '引擎区间边界：24.21.0 / 24.22.0 不满足，24.22.1 满足', () => {
@@ -89,10 +155,15 @@ try {
     assert(m, 'Setup.vue 里找不到 isNodeCompatible（判据被改名/删除？）')
     // 纯数字逻辑，去掉参数类型注解后可直接执行
     const uiCheck = new Function('v', m[1].replace(/: string/g, ''))
-    const samples = ['v24.21.0', 'v24.22.0', 'v24.22.1', 'v24.23.0', 'v25.0.0', 'v26.11.9', 'v26.12.0', 'v26.12.1', 'v27.0.0']
+    const samples = ['v24.21.0', 'v24.22.0', 'v24.22.1', 'v24.23.0', 'v25.0.0', 'v26.11.9', 'v26.12.0', 'v26.12.1', 'v26.15.1', 'v27.0.0']
     for (const v of samples) {
       assertEq(uiCheck(v), satisfiesOpenClawNodeRange(v), `Setup.vue 与主进程判据不一致：${v}`)
     }
+    assert(vue.includes(`如 ${NODE_VERSION}`), `Setup 示例版本与 NODE_VERSION 一致（${NODE_VERSION}）`)
+    assert(
+      vue.includes(`customNodeVersion.value = "${NODE_VERSION}"`),
+      'Setup 自定义版本兜底与 NODE_VERSION 一致'
+    )
     return `${samples.length} 个样本两端判据一致`
   })
 

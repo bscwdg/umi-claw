@@ -192,7 +192,7 @@
           v-model="customNodeVersion"
           class="form-input"
           style="width: 160px"
-          placeholder="如 v24.22.1"
+          placeholder="如 v26.15.1"
         />
         <button
           class="btn btn-primary"
@@ -207,7 +207,7 @@
         class="text-sm"
         style="margin-top: 8px; color: var(--danger)"
       >
-        {{ nodeVersionsError }}，可选择「自定义版本」直接填写，例如 v24.22.1。
+        {{ nodeVersionsError }}，可选择「自定义版本」直接填写，例如 v26.15.1。
       </div>
     </div>
 
@@ -693,16 +693,16 @@ async function toggleNodePanel() {
         selectedNodeVersion.value = recommended
           ? recommended.version
           : "__custom__";
-        if (!recommended) customNodeVersion.value = "v24.22.1";
+        if (!recommended) customNodeVersion.value = "v26.15.1";
       } else {
         nodeVersionsError.value = res?.error || "获取推荐版本失败";
         selectedNodeVersion.value = "__custom__";
-        customNodeVersion.value = "v24.22.1";
+        customNodeVersion.value = "v26.15.1";
       }
     } catch (e: any) {
       nodeVersionsError.value = e?.message || "获取推荐版本失败";
       selectedNodeVersion.value = "__custom__";
-      customNodeVersion.value = "v24.22.1";
+      customNodeVersion.value = "v26.15.1";
     } finally {
       loadingNodeVersions.value = false;
     }

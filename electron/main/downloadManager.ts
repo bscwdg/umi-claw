@@ -116,9 +116,9 @@ const clawVersion = {
 // 上游再次抬高门槛时改这里即可 —— 安装失败时的错误兜底还会再解析一次。
 export const OPENCLAW_NODE_RANGE = '>=24.22.1 <25 || >=26.12.1'
 
-// 新装环境内置的默认 Node 版本：必须满足上面的引擎要求。
+// 新装环境内置的默认 Node 版本（最新 LTS，同时作为离线兜底）：必须满足上面的引擎要求。
 // 必须与 src/views/Setup.vue 的 isNodeCompatible 保持一致。
-export const NODE_VERSION = 'v24.22.1'
+export const NODE_VERSION = 'v26.15.1'
 
 // OpenClaw 微信渠道插件的 npm 包名，也是 openclaw plugins install 的目标 spec。
 const WEIXIN_PLUGIN_PACKAGE = '@tencent-weixin/openclaw-weixin'
@@ -208,7 +208,7 @@ function copyDir(src: string, dest: string) {
   }
 }
 
-/** 归一化版本号：允许用户输入 24.22.1，统一补成 v24.22.1 */
+/** 归一化版本号：允许用户输入 26.15.1，统一补成 v26.15.1 */
 function normalizeNodeVersion(input: string): string {
   const t = input.trim()
   return /^\d+\.\d+\.\d+/.test(t) ? `v${t}` : t
@@ -297,6 +297,29 @@ export function satisfiesNodeRange(version: string, range: string): boolean {
 /** 便携 Node 是否满足 OpenClaw 当前的引擎要求。 */
 export function satisfiesOpenClawNodeRange(version: string): boolean {
   return satisfiesNodeRange(version, OPENCLAW_NODE_RANGE)
+}
+
+/**
+ * 从 Node 版本索引里挑默认安装版本：
+ * 先在满足 OpenClaw 引擎要求的版本里选最新 LTS；如果该区间没有 LTS，才退回最新的兼容版本。
+ */
+export function pickPreferredNodeVersion(releases: unknown, range: string): string | null {
+  const compatible: Array<{ version: string; lts: boolean }> = []
+  for (const item of Array.isArray(releases) ? releases : []) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as { version?: unknown; lts?: unknown }
+    if (typeof record.version !== 'string' || !/^v\d+\.\d+\.\d+$/.test(record.version)) continue
+    if (!satisfiesNodeRange(record.version, range)) continue
+    compatible.push({
+      version: record.version,
+      lts: typeof record.lts === 'string' && record.lts.length > 0
+    })
+  }
+  if (compatible.length === 0) return null
+  const lts = compatible.filter((item) => item.lts)
+  const pool = lts.length > 0 ? lts : compatible
+  pool.sort((a, b) => compareVersions(b.version, a.version))
+  return pool[0].version
 }
 
 /**
@@ -764,7 +787,13 @@ export class DownloadManager extends EventEmitter {
       const info = await this.checkEnvironment()
 
       if (!info.nodeInstalled) {
-        await this._downloadNode(useMirror)
+        const targetNode = await this._pickNodeVersionFor(OPENCLAW_NODE_RANGE, useMirror)
+        if (!targetNode) {
+          throw new Error(
+            `未找到满足 OpenClaw 引擎要求的 Node.js 版本（${OPENCLAW_NODE_RANGE}），请检查网络或手动安装`
+          )
+        }
+        await this._downloadNode(useMirror, targetNode)
       } else {
         // 已装 Node 不满足新版 OpenClaw 引擎要求（如 v24.21.0 对 2026.10.6）：
         // 先自动升级内置 Node，否则 preinstall 引擎检查必然失败。
@@ -1314,7 +1343,9 @@ export class DownloadManager extends EventEmitter {
 
     for (const base of bases) {
       try {
-        const resp = await fetch(`${base}/index.json`)
+        const resp = await fetch(`${base}/index.json`, {
+          signal: AbortSignal.timeout(15_000)
+        })
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
         const list = (await resp.json()) as Array<{
           version: string
@@ -1390,7 +1421,7 @@ export class DownloadManager extends EventEmitter {
   }> {
     const target = normalizeNodeVersion(options.version || NODE_VERSION)
     if (!/^v\d+\.\d+\.\d+(-[\w.]+)?$/.test(target)) {
-      return { success: false, error: `版本号格式不正确：${options.version}（示例：v24.22.1）` }
+      return { success: false, error: `版本号格式不正确：${options.version}（示例：v26.15.1）` }
     }
     const useMirror = options.useMirror ?? true
     this.abortController = new AbortController()
@@ -1799,10 +1830,11 @@ export class DownloadManager extends EventEmitter {
     return { ok: true, version: after, upgraded: true }
   }
 
-  /** 为给定引擎区间挑选可下载的 Node 版本：默认版本优先，否则取满足区间的最新版。 */
+  /**
+   * 为给定引擎区间挑选可下载的 Node 版本：最新兼容 LTS 优先；
+   * 索引不可用时回退到内置默认版本（它本身也必须满足该区间）。
+   */
   private async _pickNodeVersionFor(range: string, useMirror: boolean): Promise<string | null> {
-    if (satisfiesNodeRange(NODE_VERSION, range)) return NODE_VERSION
-
     const bases = useMirror ? MIRRORS.nodeBase : [MIRRORS.nodeBase[1]]
     for (const base of bases) {
       try {
@@ -1811,17 +1843,14 @@ export class DownloadManager extends EventEmitter {
           signal: AbortSignal.timeout(15_000)
         })
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-        const list = (await resp.json()) as Array<{ version: string }>
-        const candidates = list
-          .map((item) => item.version)
-          .filter((v) => /^v\d+\.\d+\.\d+$/.test(v) && satisfiesNodeRange(v, range))
-          .sort((a, b) => compareVersions(b, a))
-        if (candidates.length) return candidates[0]
+        const list = await resp.json()
+        const picked = pickPreferredNodeVersion(list, range)
+        if (picked) return picked
       } catch (e: any) {
         this._writeDebugLog(`[NodeRange] 读取 Node 版本索引失败 ${base}: ${e.message}`)
       }
     }
-    return null
+    return satisfiesNodeRange(NODE_VERSION, range) ? NODE_VERSION : null
   }
 
   /**
