@@ -235,12 +235,20 @@ export interface AcpAgentView {
   configured: boolean
   /** acp.allowedAgents 为空时不限制；非空时必须在名单里 */
   allowed: boolean
+  /** 启动参数需要规范化/含危险项时的提示；应用 ACP 配置会改成安全参数 */
+  argsWarning?: string
+  /** 启动命令不是官方允许清单/命中 WorkBuddy 私有目录时的提示；应用 ACP 配置会移除该项 */
+  commandWarning?: string
+  /** 配置命令失效时由 detectedCommand 解析到的官方绝对路径 */
+  resolvedCommand?: string
   note?: string
   /** 未安装 CLI 时展示的安装/登录指引（不写入 config.agents） */
   installHint?: string
-  /** 是否支持 Umi 深度 harness 检测与初始化（当前已接入 DSH、Claude、Codex） */
+  /** 是否支持应用内一键安装（仅官方 npm 包/官方安装脚本，不接收任意用户输入） */
+  installable: boolean
+  /** 是否支持 Umi 深度 harness 检测与初始化（当前已接入 DSH、Claude、Codex、Qoder CN、TRAE、Cline、CodeBuddy） */
   supportsHarness?: boolean
-  /** 外部 harness 自身状态（已接入 DSH、Claude、Codex）；未接入检测的 Agent 不带该字段 */
+  /** 外部 harness 自身状态；未接入检测的 Agent 不带该字段 */
   harness?: AcpHarnessStatusView
 }
 
@@ -275,6 +283,15 @@ export interface AcpHarnessInitResultView {
   changed: boolean
   ok: boolean
   message: string
+}
+
+export interface AcpInstallResultView {
+  agentId: string
+  ok: boolean
+  installed: boolean
+  message: string
+  /** 安装后的最新 ACP 状态（含 harness 检测），前端可直接替换 */
+  status?: AcpStatusView
 }
 
 export interface AcpStatusView {

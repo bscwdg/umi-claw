@@ -28,10 +28,18 @@ import {
   readWorkboardPluginStatus
 } from './workboard'
 import { asRecord, asString, stripBom } from './parse'
-import { buildAcpConfigPatch, createCommandExists, readAcpStatus } from './acp'
+import {
+  buildAcpConfigPatch,
+  createCommandExists,
+  createFindCommand,
+  isWorkBuddyPrivateCommandPath,
+  readAcpStatus
+} from './acp'
+import { createAcpInstaller, type AcpInstaller } from './acpInstaller'
 import { createAcpHarnessClient, type AcpHarnessClient, type AcpHarnessTarget } from './harness'
 import type {
   AcpHarnessInitResultView,
+  AcpInstallResultView,
   AcpSetupResultView,
   AcpStatusView,
   AgentAbortSessionResultView,
@@ -68,8 +76,12 @@ export interface AgentsClientOptions {
   gatewayPort?: number | (() => number)
   /** 验收注入；缺省在 PATH 中检测本机外部 Agent 命令 */
   commandExists?: (command: string) => boolean
+  /** 验收注入；缺省在 PATH 中解析外部 Agent 命令的绝对路径（用于 harness 启动与排除 WorkBuddy 私有目录） */
+  findCommand?: (command: string) => string | null
   /** 验收注入；缺省检测本机 DSH harness（只读 DSH 自己的配置/凭据） */
   acpHarness?: AcpHarnessClient
+  /** 验收注入；缺省执行官方 npm/安装脚本（仅用户显式点击时） */
+  acpInstaller?: AcpInstaller
 }
 
 export interface AgentsClient {
@@ -92,19 +104,39 @@ export interface AgentsClient {
   getAcpStatus(): Promise<AcpStatusView>
   setupAcp(): Promise<AcpSetupResultView>
   initializeAcpHarness(agentId: unknown): Promise<AcpHarnessInitResultView>
+  installAcpAgent(agentId: unknown): Promise<AcpInstallResultView>
 }
 
 export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   const managedAgents = options.managedAgents ?? { [CHARACTER_AGENT_ID]: 'character' }
-  const commandExists = options.commandExists ?? createCommandExists()
+  const commandExists =
+    options.commandExists ??
+    createCommandExists({ rejectPath: isWorkBuddyPrivateCommandPath })
+  const findCommand =
+    options.findCommand ??
+    createFindCommand({ rejectPath: isWorkBuddyPrivateCommandPath })
+  let acpxPluginCheck: (() => Promise<{ checked: boolean; installed: boolean }>) | undefined
   const acpHarness =
     options.acpHarness ??
     createAcpHarnessClient({
       commandExists,
+      findCommand,
       cwd: () => options.dataDir,
       nodePath: options.nodePath,
       patchOpenClawConfig: (patch) => patchConfig(patch),
-      readOpenClawConfig: () => readConfig().config
+      readOpenClawConfig: () => readConfig().config,
+      checkAcpxPlugin: async () =>
+        acpxPluginCheck
+          ? acpxPluginCheck()
+          : { checked: false, installed: false }
+    })
+  const acpInstaller =
+    options.acpInstaller ??
+    createAcpInstaller({
+      dataDir: options.dataDir,
+      nodePath: options.nodePath,
+      commandExists,
+      findCommand
     })
 
   const resolveGatewayPort = (): number | undefined => {
@@ -483,6 +515,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   let acpSetupInFlight: Promise<AcpSetupResultView> | null = null
   let acpStatusInFlight: Promise<AcpStatusView> | null = null
   const acpHarnessInitInFlight = new Map<string, Promise<AcpHarnessInitResultView>>()
+  const acpInstallInFlight = new Map<string, Promise<AcpInstallResultView>>()
   const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
   const listAcpxPlugin = async (runner: CliRunner): Promise<{ checked: boolean; installed: boolean }> => {
     try {
@@ -501,6 +534,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       return { checked: false, installed: false }
     }
   }
+  acpxPluginCheck = () => listAcpxPlugin(cli)
   // 插件安装/刷 registry 与 OpenClaw 的插件捕获、重载可能并发；这些错误属于可重试的生命周期竞争，
   // 不是网络失败，遇到时让出一次生命周期窗口再继续，避免用户第一次点击就拿到失败结果。
   const isTransientPluginFailure = (result: CliRunResult): boolean => {
@@ -512,7 +546,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     if (!before.config) {
       throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '未找到可用的 openclaw.json')
     }
-    const statusBefore = readAcpStatus(before.config, commandExists)
+    const statusBefore = readAcpStatus(before.config, commandExists, findCommand)
     if (!statusBefore.pluginSystemEnabled) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'OpenClaw 插件系统已被全局关闭')
     }
@@ -598,13 +632,13 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     }
     const current = readConfig()
     const config = current.config ?? before.config
-    const status = readAcpStatus(config, commandExists)
+    const status = readAcpStatus(config, commandExists, findCommand)
     if (status.pluginDenied) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'acpx 在 plugins.deny 中，请先从黑名单移除')
     }
     await patchConfig(buildAcpConfigPatch(config, status))
     return {
-      status: readAcpStatus(readConfig().config, commandExists),
+    status: readAcpStatus(readConfig().config, commandExists, findCommand),
       installedPlugin,
       ...(setupWarning ? { warning: setupWarning } : {})
     }
@@ -661,13 +695,23 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     args: string[]
     detected: boolean
     detectedCommand?: string
-  }): AcpHarnessTarget => ({
-    id: agent.id,
-    command: agent.command ?? agent.detectedCommand ?? '',
-    args: agent.args,
-    detected: agent.detected,
-    workspace: resolveMainWorkspace()
-  })
+    configured?: boolean
+  }): AcpHarnessTarget => {
+    const command = agent.command ?? agent.detectedCommand ?? ''
+    const resolvedCommand =
+      (command ? findCommand(command) : null) ??
+      (agent.detectedCommand ? findCommand(agent.detectedCommand) : null)
+    return {
+      id: agent.id,
+      command,
+      args: agent.args,
+      detected: agent.detected,
+      ...(agent.detectedCommand ? { detectedCommand: agent.detectedCommand } : {}),
+      ...(resolvedCommand ? { resolvedCommand } : {}),
+      ...(agent.configured !== undefined ? { configured: agent.configured } : {}),
+      workspace: resolveMainWorkspace()
+    }
+  }
 
   // harness 检测只补充状态，不因本机 DSH 配置缺失拖垮整个 ACP 检测。
   const enrichAcpHarnessStatus = async (status: AcpStatusView): Promise<AcpStatusView> => {
@@ -1052,7 +1096,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     async getAcpStatus(): Promise<AcpStatusView> {
       if (!acpStatusInFlight) {
         const task = enrichAcpHarnessStatus(
-          readAcpStatus(readConfig().config, commandExists)
+      readAcpStatus(readConfig().config, commandExists, findCommand)
         ).finally(() => {
           if (acpStatusInFlight === task) acpStatusInFlight = null
         })
@@ -1078,7 +1122,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       if (!id) {
         throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 不合法')
       }
-      const status = readAcpStatus(readConfig().config, commandExists)
+    const status = readAcpStatus(readConfig().config, commandExists, findCommand)
       const agent = status.agents.find((item) => item.id === id)
       if (!agent) {
         throw new AppError(ERROR_CODES.NOT_FOUND, '未知的 ACP Agent')
@@ -1106,6 +1150,50 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
           acpStatusInFlight = null
         })
       acpHarnessInitInFlight.set(id, task)
+      return task
+    },
+
+    async installAcpAgent(agentId: unknown): Promise<AcpInstallResultView> {
+      const id = typeof agentId === 'string' ? agentId.trim() : ''
+      if (!id) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 不合法')
+      }
+      const existing = acpInstallInFlight.get(id)
+      if (existing) return existing
+    const status = readAcpStatus(readConfig().config, commandExists, findCommand)
+      const agent = status.agents.find((item) => item.id === id)
+      if (!agent) {
+        throw new AppError(ERROR_CODES.NOT_FOUND, '未知的 ACP Agent')
+      }
+      if (!agent.installable) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, '该 ACP Agent 暂不支持应用内一键安装')
+      }
+      acpStatusInFlight = null
+      const task = acpInstaller
+        .install(id)
+        .then(async (result) => {
+          acpStatusInFlight = null
+          try {
+            const next = await enrichAcpHarnessStatus(
+      readAcpStatus(readConfig().config, commandExists, findCommand)
+            )
+            return { ...result, status: next }
+          } catch {
+            return result
+          }
+        })
+        .catch((error: unknown) => {
+          if (error instanceof AppError) throw error
+          throw new AppError(
+            ERROR_CODES.PLUGIN_OPERATION_FAILED,
+            error instanceof Error && error.message ? error.message : '安装 ACP Agent 失败'
+          )
+        })
+        .finally(() => {
+          acpInstallInFlight.delete(id)
+          acpStatusInFlight = null
+        })
+      acpInstallInFlight.set(id, task)
       return task
     },
 

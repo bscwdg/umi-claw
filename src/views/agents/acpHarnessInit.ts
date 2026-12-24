@@ -42,6 +42,11 @@ export function anyHarnessInitBusy(busyMap: Record<string, boolean | undefined>)
   return Object.values(busyMap ?? {}).some(Boolean)
 }
 
+/** 应用内一键安装按钮文案（安装过程可能持续数分钟） */
+export function acpInstallButtonText(busy = false): string {
+  return busy ? '安装中…' : '一键安装'
+}
+
 /** harness 模型行文本：provider 可缺省，model 存在时不再因缺 provider 误显「未配置」 */
 export function formatHarnessModelText(h: {
   model?: string | null
@@ -71,6 +76,53 @@ export async function executeAcpHarnessInit<
       } catch {
         /* 成功后的状态刷新失败不改写初始化已成功的结论与提示 */
       }
+    } else {
+      deps.setBannerError(result.message)
+      deps.toast(result.message, 'warning')
+    }
+  } catch (value) {
+    const message = deps.formatError(value)
+    deps.setBannerError(message)
+    deps.toast(message, 'error')
+  } finally {
+    deps.onBusyChange?.(false)
+  }
+}
+
+export interface AcpInstallFlowDeps<
+  TStatus,
+  TResult extends { ok: boolean; message: string; status?: TStatus }
+> {
+  runInstall: () => Promise<TResult>
+  applyStatus: (status: TStatus | undefined) => void
+  reloadStatus: () => Promise<void>
+  setBannerError: (message: string) => void
+  toast: (message: string, kind: 'success' | 'warning' | 'error' | 'info') => void
+  formatError: (value: unknown) => string
+  onBusyChange?: (busy: boolean) => void
+  pendingHint?: string
+}
+
+/** 一键安装流程：结果带 status 直接替换，否则刷新；失败保留按钮并展示服务端原因，busy 必复位 */
+export async function executeAcpInstall<
+  TStatus,
+  TResult extends { ok: boolean; message: string; status?: TStatus }
+>(deps: AcpInstallFlowDeps<TStatus, TResult>): Promise<void> {
+  deps.onBusyChange?.(true)
+  deps.setBannerError('')
+  if (deps.pendingHint) deps.toast(deps.pendingHint, 'info')
+  try {
+    const result = await deps.runInstall()
+    deps.applyStatus(result.status)
+    if (!result.status) {
+      try {
+        await deps.reloadStatus()
+      } catch {
+        /* 状态刷新失败不改写安装结果 */
+      }
+    }
+    if (result.ok) {
+      deps.toast(result.message, 'success')
     } else {
       deps.setBannerError(result.message)
       deps.toast(result.message, 'warning')

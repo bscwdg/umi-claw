@@ -28,7 +28,7 @@
         <div>
           <h2>外部 ACP Agent（acpx）</h2>
           <p class="text-muted text-sm">
-            通过 OpenClaw 的 acpx 运行时接入本机 Claude、Codex、DSH、Qoder、WorkBuddy；应用配置时若网关正在运行会自动重启，未运行则需手动启动；已就绪时无需重复操作
+            通过 OpenClaw 的 acpx 运行时接入本机 Claude、Codex、DSH、Qoder CN、TRAE、Cline、CodeBuddy；未安装的官方 CLI 可应用内一键安装；应用配置时若网关正在运行会自动重启，未运行则需手动启动；已就绪时无需重复操作
           </p>
         </div>
         <div class="agents-actions">
@@ -39,7 +39,7 @@
             type="button"
             class="btn btn-sm"
             :class="{ 'btn-primary': !acpReady }"
-            :disabled="acpBusy || anyHarnessInitBusy(harnessBusy)"
+            :disabled="acpBusy || anyHarnessInitBusy(harnessBusy) || anyInstallBusy"
             @click="setupAcp"
           >
             {{ acpBusy ? '处理中…' : acpButtonLabel }}
@@ -70,6 +70,17 @@
               <span v-if="agent.mode === 'custom' && agent.configured" class="badge badge-blue">已配置</span>
               <span v-else-if="agent.mode === 'builtin'" class="badge">内置别名</span>
               <span v-if="!agent.allowed" class="badge badge-yellow">不在 acp.allowedAgents</span>
+              <span v-if="agent.argsWarning" class="badge badge-yellow">启动参数待规范化</span>
+              <span v-if="agent.commandWarning" class="badge badge-yellow">启动命令不安全</span>
+              <button
+                v-if="agent.installable && !agent.detected"
+                type="button"
+                class="btn btn-sm"
+                :disabled="acpBusy || anyHarnessInitBusy(harnessBusy) || anyInstallBusy"
+                @click="installAgent(agent.id)"
+              >
+                {{ acpInstallButtonText(Boolean(installBusy[agent.id])) }}
+              </button>
             </div>
             <div class="agents-acp-meta text-muted text-sm">
               适配器：
@@ -84,7 +95,7 @@
                 <button
                   type="button"
                   class="btn btn-sm"
-                  :disabled="acpBusy || anyHarnessInitBusy(harnessBusy)"
+                  :disabled="acpBusy || anyHarnessInitBusy(harnessBusy) || anyInstallBusy"
                   @click="initHarness(agent.id)"
                 >
                   {{ acpHarnessButtonText(agent, Boolean(harnessBusy[agent.id])) }}
@@ -106,6 +117,12 @@
               </p>
             </div>
             <p v-if="agent.note" class="text-muted text-sm agents-acp-note">{{ agent.note }}</p>
+            <p v-if="agent.argsWarning" class="text-muted text-sm agents-acp-note">
+              {{ agent.argsWarning }}
+            </p>
+            <p v-if="agent.commandWarning" class="text-muted text-sm agents-acp-note">
+              {{ agent.commandWarning }}
+            </p>
             <p v-if="agent.installHint && !agent.detected" class="text-muted text-sm agents-acp-note">
               安装 / 登录指引：{{ agent.installHint }}
             </p>
@@ -506,9 +523,15 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { showToast } from '@/composables/useToast'
-import { executeAcpHarnessInit } from './acpHarnessInit'
-import { acpHarnessButtonText, formatHarnessModelText, anyHarnessInitBusy } from './acpHarnessInit'
+import { executeAcpHarnessInit, executeAcpInstall } from './acpHarnessInit'
+import {
+  acpHarnessButtonText,
+  acpInstallButtonText,
+  formatHarnessModelText,
+  anyHarnessInitBusy
+} from './acpHarnessInit'
 import type {
+  AcpInstallResultView,
   AcpStatusView,
   AgentChannelView,
   AgentRosterItem,
@@ -534,6 +557,8 @@ const acpLoading = ref(false)
 const acpBusy = ref(false)
 const acpError = ref('')
 const harnessBusy = ref<Record<string, boolean>>({})
+const installBusy = ref<Record<string, boolean>>({})
+const anyInstallBusy = computed(() => Object.values(installBusy.value).some(Boolean))
 let acpStatusRequest = 0
 
 const showCreate = ref(false)
@@ -756,6 +781,27 @@ async function initHarness(agentId: string): Promise<void> {
       harnessBusy.value = { ...harnessBusy.value, [agentId]: busy }
     },
     pendingHint: `正在初始化 ${label}：冷启动与写后校验最长可能需要约 2–3 分钟，请稍候`
+  })
+}
+
+async function installAgent(agentId: string): Promise<void> {
+  if (anyInstallBusy.value) return
+  const label = acpStatus.value?.agents.find((agent) => agent.id === agentId)?.label ?? agentId
+  await executeAcpInstall<AcpStatusView, AcpInstallResultView>({
+    runInstall: () => window.api.agents.acp.install(agentId),
+    applyStatus: (status) => {
+      if (status) acpStatus.value = status
+    },
+    reloadStatus: loadAcpStatus,
+    setBannerError: (message) => {
+      acpError.value = message
+    },
+    toast: (message, kind) => showToast(message, kind),
+    formatError: (value) => errorMessage(value, '安装 ACP Agent 失败'),
+    onBusyChange: (busy) => {
+      installBusy.value = { ...installBusy.value, [agentId]: busy }
+    },
+    pendingHint: `正在安装 ${label}，可能需要 1–3 分钟，请稍候`
   })
 }
 

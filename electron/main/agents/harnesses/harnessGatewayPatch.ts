@@ -1,4 +1,4 @@
-// electron/main/agents/harnesses/harnessGatewayPatch.ts —— Claude/Codex harness 网关配置最小补丁（纯函数）
+// electron/main/agents/harnesses/harnessGatewayPatch.ts —— 外部 harness 网关配置最小补丁（纯函数）
 //
 // 为什么单独：harness 初始化只把 acp/acpx 打开并把需要的自定义命令/白名单项补齐，
 // 绝不触碰 permissionMode（保持 approve-reads），也不改其它 Agent 的 config.agents 项。
@@ -33,6 +33,14 @@ export function buildClaudeGatewayPatch(
   launcherSpec: { command: string; args: string[] },
   agentId = 'claude'
 ): Record<string, unknown> {
+  return buildCliGatewayPatch(currentConfig, agentId, launcherSpec)
+}
+
+export function buildCliGatewayPatch(
+  currentConfig: unknown,
+  agentId: string,
+  launcherSpec: { command: string; args: string[] }
+): Record<string, unknown> {
   const allowedToAdd = computeAllowedAgentsToWrite(currentConfig, agentId)
   return {
     acp: {
@@ -60,6 +68,14 @@ export function needsClaudeGatewayPatch(
   launcherSpec: { command: string; args: string[] },
   agentId = 'claude'
 ): boolean {
+  return needsCliGatewayPatch(currentConfig, launcherSpec, agentId)
+}
+
+export function needsCliGatewayPatch(
+  currentConfig: unknown,
+  launcherSpec: { command: string; args: string[] },
+  agentId: string
+): boolean {
   if (needsGatewayBasePatch(currentConfig, agentId)) return true
   const current = currentAgentCommandEntry(currentConfig, agentId)
   if (!current) return true
@@ -71,26 +87,7 @@ export function buildCodexGatewayConfigPatch(
   launcherSpec: { command: string; args: string[] },
   agentId = 'codex'
 ): Record<string, unknown> {
-  const allowedToAdd = computeAllowedAgentsToWrite(currentConfig, agentId)
-  return {
-    acp: {
-      enabled: true,
-      backend: 'acpx',
-      ...(allowedToAdd ? { allowedAgents: allowedToAdd } : {})
-    },
-    plugins: {
-      entries: {
-        acpx: {
-          enabled: true,
-          config: {
-            agents: {
-              [agentId]: { command: launcherSpec.command, args: [...launcherSpec.args] }
-            }
-          }
-        }
-      }
-    }
-  }
+  return buildCliGatewayPatch(currentConfig, agentId, launcherSpec)
 }
 
 export function currentAgentCommandEntry(
@@ -115,8 +112,27 @@ export function needsCodexGatewayPatch(
   launcherSpec: { command: string; args: string[] },
   agentId = 'codex'
 ): boolean {
-  if (needsGatewayBasePatch(currentConfig, agentId)) return true
-  const current = currentAgentCommandEntry(currentConfig, agentId)
-  if (!current) return true
-  return current.command !== launcherSpec.command || JSON.stringify(current.args) !== JSON.stringify(launcherSpec.args)
+  return needsCliGatewayPatch(currentConfig, launcherSpec, agentId)
+}
+
+/** 失败回滚：只恢复指定 Agent 的命令项；原来没有则输出 RFC 7396 null 删除，不碰其它 Agent/ACP 开关 */
+export function buildAgentRollbackPatch(
+  agentId: string,
+  previousEntry: { command: string; args: string[] } | null
+): Record<string, unknown> {
+  return {
+    plugins: {
+      entries: {
+        acpx: {
+          config: {
+            agents: {
+              [agentId]: previousEntry
+                ? { command: previousEntry.command, args: [...previousEntry.args] }
+                : null
+            }
+          }
+        }
+      }
+    }
+  }
 }

@@ -223,6 +223,17 @@ export function registerAgentsIpc(ipc: HostIpcRegistrar, deps: AgentsIpcDeps): v
     }
   })
 
+  ipc.handle(AGENTS_IPC.acpInstall, async (_event, agentId: unknown) => {
+    try {
+      if (typeof agentId !== 'string' || !agentId.trim()) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 不合法')
+      }
+      return ok(await deps.client.installAcpAgent(agentId.trim()))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
   ipc.handle(AGENTS_IPC.workflowStart, async () => {
     try {
       const workflow = deps.workflow

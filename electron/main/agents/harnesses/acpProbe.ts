@@ -10,6 +10,20 @@ import type { AcpProbeExtraOptions, AcpProbeResult } from './types'
 const DIAGNOSTIC_TEXT_MAX_CHARS = 360
 const STDERR_BUFFER_MAX_BYTES = 32 * 1024
 const STDERR_SUMMARY_MAX_CHARS = 200
+const STRIPPED_HOST_ENV_KEYS = [
+  'QODERCN_PERMISSION_MODE',
+  'QODER_PERMISSION_MODE',
+  'TRAE_PROFILE',
+  'TRAECLI_PROFILE',
+  'TRAEX_PROFILE'
+]
+
+function stripHostDangerousEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  for (const key of Object.keys(env)) {
+    if (STRIPPED_HOST_ENV_KEYS.includes(key.toUpperCase())) delete env[key]
+  }
+  return env
+}
 
 /**
  * ACP 诊断脱敏（探针错误与 stderr 摘要共用同一规则，避免两套正则网眼不一致）。
@@ -314,12 +328,23 @@ function killProcessTree(child: ChildProcessWithoutNullStreams): void {
 export function runHarnessCommand(
   command: string,
   args: string[],
-  timeoutMs = 30_000
+  timeoutMs = 30_000,
+  extra?: { env?: Record<string, string | undefined>; cwd?: string }
 ): Promise<CliRunResult> {
   return new Promise((resolve) => {
     let child: ChildProcessWithoutNullStreams
     try {
-      child = spawnHarnessCommand(command, args, {})
+      let mergedEnv: NodeJS.ProcessEnv | undefined
+      if (extra?.env) {
+        mergedEnv = stripHostDangerousEnv({ ...process.env })
+        for (const [key, value] of Object.entries(extra.env)) {
+          if (typeof value === 'string') mergedEnv[key] = value
+        }
+      }
+      child = spawnHarnessCommand(command, args, {
+        ...(extra?.cwd ? { cwd: extra.cwd } : {}),
+        ...(mergedEnv ? { env: mergedEnv } : {})
+      })
     } catch (error) {
       resolve({ code: -1, stdout: '', stderr: errorText(error) })
       return
@@ -423,7 +448,7 @@ export function probeAcpHarness(
     try {
       let mergedEnv: NodeJS.ProcessEnv | undefined
       if (extra?.env) {
-        mergedEnv = { ...process.env }
+        mergedEnv = stripHostDangerousEnv({ ...process.env })
         for (const [key, value] of Object.entries(extra.env)) {
           if (typeof value === 'string') mergedEnv[key] = value
         }

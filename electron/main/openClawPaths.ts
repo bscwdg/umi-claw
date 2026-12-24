@@ -1,6 +1,13 @@
+// electron/main/openClawPaths.ts —— OpenClaw 网关/便携运行时路径与外部 ACP harness home 环境解析
+//
+// 为什么集中：宿主、网关子进程与外部 CLI（DSH/Claude/Codex/Qoder CN/TRAE/Cline/CodeBuddy）
+// 必须对「真实用户配置目录」保持同一口径；网关 HOME 被隔离到便携目录后，由这里统一钉住各 CLI
+// 的 home 环境变量，只解析目录/文件路径，绝不包含任何密钥值。
 import { existsSync, realpathSync } from 'fs'
 import { delimiter, join, dirname, resolve } from 'path'
 import { homedir } from 'os'
+import { resolveCodeBuddyAuthFilePath } from './agents/harnesses/codebuddyAuthPath'
+import { isWorkBuddyPrivatePath } from './agents/harnesses/workBuddyPaths'
 
 /**
  * OpenClaw 网关鉴权 token。
@@ -136,6 +143,20 @@ export function buildOpenClawEnv(
   const baseEnv: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (key.toLowerCase() === 'npm_config_cache') continue
+    // 宿主 ambient 的 CODEBUDDY_AUTH_FILE_PATH 可能指向 WorkBuddy 私有凭据；绝不原样带进网关，
+    // 只允许下面 acpHomeEnv 解析出的合法凭据路径（找不到就不注入）。
+    if (key.toLowerCase() === 'codebuddy_auth_file_path') continue
+    // 权限/配置选择类 ambient 环境变量不进入网关 env，避免绕过 harness 的 default 审批约束
+    const lowerKey = key.toLowerCase()
+    if (
+      lowerKey === 'qodercn_permission_mode' ||
+      lowerKey === 'qoder_permission_mode' ||
+      lowerKey === 'trae_profile' ||
+      lowerKey === 'traecli_profile' ||
+      lowerKey === 'traex_profile'
+    ) {
+      continue
+    }
     if (value !== undefined) baseEnv[key] = value
   }
 
@@ -184,6 +205,11 @@ export function defaultAcpExtraSearchDirs(env: NodeJS.ProcessEnv = process.env):
   if (appData) dirs.push(join(appData, 'npm'))
   const localAppData = env.LOCALAPPDATA?.trim()
   if (localAppData) dirs.push(join(localAppData, 'Programs', 'TraeCLI', 'bin'))
+  // 非 Windows：应用内一键安装的 npm 前缀是 ~/.local，TRAE 官方脚本也装到 ~/.local/bin
+  if (process.platform !== 'win32') {
+    const home = env.HOME?.trim() || env.USERPROFILE?.trim()
+    if (home) dirs.push(join(home, '.local', 'bin'))
+  }
   return dirs
 }
 
@@ -255,7 +281,7 @@ export function inspectQoderHomeConflict(
 
 /**
  * 解析网关侧各外部 ACP harness 的真实 home 环境变量（HOME/USERPROFILE 被隔离到便携目录后仍读用户配置）。
- * 只解析目录路径，绝不包含任何密钥/token 值；检测到 Qoder 两版目录冲突时强制回退各自安全默认。
+ * 只解析目录/凭据文件路径，绝不包含任何密钥/token 值；检测到 Qoder 两版目录冲突时强制回退各自安全默认。
  */
 export function resolveAcpHarnessHomeEnv(options: {
   dataDir: string
@@ -278,5 +304,29 @@ export function resolveAcpHarnessHomeEnv(options: {
     result.QODER_CONFIG_DIR = resolve(homeDir, '.qoder')
     result.QODERCN_CONFIG_DIR = resolve(homeDir, '.qoder-cn')
   }
+  // TRAE CLI 的两个目录：共享根 TRAE_HOME 与私有运行目录 TRAECLI_HOME（默认 <TRAE_HOME>/cli）。
+  // CLI 的登录凭据在 <TRAECLI_HOME>/auth.json；只钉 TRAE_HOME 而让 TRAECLI_HOME 继承宿主 env
+  // 会让网关与宿主 harness 看两份登录态。
+  result.TRAECLI_HOME = env.TRAECLI_HOME?.trim()
+    ? resolveHomeDirValue(env.TRAECLI_HOME, options.dataDir, homeDir, '.trae/cli')
+    : resolve(result.TRAE_HOME, 'cli')
+  // Cline CLI 的 CLINE_DIR / CLINE_DATA_DIR：默认 ~/.cline/data，网关 HOME 隔离后必须显式钉住。
+  result.CLINE_DIR = resolveHomeDirValue(env.CLINE_DIR, options.dataDir, homeDir, '.cline')
+  result.CLINE_DATA_DIR = env.CLINE_DATA_DIR?.trim()
+    ? resolveHomeDirValue(env.CLINE_DATA_DIR, options.dataDir, homeDir, '.cline/data')
+    : resolve(result.CLINE_DIR, 'data')
+  // CodeBuddy Code 的配置根是 ~/.codebuddy；登录凭据在平台 sharedData 的 CodeBuddyExtension/auth/*.info，
+  // 网关 USERPROFILE 被隔离，因此把真实凭据文件经 CODEBUDDY_AUTH_FILE_PATH 指给子进程（只给路径，不读值）。
+  const codebuddyConfigDir = resolveHomeDirValue(
+    env.CODEBUDDY_CONFIG_DIR,
+    options.dataDir,
+    homeDir,
+    '.codebuddy'
+  )
+  result.CODEBUDDY_CONFIG_DIR = isWorkBuddyPrivatePath(codebuddyConfigDir)
+    ? resolve(homeDir, '.codebuddy')
+    : codebuddyConfigDir
+  const codebuddyAuthFile = resolveCodeBuddyAuthFilePath({ env, homeDir, platform })
+  if (codebuddyAuthFile) result.CODEBUDDY_AUTH_FILE_PATH = codebuddyAuthFile
   return result
 }

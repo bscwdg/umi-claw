@@ -10,6 +10,12 @@ export interface AcpHarnessTarget {
   command: string
   args: string[]
   detected: boolean
+  /** 网关 acpx config.agents.<id> 是否已有显式 custom 命令（用户自定义命令要原样保留） */
+  configured?: boolean
+  /** 目录检测到的命令名（configured 命令失效时用于重新解析官方命令路径） */
+  detectedCommand?: string
+  /** 目录/配置解析到的命令绝对路径（供版本识别等只读检查，不写日志） */
+  resolvedCommand?: string
   /** acpx 运行时 DSH 的 invocation cwd（agent workspace），用于读 <cwd>/.env 与探针 cwd */
   workspace?: string
 }
@@ -43,7 +49,12 @@ export interface AcpProbeResult {
 export interface AcpHarnessClientOptions {
   commandExists?: (command: string) => boolean
   findCommand?: (command: string) => string | null
-  run?: (command: string, args: string[], timeoutMs?: number) => Promise<CliRunResult>
+  run?: (
+    command: string,
+    args: string[],
+    timeoutMs?: number,
+    extra?: { env?: Record<string, string | undefined>; cwd?: string }
+  ) => Promise<CliRunResult>
   probe?: (
     command: string,
     args: string[],
@@ -69,4 +80,6 @@ export interface AcpHarnessClientOptions {
   now?: () => number
   /** 测试/显式指定 ACP 适配器入口 .js；string 直接采用，null 视为缺失，undefined 自动从 acpx 依赖树解析 */
   adapterEntry?: string | null
+  /** 初始化前确认 acpx 插件包实际已安装；未接线/无法核验时返回 checked:false（不阻断） */
+  checkAcpxPlugin?: () => Promise<{ checked: boolean; installed: boolean }>
 }

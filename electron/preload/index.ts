@@ -8,6 +8,7 @@ import type { ChannelPluginKey, ChannelPluginPresence, ChannelStatus } from '../
 import type { PluginStatus } from '../main/kernel'
 import type {
   AcpHarnessInitResultView,
+  AcpInstallResultView,
   AcpSetupResultView,
   AcpStatusView,
   AgentChannelView,
@@ -373,7 +374,9 @@ const api = {
       status: () => call<AcpStatusView>(AGENTS_IPC.acpStatus),
       setup: () => call<AcpSetupResultView>(AGENTS_IPC.acpSetup),
       initHarness: (agentId: string) =>
-        call<AcpHarnessInitResultView>(AGENTS_IPC.acpHarnessInit, agentId)
+        call<AcpHarnessInitResultView>(AGENTS_IPC.acpHarnessInit, agentId),
+      install: (agentId: string) =>
+        call<AcpInstallResultView>(AGENTS_IPC.acpInstall, agentId)
     },
     workflow: {
       start: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStart),
