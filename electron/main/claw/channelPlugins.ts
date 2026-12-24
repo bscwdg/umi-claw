@@ -86,6 +86,32 @@ export function npmPluginSpec(packageName: string): string {
   return /^(?:npm|clawhub|git|npm-pack|file):/i.test(spec) ? spec : `npm:${spec}`
 }
 
+const PLUGIN_INSTALL_LOCKS = new Map<string, Promise<void>>()
+
+/** 插件安装互斥 key：同 dataDir/包名（忽略 npm: 源前缀与 @latest）串行，避免两条安装链交叉删目录 */
+export function pluginInstallLockKey(dataDir: string, packageName: string): string {
+  const bare = packageName.trim().replace(/^npm:/i, '').replace(/@latest$/i, '')
+  return `${dataDir}|${bare.toLowerCase()}`
+}
+
+/** 同一个插件安装链（ChannelManager / DownloadManager）共享串行锁 */
+export async function withPluginInstallLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = PLUGIN_INSTALL_LOCKS.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const queued = previous.then(() => gate)
+  PLUGIN_INSTALL_LOCKS.set(key, queued)
+  await previous.catch(() => undefined)
+  try {
+    return await task()
+  } finally {
+    release()
+    if (PLUGIN_INSTALL_LOCKS.get(key) === queued) PLUGIN_INSTALL_LOCKS.delete(key)
+  }
+}
+
 /** 按 npm 包名反查 spec（安装命令失败回查受管目录时用） */
 export function channelPluginByPackage(packageName: string): ChannelPluginSpec | undefined {
   return CHANNEL_PLUGIN_KEYS.map((key) => CHANNEL_PLUGINS[key]).find(

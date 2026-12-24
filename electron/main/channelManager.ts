@@ -11,7 +11,9 @@ import {
   getChannelPluginPresence,
   hasStaleManagedProject,
   isChannelPluginInstalled,
-  isChannelPluginKey
+  isChannelPluginKey,
+  pluginInstallLockKey,
+  withPluginInstallLock
 } from './claw/channelPlugins'
 import { ensureOpenClawJunctionPatch } from './claw/openclawJunctionPatch'
 import type { ChannelPluginKey, ChannelPluginPresence, ChannelStatus } from '../../src/types/channels'
@@ -73,6 +75,15 @@ export class ChannelManager extends EventEmitter {
    * 单次最长 5 分钟，避免网络异常时终端长时间无响应。
    */
   async installPlugin(pluginPkg: string, opts: { force?: boolean } = {}): Promise<boolean> {
+    return withPluginInstallLock(pluginInstallLockKey(this.dataDir, pluginPkg), () =>
+      this._installPluginUnlocked(pluginPkg, opts)
+    )
+  }
+
+  private async _installPluginUnlocked(
+    pluginPkg: string,
+    opts: { force?: boolean } = {}
+  ): Promise<boolean> {
     const nodePath = this.configManager.getNodePath()
     const clawJsPath = openClawPaths.clawJs(this.dataDir)
     if (!fs.existsSync(nodePath) || !fs.existsSync(clawJsPath)) {

@@ -423,6 +423,7 @@ async function patchOne(
   let touched = false
   const appliedRules: string[] = []
   const alreadyRules: string[] = []
+  const manualRules = new Set<string>()
 
   // 一个文件可以命中多条规则（例如 2026.12.18 worker 同时有自检、linkHost 与
   // captured inspect 三处 junction 处理）。逐条检查；某条规则在当前文件里
@@ -434,6 +435,7 @@ async function patchOne(
       if (looksManuallyPatched(original, rule)) {
         touched = true
         alreadyRules.push(rule.id)
+        manualRules.add(rule.id)
       }
       continue
     }
@@ -478,6 +480,44 @@ async function patchOne(
       status: 'unsupported',
       rule: rules.map((rule) => rule.id).join(','),
       detail: `锚点均未命中（rules=${rules.map((rule) => rule.id).join('/')}），疑似上游已改代码，保持原文件不动`
+    }
+  }
+
+  // 多规则文件缺锚点诊断：2026.12 worker 已命中新自检时，同版本应配套的其它规则必须全部命中；
+  // source-lookup / native-resource 这类 optional 规则族一旦被内容探测选中，也要求整族命中，
+  // 否则“只补了一部分”的文件会被误报成 already-patched。
+  const touchedIds = new Set([...appliedRules, ...alreadyRules])
+  const missingRules = rules.filter((rule) => !touchedIds.has(rule.id))
+  if (missingRules.length > 0) {
+    // 手工热修的旧 worker 也可能同时“命中”2026-12 的兜底判据；只有 exact anchor 命中
+    // 才算新 worker，避免把旧 worker 的手工补丁误判成缺 link-host 规则族。
+    const exactTouched = (id: string): boolean => touchedIds.has(id) && !manualRules.has(id)
+    const workerNew =
+      exactTouched('preparation-worker-2026-12') ||
+      exactTouched('preparation-worker-link-host') ||
+      exactTouched('preparation-worker-link-host-recheck') ||
+      exactTouched('preparation-worker-link-host-unlink') ||
+      exactTouched('preparation-worker-inspect-directory')
+    const workerNewRequired = new Set([
+      'preparation-worker-2026-12',
+      'preparation-worker-link-host',
+      'preparation-worker-link-host-recheck',
+      'preparation-worker-link-host-unlink',
+      'preparation-worker-inspect-directory'
+    ])
+    const required = workerNew
+      ? rules.filter((rule) => workerNewRequired.has(rule.id))
+      : rules.every((rule) => rule.optional)
+        ? rules
+        : []
+    const missingRequired = missingRules.filter((rule) => required.includes(rule))
+    if (missingRequired.length > 0) {
+      return {
+        file,
+        status: 'unsupported',
+        rule: missingRequired.map((rule) => rule.id).join(','),
+        detail: `部分规则锚点缺失（rules=${missingRequired.map((rule) => rule.id).join('/')}），疑似上游已改代码或文件被部分补丁，保持原文件不动`
+      }
     }
   }
 

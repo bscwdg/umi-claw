@@ -16,7 +16,9 @@ import {
   isChannelPluginInstalled,
   listManagedProjectDirs,
   npmPluginSpec,
-  resolveManagedPluginDir
+  pluginInstallLockKey,
+  resolveManagedPluginDir,
+  withPluginInstallLock
 } from './claw/channelPlugins'
 import { ensureOpenClawJunctionPatch } from './claw/openclawJunctionPatch'
 import type { ChannelPluginPresence } from '../../src/types/channels'
@@ -463,6 +465,13 @@ export class DownloadManager extends EventEmitter {
    */
   private async _installWeixinChannelPlugin(useMirror: boolean, force = false): Promise<boolean> {
     const dataDir = this.configManager.getDataDir()
+    return withPluginInstallLock(pluginInstallLockKey(dataDir, WEIXIN_PLUGIN_PACKAGE), () =>
+      this._installWeixinChannelPluginUnlocked(useMirror, force)
+    )
+  }
+
+  private async _installWeixinChannelPluginUnlocked(useMirror: boolean, force = false): Promise<boolean> {
+    const dataDir = this.configManager.getDataDir()
     const nodePath = this.configManager.getNodePath()
     const clawJsPath = openClawPaths.clawJs(dataDir)
 
@@ -572,6 +581,13 @@ export class DownloadManager extends EventEmitter {
    * 安装失败只记录日志并在 UI 提示“扫码登录时可再补装”，不阻断环境初始化。
    */
   private async _installQQBotChannelPlugin(useMirror: boolean, force = false): Promise<boolean> {
+    const dataDir = this.configManager.getDataDir()
+    return withPluginInstallLock(pluginInstallLockKey(dataDir, QQBOT_PLUGIN_PACKAGE), () =>
+      this._installQQBotChannelPluginUnlocked(useMirror, force)
+    )
+  }
+
+  private async _installQQBotChannelPluginUnlocked(useMirror: boolean, force = false): Promise<boolean> {
     const dataDir = this.configManager.getDataDir()
     const nodePath = this.configManager.getNodePath()
     const clawJsPath = openClawPaths.clawJs(dataDir)

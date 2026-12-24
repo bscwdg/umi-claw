@@ -54,7 +54,9 @@ const {
   buildPluginInstallArgs,
   getChannelPluginPresence,
   isChannelPluginInstalled,
-  npmPluginSpec
+  npmPluginSpec,
+  pluginInstallLockKey,
+  withPluginInstallLock
 } = registry
 
 /**
@@ -1006,6 +1008,67 @@ process.exit(0)
       )
     }
     return '真子进程安装/清理/不假成功/force/手动组装 行为断言全部通过'
+  })
+
+  await rec.check('P7', '插件安装锁：同 key 串行、不同 key 并行；key 忽略 npm: 前缀与 @latest', async () => {
+    assertEq(
+      pluginInstallLockKey('D:/data', 'npm:@tencent-weixin/openclaw-weixin@latest'),
+      'D:/data|@tencent-weixin/openclaw-weixin',
+      'key 归一化'
+    )
+    const key = pluginInstallLockKey('D:/lock-test', '@tencent-weixin/openclaw-weixin')
+    const order = []
+    let releaseFirst = null
+    const first = withPluginInstallLock(key, async () => {
+      order.push('first-start')
+      await new Promise((resolve) => {
+        releaseFirst = resolve
+      })
+      order.push('first-end')
+      return 1
+    })
+    const second = withPluginInstallLock(key, async () => {
+      order.push('second-start')
+      return 2
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assertDeepEq(order, ['first-start'], '同 key 第二任务必须等第一任务完成')
+    releaseFirst()
+    assertDeepEq(await Promise.all([first, second]), [1, 2], '两任务结果按序返回')
+    assertDeepEq(order, ['first-start', 'first-end', 'second-start'], '同 key 严格串行')
+
+    const order2 = []
+    let releaseA = null
+    const a = withPluginInstallLock('D:/lock-test|a', async () => {
+      order2.push('a-start')
+      await new Promise((resolve) => {
+        releaseA = resolve
+      })
+      return 'a'
+    })
+    const b = withPluginInstallLock('D:/lock-test|b', async () => {
+      order2.push('b-start')
+      return 'b'
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assertDeepEq(order2, ['a-start', 'b-start'], '不同 key 并行执行')
+    releaseA()
+    assertDeepEq(await Promise.all([a, b]), ['a', 'b'], '不同 key 结果正确')
+    const cmSrc = readFileSync(join(repoRoot, 'electron', 'main', 'channelManager.ts'), 'utf8')
+    const dmSrc = readFileSync(join(repoRoot, 'electron', 'main', 'downloadManager.ts'), 'utf8')
+    assert(
+      cmSrc.includes('withPluginInstallLock(pluginInstallLockKey(this.dataDir, pluginPkg)'),
+      'ChannelManager.installPlugin 必须走安装锁'
+    )
+    assert(
+      dmSrc.includes('withPluginInstallLock(pluginInstallLockKey(dataDir, WEIXIN_PLUGIN_PACKAGE)'),
+      'DownloadManager 微信安装必须走安装锁'
+    )
+    assert(
+      dmSrc.includes('withPluginInstallLock(pluginInstallLockKey(dataDir, QQBOT_PLUGIN_PACKAGE)'),
+      'DownloadManager QQ 安装必须走安装锁'
+    )
+    return '安装锁串行/并行 ✓'
   })
 } finally {
   for (const dir of tempDirs) {

@@ -604,6 +604,46 @@ await rec.check('J25', '2026.12.18 worker：自检/linkHost/captured inspect 三
   return 'worker 三处补丁同轮生效 ✓'
 })
 
+await rec.check('J25b', '2026.12 worker 缺一条规则锚点：整文件判 unsupported 且不改写（不误报 already-patched）', async () => {
+  const root = join(runDir, 'j25b-partial')
+  const dist = coreDist(root)
+  mkdirSync(join(dist, 'plugins'), { recursive: true })
+  const file = join(dist, 'plugins', 'plugin-generation-preparation.worker.js')
+  const text = [
+    'function link(e,t,n){let G=1,q=2;' + PW_2026_12_ORIGINAL + 'return true}',
+    'function host(e,t,n){let G=1,c=2,s=3;' +
+      WORKER_LINK_HOST_ORIGINAL +
+      WORKER_LINK_HOST_RECHECK_ORIGINAL +
+      WORKER_LINK_HOST_UNLINK_ORIGINAL +
+      'return true}',
+    ''
+  ].join('\n')
+  writeFileSync(file, text)
+  const summary = await ensureOpenClawJunctionPatch({ log: silentLog }, root)
+  assertEq(summary.results[0].status, 'unsupported', '缺 inspect 锚点时整文件 unsupported')
+  assertEq(readFileSync(file, 'utf8'), text, 'unsupported 时原文件逐字节不动')
+
+  // 已有规则都已是 patched、只有 inspect 缺锚点：changed=false 分支也必须判 unsupported
+  const root2 = join(runDir, 'j25b-partial-already')
+  const dist2 = coreDist(root2)
+  mkdirSync(join(dist2, 'plugins'), { recursive: true })
+  const file2 = join(dist2, 'plugins', 'plugin-generation-preparation.worker.js')
+  const text2 = [
+    'function link(e,t,n){let G=1,q=2;' + PW_2026_12_PATCHED + 'return true}',
+    'function host(e,t,n){let G=1,c=2,s=3;' +
+      WORKER_LINK_HOST_PATCHED +
+      WORKER_LINK_HOST_RECHECK_PATCHED +
+      WORKER_LINK_HOST_UNLINK_PATCHED +
+      'return true}',
+    ''
+  ].join('\n')
+  writeFileSync(file2, text2)
+  const summary2 = await ensureOpenClawJunctionPatch({ log: silentLog }, root2)
+  assertEq(summary2.results[0].status, 'unsupported', '已 patched + 缺 inspect 也判 unsupported')
+  assertEq(readFileSync(file2, 'utf8'), text2, '已 patched 文件不被改写')
+  return '缺锚点多规则不误报 ✓'
+})
+
 await rec.check('J26', 'source-lookup 与 native-resource 子目录 linkHost + inventory', async () => {
   const root = join(runDir, 'j26-link-host')
   const dist = coreDist(root)
