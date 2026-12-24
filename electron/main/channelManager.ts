@@ -13,6 +13,7 @@ import {
   isChannelPluginInstalled,
   isChannelPluginKey
 } from './claw/channelPlugins'
+import { ensureOpenClawJunctionPatch } from './claw/openclawJunctionPatch'
 import type { ChannelPluginKey, ChannelPluginPresence, ChannelStatus } from '../../src/types/channels'
 
 /** QQ 扫码登录前置结果：失败不抛异常，由渲染端按 success/error 展示。 */
@@ -76,6 +77,22 @@ export class ChannelManager extends EventEmitter {
     const clawJsPath = openClawPaths.clawJs(this.dataDir)
     if (!fs.existsSync(nodePath) || !fs.existsSync(clawJsPath)) {
       throw new Error('OpenClaw runtime not found, please init environment first')
+    }
+    // 插件安装会拉起 preparation worker 做依赖 junction 自检；首次初始化还没跑过
+    // 网关启动前补丁时，必须先幂等热修，否则 npm 下载成功后仍会以
+    // PluginDependencyLinkError 回滚（QQ 插件没有手动拷贝兜底，会直接缺失）。
+    try {
+      await ensureOpenClawJunctionPatch(
+        { log: (line, type) => this.emit('log', line, type) },
+        this.dataDir
+      )
+    } catch (err) {
+      // 补丁是兼容性兜底，失败不能阻断渠道安装（与 DownloadManager 调用方 fail-open 同口径）。
+      this.emit(
+        'log',
+        `[channels] junction 兼容补丁失败（忽略，继续安装）：${err instanceof Error ? err.message : String(err)}`,
+        'stderr'
+      )
     }
 
     const useMirror = this.configManager.getConfig().useChineseMirror !== false

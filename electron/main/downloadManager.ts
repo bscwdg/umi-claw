@@ -13,7 +13,10 @@ import { applyWebhookMigrationMarker, findLegacyWebhookChannels } from './opencl
 import { subprocessRegistry } from './subprocessRegistry'
 import {
   getChannelPluginPresence,
-  isChannelPluginInstalled
+  isChannelPluginInstalled,
+  listManagedProjectDirs,
+  npmPluginSpec,
+  resolveManagedPluginDir
 } from './claw/channelPlugins'
 import { ensureOpenClawJunctionPatch } from './claw/openclawJunctionPatch'
 import type { ChannelPluginPresence } from '../../src/types/channels'
@@ -416,37 +419,17 @@ export class DownloadManager extends EventEmitter {
   }
 
   /**
-   * 计算 OpenClaw 受管微信插件所在的目录。
-   * OpenClaw 通过 `openclaw plugins install` 把插件装进
-   * `<configDir>/npm/projects/<safePathSegmentHashed(pkg)>/node_modules/<pkg>`，
-   * 目录哈希仅由包名决定，因此跨机器一致，可直接用于检测。
+   * 解析受管微信插件所在的包目录：OpenClaw 2026.12.18 可能装进
+   * `<hash>__openclaw-generation__g-...` 项目目录，优先返回实际存在的目标包目录供
+   * `checkEnvironment` 环境诊断展示；未装完整包时回退 `<safePathSegmentHashed(pkg)>`
+   * 传统哈希路径。安装前清理与安装后验收分别走 listManagedProjectDirs 和 isChannelPluginInstalled。
    */
   private _getWeixinManagedPluginDir(): string {
-    const dataDir = this.configManager.getDataDir()
-    const configDir = openClawPaths.configDir(dataDir)
-    const projectDirName = safePathSegmentHashed(WEIXIN_PLUGIN_PACKAGE)
-    return join(
-      configDir,
-      'npm',
-      'projects',
-      projectDirName,
-      'node_modules',
-      ...WEIXIN_PLUGIN_PACKAGE.split('/')
-    )
-  }
-
-  /** 计算 OpenClaw 受管 QQ 机器人插件目录（规则同微信：包名哈希 + node_modules/<pkg>）。 */
-  private _getQQBotManagedPluginDir(): string {
-    const dataDir = this.configManager.getDataDir()
-    const configDir = openClawPaths.configDir(dataDir)
-    const projectDirName = safePathSegmentHashed(QQBOT_PLUGIN_PACKAGE)
-    return join(
-      configDir,
-      'npm',
-      'projects',
-      projectDirName,
-      'node_modules',
-      ...QQBOT_PLUGIN_PACKAGE.split('/')
+    const openClawConfigDir = openClawPaths.configDir(this.configManager.getDataDir())
+    return resolveManagedPluginDir(
+      openClawConfigDir,
+      'weixin',
+      safePathSegmentHashed(WEIXIN_PLUGIN_PACKAGE)
     )
   }
 
@@ -465,20 +448,28 @@ export class DownloadManager extends EventEmitter {
       return false
     }
 
-    const managedDir = this._getWeixinManagedPluginDir()
+    const openClawConfigDir = openClawPaths.configDir(dataDir)
+    const managedProjects = listManagedProjectDirs(openClawConfigDir, 'weixin')
     const alreadyInstalled = isChannelPluginInstalled(openClawPaths.configDir(dataDir), 'weixin')
-    // 受管目录存在但包不完整（安装回滚/半拷贝）：普通 plugins install 会报 already exists，
-    // 必须清掉旧项目目录再装；只有「包完整」才算已安装、可跳过。
-    if (force || (!alreadyInstalled && existsSync(join(managedDir, '..', '..', '..')))) {
+    // 受管目录存在但包不完整（安装回滚/半拷贝，含 generation 项目目录）：普通 plugins install
+    // 会报 already exists，必须清掉旧项目目录再装；只有「包完整」才算已安装、可跳过。
+    if (force || (!alreadyInstalled && managedProjects.length > 0)) {
       if (!force) {
         this._writeDebugLog('[InstallWeixinPlugin] 受管目录残缺，清理后重新安装')
       }
-      // 更新场景：清掉旧的受管插件项目目录，强制 plugins install 重新拉取最新版本。
-      const projectDir = join(managedDir, '..', '..', '..')
-      try {
-        if (existsSync(projectDir)) rmSync(projectDir, { recursive: true, force: true })
-      } catch (e: any) {
-        this._writeDebugLog(`[InstallWeixinPlugin] 清理旧受管插件目录失败: ${e.message}`)
+      // 更新场景：清掉全部匹配的受管插件项目目录，强制 plugins install 重新拉取最新版本。
+      let cleanupFailed = false
+      for (const projectDir of managedProjects) {
+        try {
+          if (existsSync(projectDir)) rmSync(projectDir, { recursive: true, force: true })
+        } catch (e: any) {
+          this._writeDebugLog(`[InstallWeixinPlugin] 清理旧受管插件目录失败: ${e.message}`)
+          cleanupFailed = true
+        }
+      }
+      if (cleanupFailed) {
+        this._writeDebugLog('[InstallWeixinPlugin] 旧受管目录未能清理，中止安装（避免验收命中旧包假成功）')
+        return false
       }
     } else if (alreadyInstalled) {
       this._writeDebugLog('[InstallWeixinPlugin] 受管微信插件已存在，跳过安装')
@@ -512,7 +503,7 @@ export class DownloadManager extends EventEmitter {
         }
       })
 
-      const cmd = `"${nodePath}" "${clawJsPath}" plugins install "${WEIXIN_PLUGIN_PACKAGE}@latest"`
+      const cmd = `"${nodePath}" "${clawJsPath}" plugins install "${npmPluginSpec(WEIXIN_PLUGIN_PACKAGE)}@latest"`
       this._writeDebugLog(`[InstallWeixinPlugin] 执行受管插件安装 (registry=${registry}): ${cmd}`)
 
       try {
@@ -522,7 +513,7 @@ export class DownloadManager extends EventEmitter {
         this._writeDebugLog(`[InstallWeixinPlugin] plugins install 返回异常 (registry=${registry}): ${err.message}`)
       }
 
-      if (existsSync(this._getWeixinManagedPluginDir())) {
+      if (isChannelPluginInstalled(openClawPaths.configDir(dataDir), 'weixin')) {
         this._writeDebugLog(`[InstallWeixinPlugin] 受管微信插件安装成功 (registry=${registry})`)
         return true
       }
@@ -567,18 +558,26 @@ export class DownloadManager extends EventEmitter {
       return false
     }
 
-    const managedDir = this._getQQBotManagedPluginDir()
+    const openClawConfigDir = openClawPaths.configDir(dataDir)
+    const managedProjects = listManagedProjectDirs(openClawConfigDir, 'qqbot')
     const alreadyInstalled = isChannelPluginInstalled(openClawPaths.configDir(dataDir), 'qqbot')
     // 与微信同口径：目录存在但包不完整 → 清掉重装；包完整才跳过
-    if (force || (!alreadyInstalled && existsSync(join(managedDir, '..', '..', '..')))) {
+    if (force || (!alreadyInstalled && managedProjects.length > 0)) {
       if (!force) {
         this._writeDebugLog('[InstallQQBotPlugin] 受管目录残缺，清理后重新安装')
       }
-      const projectDir = join(managedDir, '..', '..', '..')
-      try {
-        if (existsSync(projectDir)) rmSync(projectDir, { recursive: true, force: true })
-      } catch (e: any) {
-        this._writeDebugLog(`[InstallQQBotPlugin] 清理旧受管插件目录失败: ${e.message}`)
+      let cleanupFailed = false
+      for (const projectDir of managedProjects) {
+        try {
+          if (existsSync(projectDir)) rmSync(projectDir, { recursive: true, force: true })
+        } catch (e: any) {
+          this._writeDebugLog(`[InstallQQBotPlugin] 清理旧受管插件目录失败: ${e.message}`)
+          cleanupFailed = true
+        }
+      }
+      if (cleanupFailed) {
+        this._writeDebugLog('[InstallQQBotPlugin] 旧受管目录未能清理，中止安装（避免验收命中旧包假成功）')
+        return false
       }
     } else if (alreadyInstalled) {
       this._writeDebugLog('[InstallQQBotPlugin] 受管 QQ 机器人插件已存在，跳过安装')
@@ -609,7 +608,7 @@ export class DownloadManager extends EventEmitter {
         }
       })
 
-      const cmd = `"${nodePath}" "${clawJsPath}" plugins install "${QQBOT_PLUGIN_PACKAGE}@latest"`
+      const cmd = `"${nodePath}" "${clawJsPath}" plugins install "${npmPluginSpec(QQBOT_PLUGIN_PACKAGE)}@latest"`
       this._writeDebugLog(`[InstallQQBotPlugin] 执行受管插件安装 (registry=${registry}): ${cmd}`)
 
       try {
@@ -618,7 +617,7 @@ export class DownloadManager extends EventEmitter {
         this._writeDebugLog(`[InstallQQBotPlugin] plugins install 返回异常 (registry=${registry}): ${err.message}`)
       }
 
-      if (existsSync(this._getQQBotManagedPluginDir())) {
+      if (isChannelPluginInstalled(openClawPaths.configDir(dataDir), 'qqbot')) {
         this._writeDebugLog(`[InstallQQBotPlugin] 受管 QQ 机器人插件安装成功 (registry=${registry})`)
         return true
       }
@@ -655,16 +654,36 @@ export class DownloadManager extends EventEmitter {
       return false
     }
 
-    // 受管项目目录：<configDir>/npm/projects/<hash>
-    const managedPluginDir = this._getWeixinManagedPluginDir()
-    const projectDir = join(managedPluginDir, '..', '..', '..')
+    // 受管项目目录：手动兜底固定用 <configDir>/npm/projects/<hash>（不依赖包路径反推），
+    // 并先清掉残留的旧受管项目（含 generation 目录），避免新旧项目并存让解析挑到旧包。
+    const openClawConfigDir = openClawPaths.configDir(dataDir)
+    const projectDir = join(
+      openClawConfigDir,
+      'npm',
+      'projects',
+      safePathSegmentHashed(WEIXIN_PLUGIN_PACKAGE)
+    )
     const projectNodeModules = join(projectDir, 'node_modules')
 
     // 从零重建，避免残留的坏链接干扰。
+    let cleanupFailed = false
+    for (const staleDir of listManagedProjectDirs(openClawConfigDir, 'weixin')) {
+      try {
+        if (existsSync(staleDir)) rmSync(staleDir, { recursive: true, force: true })
+      } catch (e: any) {
+        this._writeDebugLog(`[AssembleWeixin] 清理残留受管目录失败（继续清理其余）: ${e.message}`)
+        cleanupFailed = true
+      }
+    }
     try {
       if (existsSync(projectDir)) rmSync(projectDir, { recursive: true, force: true })
     } catch (e: any) {
       this._writeDebugLog(`[AssembleWeixin] 清理旧项目目录失败: ${e.message}`)
+      cleanupFailed = true
+    }
+    if (cleanupFailed) {
+      this._writeDebugLog('[AssembleWeixin] 旧受管目录未能全部清理，中止手动组装（避免验收命中旧包）')
+      return false
     }
     mkdirSync(projectNodeModules, { recursive: true })
 
@@ -710,7 +729,7 @@ export class DownloadManager extends EventEmitter {
       cpSync(openClawSrc, openClawDest, { recursive: true })
     }
 
-    return existsSync(join(managedPluginDir, 'package.json'))
+    return isChannelPluginInstalled(openClawConfigDir, 'weixin')
   }
 
   /** 读取指定包目录 package.json 的 version。 */
@@ -764,6 +783,9 @@ export class DownloadManager extends EventEmitter {
         this._progress('运行环境', 'OpenClaw 核心及渠道插件均已安装', 90)
       }
 
+      // 首次初始化还没进入过网关启动流程，插件抓取 worker 仍是未打补丁的上游代码；
+      // 先幂等热修再装渠道插件，否则 npm 下载成功后也会在依赖 junction 自检处回滚。
+      await this._ensureJunctionPatchBeforeCoreCommand('渠道插件安装前')
       // 无论核心是否重装，只要受管微信插件缺失就补装（核心已装、仅缺插件时也能命中）。
       // 该方法内部会判断插件是否已存在，存在则直接跳过。
       await this._installWeixinChannelPlugin(useMirror)

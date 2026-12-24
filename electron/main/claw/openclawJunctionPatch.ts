@@ -14,6 +14,8 @@
 //   - dist/plugin-generation-artifact-*.mjs          旧版抓取产物（空格可读锚点）
 //   - dist/plugin-generation-file-capture-*.mjs      新版抓取产物（minified，fs./e/t）
 //   - dist/plugins/plugin-generation-preparation.worker.js  worker（minified，q./Y.；整目录扫描）
+//   - dist/plugin-source-admission-store-*.mjs       2026.12.18 原生准入的 native linkHost
+//   - 2026.12.18 worker 的 "Plugin native host link" 原生准入路径
 //   - 手工热修过（平台原生 realpath 分支）的文件识别为 already-patched，不重复改写
 //
 // 为什么备份放在 dist 外：OpenClaw 用 dist/postinstall-content-inventory.json 记录
@@ -56,6 +58,41 @@ const FC_PATCHED = 'if(process.platform=="win32"?(fs.realpathSync.native(e)!==fs
 const PW_ORIGINAL = 'if(!q.lstatSync(e).isSymbolicLink()||(n?normalize(Y.resolve(Y.dirname(e),q.readlinkSync(e)))!==normalize(Y.resolve(t))||normalize(q.realpathSync(n))!==normalize(n):q.realpathSync(e)!==q.realpathSync(t)))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
 const PW_PATCHED = 'if(process.platform=="win32"?(q.realpathSync.native(e)!==q.realpathSync.native(t)):(!q.lstatSync(e).isSymbolicLink()||(n?normalize(Y.resolve(Y.dirname(e),q.readlinkSync(e)))!==normalize(Y.resolve(t))||normalize(q.realpathSync(n))!==normalize(n):q.realpathSync(e)!==q.realpathSync(t))))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
 
+// 2026.12.18 的 preparation worker 重新压缩后变量名变成 G/q，自检位置不变。
+// 不能直接复用 2026.11.13 的 PW_ORIGINAL；旧锚点缺失会被保守判 unsupported。
+const PW_2026_12_ORIGINAL = 'if(!G.lstatSync(e).isSymbolicLink()||(n?normalize(q.resolve(q.dirname(e),G.readlinkSync(e)))!==normalize(q.resolve(t))||normalize(G.realpathSync(n))!==normalize(n):G.realpathSync(e)!==G.realpathSync(t)))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
+const PW_2026_12_PATCHED = 'if(process.platform=="win32"?(G.realpathSync.native(e)!==G.realpathSync.native(t)):(!G.lstatSync(e).isSymbolicLink()||(n?normalize(q.resolve(q.dirname(e),G.readlinkSync(e)))!==normalize(q.resolve(t))||normalize(G.realpathSync(n))!==normalize(n):G.realpathSync(e)!==G.realpathSync(t))))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
+
+// 2026.12.18 新增的 linkHost 自检也先 lstat().isSymbolicLink() 再比 realpath；Node 26
+// 的非标准/标准 junction 在该判据上不稳定。Windows 侧改为允许目录 reparse，并用
+// native realpath 比较目标，其他平台保持上游原逻辑。
+const WORKER_LINK_HOST_ORIGINAL = 'if(c?.isSymbolicLink())try{if(G.realpathSync(s)===e)return}'
+const WORKER_LINK_HOST_PATCHED = 'if(c?.isSymbolicLink()||process.platform=="win32"&&c?.isDirectory())try{if((process.platform=="win32"?G.realpathSync.native(s)===G.realpathSync.native(e):G.realpathSync(s)===e))return}'
+const WORKER_LINK_HOST_RECHECK_ORIGINAL = 'if(n||c&&!c.isSymbolicLink())throw Error(`Plugin host link does not resolve to its prepared host: ${s}`)'
+const WORKER_LINK_HOST_RECHECK_PATCHED = 'if((n||c&&!c.isSymbolicLink())&&!(process.platform=="win32"&&c.isDirectory()))throw Error(`Plugin host link does not resolve to its prepared host: ${s}`)'
+const WORKER_LINK_HOST_UNLINK_ORIGINAL = 'c&&G.unlinkSync(s),G.symlinkSync(e,s,`junction`)'
+const WORKER_LINK_HOST_UNLINK_PATCHED = 'c&&(process.platform=="win32"&&c.isDirectory()?G.rmSync(s,{recursive:!0,force:!0}):G.unlinkSync(s)),G.symlinkSync(e,s,`junction`)'
+const SOURCE_LOOKUP_LINK_HOST_ORIGINAL = 'if(s?.isSymbolicLink())try{if(fs.realpathSync(o)===e)return}'
+const SOURCE_LOOKUP_LINK_HOST_PATCHED = 'if(s?.isSymbolicLink()||process.platform=="win32"&&s?.isDirectory())try{if((process.platform=="win32"?fs.realpathSync.native(o)===fs.realpathSync.native(e):fs.realpathSync(o)===e))return}'
+const SOURCE_LOOKUP_LINK_HOST_RECHECK_ORIGINAL = 'if(n||s&&!s.isSymbolicLink())throw new Error(`Plugin host link does not resolve to its prepared host: ${o}`)'
+const SOURCE_LOOKUP_LINK_HOST_RECHECK_PATCHED = 'if((n||s&&!s.isSymbolicLink())&&!(process.platform=="win32"&&s.isDirectory()))throw new Error(`Plugin host link does not resolve to its prepared host: ${o}`)'
+const SOURCE_LOOKUP_LINK_HOST_UNLINK_ORIGINAL = 'if(s)fs.unlinkSync(o);fs.symlinkSync(e,o,`junction`)'
+const SOURCE_LOOKUP_LINK_HOST_UNLINK_PATCHED = 'if(s)process.platform=="win32"&&s.isDirectory()?fs.rmSync(o,{recursive:true,force:true}):fs.unlinkSync(o);fs.symlinkSync(e,o,`junction`)'
+
+// 依赖 junction 在 captured 侧必须解析到真实目录后再按 linkTo 归并；否则 alias
+// 路径会把同一批文件再计一遍，触发 Native plugin directory changed during admission。
+const WORKER_INSPECT_ORIGINAL = 'visit=(e,n,u,d=!1)=>{let f=G.realpathSync(e);if(c&&U(c,f))return;'
+const WORKER_INSPECT_PATCHED = 'visit=(e,n,u,d=!1)=>{let f=process.platform=="win32"?G.realpathSync.native(e):G.realpathSync(e);if(c&&U(c,f))return;'
+
+// 2026.12.18 的原生准入 linkHost（错误文案带 "native"）是另一条不经过
+// lstat().isSymbolicLink() 的路径：直接比较 capturedRoot/node_modules/openclaw 与
+// prepared host。Windows junction 上非 native realpath 返回链接自身，重启网关时会误判
+// host link 未指向 host，导致 acpx 等带原生依赖的插件在 gateway 冷启动时加载失败。
+const WORKER_NATIVE_LINK_HOST_ORIGINAL = 'a;if(i)try{a=G.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!Nt(e,`ENOENT`))throw e}if(n&&a!==x)throw Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+const WORKER_NATIVE_LINK_HOST_PATCHED = 'a;if(i)try{a=process.platform=="win32"?G.realpathSync.native(r):G.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!Nt(e,`ENOENT`))throw e}if(n&&a!==x)throw Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+const ADMISSION_STORE_NATIVE_LINK_HOST_ORIGINAL = 'let a;if(i)try{a=fs.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!hasErrnoCode(e,`ENOENT`))throw e}if(n&&a!==y)throw new Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+const ADMISSION_STORE_NATIVE_LINK_HOST_PATCHED = 'let a;if(i)try{a=process.platform=="win32"?fs.realpathSync.native(r):fs.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!hasErrnoCode(e,`ENOENT`))throw e}if(n&&a!==y)throw new Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+
 interface PatchRule {
   id: string
   /** 相对 dist 的路径（/ 分隔）是否命中本规则 */
@@ -64,6 +101,8 @@ interface PatchRule {
   patched: string
   /** 用于把 nativeMarker 限定在「依赖链接自检」上下文里，避免文件其它位置误判 */
   contextAnchor?: string
+  /** 路径模式会命中同族 barrel/非目标文件时，只有内容含锚点才计入扫描 */
+  optional?: boolean
 }
 
 const RULES: PatchRule[] = [
@@ -88,11 +127,99 @@ const RULES: PatchRule[] = [
     patched: PW_PATCHED,
     contextAnchor: 'Dependency link does not resolve'
   },
+  {
+    id: 'preparation-worker-2026-12',
+    match: (relPath) => relPath === 'plugins/plugin-generation-preparation.worker.js',
+    original: PW_2026_12_ORIGINAL,
+    patched: PW_2026_12_PATCHED,
+    contextAnchor: 'Dependency link does not resolve'
+  },
+  {
+    id: 'preparation-worker-link-host',
+    match: (relPath) => relPath === 'plugins/plugin-generation-preparation.worker.js',
+    original: WORKER_LINK_HOST_ORIGINAL,
+    patched: WORKER_LINK_HOST_PATCHED
+  },
+  {
+    id: 'preparation-worker-link-host-recheck',
+    match: (relPath) => relPath === 'plugins/plugin-generation-preparation.worker.js',
+    original: WORKER_LINK_HOST_RECHECK_ORIGINAL,
+    patched: WORKER_LINK_HOST_RECHECK_PATCHED
+  },
+  {
+    id: 'preparation-worker-link-host-unlink',
+    match: (relPath) => relPath === 'plugins/plugin-generation-preparation.worker.js',
+    original: WORKER_LINK_HOST_UNLINK_ORIGINAL,
+    patched: WORKER_LINK_HOST_UNLINK_PATCHED
+  },
+  {
+    id: 'preparation-worker-inspect-directory',
+    match: (relPath) => relPath === 'plugins/plugin-generation-preparation.worker.js',
+    original: WORKER_INSPECT_ORIGINAL,
+    patched: WORKER_INSPECT_PATCHED
+  },
+  {
+    id: 'preparation-worker-native-link-host',
+    match: (relPath) => relPath === 'plugins/plugin-generation-preparation.worker.js',
+    original: WORKER_NATIVE_LINK_HOST_ORIGINAL,
+    patched: WORKER_NATIVE_LINK_HOST_PATCHED
+  },
+  {
+    id: 'admission-store-native-link-host',
+    match: (relPath) => /^plugin-source-admission-store-[^/\\]+\.mjs$/.test(relPath),
+    original: ADMISSION_STORE_NATIVE_LINK_HOST_ORIGINAL,
+    patched: ADMISSION_STORE_NATIVE_LINK_HOST_PATCHED
+  },
+  {
+    id: 'source-lookup-link-host',
+    match: (relPath) => /^plugin-generation-source-lookup-[^/\\]+\.mjs$/.test(relPath),
+    original: SOURCE_LOOKUP_LINK_HOST_ORIGINAL,
+    patched: SOURCE_LOOKUP_LINK_HOST_PATCHED,
+    optional: true
+  },
+  {
+    id: 'source-lookup-link-host-recheck',
+    match: (relPath) => /^plugin-generation-source-lookup-[^/\\]+\.mjs$/.test(relPath),
+    original: SOURCE_LOOKUP_LINK_HOST_RECHECK_ORIGINAL,
+    patched: SOURCE_LOOKUP_LINK_HOST_RECHECK_PATCHED,
+    optional: true
+  },
+  {
+    id: 'source-lookup-link-host-unlink',
+    match: (relPath) => /^plugin-generation-source-lookup-[^/\\]+\.mjs$/.test(relPath),
+    original: SOURCE_LOOKUP_LINK_HOST_UNLINK_ORIGINAL,
+    patched: SOURCE_LOOKUP_LINK_HOST_UNLINK_PATCHED,
+    optional: true
+  },
+  {
+    id: 'native-resource-link-host',
+    match: (relPath) =>
+      /^native-resource-private\/plugin-package-metadata-capture-[^/\\]+\.mjs$/.test(relPath),
+    original: SOURCE_LOOKUP_LINK_HOST_ORIGINAL,
+    patched: SOURCE_LOOKUP_LINK_HOST_PATCHED,
+    optional: true
+  },
+  {
+    id: 'native-resource-link-host-recheck',
+    match: (relPath) =>
+      /^native-resource-private\/plugin-package-metadata-capture-[^/\\]+\.mjs$/.test(relPath),
+    original: SOURCE_LOOKUP_LINK_HOST_RECHECK_ORIGINAL,
+    patched: SOURCE_LOOKUP_LINK_HOST_RECHECK_PATCHED,
+    optional: true
+  },
+  {
+    id: 'native-resource-link-host-unlink',
+    match: (relPath) =>
+      /^native-resource-private\/plugin-package-metadata-capture-[^/\\]+\.mjs$/.test(relPath),
+    original: SOURCE_LOOKUP_LINK_HOST_UNLINK_ORIGINAL,
+    patched: SOURCE_LOOKUP_LINK_HOST_UNLINK_PATCHED,
+    optional: true
+  },
 ]
 
-function matchRule(relPath: string): PatchRule | null {
+function matchRules(relPath: string): PatchRule[] {
   const normalized = relPath.replace(/\\/g, '/')
-  return RULES.find((rule) => rule.match(normalized)) ?? null
+  return RULES.filter((rule) => rule.match(normalized))
 }
 
 // 手工热修形态 = `process.platform==="win32" ? <native realpath 比较> : <原判据>`
@@ -233,7 +360,8 @@ async function moveLegacyBackups(distDir: string, targetBackupDir: string): Prom
   const legacy: Array<{ dir: string; name: string; prefix: string }> = []
   for (const [dir, prefix] of [
     [distDir, ''],
-    [join(distDir, 'plugins'), 'plugins__']
+    [join(distDir, 'plugins'), 'plugins__'],
+    [join(distDir, 'native-resource-private'), 'native-resource-private__']
   ] as const) {
     let names: string[] = []
     try {
@@ -263,8 +391,8 @@ async function moveLegacyBackups(distDir: string, targetBackupDir: string): Prom
 }
 /** 清理上一轮进程崩溃/被杀留下的 tmp 文件，避免 dist 目录堆积。 */
 async function cleanStaleTmp(distDir: string): Promise<void> {
-  // dist 根与 dist/plugins 都要清：preparation worker 的临时文件写在子目录里
-  for (const dir of [distDir, join(distDir, 'plugins')]) {
+  // dist 根与各子目录都要清：preparation worker/native-resource 的临时文件写在子目录里
+  for (const dir of [distDir, join(distDir, 'plugins'), join(distDir, 'native-resource-private')]) {
     let names: string[] = []
     try {
       names = await fs.readdir(dir)
@@ -285,31 +413,57 @@ async function patchOne(
   targetBackupDir: string
 ): Promise<OpenClawJunctionPatchResult> {
   const relPath = relative(distDir, file).replace(/\\/g, '/')
-  const rule = matchRule(relPath)
-  if (!rule) {
+  const rules = matchRules(relPath)
+  if (rules.length === 0) {
     return { file, status: 'unsupported', detail: `未识别的 dist 文件（${relPath}），跳过` }
   }
   const original = await fs.readFile(file, 'utf-8')
-  const anchorCount = countOccurrences(original, rule.original)
-  const patchedCount = countOccurrences(original, rule.patched)
-  // 已补丁有两种形态：本模块写的固定 patched 锚点，或历史上手工热修的平台原生分支
-  const alreadyPatched = patchedCount === 1 || looksManuallyPatched(original, rule)
+  let patched = original
+  let changed = false
+  let touched = false
+  const appliedRules: string[] = []
+  const alreadyRules: string[] = []
 
-  if (anchorCount === 0 && alreadyPatched) {
-    // 已补丁但备份可能缺失（手工热修/旧版本补丁）：补丁本体已生效，只提示不可回退，
-    // 不在这里写“备份”，否则会把补丁后内容当成原始文件，回退时反而写坏。
-    const backupExists = await isFile(join(targetBackupDir, backupNameFor(file, distDir) + BACKUP_SUFFIX))
-    return {
-      file,
-      status: 'already-patched',
-      rule: rule.id,
-      detail: backupExists ? undefined : '已补丁但未找到 .umi-orig 回退备份'
+  // 一个文件可以命中多条规则（例如 2026.12.18 worker 同时有自检、linkHost 与
+  // captured inspect 三处 junction 处理）。逐条检查；某条规则在当前文件里
+  // 不存在（上游换形态）时跳过，不能因此把其它可命中的规则也判 unsupported。
+  for (const rule of rules) {
+    const anchorCount = countOccurrences(patched, rule.original)
+    const patchedCount = countOccurrences(patched, rule.patched)
+    if (anchorCount === 0 && patchedCount === 0) {
+      if (looksManuallyPatched(original, rule)) {
+        touched = true
+        alreadyRules.push(rule.id)
+      }
+      continue
     }
-  }
-
-  // 只有「旧=1 / 新=0」才是确定的未补丁状态；手工改了一半（旧+新并存）或锚点重复
-  // 都按未知版本处理，绝不拿它当 already-patched 放行。
-  if (anchorCount !== 1 || patchedCount !== 0) {
+    if (anchorCount === 1 && patchedCount === 0) {
+      const next = patched.replace(rule.original, rule.patched)
+      if (
+        next === patched ||
+        countOccurrences(next, rule.patched) !== 1 ||
+        countOccurrences(next, rule.original) !== 0
+      ) {
+        return {
+          file,
+          status: 'error',
+          rule: rule.id,
+          detail: '补丁自检失败（替换后内容不符合预期）'
+        }
+      }
+      patched = next
+      changed = true
+      touched = true
+      appliedRules.push(rule.id)
+      continue
+    }
+    if (anchorCount === 0 && patchedCount === 1) {
+      touched = true
+      alreadyRules.push(rule.id)
+      continue
+    }
+    // 只有「旧=1 / 新=0」才是确定的未补丁状态；手工改了一半（旧+新并存）或锚点重复
+    // 都按未知版本处理，绝不拿它当 already-patched 放行。
     return {
       file,
       status: 'unsupported',
@@ -318,17 +472,34 @@ async function patchOne(
     }
   }
 
-  const patched = original.replace(rule.original, rule.patched)
+  if (!touched) {
+    return {
+      file,
+      status: 'unsupported',
+      rule: rules.map((rule) => rule.id).join(','),
+      detail: `锚点均未命中（rules=${rules.map((rule) => rule.id).join('/')}），疑似上游已改代码，保持原文件不动`
+    }
+  }
 
-  // 写盘前自检：确实改动、旧锚点消失、标记只出现 1 次、行尾风格不变。
-  if (patched === original || countOccurrences(patched, rule.patched) !== 1) {
-    return { file, status: 'error', rule: rule.id, detail: '补丁自检失败（替换后内容不符合预期）' }
+  if (!changed) {
+    // 已补丁但备份可能缺失（手工热修/旧版本补丁）：补丁本体已生效，只提示不可回退，
+    // 不在这里写“备份”，否则会把补丁后内容当成原始文件，回退时反而写坏。
+    const backupExists = await isFile(join(targetBackupDir, backupNameFor(file, distDir) + BACKUP_SUFFIX))
+    return {
+      file,
+      status: 'already-patched',
+      rule: alreadyRules.join(','),
+      detail: backupExists ? undefined : '已补丁但未找到 .umi-orig 回退备份'
+    }
   }
-  if (countOccurrences(patched, rule.original) !== 0) {
-    return { file, status: 'error', rule: rule.id, detail: '补丁后仍残留旧锚点' }
-  }
+
   if (patched.includes('\r\n') !== original.includes('\r\n')) {
-    return { file, status: 'error', rule: rule.id, detail: '补丁会改变行尾风格，拒绝写入' }
+    return {
+      file,
+      status: 'error',
+      rule: appliedRules.join(','),
+      detail: '补丁会改变行尾风格，拒绝写入'
+    }
   }
 
   // 备份只留第一份原始文件：已存在且是普通文件说明此前备份过（含手工热修），绝不覆盖；
@@ -362,7 +533,7 @@ async function patchOne(
     throw err
   }
 
-  return { file, status: 'patched', rule: rule.id }
+  return { file, status: 'patched', rule: appliedRules.join(',') }
 }
 
 async function listArtifactFiles(dataDir: string): Promise<string[]> {
@@ -381,7 +552,24 @@ async function listArtifactFiles(dataDir: string): Promise<string[]> {
     for (const entry of entries) {
       if (!entry.isFile()) continue
       const relPath = `${prefix}${entry.name}`
-      if (matchRule(relPath)) files.push(join(dir, entry.name))
+      const rules = matchRules(relPath)
+      if (rules.length === 0) continue
+      if (rules.every((rule) => rule.optional)) {
+        let content = ''
+        try {
+          content = await fs.readFile(join(dir, entry.name), 'utf-8')
+        } catch {
+          continue
+        }
+        const hit = rules.some(
+          (rule) =>
+            content.includes(rule.original) ||
+            content.includes(rule.patched) ||
+            (rule.contextAnchor !== undefined && content.includes(rule.contextAnchor))
+        )
+        if (!hit) continue
+      }
+      files.push(join(dir, entry.name))
     }
     return true
   }
@@ -389,6 +577,7 @@ async function listArtifactFiles(dataDir: string): Promise<string[]> {
   // 2026.11.13 起 preparation worker 在 dist/plugins 子目录；整目录按相对路径匹配，
   // 上游再挪位置/加新文件只需要规则表跟上，不必改扫描逻辑。
   await collect(join(distDir, 'plugins'), 'plugins/')
+  await collect(join(distDir, 'native-resource-private'), 'native-resource-private/')
   return files
 }
 /**

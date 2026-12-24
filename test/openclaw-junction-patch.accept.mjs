@@ -14,6 +14,7 @@
 //   J10 新旧锚点并存（部分补丁）：按未知版本处理，不改文件
 //   J11 dist 不可读（是文件）：记 error，不静默跳过
 //   J12 补丁后同步 dist/postinstall-content-inventory.json 的 sha256/size
+//   J27–J28 2026.12.18 原生准入 linkHost 新变体：worker 与 admission store
 //
 // 用法：node test/openclaw-junction-patch.accept.mjs（npm run accept:openclaw-junction-patch）
 
@@ -208,6 +209,41 @@ await rec.check('J8', '更新链路与 doctor 前都调用补丁（B1 回归锁�
   )
   const downloadCalls = (downloadSource.match(/await this\._ensureJunctionPatchBeforeCoreCommand\(/g) || []).length
   assert(downloadCalls >= 2, `update repair 前后各补一次（实际 ${downloadCalls} 处）`)
+
+  // 首次初始化还没进入网关启动流程，安装微信/QQ 渠道插件前必须先补 worker，
+  // 否则 npm 下载成功也会在 PluginDependencyLinkError 处回滚（QQ 没有手动拷贝兜底）。
+  const initStart = downloadSource.indexOf('async initEnvironment(')
+  const initEnd = downloadSource.indexOf(
+    'private async _ensureJunctionPatchBeforeCoreCommand(',
+    initStart
+  )
+  assert(initStart > 0 && initEnd > initStart, '找到 initEnvironment 代码块')
+  const initBlock = downloadSource.slice(initStart, initEnd)
+  const patchInInit = initBlock.indexOf('await this._ensureJunctionPatchBeforeCoreCommand(')
+  const weixinInInit = initBlock.indexOf('await this._installWeixinChannelPlugin(')
+  assert(
+    patchInInit > 0 && weixinInInit > patchInInit,
+    'initEnvironment 在安装渠道插件前执行 junction 补丁'
+  )
+
+  const channelSource = readFileSync(
+    join(process.cwd(), 'electron', 'main', 'channelManager.ts'),
+    'utf8'
+  )
+  assert(
+    channelSource.includes("from './claw/openclawJunctionPatch'"),
+    'channelManager 导入补丁模块'
+  )
+  const installStart = channelSource.indexOf('async installPlugin(')
+  const installEnd = channelSource.indexOf('private async _ensurePlugin(', installStart)
+  assert(installStart > 0 && installEnd > installStart, '找到 ChannelManager.installPlugin 代码块')
+  const installBlock = channelSource.slice(installStart, installEnd)
+  const channelPatch = installBlock.indexOf('await ensureOpenClawJunctionPatch(')
+  const channelSpawn = installBlock.indexOf('spawn(nodePath, installArgs')
+  assert(
+    channelPatch > 0 && channelSpawn > channelPatch,
+    'ChannelManager.installPlugin 在 spawn 安装命令前执行 junction 补丁'
+  )
 
   const clawSource = readFileSync(join(process.cwd(), 'electron', 'main', 'clawManager.ts'), 'utf8')
   const doctorStart = clawSource.indexOf('private async _runDoctorFixLocked')
@@ -492,6 +528,192 @@ await rec.check('J24', 'win32 分支只“调用” native 但没比较：不得
   assertEq(readFileSync(file, 'utf8'), text, '文件不变')
   return '非比较分支不放行 ✓'
 })
+
+// ── J25–J26：2026.12.18 新 worker 的多锚点补丁与 native-resource 子目录 ─────────
+const PW_2026_12_ORIGINAL =
+  'if(!G.lstatSync(e).isSymbolicLink()||(n?normalize(q.resolve(q.dirname(e),G.readlinkSync(e)))!==normalize(q.resolve(t))||normalize(G.realpathSync(n))!==normalize(n):G.realpathSync(e)!==G.realpathSync(t)))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
+const PW_2026_12_PATCHED =
+  'if(process.platform=="win32"?(G.realpathSync.native(e)!==G.realpathSync.native(t)):(!G.lstatSync(e).isSymbolicLink()||(n?normalize(q.resolve(q.dirname(e),G.readlinkSync(e)))!==normalize(q.resolve(t))||normalize(G.realpathSync(n))!==normalize(n):G.realpathSync(e)!==G.realpathSync(t))))throw Error(`Dependency link does not resolve to its captured target: ${e}`);'
+const WORKER_LINK_HOST_ORIGINAL =
+  'if(c?.isSymbolicLink())try{if(G.realpathSync(s)===e)return}'
+const WORKER_LINK_HOST_PATCHED =
+  'if(c?.isSymbolicLink()||process.platform=="win32"&&c?.isDirectory())try{if((process.platform=="win32"?G.realpathSync.native(s)===G.realpathSync.native(e):G.realpathSync(s)===e))return}'
+const WORKER_LINK_HOST_RECHECK_ORIGINAL =
+  'if(n||c&&!c.isSymbolicLink())throw Error(`Plugin host link does not resolve to its prepared host: ${s}`)'
+const WORKER_LINK_HOST_RECHECK_PATCHED =
+  'if((n||c&&!c.isSymbolicLink())&&!(process.platform=="win32"&&c.isDirectory()))throw Error(`Plugin host link does not resolve to its prepared host: ${s}`)'
+const WORKER_LINK_HOST_UNLINK_ORIGINAL =
+  'c&&G.unlinkSync(s),G.symlinkSync(e,s,`junction`)'
+const WORKER_LINK_HOST_UNLINK_PATCHED =
+  'c&&(process.platform=="win32"&&c.isDirectory()?G.rmSync(s,{recursive:!0,force:!0}):G.unlinkSync(s)),G.symlinkSync(e,s,`junction`)'
+const WORKER_INSPECT_ORIGINAL =
+  'visit=(e,n,u,d=!1)=>{let f=G.realpathSync(e);if(c&&U(c,f))return;'
+const WORKER_INSPECT_PATCHED =
+  'visit=(e,n,u,d=!1)=>{let f=process.platform=="win32"?G.realpathSync.native(e):G.realpathSync(e);if(c&&U(c,f))return;'
+const SOURCE_LOOKUP_LINK_HOST_ORIGINAL =
+  'if(s?.isSymbolicLink())try{if(fs.realpathSync(o)===e)return}'
+const SOURCE_LOOKUP_LINK_HOST_PATCHED =
+  'if(s?.isSymbolicLink()||process.platform=="win32"&&s?.isDirectory())try{if((process.platform=="win32"?fs.realpathSync.native(o)===fs.realpathSync.native(e):fs.realpathSync(o)===e))return}'
+const SOURCE_LOOKUP_LINK_HOST_RECHECK_ORIGINAL =
+  'if(n||s&&!s.isSymbolicLink())throw new Error(`Plugin host link does not resolve to its prepared host: ${o}`)'
+const SOURCE_LOOKUP_LINK_HOST_RECHECK_PATCHED =
+  'if((n||s&&!s.isSymbolicLink())&&!(process.platform=="win32"&&s.isDirectory()))throw new Error(`Plugin host link does not resolve to its prepared host: ${o}`)'
+const SOURCE_LOOKUP_LINK_HOST_UNLINK_ORIGINAL =
+  'if(s)fs.unlinkSync(o);fs.symlinkSync(e,o,`junction`)'
+const SOURCE_LOOKUP_LINK_HOST_UNLINK_PATCHED =
+  'if(s)process.platform=="win32"&&s.isDirectory()?fs.rmSync(o,{recursive:true,force:true}):fs.unlinkSync(o);fs.symlinkSync(e,o,`junction`)'
+
+await rec.check('J25', '2026.12.18 worker：自检/linkHost/captured inspect 三处同轮补丁', async () => {
+  const root = join(runDir, 'j25-worker-2026-12')
+  const dist = coreDist(root)
+  mkdirSync(join(dist, 'plugins'), { recursive: true })
+  const file = join(dist, 'plugins', 'plugin-generation-preparation.worker.js')
+  const text = [
+    'function link(e,t,n){let G=1,q=2;' + PW_2026_12_ORIGINAL + 'return true}',
+    'function host(e,t,n){let G=1,c=2,s=3;' +
+      WORKER_LINK_HOST_ORIGINAL +
+      WORKER_LINK_HOST_RECHECK_ORIGINAL +
+      WORKER_LINK_HOST_UNLINK_ORIGINAL +
+      'return true}',
+    'function inspect(e,t,n){let G=1,c=2,U=3;' + WORKER_INSPECT_ORIGINAL + 'return true}',
+    ''
+  ].join('\n')
+  writeFileSync(file, text)
+  const summary = await ensureOpenClawJunctionPatch({ log: silentLog }, root)
+  assertEq(summary.patched, 1, '同一 worker 只计一个文件')
+  assertEq(summary.scanned, 1, '只扫描一次')
+  const result = summary.results[0]
+  assert(result.rule.includes('preparation-worker-2026-12'), '命中新 worker 自检规则')
+  assert(result.rule.includes('preparation-worker-link-host'), '命中 worker linkHost 规则')
+  assert(result.rule.includes('preparation-worker-link-host-recheck'), '命中 worker linkHost recheck 规则')
+  assert(result.rule.includes('preparation-worker-link-host-unlink'), '命中 worker linkHost unlink 规则')
+  assert(result.rule.includes('preparation-worker-inspect-directory'), '命中 captured inspect 规则')
+  const patched = readFileSync(file, 'utf8')
+  assert(patched.includes(PW_2026_12_PATCHED), '自检已改为 Windows native realpath')
+  assert(patched.includes(WORKER_LINK_HOST_PATCHED), 'linkHost 已兼容 Windows junction')
+  assert(patched.includes(WORKER_LINK_HOST_RECHECK_PATCHED), 'linkHost recheck 已允许重建 Windows junction')
+  assert(patched.includes(WORKER_LINK_HOST_UNLINK_PATCHED), 'linkHost 对 Windows 目录使用 rmSync 重建')
+  assert(patched.includes(WORKER_INSPECT_PATCHED), 'captured inspect 已使用 native realpath')
+  assert(!patched.includes(PW_2026_12_ORIGINAL), '旧 worker 自检锚点消失')
+  assert(!patched.includes(WORKER_LINK_HOST_ORIGINAL), '旧 linkHost 锚点消失')
+  assert(!patched.includes(WORKER_LINK_HOST_RECHECK_ORIGINAL), '旧 linkHost recheck 锚点消失')
+  assert(!patched.includes(WORKER_LINK_HOST_UNLINK_ORIGINAL), '旧 linkHost unlink 锚点消失')
+  assert(!patched.includes(WORKER_INSPECT_ORIGINAL), '旧 inspect 锚点消失')
+  const backup = join(root, 'openclaw', '.umi-patch-backups', 'plugins__plugin-generation-preparation.worker.js.umi-orig')
+  assertEq(readFileSync(backup, 'utf8'), text, '备份保留补丁前完整内容')
+  return 'worker 三处补丁同轮生效 ✓'
+})
+
+await rec.check('J26', 'source-lookup 与 native-resource 子目录 linkHost + inventory', async () => {
+  const root = join(runDir, 'j26-link-host')
+  const dist = coreDist(root)
+  mkdirSync(join(dist, 'native-resource-private'), { recursive: true })
+  const sourceLookup = join(dist, 'plugin-generation-source-lookup-HOST01.mjs')
+  const nativeResource = join(
+    dist,
+    'native-resource-private',
+    'plugin-package-metadata-capture-HOST02.mjs'
+  )
+  const barrel = join(dist, 'plugin-generation-source-lookup-barrel.mjs')
+  const sharedText =
+    'function host(e){let s=null,fs=1,o=2;' +
+    SOURCE_LOOKUP_LINK_HOST_ORIGINAL +
+    SOURCE_LOOKUP_LINK_HOST_RECHECK_ORIGINAL +
+    SOURCE_LOOKUP_LINK_HOST_UNLINK_ORIGINAL +
+    'return true}\n'
+  writeFileSync(sourceLookup, sharedText)
+  writeFileSync(nativeResource, sharedText)
+  writeFileSync(barrel, 'export const lookup = 1\n')
+  writeFileSync(
+    join(dist, 'postinstall-content-inventory.json'),
+    JSON.stringify(
+      [
+        {
+          path: 'dist/plugin-generation-source-lookup-HOST01.mjs',
+          sha256: sha256(sharedText),
+          mode: 420,
+          size: Buffer.byteLength(sharedText)
+        },
+        {
+          path: 'dist/native-resource-private/plugin-package-metadata-capture-HOST02.mjs',
+          sha256: sha256(sharedText),
+          mode: 420,
+          size: Buffer.byteLength(sharedText)
+        }
+      ],
+      null,
+      2
+    ) + '\n'
+  )
+  const summary = await ensureOpenClawJunctionPatch({ log: silentLog }, root)
+  assertEq(summary.scanned, 2, '根目录 source-lookup 与 native-resource 子目录都进入扫描')
+  assertEq(summary.patched, 2, '两处 linkHost 都补丁')
+  assertEq(summary.unsupported, 0, '无锚点的 source-lookup barrel 不误报')
+  assertEq(readFileSync(barrel, 'utf8'), 'export const lookup = 1\n', 'barrel 不被改写')
+  assert(summary.results.some((result) => result.rule.includes('source-lookup-link-host')), '命中 source-lookup 规则')
+  assert(summary.results.some((result) => result.rule.includes('native-resource-link-host')), '命中 native-resource 规则')
+  const expected = sharedText
+    .replace(SOURCE_LOOKUP_LINK_HOST_ORIGINAL, SOURCE_LOOKUP_LINK_HOST_PATCHED)
+    .replace(SOURCE_LOOKUP_LINK_HOST_RECHECK_ORIGINAL, SOURCE_LOOKUP_LINK_HOST_RECHECK_PATCHED)
+    .replace(SOURCE_LOOKUP_LINK_HOST_UNLINK_ORIGINAL, SOURCE_LOOKUP_LINK_HOST_UNLINK_PATCHED)
+  assertEq(readFileSync(sourceLookup, 'utf8'), expected, 'source-lookup 内容已替换')
+  assertEq(readFileSync(nativeResource, 'utf8'), expected, 'native-resource 内容已替换')
+  const inventory = JSON.parse(readFileSync(join(dist, 'postinstall-content-inventory.json'), 'utf8'))
+  for (const entry of inventory) {
+    const full = join(dist, ...entry.path.replace(/^dist\//, '').split('/'))
+    assertEq(entry.sha256, sha256(readFileSync(full, 'utf8')), `inventory sha256 已同步：${entry.path}`)
+    assertEq(entry.size, Buffer.byteLength(readFileSync(full, 'utf8')), `inventory size 已同步：${entry.path}`)
+  }
+  return '子目录扫描与 inventory 同步 ✓'
+})
+
+// ── J27–J28：2026.12.18 原生准入 linkHost（错误文案带 native）────────────────────
+const WORKER_NATIVE_LINK_HOST_ORIGINAL =
+  'a;if(i)try{a=G.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!Nt(e,`ENOENT`))throw e}if(n&&a!==x)throw Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+const WORKER_NATIVE_LINK_HOST_PATCHED =
+  'a;if(i)try{a=process.platform=="win32"?G.realpathSync.native(r):G.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!Nt(e,`ENOENT`))throw e}if(n&&a!==x)throw Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+const ADMISSION_STORE_NATIVE_LINK_HOST_ORIGINAL =
+  'let a;if(i)try{a=fs.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!hasErrnoCode(e,`ENOENT`))throw e}if(n&&a!==y)throw new Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+const ADMISSION_STORE_NATIVE_LINK_HOST_PATCHED =
+  'let a;if(i)try{a=process.platform=="win32"?fs.realpathSync.native(r):fs.realpathSync(r)}catch(e){if(!i.isSymbolicLink()||!hasErrnoCode(e,`ENOENT`))throw e}if(n&&a!==y)throw new Error(`Plugin native host link does not resolve to its prepared host: ${r}`)'
+
+await rec.check('J27', '2026.12.18 worker 原生准入 linkHost：Windows 使用 native realpath', async () => {
+  const root = join(runDir, 'j27-native-host-link-worker')
+  const dist = coreDist(root)
+  mkdirSync(join(dist, 'plugins'), { recursive: true })
+  const file = join(dist, 'plugins', 'plugin-generation-preparation.worker.js')
+  const text = `function nativeHost(e,t,n){let G=1,x=4;${WORKER_NATIVE_LINK_HOST_ORIGINAL}return true}\n`
+  writeFileSync(file, text)
+  const summary = await ensureOpenClawJunctionPatch({ log: silentLog }, root)
+  assertEq(summary.patched, 1, 'worker 原生 linkHost 已补丁')
+  assert(
+    summary.results[0].rule.includes('preparation-worker-native-link-host'),
+    '命中 worker 原生 linkHost 规则'
+  )
+  const patched = readFileSync(file, 'utf8')
+  assert(patched.includes(WORKER_NATIVE_LINK_HOST_PATCHED), 'Windows 分支改用 native realpath')
+  assert(!patched.includes(WORKER_NATIVE_LINK_HOST_ORIGINAL), '旧锚点消失')
+  return 'worker 原生准入 linkHost 补丁 ✓'
+})
+
+await rec.check('J28', '2026.12.18 admission store 原生准入 linkHost：Windows 使用 native realpath', async () => {
+  const root = join(runDir, 'j28-native-host-link-store')
+  const dist = coreDist(root)
+  const file = join(dist, 'plugin-source-admission-store-STORE001.mjs')
+  const text = `function nativeHost(e,t,n){let fs=1,y=4;${ADMISSION_STORE_NATIVE_LINK_HOST_ORIGINAL}return true}\n`
+  writeFileSync(file, text)
+  const summary = await ensureOpenClawJunctionPatch({ log: silentLog }, root)
+  assertEq(summary.patched, 1, 'admission store 原生 linkHost 已补丁')
+  assert(
+    summary.results[0].rule.includes('admission-store-native-link-host'),
+    '命中 admission store 原生 linkHost 规则'
+  )
+  const patched = readFileSync(file, 'utf8')
+  assert(patched.includes(ADMISSION_STORE_NATIVE_LINK_HOST_PATCHED), 'Windows 分支改用 native realpath')
+  assert(!patched.includes(ADMISSION_STORE_NATIVE_LINK_HOST_ORIGINAL), '旧锚点消失')
+  return 'admission store 原生准入 linkHost 补丁 ✓'
+})
+
 // ── 清理与结果 ───────────────────────────────────────────────────────────────
 rmSync(runDir, { recursive: true, force: true })
 

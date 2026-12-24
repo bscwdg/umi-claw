@@ -16,7 +16,7 @@ export interface ChannelPluginSpec {
   key: ChannelPluginKey
   /** 展示名（与渠道卡片文案保持一致） */
   label: string
-  /** npm 包名，也是 `openclaw plugins install` 的 spec */
+  /** npm 包名；2026.12.18 起裸包名会被 OpenClaw 按 ClawHub 解析，安装 spec 必须带 npm: 前缀 */
   packageName: string
   /** openclaw.json 里 plugins.entries 的插件 id */
   openclawPluginId: string
@@ -74,6 +74,18 @@ export function isChannelPluginKey(value: unknown): value is ChannelPluginKey {
   return typeof value === 'string' && (CHANNEL_PLUGIN_KEYS as string[]).includes(value)
 }
 
+/**
+ * 把 npm 包名转成 `openclaw plugins install` 的源标识。
+ *
+ * OpenClaw 2026.12.18 起 CLI 默认按 ClawHub 解析裸包名，`@tencent-connect/openclaw-qqbot`
+ * 会变成 `clawhub:@tencent-connect/openclaw-qqbot`，以「No clawhub:...@2026.12.18 release」
+ * 失败；npm 包必须显式写 `npm:` 前缀。已带源前缀的 spec 原样返回，便于调用方透传。
+ */
+export function npmPluginSpec(packageName: string): string {
+  const spec = packageName.trim()
+  return /^(?:npm|clawhub|git|npm-pack|file):/i.test(spec) ? spec : `npm:${spec}`
+}
+
 /** 按 npm 包名反查 spec（安装命令失败回查受管目录时用） */
 export function channelPluginByPackage(packageName: string): ChannelPluginSpec | undefined {
   return CHANNEL_PLUGIN_KEYS.map((key) => CHANNEL_PLUGINS[key]).find(
@@ -91,17 +103,28 @@ export function managedProjectsDir(openClawConfigDir: string): string {
  *
  * 目录名 = safePathSegmentHashed(包名) = `<prefix>-<10 位 hex>`；
  * 生成型项目还可能带 `__openclaw-generation__g-` 标记。
- * 不能只 startsWith：`openclaw-slack-huddles-<hash>` 也会匹配 `openclaw-slack` 前缀，
- * 一旦该项目的依赖里恰好有目标包，就会被误判为「已安装」。
+ * 不能只 startsWith：`openclaw-slack-huddles-<hash>` 也会匹配 `openclaw-slack` 前缀。
+ * 与上游 `isPluginNpmProjectDir` 严格对齐：后缀必须是 `<10hex>` 或
+ * `<10hex>__openclaw-generation__g-<16hex>`——本列表结果会被 downloadManager 用于 `rmSync`
+ * 清理，宽松 includes 会把非官方受管目录也删进去。
  */
-function matchesManagedProjectName(name: string, prefix: string): boolean {
-  if (name === prefix) return true
+function matchesManagedProjectName(name: string, prefix: string, scoped: boolean): boolean {
+  // 非 scoped 包的受管项目名没有 hash 后缀（上游 isPluginNpmProjectDir 同口径）；
+  // scoped 包的 projectPrefix 已含包名哈希前缀，裸前缀/无哈希 generation 都不是官方形态。
+  if (!scoped) {
+    if (name === prefix) return true
+    const unscopedGeneration = `${prefix}__openclaw-generation__g-`
+    if (name.startsWith(unscopedGeneration)) {
+      return /^[0-9a-f]{16}$/.test(name.slice(unscopedGeneration.length))
+    }
+  }
   if (!name.startsWith(`${prefix}-`)) return false
   const suffix = name.slice(prefix.length + 1)
-  return /^[0-9a-f]{10}$/i.test(suffix) || suffix.includes('__openclaw-generation__')
+  // 与上游一致：hash 为小写 hex，generation 后缀 g-<16hex>；大小写不匹配的目录不是官方受管目录。
+  return /^[0-9a-f]{10}(?:__openclaw-generation__g-[0-9a-f]{16})?$/.test(suffix)
 }
 
-/** 列出属于该渠道插件的受管项目目录（绝对路径）；目录读失败返回空数组 */
+/** 列出属于该渠道插件的官方受管项目目录（绝对路径，按名称排序保证选取确定性）；目录读失败返回空数组 */
 export function listManagedProjectDirs(
   openClawConfigDir: string,
   key: ChannelPluginKey
@@ -110,11 +133,57 @@ export function listManagedProjectDirs(
   if (!existsSync(projectsDir)) return []
   try {
     return readdirSync(projectsDir)
-      .filter((name) => matchesManagedProjectName(name, CHANNEL_PLUGINS[key].projectPrefix))
+      .filter((name) =>
+        matchesManagedProjectName(
+          name,
+          CHANNEL_PLUGINS[key].projectPrefix,
+          CHANNEL_PLUGINS[key].packageName.includes('/')
+        )
+      )
+      // generation 项目是更新后的受管目录，存在共存时优先选它（定位/验收都吃这个顺序）；
+      // 同组内按名称排序保证确定性。
+      .sort((a, b) => {
+        const ag = a.includes('__openclaw-generation__g-') ? 0 : 1
+        const bg = b.includes('__openclaw-generation__g-') ? 0 : 1
+        return ag - bg || a.localeCompare(b)
+      })
       .map((name) => join(projectsDir, name))
   } catch {
     return []
   }
+}
+
+/**
+ * 解析某渠道受管插件包目录（`.../node_modules/<pkg>`）。
+ *
+ * OpenClaw 2026.12.18 会把部分 npm 插件装进 `<prefix>-<hash>__openclaw-generation__g-...`
+ * 项目目录，而不只是 `<prefix>-<hash>`。写死按哈希目录拼路径会定位不到实装包路径。
+ * 只返回 package.json 的 name 与目标包一致的受管包路径（按排序后的项目名确定性取第一个）；
+ * 找不到完整目标包时回退 legacyProjectName（调用方用 safePathSegmentHashed(包名) 算的传统路径），
+ * 不返回写着其它包名 `package.json` 的目录。当前生产用途：`downloadManager` 环境诊断路径定位
+ * （安装清理与安装验收分别走 `listManagedProjectDirs` 与 `isChannelPluginInstalled`）。
+ */
+export function resolveManagedPluginDir(
+  openClawConfigDir: string,
+  key: ChannelPluginKey,
+  legacyProjectName: string
+): string {
+  const spec = CHANNEL_PLUGINS[key]
+  const pkgParts = spec.packageName.split('/')
+  const candidates = listManagedProjectDirs(openClawConfigDir, key).map((dir) =>
+    join(dir, 'node_modules', ...pkgParts)
+  )
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(readFileSync(join(candidate, 'package.json'), 'utf-8')) as {
+        name?: unknown
+      }
+      if (parsed?.name === spec.packageName) return candidate
+    } catch {
+      /* 无 package.json 或不可解析 → 下一候选 */
+    }
+  }
+  return join(managedProjectsDir(openClawConfigDir), legacyProjectName, 'node_modules', ...pkgParts)
 }
 
 /**
@@ -141,7 +210,7 @@ export function buildPluginInstallArgs(
   packageName: string,
   options: { force?: boolean } = {}
 ): string[] {
-  const args = [clawJsPath, 'plugins', 'install', packageName]
+  const args = [clawJsPath, 'plugins', 'install', npmPluginSpec(packageName)]
   if (options.force) args.push('--force')
   return args
 }
