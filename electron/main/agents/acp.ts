@@ -83,8 +83,10 @@ export function findExecutableOnPath(
     }
   }
   if (isAbsolute(command)) return isFile(command) ? command : null
+  // Windows 优先真实可执行文件：npm 全局目录通常会同时放无扩展名的 sh 脚本与
+  // dsh.cmd / dsh.ps1，先命中无扩展名文件会让后续 spawn 失败。
   const extensions =
-    platform === 'win32' ? ['', '.exe', '.cmd', '.bat', '.ps1'] : ['']
+    platform === 'win32' ? ['.exe', '.cmd', '.bat', '.ps1', ''] : ['']
   for (const rawDir of String(pathEnv ?? '').split(delimiter)) {
     const dir = rawDir.trim().replace(/^"|"$/g, '')
     if (!dir) continue

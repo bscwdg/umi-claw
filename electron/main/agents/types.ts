@@ -236,6 +236,37 @@ export interface AcpAgentView {
   /** acp.allowedAgents 为空时不限制；非空时必须在名单里 */
   allowed: boolean
   note?: string
+  /** 外部 harness 自身状态（当前仅 DSH）；未接入检测的 Agent 不带该字段 */
+  harness?: AcpHarnessStatusView
+}
+
+export type AcpHarnessAuthState = 'ready' | 'missing' | 'unknown'
+
+export interface AcpHarnessStatusView {
+  id: string
+  installed: boolean
+  profilePresent: boolean
+  initialized: boolean
+  provider?: string
+  model?: string
+  authState: AcpHarnessAuthState
+  authDetail: string
+  accountLoggedIn: boolean
+  apiKeyConfigured: boolean
+  /** DSH acp 条目被显式禁用时为 true */
+  acpDisabled?: boolean
+  /** 当前 profile 使用的 apiKeyEnv 引用名（只用于读取状态，不含密钥值） */
+  apiKeyEnv?: string
+  ready: boolean
+  hint?: string
+  error?: string
+}
+
+export interface AcpHarnessInitResultView {
+  status: AcpHarnessStatusView
+  changed: boolean
+  ok: boolean
+  message: string
 }
 
 export interface AcpStatusView {

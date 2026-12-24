@@ -7,6 +7,7 @@ import type { TerminalRuntime } from '../../src/types/terminal'
 import type { ChannelPluginKey, ChannelPluginPresence, ChannelStatus } from '../../src/types/channels'
 import type { PluginStatus } from '../main/kernel'
 import type {
+  AcpHarnessInitResultView,
   AcpSetupResultView,
   AcpStatusView,
   AgentChannelView,
@@ -370,7 +371,9 @@ const api = {
     },
     acp: {
       status: () => call<AcpStatusView>(AGENTS_IPC.acpStatus),
-      setup: () => call<AcpSetupResultView>(AGENTS_IPC.acpSetup)
+      setup: () => call<AcpSetupResultView>(AGENTS_IPC.acpSetup),
+      initHarness: (agentId: string) =>
+        call<AcpHarnessInitResultView>(AGENTS_IPC.acpHarnessInit, agentId)
     },
     workflow: {
       start: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStart),

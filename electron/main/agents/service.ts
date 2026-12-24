@@ -29,7 +29,9 @@ import {
 } from './workboard'
 import { asRecord, asString, stripBom } from './parse'
 import { buildAcpConfigPatch, createCommandExists, readAcpStatus } from './acp'
+import { createAcpHarnessClient, type AcpHarnessClient, type AcpHarnessTarget } from './harness'
 import type {
+  AcpHarnessInitResultView,
   AcpSetupResultView,
   AcpStatusView,
   AgentAbortSessionResultView,
@@ -66,6 +68,8 @@ export interface AgentsClientOptions {
   gatewayPort?: number | (() => number)
   /** 验收注入；缺省在 PATH 中检测本机外部 Agent 命令 */
   commandExists?: (command: string) => boolean
+  /** 验收注入；缺省检测本机 DSH harness（只读 DSH 自己的配置/凭据） */
+  acpHarness?: AcpHarnessClient
 }
 
 export interface AgentsClient {
@@ -87,11 +91,14 @@ export interface AgentsClient {
   setAgentChannels(agentId: unknown, desired: unknown): Promise<AgentChannelsSetView>
   getAcpStatus(): Promise<AcpStatusView>
   setupAcp(): Promise<AcpSetupResultView>
+  initializeAcpHarness(agentId: unknown): Promise<AcpHarnessInitResultView>
 }
 
 export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   const managedAgents = options.managedAgents ?? { [CHARACTER_AGENT_ID]: 'character' }
   const commandExists = options.commandExists ?? createCommandExists()
+  const acpHarness =
+    options.acpHarness ?? createAcpHarnessClient({ commandExists, cwd: () => options.dataDir })
 
   const resolveGatewayPort = (): number | undefined => {
     const value =
@@ -467,6 +474,32 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   }
 
   let acpSetupInFlight: Promise<AcpSetupResultView> | null = null
+  let acpStatusInFlight: Promise<AcpStatusView> | null = null
+  const acpHarnessInitInFlight = new Map<string, Promise<AcpHarnessInitResultView>>()
+  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+  const listAcpxPlugin = async (runner: CliRunner): Promise<{ checked: boolean; installed: boolean }> => {
+    try {
+      const listed = await runner.run(['plugins', 'list', '--json'])
+      if (listed.code !== 0) return { checked: false, installed: false }
+      const parsed = JSON.parse(stripBom(String(listed.stdout ?? ''))) as { plugins?: unknown }
+      if (!Array.isArray(parsed.plugins)) return { checked: false, installed: false }
+      return {
+        checked: true,
+        installed: parsed.plugins.some((item) => {
+          const record = asRecord(item)
+          return typeof record?.id === 'string' && record.id.toLowerCase() === 'acpx'
+        })
+      }
+    } catch {
+      return { checked: false, installed: false }
+    }
+  }
+  // 插件安装/刷 registry 与 OpenClaw 的插件捕获、重载可能并发；这些错误属于可重试的生命周期竞争，
+  // 不是网络失败，遇到时让出一次生命周期窗口再继续，避免用户第一次点击就拿到失败结果。
+  const isTransientPluginFailure = (result: CliRunResult): boolean => {
+    const text = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
+    return /Native plugin (?:directory|companion) changed during admission|Another plugin or config operation is already running|Plugin native capture cleanup failed|ENOTEMPTY/i.test(text)
+  }
   const runSetupAcp = async (): Promise<AcpSetupResultView> => {
     const before = readConfig()
     if (!before.config) {
@@ -481,40 +514,68 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     }
 
     // 配置条目存在 ≠ 插件包实际可用；先用 plugins list 核验，校验失败才回退到条目判断。
-    let pluginInstalled = statusBefore.pluginEntryPresent
-    let pluginChecked = false
-    try {
-      const listed = await cli.run(['plugins', 'list', '--json'])
-      if (listed.code === 0) {
-        const parsed = JSON.parse(stripBom(listed.stdout)) as { plugins?: unknown }
-        if (Array.isArray(parsed.plugins)) {
-          pluginChecked = true
-          pluginInstalled = parsed.plugins.some((item) => {
-            const record = asRecord(item)
-            return typeof record?.id === 'string' && record.id.toLowerCase() === 'acpx'
-          })
-        }
-      }
-    } catch {
-      pluginChecked = false
-    }
-    const needInstall = pluginChecked ? !pluginInstalled : !statusBefore.pluginEntryPresent
+    const initialPresence = await listAcpxPlugin(cli)
+    const pluginInstalled = initialPresence.checked
+      ? initialPresence.installed
+      : statusBefore.pluginEntryPresent
+    const needInstall = initialPresence.checked
+      ? !initialPresence.installed
+      : !statusBefore.pluginEntryPresent
 
     let installedPlugin = false
     if (needInstall) {
-      let result
-      try {
-        result = await installCli.run(['plugins', 'install', '@openclaw/acpx'])
-      } catch {
-        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '安装 acpx 插件失败')
+      const installAcpx = async (): Promise<CliRunResult> => {
+        try {
+          return await installCli.run(['plugins', 'install', 'npm:@openclaw/acpx', '--force'])
+        } catch {
+          throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '安装 acpx 插件失败')
+        }
       }
-      if (result.code !== 0) {
-        throw new AppError(
-          ERROR_CODES.PLUGIN_OPERATION_FAILED,
-          '安装 acpx 插件失败，请检查网络或 OpenClaw 日志'
-        )
+      let installResult = await installAcpx()
+      if (installResult.code !== 0) {
+        // 复现过“install 返回非 0，但插件实际已落盘并 loaded”的 OpenClaw 原生捕获竞态。
+        // 先按真实安装态判断；如果插件已经可用，就继续写配置，不能把它当成网络失败。
+        let presence = await listAcpxPlugin(cli)
+        if (!presence.installed && isTransientPluginFailure(installResult)) {
+          await wait(1500)
+          installResult = await installAcpx()
+          presence =
+            installResult.code === 0
+              ? { checked: true, installed: true }
+              : await listAcpxPlugin(cli)
+        }
+        if (!presence.installed) {
+          throw new AppError(
+            ERROR_CODES.PLUGIN_OPERATION_FAILED,
+            '安装 acpx 插件失败，请检查网络或 OpenClaw 日志'
+          )
+        }
       }
       installedPlugin = true
+    }
+    // 配置条目缺失但扩展目录已存在（典型的半安装/registry 记录缺失）时刷新插件 registry，
+    // 让 gateway 拿到可信记录；新装插件也刷新一次，避免后续加载时 record-missing。
+    if (installedPlugin || (!statusBefore.pluginEntryPresent && pluginInstalled)) {
+      let refreshed
+      try {
+        refreshed = await installCli.run(['plugins', 'registry', '--refresh'])
+      } catch {
+        throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '刷新插件 registry 失败')
+      }
+      if (refreshed.code !== 0 && isTransientPluginFailure(refreshed)) {
+        await wait(1500)
+        try {
+          refreshed = await installCli.run(['plugins', 'registry', '--refresh'])
+        } catch {
+          throw new AppError(ERROR_CODES.PLUGIN_OPERATION_FAILED, '刷新插件 registry 失败')
+        }
+      }
+      if (refreshed.code !== 0) {
+        throw new AppError(
+          ERROR_CODES.PLUGIN_OPERATION_FAILED,
+          '刷新插件 registry 失败，请检查 OpenClaw 日志'
+        )
+      }
     }
     const current = readConfig()
     const config = current.config ?? before.config
@@ -527,6 +588,34 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       status: readAcpStatus(readConfig().config, commandExists),
       installedPlugin
     }
+  }
+
+  const acpHarnessTarget = (agent: {
+    id: string
+    command: string | null
+    args: string[]
+    detected: boolean
+    detectedCommand?: string
+  }): AcpHarnessTarget => ({
+    id: agent.id,
+    command: agent.command ?? agent.detectedCommand ?? '',
+    args: agent.args,
+    detected: agent.detected
+  })
+
+  // harness 检测只补充状态，不因本机 DSH 配置缺失拖垮整个 ACP 检测。
+  const enrichAcpHarnessStatus = async (status: AcpStatusView): Promise<AcpStatusView> => {
+    await Promise.all(
+      status.agents.map(async (agent) => {
+        try {
+          const harness = await acpHarness.detect(acpHarnessTarget(agent))
+          if (harness) agent.harness = harness
+        } catch {
+          /* 单个 harness 检测失败不阻断其它 Agent 状态 */
+        }
+      })
+    )
+    return status
   }
 
   return {
@@ -895,16 +984,63 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     },
 
     async getAcpStatus(): Promise<AcpStatusView> {
-      return readAcpStatus(readConfig().config, commandExists)
+      if (!acpStatusInFlight) {
+        const task = enrichAcpHarnessStatus(
+          readAcpStatus(readConfig().config, commandExists)
+        ).finally(() => {
+          if (acpStatusInFlight === task) acpStatusInFlight = null
+        })
+        acpStatusInFlight = task
+      }
+      return acpStatusInFlight
     },
 
     async setupAcp(): Promise<AcpSetupResultView> {
+      // 配置写入会让未完成的旧状态检测过期：作废缓存，避免 setup 完成后 UI 又拿到 setup 前的状态。
+      acpStatusInFlight = null
       if (!acpSetupInFlight) {
         acpSetupInFlight = runSetupAcp().finally(() => {
           acpSetupInFlight = null
+          acpStatusInFlight = null
         })
       }
       return acpSetupInFlight
+    },
+
+    async initializeAcpHarness(agentId: unknown): Promise<AcpHarnessInitResultView> {
+      const id = typeof agentId === 'string' ? agentId.trim() : ''
+      if (!id) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 不合法')
+      }
+      const status = readAcpStatus(readConfig().config, commandExists)
+      const agent = status.agents.find((item) => item.id === id)
+      if (!agent) {
+        throw new AppError(ERROR_CODES.NOT_FOUND, '未知的 ACP Agent')
+      }
+      const existing = acpHarnessInitInFlight.get(id)
+      if (existing) return existing
+      acpStatusInFlight = null
+      const task = acpHarness
+        .initialize(acpHarnessTarget(agent))
+        .then((result) => {
+          if (!result) {
+            throw new AppError(ERROR_CODES.VALIDATION_ERROR, '该 ACP Agent 暂不支持初始化')
+          }
+          return result
+        })
+        .catch((error: unknown) => {
+          if (error instanceof AppError) throw error
+          throw new AppError(
+            ERROR_CODES.PLUGIN_OPERATION_FAILED,
+            error instanceof Error && error.message ? error.message : '初始化 ACP harness 失败'
+          )
+        })
+        .finally(() => {
+          acpHarnessInitInFlight.delete(id)
+          acpStatusInFlight = null
+        })
+      acpHarnessInitInFlight.set(id, task)
+      return task
     },
 
     async enableWorkboard(): Promise<WorkboardEnableResultView> {

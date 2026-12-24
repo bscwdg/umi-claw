@@ -1,4 +1,5 @@
-import { join, dirname } from 'path'
+import { join, dirname, resolve } from 'path'
+import { homedir } from 'os'
 
 /**
  * OpenClaw 网关鉴权 token。
@@ -79,7 +80,7 @@ export const toPosix = (p: string) => p.replace(/\\/g, '/')
  * 构建 OpenClaw 子进程共享的基础环境变量。
  *
  * 收敛此前散落在 index.ts / clawManager.ts / channelManager.ts 三处的重复拼装，
- * 统一 HOME/USERPROFILE/OPENCLAW_CONFIG_DIR/OPENCLAW_DATA_DIR、PATH 隔离（绿色 Node 顶到最前）
+ * 统一 HOME/USERPROFILE/OPENCLAW_CONFIG_DIR/OPENCLAW_DATA_DIR/DSH_HOME、PATH 隔离（绿色 Node 顶到最前）
  * 以及 NODE_ENV。调用方可在此基础上 spread 自己的特有变量（如 PORT、GATEWAY_MODE 等）。
  *
  * npm_config_cache 也在这里统一落到 `<dataDir>/config/.npm-cache`：OpenClaw 子进程
@@ -101,6 +102,17 @@ export function buildOpenClawEnv(
   const nodeBinDir = dirname(nodePath)
   const pathDelimiter = process.platform === 'win32' ? ';' : ':'
   const isolatedPath = `${nodeBinDir}${pathDelimiter}${process.env.PATH || ''}`
+  // DSH_HOME 统一成绝对路径：acpx 拉起的 dsh 与宿主 harness 各自解析 `~`/相对路径时
+  // 基准不同（网关 HOME 被隔离到 config/），不规范化会让两边再次分叉。
+  const rawDshHome = process.env.DSH_HOME?.trim()
+  const expandedDshHome = rawDshHome
+    ? rawDshHome === '~'
+      ? homedir()
+      : rawDshHome.startsWith('~/') || rawDshHome.startsWith('~\\')
+        ? join(homedir(), rawDshHome.slice(2))
+        : rawDshHome
+    : join(homedir(), '.dsh')
+  const dshHome = resolve(dataDir, expandedDshHome)
 
   // npm 子进程统一用便携目录里的缓存（与 downloadManager.buildNpmRuntimeEnv 同口径）。
   // 从低权限/沙箱/管理员环境继承来的用户级 %LOCALAPPDATA%\npm-cache 可能不可写：
@@ -119,6 +131,10 @@ export function buildOpenClawEnv(
     PATH: isolatedPath,
     HOME: portableHome,
     USERPROFILE: portableHome,
+    // 网关 HOME 被隔离到 dataDir/config；但外部 dsh CLI 登录态/配置在用户真实 home。
+    // acpx 拉起的 dsh 继承网关 env，这里显式钉住 DSH_HOME，保证与宿主 harness 检测
+    // 读的是同一份 ~/.dsh（否则两边分别看 config/.dsh 与真实 home，状态永远对不上）。
+    DSH_HOME: dshHome,
     OPENCLAW_CONFIG_DIR: configDir,
     OPENCLAW_DATA_DIR: openClawData,
     npm_config_cache: toPosix(join(dataDir, 'config', '.npm-cache')),

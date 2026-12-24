@@ -23,6 +23,7 @@ export const AGENTS_IPC = {
   chatCancel: 'agents:chat:cancel',
   acpStatus: 'agents:acp:status',
   acpSetup: 'agents:acp:setup',
+  acpHarnessInit: 'agents:acp:harnessInit',
   workflowStart: 'agents:workflow:start',
   workflowStop: 'agents:workflow:stop',
   workflowStatus: 'agents:workflow:status'

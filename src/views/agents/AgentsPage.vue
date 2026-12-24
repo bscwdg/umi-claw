@@ -28,15 +28,21 @@
         <div>
           <h2>外部 ACP Agent（acpx）</h2>
           <p class="text-muted text-sm">
-            通过 OpenClaw 的 acpx 运行时接入本机 Claude、Codex、DSH、Qoder、WorkBuddy；配置写入后需重启网关生效
+            通过 OpenClaw 的 acpx 运行时接入本机 Claude、Codex、DSH、Qoder、WorkBuddy；应用配置时若网关正在运行会自动重启，未运行则需手动启动；已就绪时无需重复操作
           </p>
         </div>
         <div class="agents-actions">
           <button type="button" class="btn btn-sm" :disabled="acpLoading || acpBusy" @click="loadAcpStatus">
             {{ acpLoading ? '检测中…' : '刷新检测' }}
           </button>
-          <button type="button" class="btn btn-sm btn-primary" :disabled="acpBusy" @click="setupAcp">
-            {{ acpBusy ? '处理中…' : '安装/启用 acpx 并配置' }}
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'btn-primary': !acpReady }"
+            :disabled="acpBusy"
+            @click="setupAcp"
+          >
+            {{ acpBusy ? '处理中…' : acpButtonLabel }}
           </button>
         </div>
       </div>
@@ -66,6 +72,37 @@
               适配器：
               <code v-if="agent.command">{{ agent.command }} {{ agent.args.join(' ') }}</code>
               <span v-else>acpx 内置别名</span>
+            </div>
+            <div v-if="agent.harness" class="agents-acp-harness">
+              <div class="agents-acp-harness-head">
+                <span class="badge" :class="agent.harness.ready ? 'badge-green' : 'badge-yellow'">
+                  {{ agent.harness.ready ? 'Harness 就绪' : 'Harness 未就绪' }}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :disabled="harnessBusy[agent.id]"
+                  @click="initHarness(agent.id)"
+                >
+                  {{ harnessBusy[agent.id] ? '初始化中…' : '初始化 DSH' }}
+                </button>
+              </div>
+              <div class="agents-acp-meta text-muted text-sm">
+                模型：
+                <code v-if="agent.harness.provider && agent.harness.model">
+                  {{ agent.harness.provider }}/{{ agent.harness.model }}
+                </code>
+                <span v-else>未配置</span>
+              </div>
+              <div class="agents-acp-meta text-muted text-sm">
+                认证：{{ agent.harness.authDetail }}
+              </div>
+              <p v-if="agent.harness.error" class="text-muted text-sm agents-acp-note">
+                {{ agent.harness.error }}
+              </p>
+              <p v-if="agent.harness.hint" class="text-muted text-sm agents-acp-note">
+                {{ agent.harness.hint }}
+              </p>
             </div>
             <p v-if="agent.note" class="text-muted text-sm agents-acp-note">{{ agent.note }}</p>
           </div>
@@ -486,9 +523,12 @@ const selectedId = ref('')
 const busy = ref(false)
 
 const acpStatus = ref<AcpStatusView | null>(null)
+const acpReady = computed(() => Boolean(acpStatus.value?.ready))
 const acpLoading = ref(false)
 const acpBusy = ref(false)
 const acpError = ref('')
+const harnessBusy = ref<Record<string, boolean>>({})
+let acpStatusRequest = 0
 
 const showCreate = ref(false)
 const newId = ref('')
@@ -541,6 +581,13 @@ const selectedAgent = computed<AgentRosterItem | null>(
 const coordinatorCount = computed(
   () => roster.value?.agents.filter((agent) => agent.allowAgents.length > 0).length ?? 0
 )
+
+const acpButtonLabel = computed(() => {
+  const status = acpStatus.value
+  if (!status || !status.pluginEntryPresent) return '安装/启用 acpx 并配置'
+  if (!acpReady.value) return '应用 ACP 配置'
+  return '修复 ACP 配置'
+})
 
 const canEdit = computed(() => Boolean(selectedAgent.value) && !selectedAgent.value?.managedBy)
 
@@ -638,14 +685,18 @@ async function openWeb(): Promise<void> {
 }
 
 async function loadAcpStatus(): Promise<void> {
+  const request = ++acpStatusRequest
   acpLoading.value = true
   acpError.value = ''
   try {
-    acpStatus.value = await window.api.agents.acp.status()
+    const next = await window.api.agents.acp.status()
+    if (request !== acpStatusRequest) return
+    acpStatus.value = next
   } catch (value) {
+    if (request !== acpStatusRequest) return
     acpError.value = errorMessage(value, '检测外部 ACP Agent 失败')
   } finally {
-    acpLoading.value = false
+    if (request === acpStatusRequest) acpLoading.value = false
   }
 }
 
@@ -654,12 +705,13 @@ async function setupAcp(): Promise<void> {
   acpBusy.value = true
   acpError.value = ''
   try {
-    const result = await window.api.agents.acp.setup()
+    const result = await runWithGatewayStopped(() => window.api.agents.acp.setup())
     acpStatus.value = result.status
+    await loadAcpStatus()
     showToast(
       result.installedPlugin
-        ? '已安装 acpx 插件并写入 ACP 配置；请重启网关生效'
-        : 'ACP 配置已写入；请重启网关生效',
+        ? '已安装 acpx 插件并写入 ACP 配置；网关运行中会自动重启生效'
+        : 'ACP 配置已写入；网关运行中会自动重启生效',
       'success'
     )
   } catch (value) {
@@ -667,6 +719,24 @@ async function setupAcp(): Promise<void> {
     showToast(acpError.value, 'error')
   } finally {
     acpBusy.value = false
+  }
+}
+
+async function initHarness(agentId: string): Promise<void> {
+  if (harnessBusy.value[agentId]) return
+  harnessBusy.value = { ...harnessBusy.value, [agentId]: true }
+  acpError.value = ''
+  try {
+    const result = await window.api.agents.acp.initHarness(agentId)
+    const target = acpStatus.value?.agents.find((agent) => agent.id === agentId)
+    if (target) target.harness = result.status
+    showToast(result.message, result.ok ? 'success' : 'warning')
+    await loadAcpStatus()
+  } catch (value) {
+    acpError.value = errorMessage(value, '初始化 ACP harness 失败')
+    showToast(acpError.value, 'error')
+  } finally {
+    harnessBusy.value = { ...harnessBusy.value, [agentId]: false }
   }
 }
 

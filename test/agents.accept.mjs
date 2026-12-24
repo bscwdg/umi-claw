@@ -6,8 +6,9 @@
 //   3) IPC 用 fake registrar 验证通道/信封/参数校验。
 
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   Recorder,
@@ -29,6 +30,8 @@ const bundles = {
   service: 'electron/main/agents/service.ts',
   chat: 'electron/main/agents/chat.ts',
   acp: 'electron/main/agents/acp.ts',
+  harness: 'electron/main/agents/harness.ts',
+  openClawPaths: 'electron/main/openClawPaths.ts',
   workflow: 'electron/main/agents/workflow.ts',
   workflowRoute: 'electron/main/services/workflowRoute.ts',
   workflowShared: 'electron/shared/agentsWorkflow.ts',
@@ -54,6 +57,14 @@ const { buildSessionChain, mapSessionsPayload } = mods.sessions
 const { createAgentsClient } = mods.service
 const { createAgentsChatService } = mods.chat
 const { findExecutableOnPath } = mods.acp
+const {
+  applyDshAcpModelPatch,
+  createAcpHarnessClient,
+  parseDshApiKeyEnv,
+  parseDshConfigDump,
+  parseDshCredentials
+} = mods.harness
+const { buildOpenClawEnv } = mods.openClawPaths
 const {
   mapWorkflowSnapshot,
   mapWorkflowChanged,
@@ -1620,7 +1631,29 @@ await r.check('AC1', 'ACP 状态：检测内置/自定义适配器、acpx 未启
     nodePath: 'C:/fake-node',
     configText: () => JSON.stringify({ plugins: { entries: {} } }),
     commandExists: (command) =>
-      ['claude', 'codex', 'qodercn', 'qodercli', 'dsh', 'codebuddy'].includes(command)
+      ['claude', 'codex', 'qodercn', 'qodercli', 'dsh', 'codebuddy'].includes(command),
+    acpHarness: {
+      async detect(target) {
+        if (target.id !== 'dsh') return null
+        return {
+          id: 'dsh',
+          installed: true,
+          profilePresent: true,
+          initialized: true,
+          provider: 'deepseek-official',
+          model: 'deepseek-v4-flash',
+          authState: 'missing',
+          authDetail: '已登录 DeepSeek 账号',
+          accountLoggedIn: true,
+          apiKeyConfigured: false,
+          ready: false,
+          hint: '当前模型需要 DEEPSEEK_API_KEY'
+        }
+      },
+      async initialize() {
+        return null
+      }
+    }
   })
   const status = await client.getAcpStatus()
   assertEq(status.ready, false, '未启用时未就绪')
@@ -1634,6 +1667,10 @@ await r.check('AC1', 'ACP 状态：检测内置/自定义适配器、acpx 未启
   assertEq(dsh.command, 'dsh', 'DSH 默认命令')
   assertDeepEq(dsh.args, ['--profile', 'acp'], 'DSH 适配器参数')
   assertEq(dsh.configured, false, 'DSH 尚未配置')
+  assertEq(dsh.harness?.ready, false, 'DSH harness 未就绪透传')
+  assertEq(dsh.harness?.model, 'deepseek-v4-flash', 'DSH harness 模型透传')
+  const claudeHarness = status.agents.find((agent) => agent.id === 'claude')?.harness
+  assertEq(claudeHarness, undefined, '未接入检测的 Agent 不带 harness')
   const claude = status.agents.find((agent) => agent.id === 'claude')
   assertEq(claude.mode, 'builtin', 'Claude 使用内置别名')
 
@@ -1686,6 +1723,9 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
       if (args[0] === 'plugins' && args[1] === 'install') {
         return { code: 0, stdout: '{}', stderr: '' }
       }
+      if (args[0] === 'plugins' && args[1] === 'registry') {
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
       return { code: 1, stdout: '', stderr: 'unexpected' }
     }
   }
@@ -1704,7 +1744,8 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   const result = await client.setupAcp()
   assertEq(result.installedPlugin, true, '缺插件时先安装')
   assertDeepEq(calls[0], ['plugins', 'list', '--json'], '先核验插件列表')
-  assertDeepEq(calls[1], ['plugins', 'install', '@openclaw/acpx'], '安装参数')
+  assertDeepEq(calls[1], ['plugins', 'install', 'npm:@openclaw/acpx', '--force'], '安装参数')
+  assertDeepEq(calls[2], ['plugins', 'registry', '--refresh'], '安装后刷新 registry')
   assertDeepEq(
     patches[0],
     {
@@ -1784,6 +1825,119 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   assert(
     entryOnly.some((call) => call[0] === 'plugins' && call[1] === 'install'),
     '触发 plugins install'
+  )
+
+  // F2b：install 在原生捕获阶段返回非 0，但插件其实已落盘并加载
+  const verifiedCalls = []
+  const verifiedPatches = []
+  let verifiedListCalls = 0
+  const verifiedClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        verifiedCalls.push(args)
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          verifiedListCalls += 1
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              plugins: verifiedListCalls === 1 ? [] : [{ id: 'acpx', status: 'loaded' }]
+            }),
+            stderr: ''
+          }
+        }
+        if (args[0] === 'plugins' && args[1] === 'install') {
+          return {
+            code: 1,
+            stdout: '',
+            stderr: 'Error: Native plugin directory changed during admission'
+          }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify({ plugins: { entries: {} } }),
+    applyPatch: async (patch) => {
+      verifiedPatches.push(patch)
+      return { ok: true }
+    },
+    commandExists: () => false
+  })
+  const verified = await verifiedClient.setupAcp()
+  assertEq(verified.installedPlugin, true, 'install 返回失败但已落盘时仍视为安装成功')
+  assertEq(verifiedListCalls, 2, '失败后二次核验 plugins list')
+  assert(
+    verifiedCalls.some((call) => call[0] === 'plugins' && call[1] === 'registry'),
+    '二次核验成功后继续刷新 registry'
+  )
+  assertEq(verifiedPatches.length, 1, '二次核验成功后继续写入 ACP 配置')
+
+  // F2c：临时竞争且二次核验仍未安装时，等待后重试一次安装
+  const retryCalls = []
+  const retryPatches = []
+  let retryInstallCount = 0
+  const retryClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        retryCalls.push(args)
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+        }
+        if (args[0] === 'plugins' && args[1] === 'install') {
+          retryInstallCount += 1
+          if (retryInstallCount === 1) {
+            return {
+              code: 1,
+              stdout: '',
+              stderr: 'Another plugin or config operation is already running'
+            }
+          }
+          return { code: 0, stdout: '{}', stderr: '' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify({ plugins: { entries: {} } }),
+    applyPatch: async (patch) => {
+      retryPatches.push(patch)
+      return { ok: true }
+    },
+    commandExists: () => false
+  })
+  await retryClient.setupAcp()
+  assertEq(retryInstallCount, 2, '临时竞争且未落盘时重试安装一次')
+  assert(
+    retryCalls.some((call) => call[0] === 'plugins' && call[1] === 'registry'),
+    '重试成功后刷新 registry'
+  )
+  assertEq(retryPatches.length, 1, '重试成功后写入 ACP 配置')
+
+  // F2d：不是竞争错误且二次核验仍未安装时，仍要如实报安装失败
+  const failedClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [] }), stderr: '' }
+        }
+        if (args[0] === 'plugins' && args[1] === 'install') {
+          return { code: 1, stdout: '', stderr: 'npm ERR! network request failed' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify({ plugins: { entries: {} } }),
+    applyPatch: async () => ({ ok: true }),
+    commandExists: () => false
+  })
+  await assertReject(
+    () => failedClient.setupAcp(),
+    'PLUGIN_OPERATION_FAILED',
+    '确认未安装时仍报安装失败'
   )
 
   // 已有 allowedAgents：patch 追加 5 个外部 Agent，保留原顺序
@@ -1867,6 +2021,602 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   return 'ACP 配置 ✓'
 })
 
+await r.check('H1', 'DSH harness 解析：dump config / 凭据键 / acp profile patch', async () => {
+  const dump = [
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: deepseek-official',
+    '    model: deepseek-flash',
+    '- id: acp',
+    "  name: '@deepseek-ai/dsh-acp'",
+    '  config:',
+    '    provider: deepseek-official',
+    '    model: deepseek-v4-flash',
+    '- id: after'
+  ].join('\n')
+  assertDeepEq(
+    parseDshConfigDump(dump),
+    { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+    '只解析 acp 条目的 provider/model'
+  )
+  assertDeepEq(parseDshConfigDump(''), {}, '空配置返回空对象')
+  assertDeepEq(
+    parseDshCredentials(
+      [
+        'version: 1',
+        'records:',
+        '  deepseek-account-platform/default:',
+        '    kind: grant',
+        '  other/record:',
+        '    kind: x',
+        'refs:',
+        '  DEEPSEEK_API_KEY: sk-hidden'
+      ].join('\n')
+    ),
+    { account: true, apiKey: true },
+    '只读凭据键名/kind 判断账号/API Key'
+  )
+  assertDeepEq(
+    parseDshCredentials('version: 1\nrecords:\n  other/record:\n    kind: x\nrefs:\n'),
+    { account: false, apiKey: false },
+    '无账号无 Key'
+  )
+  assertDeepEq(
+    parseDshCredentials(
+      'records:\n    deepseek-account-platform/default:\n        kind: grant\nrefs:\n    DEEPSEEK_API_KEY: hidden\n'
+    ),
+    { account: true, apiKey: true },
+    '4 空格缩进同样识别'
+  )
+  assertDeepEq(
+    parseDshCredentials(
+      'records:\n  deepseek-account-platform/default:\n    kind: api-key\nrefs:\n  DEEPSEEK_API_KEY: ""\n'
+    ),
+    { account: false, apiKey: false },
+    'kind 非 grant / ref 空值不算已认证'
+  )
+  assertDeepEq(
+    parseDshCredentials(
+      'records:\n  deepseek-account-platform/default:\n    payload:\n      kind: grant\nrefs:\n'
+    ),
+    { account: false, apiKey: false },
+    'payload 里的 kind 不算记录 kind'
+  )
+  assertDeepEq(
+    parseDshCredentials(
+      'records:\n  deepseek-account-platform/default:\n    kind: grant\nrefs:\n  OTHER_KEY: x\n',
+      'OTHER_KEY'
+    ),
+    { account: true, apiKey: true },
+    '自定义 apiKeyEnv 引用名按名称判断'
+  )
+  assertDeepEq(
+    parseDshCredentials(
+      'records: # inline\n  deepseek-account-platform/default:\n    kind: grant\nrefs:\n  DEEPSEEK_API_KEY: NULL\n'
+    ),
+    { account: true, apiKey: false },
+    'records 行内注释可识别，NULL ref 不算已配置 Key'
+  )
+  assertDeepEq(
+    parseDshCredentials(
+      'records:\n  deepseek-account-platform/default:\n    kind: grant\nrefs:\n  DEEPSEEK_API_KEY: "  "\n'
+    ),
+    { account: true, apiKey: false },
+    '纯空白 ref 不算已配置 Key'
+  )
+  assertDeepEq(
+    parseDshConfigDump(
+      '- id: acp\n  disabled: true\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n'
+    ),
+    { provider: 'deepseek-account', model: 'deepseek-flash', disabled: true },
+    '解析 acp disabled'
+  )
+  assertEq(
+    parseDshApiKeyEnv(
+      '- id: acp\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-flash\n- id: llm-deepseek\n  config:\n    apiKeyEnv: CUSTOM_DEEPSEEK_KEY\n'
+    ),
+    'CUSTOM_DEEPSEEK_KEY',
+    '读取 llm-deepseek 的 apiKeyEnv'
+  )
+  const fresh = applyDshAcpModelPatch('# header\n[]\n', 'deepseek-account', 'deepseek-flash')
+  assert(fresh.includes('provider: deepseek-account'), '写入 provider')
+  assert(fresh.includes('model: deepseek-flash'), '写入 model')
+  assert(!/^\s*\[\]\s*$/m.test(fresh), '空列表 [] 被移除')
+  const replaced = applyDshAcpModelPatch(
+    [
+      '- id: acp',
+      '  config:',
+      '    provider: deepseek-official',
+      '    model: deepseek-v4-flash',
+      '- id: other',
+      '  disabled: false'
+    ].join('\n'),
+    'deepseek-account',
+    'deepseek-flash'
+  )
+  assert(replaced.includes('model: deepseek-flash'), '已有 acp 条目被替换')
+  assert(replaced.includes('- id: other'), '其它条目保留')
+  assertEq(
+    applyDshAcpModelPatch('- id: acp\n  disabled: true\n', 'deepseek-account', 'deepseek-flash'),
+    null,
+    '自定义 acp 条目拒绝覆盖'
+  )
+  assertEq(
+    applyDshAcpModelPatch(
+      '- id: "acp"\n  config:\n    provider: a\n    model: b\n',
+      'deepseek-account',
+      'deepseek-flash'
+    ),
+    null,
+    '带引号的 acp 条目拒绝覆盖'
+  )
+  assertEq(
+    applyDshAcpModelPatch(
+      '- id: acp\n  config:\n    provider: a\n    model: b\n- id: acp\n  config:\n    provider: c\n    model: d\n',
+      'deepseek-account',
+      'deepseek-flash'
+    ),
+    null,
+    '重复 acp 条目拒绝覆盖'
+  )
+  assertEq(
+    applyDshAcpModelPatch('foo: bar\n', 'deepseek-account', 'deepseek-flash'),
+    null,
+    '顶层 mapping 拒绝追加'
+  )
+  const emptyListComment = applyDshAcpModelPatch(
+    '# header\n[] # empty\n',
+    'deepseek-account',
+    'deepseek-flash'
+  )
+  assert(emptyListComment.includes('provider: deepseek-account'), '[] # empty 也能替换')
+  const binDir = mkdtempSync(join(tmpdir(), 'umi-acp-path-'))
+  try {
+    writeFileSync(join(binDir, 'demo'), '#!/bin/sh\n')
+    writeFileSync(join(binDir, 'demo.cmd'), '@echo off\n')
+    assertEq(
+      findExecutableOnPath('demo', binDir, 'win32'),
+      join(binDir, 'demo.cmd'),
+      'Windows 优先 .cmd 而不是无扩展名 shim'
+    )
+  } finally {
+    rmSync(binDir, { recursive: true, force: true })
+  }
+  return 'DSH harness 解析 ✓'
+})
+
+await r.check('H2', 'DSH harness 状态与初始化：创建 profile、按认证选模型、失败不误报', async () => {
+  const dshHome = resolve(tmpdir(), 'umi-fake-dsh')
+  const profilePath = join(dshHome, 'profiles', 'acp', 'package.json')
+  const patchPath = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml')
+  const credentialsPath = join(dshHome, '.credentials.yaml')
+  const accountCredentials = [
+    'version: 1',
+    'records:',
+    '  deepseek-account-platform/default:',
+    '    kind: grant',
+    'refs:'
+  ].join('\n')
+  const target = { id: 'dsh', command: 'dsh', args: ['--profile', 'acp'], detected: true }
+  const makeScenario = ({
+    files: initial = [],
+    probeModels = [
+      { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+      { provider: 'deepseek-account', model: 'deepseek-flash' }
+    ],
+    commandExists = (command) => command === 'dsh',
+    initialConfig = { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+    disabled = false,
+    mirrorProbe = true,
+    envExtra = {},
+    apiKeyEnvName = null,
+    failWriteCall = 0,
+    readErrorPaths = []
+  } = {}) => {
+    const files = new Map(initial)
+    const readErrorSet = new Set(readErrorPaths)
+    let config = { ...initialConfig }
+    let probeCurrent = { ...config }
+    const runCalls = []
+    const probeCalls = []
+    const writes = []
+    const run = async (_command, args) => {
+      runCalls.push(args)
+      if (args.includes('--dump-config')) {
+        return {
+          code: 0,
+          stdout: [
+            '- id: acp',
+            '  name: "@deepseek-ai/dsh-acp"',
+            ...(disabled ? ['  disabled: true'] : []),
+            '  config:',
+            `    provider: ${config.provider}`,
+            `    model: ${config.model}`,
+            ...(apiKeyEnvName
+              ? ['- id: llm-deepseek', '  config:', `    apiKeyEnv: ${apiKeyEnvName}`]
+              : [])
+          ].join('\n'),
+          stderr: ''
+        }
+      }
+      if (args.includes('--help')) {
+        files.set(profilePath, '{"name":"created"}')
+        return { code: 0, stdout: 'help', stderr: '' }
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    const probe = async () => {
+      probeCalls.push(true)
+      return {
+        agentInfo: { name: 'deepseek-harness-acp' },
+        authMethods: [],
+        current: { ...probeCurrent },
+        models: probeModels
+      }
+    }
+    const client = createAcpHarnessClient({
+      commandExists,
+      findCommand: () => 'C:/fake/dsh.cmd',
+      run,
+      probe,
+      readText: (path) => {
+        if (readErrorSet.has(path)) throw new Error('fake read failure')
+        return files.has(path) ? files.get(path) : null
+      },
+      writeText: (path, content) => {
+        writes.push(path)
+        if (failWriteCall && writes.length === failWriteCall) {
+          throw new Error('fake write failure')
+        }
+        files.set(path, content)
+        if (path === patchPath) {
+          const text = String(content)
+          const provider = /provider:\s*(\S+)/.exec(text)?.[1]
+          const model = /model:\s*(\S+)/.exec(text)?.[1]
+          if (provider && model) {
+            config = { provider, model }
+            if (mirrorProbe) probeCurrent = { provider, model }
+          } else {
+            config = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
+            if (mirrorProbe) probeCurrent = { ...config }
+          }
+        }
+      },
+      env: (name) =>
+        name === 'DSH_HOME' ? dshHome : Object.prototype.hasOwnProperty.call(envExtra, name) ? envExtra[name] : undefined,
+      homeDir: () => 'C:/fake-home',
+      cwd: () => resolve(tmpdir(), 'umi-fake-cwd')
+    })
+    return { files, client, runCalls, probeCalls, writes }
+  }
+
+  // 1) 已安装 + profile 存在 + 仅登录账号：official 缺 API Key 时不就绪，初始化切到 account
+  const readyProject = makeScenario({
+    files: [
+      [profilePath, '{"name":"dsh-profile-acp"}'],
+      [patchPath, '# user patch\n[]\n'],
+      [credentialsPath, accountCredentials]
+    ]
+  })
+  const before = await readyProject.client.detect(target)
+  assertEq(before.installed, true, '检测到 dsh')
+  assertEq(before.profilePresent, true, 'acp profile 存在')
+  assertEq(before.ready, false, '当前 official 模型缺 API Key 不就绪')
+  assertEq(before.authState, 'missing', '认证缺失')
+  assertEq(before.accountLoggedIn, true, '账号已登录')
+  assertEq(before.apiKeyConfigured, false, 'API Key 未配置')
+  const initialized = await readyProject.client.initialize(target)
+  assertEq(initialized.ok, true, '初始化成功')
+  assertEq(initialized.changed, true, '写入了 acp 模型配置')
+  assertEq(initialized.status.provider, 'deepseek-account', '切到 account provider')
+  assertEq(initialized.status.model, 'deepseek-flash', '选择 account 提供的模型')
+  assertEq(initialized.status.ready, true, '初始化后就绪')
+  assert(readyProject.files.get(patchPath).includes('provider: deepseek-account'), 'patch 写入 provider')
+  assert(!/^\s*\[\]\s*$/m.test(readyProject.files.get(patchPath)), 'patch 去掉空列表')
+  assertEq(readyProject.probeCalls.length, 2, '写入前后各握手一次')
+  assertEq(readyProject.writes.length, 1, '只写一次 patch')
+  const again = await readyProject.client.initialize(target)
+  assertEq(again.ok, true, '已就绪再次初始化成功')
+  assertEq(again.changed, false, '已就绪不重复写')
+  assertEq(readyProject.probeCalls.length, 2, '已就绪不重复握手')
+
+  // 2) profile 不存在：先 dsh --profile acp --help 创建，再继续初始化
+  const missingProfile = makeScenario({
+    files: [[credentialsPath, accountCredentials]]
+  })
+  const createStatus = await missingProfile.client.detect(target)
+  assertEq(createStatus.profilePresent, false, '无 profile')
+  assertEq(createStatus.initialized, false, '无 profile 未初始化')
+  const created = await missingProfile.client.initialize(target)
+  assertEq(created.ok, true, '创建 profile 后初始化成功')
+  assert(created.changed, '创建 profile 算变更')
+  assert(
+    missingProfile.runCalls.some((args) => args.includes('--help')),
+    '调用 dsh --profile acp --help 创建 profile'
+  )
+  assertEq(created.status.ready, true, '创建后可用')
+
+  // 3) 没有任何认证：不写配置，不谎报成功
+  const noAuth = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n']
+    ],
+    probeModels: [{ provider: 'deepseek-official', model: 'deepseek-v4-flash' }]
+  })
+  const noAuthStatus = await noAuth.client.detect(target)
+  assertEq(noAuthStatus.authState, 'missing', '无认证')
+  const noAuthInit = await noAuth.client.initialize(target)
+  assertEq(noAuthInit.ok, false, '无认证初始化失败')
+  assertEq(noAuthInit.changed, false, '无认证不写配置')
+  assertEq(noAuth.writes.length, 0, '不触发写盘')
+
+  // 4) 用户已有自定义 acp 条目：拒绝覆盖
+  const custom = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '- id: acp\n  disabled: true\n'],
+      [credentialsPath, accountCredentials]
+    ]
+  })
+  const customInit = await custom.client.initialize(target)
+  assertEq(customInit.ok, false, '自定义 acp 条目不被覆盖')
+  assertEq(customInit.changed, false, '未写盘')
+  assert(customInit.message.includes('自定义'), '提示用户手动设置')
+
+  // 5) 未安装 dsh：状态与初始化都明确失败
+  const notInstalled = makeScenario({ commandExists: () => false })
+  const missing = await notInstalled.client.detect(target)
+  assertEq(missing.installed, false, '未检测到 dsh')
+  assertEq(missing.ready, false, '未安装不就绪')
+  const missingInit = await notInstalled.client.initialize(target)
+  assertEq(missingInit.ok, false, '未安装初始化失败')
+  assertEq(missingInit.changed, false, '未安装不写盘')
+
+  // 6) 只有 API Key：从 account 路由切到 official
+  const apiKeyOnly = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n']
+    ],
+    initialConfig: { provider: 'deepseek-account', model: 'deepseek-flash' },
+    probeModels: [{ provider: 'deepseek-official', model: 'deepseek-v4-flash' }],
+    envExtra: { DEEPSEEK_API_KEY: 'sk-test' }
+  })
+  const apiKeyStatus = await apiKeyOnly.client.detect(target)
+  assertEq(apiKeyStatus.authState, 'missing', 'account 模型缺账号登录')
+  assertEq(apiKeyStatus.apiKeyConfigured, true, 'API Key 已配置')
+  const apiKeyInit = await apiKeyOnly.client.initialize(target)
+  assertEq(apiKeyInit.ok, true, 'API Key 初始化成功')
+  assertEq(apiKeyInit.status.provider, 'deepseek-official', '切到 official provider')
+  assertEq(apiKeyInit.status.model, 'deepseek-v4-flash', '选择 official 模型')
+  assertEq(apiKeyInit.status.ready, true, 'API Key 模型就绪')
+
+  // 7) 账号已登出但当前路由是 account：探针里出现当前 route 不能当已登录证据
+  const loggedOut = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n']
+    ],
+    initialConfig: { provider: 'deepseek-account', model: 'deepseek-flash' },
+    probeModels: [{ provider: 'deepseek-account', model: 'deepseek-flash' }]
+  })
+  const loggedOutStatus = await loggedOut.client.detect(target)
+  assertEq(loggedOutStatus.authState, 'missing', '账号登出仍为 missing')
+  const loggedOutInit = await loggedOut.client.initialize(target)
+  assertEq(loggedOutInit.ok, false, '账号登出不因当前 route 注入而假成功')
+  assertEq(loggedOutInit.changed, false, '账号登出不写盘')
+  assertEq(loggedOut.writes.length, 0, '账号登出不触发写盘')
+
+  // 8) acp 被显式禁用：不能报就绪，初始化也不自动解禁
+  const disabled = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, accountCredentials]
+    ],
+    disabled: true
+  })
+  const disabledStatus = await disabled.client.detect(target)
+  assertEq(disabledStatus.acpDisabled, true, '识别 acp disabled')
+  assertEq(disabledStatus.ready, false, 'disabled 不就绪')
+  const disabledInit = await disabled.client.initialize(target)
+  assertEq(disabledInit.ok, false, 'disabled 初始化失败')
+  assert(disabledInit.message.includes('禁用'), '提示 acp 被禁用')
+  assertEq(disabled.writes.length, 0, 'disabled 不写盘')
+
+  // 9) 写入后 ACP 会话未采用目标模型：回滚 patch，不误报就绪
+  const verifyFail = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, accountCredentials]
+    ],
+    mirrorProbe: false
+  })
+  const verifyInit = await verifyFail.client.initialize(target)
+  assertEq(verifyInit.ok, false, '写后校验失败不误报')
+  assertEq(verifyInit.changed, false, '回滚后不算变更')
+  assertEq(verifyInit.status.ready, false, '校验失败状态不就绪')
+  assertEq(verifyFail.files.get(patchPath), '[]\n', 'patch 回滚到原内容')
+
+  // 10) DSH_HOME/.env 的 API Key 也参与认证判断
+  const dotenv = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n'],
+      [join(dshHome, '.env'), 'DEEPSEEK_API_KEY=sk-test\n']
+    ]
+  })
+  const dotenvStatus = await dotenv.client.detect(target)
+  assertEq(dotenvStatus.apiKeyConfigured, true, 'DSH_HOME/.env 生效')
+  assertEq(dotenvStatus.ready, true, 'official 模型就绪')
+
+  // 11) 自定义 apiKeyEnv：按 dump 中的引用名读取环境变量
+  const customKeyEnv = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, 'version: 1\nrecords:\nrefs:\n']
+    ],
+    envExtra: { MY_DEEPSEEK_KEY: 'sk-test' },
+    apiKeyEnvName: 'MY_DEEPSEEK_KEY'
+  })
+  const customKeyStatus = await customKeyEnv.client.detect(target)
+  assertEq(customKeyStatus.apiKeyEnv, 'MY_DEEPSEEK_KEY', '读取自定义 apiKeyEnv')
+  assertEq(customKeyStatus.apiKeyConfigured, true, '自定义 apiKeyEnv 生效')
+  assertEq(customKeyStatus.ready, true, '自定义 apiKeyEnv 模型就绪')
+
+  // 12) 读取现有 patch 失败（权限/占用）：不得当空文件覆盖
+  const unreadablePatch = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, accountCredentials]
+    ],
+    readErrorPaths: [patchPath]
+  })
+  const unreadableStatus = await unreadablePatch.client.detect(target)
+  assertEq(unreadableStatus.provider, 'deepseek-official', '状态检测正常')
+  const unreadableInit = await unreadablePatch.client.initialize(target)
+  assertEq(unreadableInit.ok, false, 'patch 读取失败时不初始化')
+  assertEq(unreadablePatch.writes.length, 0, 'patch 读失败不触发写盘')
+  assert(unreadableInit.message.includes('读取'), '提示读取失败')
+
+  // 13) 写后校验失败且回滚也失败：不得后续又显示就绪
+  const rollbackFail = makeScenario({
+    files: [
+      [profilePath, '{}'],
+      [patchPath, '[]\n'],
+      [credentialsPath, accountCredentials]
+    ],
+    mirrorProbe: false,
+    failWriteCall: 2
+  })
+  const rollbackFailInit = await rollbackFail.client.initialize(target)
+  assertEq(rollbackFailInit.ok, false, '回滚失败仍初始化失败')
+  assertEq(rollbackFailInit.changed, true, '回滚失败时 changed 不归零')
+  assertEq(rollbackFailInit.status.ready, false, '回滚失败结果不就绪')
+  const afterRollbackFail = await rollbackFail.client.detect(target)
+  assertEq(afterRollbackFail.ready, false, '回滚失败后再次检测仍不就绪')
+  assert(afterRollbackFail.error.includes('握手校验失败'), '保留校验失败错误')
+  return 'DSH harness 状态/初始化 ✓'
+})
+
+await r.check('H3', 'service：ACP 状态补 harness、初始化并发去重、未知/不支持拒绝', async () => {
+  const harnessStatus = {
+    id: 'dsh',
+    installed: true,
+    profilePresent: true,
+    initialized: true,
+    provider: 'deepseek-official',
+    model: 'deepseek-v4-flash',
+    authState: 'missing',
+    authDetail: '已登录 DeepSeek 账号',
+    accountLoggedIn: true,
+    apiKeyConfigured: false,
+    ready: false,
+    hint: '当前模型需要 DEEPSEEK_API_KEY'
+  }
+  let initCalls = 0
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const service = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    configText: () =>
+      JSON.stringify({
+        acp: { enabled: true, backend: 'acpx' },
+        plugins: { entries: { acpx: { enabled: true } } }
+      }),
+    commandExists: (command) => command === 'dsh',
+    acpHarness: {
+      async detect(target) {
+        return target.id === 'dsh' ? harnessStatus : null
+      },
+      async initialize(target) {
+        if (target.id !== 'dsh') return null
+        initCalls += 1
+        await gate
+        return { status: { ...harnessStatus, ready: true }, changed: true, ok: true, message: 'ok' }
+      }
+    }
+  })
+  const status = await service.getAcpStatus()
+  assertEq(status.ready, true, 'ACP 配置就绪')
+  assertEq(status.agents.find((agent) => agent.id === 'dsh').harness.ready, false, 'DSH harness 状态透传')
+  assertEq(
+    status.agents.find((agent) => agent.id === 'claude').harness,
+    undefined,
+    'Claude 未接入 harness 检测'
+  )
+  const first = service.initializeAcpHarness('dsh')
+  const second = service.initializeAcpHarness('dsh')
+  release()
+  const [r1, r2] = await Promise.all([first, second])
+  assertEq(initCalls, 1, '并发初始化去重')
+  assertEq(r1.ok, true, '初始化结果 1')
+  assertEq(r2.ok, true, '初始化结果 2')
+  await assertReject(
+    () => service.initializeAcpHarness('claude'),
+    'VALIDATION_ERROR',
+    '未接入 harness 的 Agent 拒绝初始化'
+  )
+  await assertReject(
+    () => service.initializeAcpHarness('ghost'),
+    'NOT_FOUND',
+    '未知 Agent 拒绝'
+  )
+  await assertReject(
+    () => service.initializeAcpHarness(''),
+    'VALIDATION_ERROR',
+    '空 Agent ID 拒绝'
+  )
+  return 'DSH harness service ✓'
+})
+
+await r.check('H4', '网关 env 钉住与 harness 一致的 DSH_HOME（不因 HOME 隔离看错目录）', () => {
+  const dataDir = resolve(tmpdir(), 'umi-dsh-env')
+  const previous = process.env.DSH_HOME
+  try {
+    delete process.env.DSH_HOME
+    const env = buildOpenClawEnv(dataDir, 'C:/node/node.exe')
+    assertEq(
+      env.DSH_HOME,
+      join(homedir(), '.dsh'),
+      '未设置 DSH_HOME 时钉到用户真实 ~/.dsh（不跟随被隔离的 HOME）'
+    )
+    process.env.DSH_HOME = 'D:/custom-dsh'
+    assertEq(
+      buildOpenClawEnv(dataDir, 'C:/node/node.exe').DSH_HOME,
+      resolve(dataDir, 'D:/custom-dsh'),
+      '显式 DSH_HOME 规范化为绝对路径'
+    )
+    process.env.DSH_HOME = '~/.dsh'
+    assertEq(
+      buildOpenClawEnv(dataDir, 'C:/node/node.exe').DSH_HOME,
+      join(homedir(), '.dsh'),
+      '~ 形式展开成绝对路径'
+    )
+    process.env.DSH_HOME = 'profiles/dsh'
+    assertEq(
+      buildOpenClawEnv(dataDir, 'C:/node/node.exe').DSH_HOME,
+      resolve(dataDir, 'profiles/dsh'),
+      '相对路径以 dataDir 为基准绝对化（与 harness 解析一致）'
+    )
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+  return 'DSH_HOME 同源 ✓'
+})
+
 await r.check('IPC6', 'IPC ACP：status/setup 信封与透传', async () => {
   const handlers = new Map()
   const ipc = { handle: (channel, listener) => handlers.set(channel, listener) }
@@ -1899,6 +2649,45 @@ await r.check('IPC6', 'IPC ACP：status/setup 信封与透传', async () => {
   assertEq(setup.ok, true, 'setup 信封')
   assertDeepEq(calls, ['status', 'setup'], '调用顺序')
   return 'ACP IPC ✓'
+})
+
+await r.check('IPC7', 'IPC ACP harness 初始化：信封、参数校验与调用', async () => {
+  const handlers = new Map()
+  const ipc = { handle: (channel, listener) => handlers.set(channel, listener) }
+  const calls = []
+  const client = {
+    async initializeAcpHarness(agentId) {
+      calls.push(agentId)
+      return {
+        status: {
+          id: 'dsh',
+          installed: true,
+          profilePresent: true,
+          initialized: true,
+          provider: 'deepseek-account',
+          model: 'deepseek-flash',
+          authState: 'ready',
+          authDetail: '已登录 DeepSeek 账号',
+          accountLoggedIn: true,
+          apiKeyConfigured: false,
+          ready: true
+        },
+        changed: false,
+        ok: true,
+        message: 'ok'
+      }
+    }
+  }
+  registerAgentsIpc(ipc, { client })
+  const success = await handlers.get(AGENTS_IPC.acpHarnessInit)(null, 'dsh')
+  assertEq(success.ok, true, 'harness 初始化信封')
+  assertEq(success.data.ok, true, '结果透传')
+  assertDeepEq(calls, ['dsh'], '调用参数')
+  const invalid = await handlers.get(AGENTS_IPC.acpHarnessInit)(null, '  ')
+  assertEq(invalid.ok, false, '空 Agent ID 拒绝')
+  assertEq(invalid.error.code, 'VALIDATION_ERROR', '空 Agent ID 错误码')
+  assertDeepEq(calls, ['dsh'], '非法参数不调用 client')
+  return 'ACP harness IPC ✓'
 })
 
 await r.check('WF1', 'workflow-route-lib：只分类 sessions.changed / session.message / socket.drain', () => {
