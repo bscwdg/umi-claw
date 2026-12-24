@@ -397,14 +397,245 @@ export function applyDshAcpModelPatch(
   return `${head ? `${head}\n` : ''}${block.join('\n')}\n`
 }
 
+const DIAGNOSTIC_TEXT_MAX_CHARS = 360
+const STDERR_BUFFER_MAX_BYTES = 32 * 1024
+const STDERR_SUMMARY_MAX_CHARS = 200
+
+/**
+ * ACP 诊断脱敏（探针错误与 stderr 摘要共用同一规则，避免两套正则网眼不一致）。
+ * 不变量：任何长度截断都必须发生在本函数之后——脱敏后密钥只剩 *** 或 Bearer *** 短占位符，
+ * 之后再 slice 也只会切到占位符，不可能切出半截密钥。
+ */
+// 赋值/Bearer 用「正则定位关键字 + 线性字符扫描值边界」，不用多分支贪婪正则：后者在未闭合引号场景
+// 会把下一字段的开引号误当闭引号、连下一字段的 key= 前缀一起吞掉，导致下一值失去上下文而漏脱敏。
+const SECRET_KEYWORD_RE =
+  /(?<![A-Za-z0-9_])((?:[A-Za-z0-9]+_)*(?:api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd|bearer|authorization))(?![A-Za-z0-9_-])/gi
+const SCHEME_VALUE_RE = /^(?:Bearer|Basic|token)[ \t]+/i
+
+function isSpaceChar(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t'
+}
+
+function skipSpaceChars(text: string, start: number): number {
+  let p = start
+  while (p < text.length && isSpaceChar(text[p])) p += 1
+  return p
+}
+
+/**
+ * 闭引号之后紧跟的必须是结构边界（空白、逗号、}、]、相邻引号或文末），
+ * 否则该引号只是串内拼接引号（典型如外层再包一层引号产生的 ""KEY"" / ""KEY"），不能当空串 "" 提前闭合。
+ */
+function isAfterQuoteBoundary(text: string, idx: number): boolean {
+  if (idx >= text.length) return true
+  const ch = text[idx]
+  // 注意不含 ; ) | \：误判为闭引号的代价只是把这几个标点一并遮进 ***（过遮），
+  // 而切早会让后面紧跟的密钥体裸露。分隔主要靠空白与 JSON 结构括号/逗号。
+  return (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\r' ||
+    ch === '\n' ||
+    ch === ',' ||
+    ch === '}' ||
+    ch === ']' ||
+    ch === '"' ||
+    ch === "'"
+  )
+}
+
+/** 从值起点 k 计算值结束位置（不含后续分隔符）：支持裸引号与转义引号 \" 两种值；未闭合兜底到行尾；裸值到空白或 , } ] ; 为止 */
+function valueEndAt(text: string, k: number, lineEnd: number): number {
+  if (k >= lineEnd) return k
+  const first = text[k]
+  // 转义 JSON 字符串值（形如 \"...\"）：闭引号是成对的 \"，闭引号后同样需结构边界；未闭合遮到行尾
+  if (first === '\\' && (text[k + 1] === '"' || text[k + 1] === "'")) {
+    const quote = text[k + 1]
+    let p = k + 2
+    while (p < lineEnd) {
+      if (text[p] === '\\') {
+        if (text[p + 1] === quote && isAfterQuoteBoundary(text, p + 2)) return p + 2
+        p += 2
+        continue
+      }
+      if (text[p] === quote && isAfterQuoteBoundary(text, p + 1)) return p + 1
+      p += 1
+    }
+    return lineEnd
+  }
+  if (first === '"' || first === "'") {
+    let p = k + 1
+    while (p < lineEnd) {
+      const ch = text[p]
+      if (ch === '\\' && p + 1 < lineEnd) {
+        p += 2
+        continue
+      }
+      if (ch === first && isAfterQuoteBoundary(text, p + 1)) return p + 1
+      p += 1
+    }
+    // 未闭合引号：直接遮到行尾（宁可把同行后续内容一并遮住，也绝不因猜字段边界切早而漏出密钥）
+    return lineEnd
+  }
+  let p = k
+  while (p < lineEnd) {
+    const ch = text[p]
+    // 逗号/括号/分号也是 JSON/紧凑参数结构分隔符：停在它们之前，保证二次脱敏幂等（不把 ,code=... 根因吞进 ***）
+    if (isSpaceChar(ch) || ch === '\n' || ch === '\r' || ch === ',' || ch === '}' || ch === ']' || ch === ';') break
+    p += 1
+  }
+  return p
+}
+
+/** 扫描脱敏 Authorization/Bearer/key=value：每次从已遮掉的值末尾继续（lastIndex=cursor），绝不回头二次匹配 */
+function maskAssignmentsAndTokens(text: string): string {
+  let out = ''
+  let cursor = 0
+  SECRET_KEYWORD_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = SECRET_KEYWORD_RE.exec(text)) !== null) {
+    if (m.index < cursor) continue
+    const keyword = m[1]
+    const lower = keyword.toLowerCase()
+    const afterKey = m.index + m[0].length
+    const nl = text.indexOf('\n', afterKey)
+    const lineEnd = nl < 0 ? text.length : nl
+    let valueStart = -1
+    let replacement = ''
+
+    if (lower === 'bearer') {
+      const p = skipSpaceChars(text, afterKey)
+      if (p > afterKey && p < lineEnd) {
+        valueStart = p
+        replacement = 'Bearer ***'
+      }
+    }
+    // 通用 :/= 赋值分支（同时兜底非 header 形态的 bearer= / "bearer": ...）
+    if (valueStart < 0) {
+      // 键名后允许闭合引号（"token": 或 \"token\" 的尾部）
+      let p = afterKey
+      if (text.startsWith('\\"', p) || text.startsWith("\\'", p)) p += 2
+      else if (text[p] === '"' || text[p] === "'") p += 1
+      p = skipSpaceChars(text, p)
+      if (text[p] === ':' || text[p] === '=') {
+        p = skipSpaceChars(text, p + 1)
+        if (p < lineEnd) {
+          valueStart = p
+          if (lower === 'authorization') {
+            replacement = 'Authorization=***'
+            // Authorization: Bearer xxx 需把 scheme 与其后的 token 一起遮住（裸 token 分支到空白会停）
+            const scheme = SCHEME_VALUE_RE.exec(text.slice(p, lineEnd))
+            if (scheme) {
+              valueStart = skipSpaceChars(text, p + scheme[0].length)
+              if (valueStart >= lineEnd) valueStart = p
+            }
+          } else if (lower === 'bearer') {
+            replacement = 'Bearer ***'
+          } else {
+            replacement = `${keyword}=***`
+          }
+        }
+      }
+    }
+
+    if (valueStart < 0) {
+      // 非赋值/非 Bearer 普通文本（如 'token is ...'）：原样保留到关键字末尾，游标推进防死循环
+      out += text.slice(cursor, afterKey)
+      cursor = afterKey
+      SECRET_KEYWORD_RE.lastIndex = cursor
+      continue
+    }
+    // 若替换区间为空或 valueEnd<=valueStart 至少推进到关键字末尾
+    const end = Math.max(valueEndAt(text, valueStart, lineEnd), valueStart)
+    const spanEnd = Math.max(end, afterKey)
+    out += text.slice(cursor, m.index) + replacement
+    cursor = spanEnd
+    SECRET_KEYWORD_RE.lastIndex = cursor
+  }
+  return out + text.slice(cursor)
+}
+
+export function redactAcpDiagnosticText(text: string): string {
+  // 不做任何原文引号改写：转义 JSON 的 \" 键/值分隔由扫描器原生识别，避免前处理误把值内 \" 变成真闭引号。
+  return maskAssignmentsAndTokens(String(text ?? ''))
+    .replace(/(?<![A-Za-z0-9_])(?:sk|ark)-[^\s"']+/g, '***')
+    .replace(
+      /(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+|xox[baprs]-[A-Za-z0-9-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+      '***'
+    )
+}
+
 function errorText(error: unknown): string {
   const raw = error instanceof Error && error.message ? error.message : String(error ?? '')
-  return raw
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-***')
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer ***')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200)
+  // 保尾截断而非前截：根因错误码/模型名通常在最后一行末尾，前截 200 会把它切掉
+  const clean = redactAcpDiagnosticText(raw).replace(/\s+/g, ' ').trim()
+  return clean.length > DIAGNOSTIC_TEXT_MAX_CHARS
+    ? clean.slice(-DIAGNOSTIC_TEXT_MAX_CHARS).trim()
+    : clean
+}
+
+/**
+ * 从原始 stderr 字节尾部生成摘要：
+ * 1) 若环形缓冲发生过截断，先跳过窗口第一个值边界字节（空白/引号/逗号/分号/括号）——跳过部分已完全不在输出里，
+ *    保留部分从完整 token 起点开始；若 32KB 内连一个边界字节都没有则返回空摘要，绝不带残缺 token；
+ * 2) 解码兼容 UTF-8 与 Windows cmd.exe 的 OEM（GBK/CP936）报错；
+ * 3) 先整段脱敏、压缩空白，最后才保留末尾 200 字符。
+ */
+function summarizeStderrTail(raw: Buffer, truncated: boolean): string {
+  let buf = raw
+  if (truncated && buf.length > 0) {
+    let start = -1
+    for (let i = 0; i < buf.length; i += 1) {
+      const byte = buf[i]
+      // 空白 + 引号/逗号/分号/括号等值结束边界：跳到第一个边界之后，丢弃窗口开头的残缺 token；
+      // 紧凑 JSON 无空格时引号/逗号同样能把窗口首的半截密钥整段跳过。
+      const isBoundary =
+        byte === 32 ||
+        byte === 9 ||
+        byte === 10 ||
+        byte === 13 ||
+        byte === 34 ||
+        byte === 39 ||
+        byte === 44 ||
+        byte === 59 ||
+        byte === 93 ||
+        byte === 125
+      if (isBoundary) {
+        start = i + 1
+        break
+      }
+    }
+    // 32KB 内连一个值边界都没有（超长无分隔连续串）：宁可不显示 stderr 摘要，也绝不带残缺 token
+    if (start < 0) return ''
+    buf = buf.subarray(start)
+  }
+  if (!buf.length) return ''
+  // 0x0A 在 UTF-8 与 GBK 的多字节序列里都不会出现，按字节切行绝对安全；
+  // 逐行独立 UTF-8 → GBK 回退，兼容 Node(UTF-8) 与 cmd.exe(GBK) 混流输出不乱码。
+  const lines: string[] = []
+  let lineStart = 0
+  for (let i = 0; i <= buf.length; i += 1) {
+    if (i !== buf.length && buf[i] !== 10) continue
+    const slice = buf.subarray(lineStart, i)
+    lineStart = i + 1
+    if (!slice.length) continue
+    let text = slice.toString('utf8')
+    if (text.includes('\uFFFD')) {
+      try {
+        const gbk = new TextDecoder('gbk').decode(slice)
+        if (!gbk.includes('\uFFFD')) text = gbk
+      } catch {
+        /* TextDecoder('gbk') 不可用时保留 UTF-8 结果 */
+      }
+    }
+    lines.push(text)
+  }
+  // 若密钥跨行（极端 base64 换行）也先拼回再脱敏；截断一律放在脱敏之后
+  const redacted = redactAcpDiagnosticText(lines.join('\n')).replace(/\s+/g, ' ').trim()
+  if (!redacted) return ''
+  return redacted.length > STDERR_SUMMARY_MAX_CHARS
+    ? redacted.slice(-STDERR_SUMMARY_MAX_CHARS).trim()
+    : redacted
 }
 
 function quoteCmdArg(value: string): string {
@@ -560,9 +791,12 @@ function collectModelValues(options: unknown, out: Array<{ provider: string; mod
   }
 }
 
-const ACP_PROBE_TIMEOUT_MS = 30_000
+// 一个预算要包住 DSH 冷启动整棵插件树 + initialize + session/new（含联网拉模型列表）+ session/close；
+// 本机 IO 抖动或模型列表请求慢时 30s 偶发不够，放宽到 60s 减少冷启动被超时强杀的假失败。
+const ACP_PROBE_TIMEOUT_MS = 60_000
 
-function probeAcpHarness(
+// 导出供验收直接用本地 fake ACP 子进程打真探针（短 timeoutMs 测超时分支，不等 60s）
+export function probeAcpHarness(
   command: string,
   args: string[],
   cwd: string,
@@ -578,6 +812,9 @@ function probeAcpHarness(
     }
     let buffer = ''
     const decoder = new StringDecoder('utf8')
+    // stderr 只留原始字节末尾 32KB 环形缓冲；脱敏推迟到生成摘要时对整段统一做（见 summarizeStderrTail）
+    let stderrBytes = Buffer.alloc(0)
+    let stderrTruncated = false
     let settled = false
     let nextId = 1
     const pending = new Map<
@@ -607,7 +844,16 @@ function probeAcpHarness(
       killProcessTree(child)
       resolve(value)
     }
-    const timer = setTimeout(() => fail(new Error('ACP 握手超时')), timeoutMs)
+    const timer = setTimeout(() => {
+      const summary = summarizeStderrTail(stderrBytes, stderrTruncated)
+      fail(
+        new Error(
+          summary
+            ? `ACP 握手超时（${Math.round(timeoutMs / 1000)}s），stderr 末尾：${summary}`
+            : `ACP 握手超时（${Math.round(timeoutMs / 1000)}s）`
+        )
+      )
+    }, timeoutMs)
     const request = (method: string, params: Record<string, unknown>): Promise<unknown> =>
       new Promise((resolveRequest, rejectRequest) => {
         const id = nextId++
@@ -646,7 +892,7 @@ function probeAcpHarness(
           waiter.reject(
             new Error(
               typeof error.message === 'string' && error.message.trim()
-                ? error.message
+                ? errorText(error.message)
                 : 'ACP harness 返回错误'
             )
           )
@@ -655,15 +901,26 @@ function probeAcpHarness(
         }
       }
     })
-    child.stderr.on('data', () => {
-      /* stderr 可能含环境信息，不进入错误文案 */
+    child.stderr.on('data', (chunk: Buffer) => {
+      const combined = Buffer.concat([stderrBytes, chunk])
+      stderrBytes =
+        combined.length > STDERR_BUFFER_MAX_BYTES
+          ? combined.subarray(combined.length - STDERR_BUFFER_MAX_BYTES)
+          : combined
+      if (combined.length > STDERR_BUFFER_MAX_BYTES) stderrTruncated = true
     })
     child.stdin.on('error', () => {
       /* harness 提前退出时 stdin 可能 EPIPE；由 close/error 统一收口 */
     })
     child.on('error', (error) => fail(new Error(errorText(error) || '启动 ACP harness 失败')))
-    child.on('close', () => {
-      if (!settled) fail(new Error('ACP harness 提前退出'))
+    child.on('close', (code) => {
+      if (settled) return
+      const summary = summarizeStderrTail(stderrBytes, stderrTruncated)
+      const exitPart = typeof code === 'number' ? `退出码 ${code}` : ''
+      const detail = [exitPart, summary ? `stderr 末尾：${summary}` : '']
+        .filter(Boolean)
+        .join('，')
+      fail(new Error(detail ? `ACP harness 提前退出（${detail}）` : 'ACP harness 提前退出'))
     })
 
     void (async () => {
@@ -1142,18 +1399,17 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
       const restored = rollback()
       verificationFailures.add(failedKey)
       if (wrote && restored) changed = profileCreated
+      const reason = errorText(error) || '未知错误'
       const finalStatus = await detectDsh(target)
       finalStatus.ready = false
       finalStatus.error = restored
-        ? `DSH ACP 握手校验失败：${errorText(error) || '未知错误'}`
-        : 'DSH ACP 握手校验失败，且 acp profile 回滚失败'
-      return failed(
-        finalStatus,
-        changed,
-        restored
-          ? 'DSH 初始化未完成：写入后 ACP 握手校验失败'
-          : 'DSH 初始化未完成：写后校验失败且回滚失败，请手动检查 DSH acp profile'
-      )
+        ? `DSH ACP 握手校验失败：${reason}`
+        : `DSH ACP 握手校验失败且 acp profile 回滚失败：${reason}`
+      // 横幅/Toast 读的是 result.message，必须与卡片 error 一样带上脱敏后的 stderr 根因
+      const message = restored
+        ? `DSH 初始化未完成：写入后 ACP 握手校验失败（${reason}）`
+        : `DSH 初始化未完成：写后校验失败且回滚失败，请手动检查 DSH acp profile（${reason}）`
+      return failed(finalStatus, changed, message)
     }
     const verified =
       verify.current?.provider === targetModel.provider &&

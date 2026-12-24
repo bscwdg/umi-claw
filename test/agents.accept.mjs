@@ -6,7 +6,7 @@
 //   3) IPC 用 fake registrar 验证通道/信封/参数校验。
 
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -31,6 +31,7 @@ const bundles = {
   chat: 'electron/main/agents/chat.ts',
   acp: 'electron/main/agents/acp.ts',
   harness: 'electron/main/agents/harness.ts',
+  acpHarnessInit: 'src/views/agents/acpHarnessInit.ts',
   openClawPaths: 'electron/main/openClawPaths.ts',
   workflow: 'electron/main/agents/workflow.ts',
   workflowRoute: 'electron/main/services/workflowRoute.ts',
@@ -62,8 +63,11 @@ const {
   createAcpHarnessClient,
   parseDshApiKeyEnv,
   parseDshConfigDump,
-  parseDshCredentials
+  parseDshCredentials,
+  probeAcpHarness,
+  redactAcpDiagnosticText
 } = mods.harness
+const { executeAcpHarnessInit } = mods.acpHarnessInit
 const { buildOpenClawEnv } = mods.openClawPaths
 const {
   mapWorkflowSnapshot,
@@ -2796,6 +2800,598 @@ await r.check('H4', '网关 env 钉住与 harness 一致的 DSH_HOME（不因 HO
     else process.env.DSH_HOME = previous
   }
   return 'DSH_HOME 同源 ✓'
+})
+
+await r.check('H5', 'DSH 探针加固：60s 预算、超时/早退带脱敏 stderr 尾部、前端失败原因不被覆盖', async () => {
+  // 1) initializeDsh 调用注入 probe 时传入 60s 超时预算（不真等 60s）
+  const dshHome = resolve(tmpdir(), 'umi-fake-dsh-h5')
+  const profilePath = join(dshHome, 'profiles', 'acp', 'package.json')
+  const patchPath = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml')
+  const credentialsPath = join(dshHome, '.credentials.yaml')
+  const patchTexts = new Map([
+    [profilePath, '{"name":"dsh-profile-acp"}'],
+    [patchPath, '[]\n'],
+    [
+      credentialsPath,
+      'version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\nrefs:\n'
+    ]
+  ])
+  const probeTimeouts = []
+  const budgetClient = createAcpHarnessClient({
+    commandExists: (command) => command === 'dsh',
+    findCommand: () => 'C:/fake/dsh.cmd',
+    run: async () => ({
+      code: 0,
+      stdout: '- id: acp\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-flash\n',
+      stderr: ''
+    }),
+    probe: async (_command, _args, _cwd, timeoutMs) => {
+      probeTimeouts.push(timeoutMs)
+      return {
+        agentInfo: {},
+        authMethods: [],
+        current: { provider: 'deepseek-account', model: 'deepseek-flash' },
+        models: [{ provider: 'deepseek-account', model: 'deepseek-flash' }]
+      }
+    },
+    readText: (path) => (patchTexts.has(path) ? patchTexts.get(path) : null),
+    writeText: (path, content) => {
+      patchTexts.set(path, content)
+    },
+    removeText: (path) => {
+      patchTexts.delete(path)
+    },
+    env: (name) => (name === 'DSH_HOME' ? dshHome : undefined),
+    homeDir: () => 'C:/fake-home',
+    cwd: () => 'C:/fake-cwd'
+  })
+  const budgetInit = await budgetClient.initialize({
+    id: 'dsh',
+    command: 'dsh',
+    args: ['--profile', 'acp'],
+    detected: true
+  })
+  assertEq(budgetInit.ok, true, '预算场景初始化成功')
+  assertEq(probeTimeouts.length, 2, '写入前后各探针一次')
+  assert(probeTimeouts.every((t) => t === 60_000), '探针超时预算为 60s（含写后校验）')
+
+  // 2) 真探针 probeAcpHarness + 本地 fake ACP 子进程：超时尾部、早退尾部、正常握手
+  const probeTmp = mkdtempSync(join(tmpdir(), 'umi-acp-probe-h5-'))
+  try {
+    const fakeScript = join(probeTmp, 'fake-acp.mjs')
+    writeFileSync(
+      fakeScript,
+      [
+        'import process from "node:process"',
+        'const mode = process.argv[2]',
+        'if (mode === "hang") {',
+        '  process.stderr.write("HEAD_NOISE_MARKER " + "x".repeat(5000) + "\\nkey=sk-1234567890abcdef FINAL_ROOT_CAUSE: model listing stuck\\n")',
+        '  process.stdin.resume()',
+        '  setInterval(() => {}, 1000)',
+        '} else if (mode === "exit") {',
+        '  process.stderr.write("boot token sk-abcdef1234567890 BROKEN_PROFILE_MARKER\\n", () => process.exit(7))',
+        '} else {',
+        '  let buf = ""',
+        '  process.stdin.setEncoding("utf8")',
+        '  process.stdin.on("data", (chunk) => {',
+        '    buf += chunk',
+        '    let idx',
+        '    while ((idx = buf.indexOf("\\n")) >= 0) {',
+        '      const line = buf.slice(0, idx).trim()',
+        '      buf = buf.slice(idx + 1)',
+        '      if (!line) continue',
+        '      const msg = JSON.parse(line)',
+        '      if (msg.method === "initialize") {',
+        '        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "fake-acp" }, authMethods: [] } }) + "\\n")',
+        '      } else if (msg.method === "session/new") {',
+        '        const value = JSON.stringify(["deepseek-account", "deepseek-flash"])',
+        '        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "fake-s1", configOptions: [{ id: "model", category: "model", currentValue: value, options: [{ group: "deepseek-account", options: [{ value }] }] }] } }) + "\\n")',
+        '      } else if (msg.id !== undefined) {',
+        '        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n")',
+        '      }',
+        '    }',
+        '  })',
+        '}'
+      ].join('\n'),
+      'utf8'
+    )
+    const fakeCmd = join(probeTmp, 'fake-acp.cmd')
+    writeFileSync(fakeCmd, `@echo off\r\n"${process.execPath}" "%~dp0fake-acp.mjs" %*\r\n`, 'utf8')
+
+    const captureError = async (fn) => {
+      try {
+        await fn()
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+    }
+
+    const timeoutMsg = await captureError(() => probeAcpHarness(fakeCmd, ['hang'], probeTmp, 5000))
+    assert(timeoutMsg !== null, 'hang 子进程触发超时失败')
+    assert(timeoutMsg.includes('ACP 握手超时'), '超时错误保留 ACP 握手超时标识')
+    assert(
+      timeoutMsg.includes('FINAL_ROOT_CAUSE: model listing stuck'),
+      '超时错误包含 stderr 末尾根因标记'
+    )
+    assert(
+      !timeoutMsg.includes('sk-1234567890abcdef') && timeoutMsg.includes('***'),
+      'stderr 末尾密钥脱敏为 *** 占位符（未泄露完整 Key）'
+    )
+    assert(!timeoutMsg.includes('HEAD_NOISE_MARKER'), '只保留 stderr 尾部而非开头全部噪声')
+
+    const exitMsg = await captureError(() => probeAcpHarness(fakeCmd, ['exit'], probeTmp, 10_000))
+    assert(exitMsg !== null, '提前退出子进程触发失败')
+    assert(exitMsg.includes('ACP harness 提前退出'), '早退错误保留 ACP harness 提前退出标识')
+    assert(exitMsg.includes('退出码 7'), '早退错误带退出码')
+    assert(exitMsg.includes('BROKEN_PROFILE_MARKER'), '早退错误带 stderr 末尾标记')
+    assert(!exitMsg.includes('sk-abcdef1234567890'), '早退 stderr 密钥同样脱敏')
+
+    const okProbe = await probeAcpHarness(fakeCmd, ['ok'], probeTmp, 10_000)
+    assertDeepEq(
+      okProbe.current,
+      { provider: 'deepseek-account', model: 'deepseek-flash' },
+      '正常 JSON-RPC 握手不受 stderr 采集影响'
+    )
+  } finally {
+    // taskkill 异步终止进程树，Windows 下子进程 cwd 释放前 rmSync 可能短暂 EBUSY
+    let cleaned = false
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        rmSync(probeTmp, { recursive: true, force: true })
+      } catch {
+        /* 下一轮重试 */
+      }
+      if (!existsSync(probeTmp)) {
+        cleaned = true
+        break
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 200))
+    }
+    if (!cleaned) {
+      console.warn(`[agents.accept] H5 临时目录未能在重试后清理（不掩盖测试结果）：${probeTmp}`)
+    }
+  }
+
+  // 3) 前端流程行为（直接调用从 AgentsPage 抽出的真实 executeAcpHarnessInit，注入 spy 打行为）
+  const runFlowCase = async (impl) => {
+    const state = {
+      banner: 'previous-error',
+      target: { harness: { ready: false, marker: 'old' } },
+      reloadCalls: 0,
+      busyHistory: [],
+      toasts: []
+    }
+    await executeAcpHarnessInit({
+      runInit: impl.runInit,
+      findTarget: () => state.target,
+      reloadStatus: async () => {
+        state.reloadCalls += 1
+        // 模拟真实 loadAcpStatus：会清空横幅并用旧 detect 结果整体替换 harness
+        state.banner = ''
+        state.target.harness = { ready: false, marker: 'stale-detect' }
+      },
+      setBannerError: (message) => {
+        state.banner = message
+      },
+      toast: (message, kind) => {
+        state.toasts.push({ message, kind })
+      },
+      formatError: (value) => `formatted:${value instanceof Error ? value.message : String(value)}`,
+      onBusyChange: (busy) => state.busyHistory.push(busy),
+      pendingHint: '正在初始化测试'
+    })
+    return state
+  }
+
+  const failStatus = { ready: false, error: 'ACP 握手超时（60s）根因码 TIMEOUT_504' }
+  const failFlow = await runFlowCase({
+    runInit: async () => ({ ok: false, message: 'DSH ACP 握手失败：TIMEOUT_504', status: failStatus })
+  })
+  assertEq(failFlow.reloadCalls, 0, '失败分支绝不调用 reloadStatus（防覆盖横幅与 result.status）')
+  assertEq(failFlow.target.harness, failStatus, '失败分支 target.harness 保留 result.status')
+  assertEq(failFlow.banner, 'DSH ACP 握手失败：TIMEOUT_504', '失败原因写入常驻横幅')
+  assertEq(failFlow.busyHistory.join(','), 'true,false', '失败后 busy 先置 true 后复位 false')
+  assertEq(failFlow.toasts[0].kind, 'info', '进入初始化先给等待提示')
+  assertEq(failFlow.toasts[failFlow.toasts.length - 1].kind, 'warning', '失败 toast 为 warning')
+
+  const okStatus = { ready: true, provider: 'deepseek-account' }
+  const okFlow = await runFlowCase({
+    runInit: async () => ({ ok: true, message: 'DSH ACP 已就绪', status: okStatus })
+  })
+  assertEq(okFlow.reloadCalls, 1, '成功分支只调用一次 reloadStatus')
+  assertEq(okFlow.banner, '', '成功分支横幅保持清空')
+  assertEq(okFlow.busyHistory.join(','), 'true,false', '成功后 busy 复位 false')
+  assertEq(okFlow.toasts[okFlow.toasts.length - 1].kind, 'success', '成功 toast 为 success')
+
+  const throwFlow = await runFlowCase({
+    runInit: async () => {
+      throw new Error('IPC boom')
+    }
+  })
+  assertEq(throwFlow.reloadCalls, 0, 'IPC 抛错时不调用 reloadStatus')
+  assertEq(throwFlow.banner, 'formatted:IPC boom', 'IPC 异常写入格式化错误横幅')
+  assertEq(throwFlow.busyHistory.join(','), 'true,false', 'IPC 异常后 busy 仍复位 false')
+  assertEq(throwFlow.toasts[throwFlow.toasts.length - 1].kind, 'error', 'IPC 异常 toast 为 error')
+  let throwFlowBanner = ''
+  let reloadThrowLastToastKind = ''
+
+  // 成功但 reloadStatus 自身抛错：不得被外层 catch 改写成「初始化失败」
+  const reloadThrowFlow = await executeAcpHarnessInit({
+    runInit: async () => ({ ok: true, message: 'init ok', status: { ready: true } }),
+    findTarget: () => undefined,
+    reloadStatus: async () => {
+      throw new Error('reload boom')
+    },
+    setBannerError: (message) => {
+      throwFlowBanner = message
+    },
+    toast: (_message, kind) => {
+      reloadThrowLastToastKind = kind
+    },
+    formatError: (value) => `formatted:${String(value)}`
+  }).then(() => null, (error) => error)
+  assertEq(reloadThrowFlow, null, '成功路径 reloadStatus 抛错不外抛')
+  assertEq(throwFlowBanner, '', '成功路径 reloadStatus 抛错不写失败横幅')
+  assertEq(reloadThrowLastToastKind, 'success', '成功路径 reloadStatus 抛错保留 success toast')
+
+  // 组件接线检查：initHarness 确实委托给上述被测纯函数（函数体到下一个 function 声明为止）
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'AgentsPage.vue'), 'utf-8')
+  assert(
+    pageSrc.includes("import { executeAcpHarnessInit } from './acpHarnessInit'"),
+    'AgentsPage.vue 引入 executeAcpHarnessInit'
+  )
+  const initStart = pageSrc.indexOf('async function initHarness(')
+  assert(initStart >= 0, 'AgentsPage.vue 含 initHarness')
+  const nextFnRel = pageSrc.slice(initStart + 10).indexOf('\nfunction ')
+  const initBlock = pageSrc.slice(
+    initStart,
+    nextFnRel >= 0 ? initStart + 10 + nextFnRel : undefined
+  )
+  assert(initBlock.includes('executeAcpHarnessInit({'), 'initHarness 委托给 executeAcpHarnessInit')
+  assert(initBlock.includes('reloadStatus: loadAcpStatus'), 'initHarness 注入 loadAcpStatus 作为 reload')
+  return 'DSH 探针超时/stderr 与前端流程行为 ✓'
+})
+
+await r.check('H5b', '探针脱敏全形态、32KB 环形边界半截 Key、CP936 解码与 initialize 末尾根因保留', async () => {
+  // 1) 脱敏纯函数直接测全形态密钥/令牌
+  const secretSamples = [
+    'ark-abcdef1234567890abcdef',
+    'ghp_1234567890abcdefABCDEF1234567890',
+    'github_pat_11ABCDEFGHIJ0_abcdefghijkl',
+    'UltraSecretKey9876543210',
+    'tokenSecret1234567890abcdef',
+    'f47ac10b58cc4372a5670e02b2c3d479',
+    'ab+cd/ef==',
+    'SHORT7',
+    'SECRETTAIL999',
+    'SLASHTAIL888',
+    'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+    'Passphrase With Spaces',
+    'abcd1234EFGH5678',
+    'abcdef1234567890XYZ',
+    'authorizationSecretValue999'
+  ]
+  const mixedText = [
+    'auth failed key ark-abcdef1234567890abcdef',
+    'token ghp_1234567890abcdefABCDEF1234567890',
+    'github_pat_11ABCDEFGHIJ0_abcdefghijkl',
+    'api_key=UltraSecretKey9876543210',
+    'access_token=tokenSecret1234567890abcdef',
+    'DEEPSEEK_API_KEY=f47ac10b58cc4372a5670e02b2c3d479',
+    '"token": "UltraSecretKey9876543210"',
+    'password = "Quoted Secret Passphrase With Spaces"',
+    'sk_live_abcd1234EFGH5678',
+    'glpat-abcdef1234567890XYZ',
+    'Authorization: Bearer authorizationSecretValue999',
+    'Bearer ab+cd/ef==',
+    'Bearer SHORT7',
+    'sk-abc.SECRETTAIL999',
+    'sk-abc/SLASHTAIL888',
+    'jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'
+  ].join(' | ')
+  const redactedMixed = redactAcpDiagnosticText(mixedText)
+  for (const sample of secretSamples) {
+    assert(!redactedMixed.includes(sample), `脱敏输出不得包含敏感片段：${sample}`)
+  }
+  assert(redactedMixed.includes('***'), '脱敏后保留 *** 占位符')
+
+  // 1b) 第二轮审查 N2 反例逐条锁定（引号 Bearer / 转义 JSON / 未闭合引号带空格 / 值内转义引号）
+  const n2Cases = [
+    {
+      name: 'quoted-bearer',
+      input: 'Authorization: Bearer "abcd1234efgh5678ijkl"',
+      forbidden: ['abcd1234efgh5678ijkl']
+    },
+    {
+      name: 'bare-quoted-bearer',
+      input: 'token is Bearer "abcd1234efgh5678ijkl" ok',
+      forbidden: ['abcd1234efgh5678ijkl']
+    },
+    {
+      name: 'escaped-json-key',
+      input: 'Error: {\\"DEEPSEEK_API_KEY\\":\\"f47ac10b58cc4372a5670e02b2c3d479\\"}',
+      forbidden: ['f47ac10b58cc4372a5670e02b2c3d479']
+    },
+    {
+      name: 'escaped-json-camel',
+      input: 'body={\\"apiKey\\":\\"PlainHexSecret99887766\\"}',
+      forbidden: ['PlainHexSecret99887766']
+    },
+    {
+      name: 'unclosed-quote-space',
+      input: 'DEEPSEEK_API_KEY="start with spaces f47ac10b58cc4372a5670e02b2c3d479',
+      forbidden: ['f47ac10b58cc4372a5670e02b2c3d479', 'start with spaces']
+    },
+    {
+      name: 'escaped-quote-inside',
+      input: 'api_key="abc\\"def123456789secret"',
+      forbidden: ['abc', 'def123456789secret']
+    },
+    {
+      name: 'double-quote-wrap',
+      input: 'api_key=""PlainHexSecret99887766" token="x"',
+      forbidden: ['PlainHexSecret99887766']
+    },
+    {
+      name: 'inner-esc-quote-before-brace',
+      input: 'password="\\"}-_PlainHexSecret99887766\'a|{"',
+      forbidden: ['PlainHexSecret99887766']
+    },
+    {
+      name: 'outer-json-wrapped-inner-json',
+      input: 'Error 401: {"err":"{\\"token\\":\\"my key PlainHexSecret99887766\\"}"}',
+      forbidden: ['PlainHexSecret99887766', 'my key']
+    }
+  ]
+  for (const item of n2Cases) {
+    const out = redactAcpDiagnosticText(item.input)
+    for (const frag of item.forbidden) {
+      assert(!out.includes(frag), `N2 反例 ${item.name} 脱敏后仍泄漏 ${frag}：${out}`)
+    }
+  }
+  // token_count / max_tokens 等正常字段不得被误伤
+  const normalStats = redactAcpDiagnosticText('token_count=1234 tokens=50 max_tokens=8192')
+  assertEq(normalStats, 'token_count=1234 tokens=50 max_tokens=8192', '正常 token 计数字段不误伤')
+
+  // 1c) N6 幂等（二次脱敏不得吃掉无空格紧跟 *** 后的 ,code 根因）、N7 bearer 赋值、SECRET_KEY 别名
+  const idemCases = [
+    '{"token":"sk-abcdef1234567890","code":"MODEL_TIMEOUT_ROOT_504","msg":"listingFailed"}',
+    'api_key="abc",code=VERIFY_ROOT_402',
+    '{"bearer":"OpaqueBearerToken99887766"}',
+    'bearer: OpaqueBearerToken99887766',
+    'bearer=OpaqueBearerToken99887766,next=1',
+    'SECRET_KEY=f47ac10b58cc4372a5670e02b2c3d479',
+    'Authorization: Bearer "abcd1234efgh5678ijkl"',
+    'token is normal text token_count=50'
+  ]
+  for (const sample of idemCases) {
+    const once = redactAcpDiagnosticText(sample)
+    const twice = redactAcpDiagnosticText(once)
+    assertEq(twice, once, `脱敏幂等：${sample} -> ${once} -> ${twice}`)
+  }
+  assert(!redactAcpDiagnosticText('{"bearer":"OpaqueBearerToken99887766"}').includes('OpaqueBearerToken99887766'), 'bearer JSON 赋值遮值')
+  assert(!redactAcpDiagnosticText('bearer: OpaqueBearerToken99887766').includes('OpaqueBearerToken99887766'), 'bearer YAML 赋值遮值')
+  assert(!redactAcpDiagnosticText('bearer=OpaqueBearerToken99887766&next=1').includes('OpaqueBearerToken99887766'), 'bearer= 赋值遮值')
+  assert(!redactAcpDiagnosticText('SECRET_KEY=f47ac10b58cc4372a5670e02b2c3d479').includes('f47ac10b58cc4372a5670e02b2c3d479'), 'SECRET_KEY 别名遮值')
+
+  // 2) 真探针子进程：32KB 截断切在密钥中段 + 末行根因哨兵
+  const probeTmp = mkdtempSync(join(tmpdir(), 'umi-acp-probe-h5b-'))
+  try {
+    const fakeScript = join(probeTmp, 'fake-h5b.mjs')
+    writeFileSync(
+      fakeScript,
+      [
+        'import process from "node:process"',
+        'const mode = process.argv[2]',
+        'const q = String.fromCharCode(34)',
+        'const bs = String.fromCharCode(92)',
+        'if (mode === "ring") {',
+        '  const keyBody = "Zx9Wv8Ut7Sr6Qp5On4Ml3Kj2Ih1Gf0Ea9z"',
+        '  const marker = "RING_TAIL_ROOT_CAUSE\\n"',
+        '  // 总长 34779：32KB 尾部窗口起点 S=2011，恰好落在 keyBody 第 8 个字符处（sk- 与前 8 字符在窗口外）；',
+        '  // 密钥后跟足够空格再跟短标记：若不做「跳过截断处残缺首 token」，折叠空白后 26 位密钥尾必然进入末尾摘要',
+        '  const spaceCount = 32776 - keyBody.length - marker.length',
+        '  const payload = "z".repeat(2000) + "sk-" + keyBody + " ".repeat(spaceCount) + marker',
+        '  process.stderr.write(payload, () => { process.stdin.resume(); setInterval(() => {}, 1000) })',
+        '} else if (mode === "hang-cause") {',
+        '  process.stderr.write("boot ".repeat(80) + "MODEL_LISTING_TIMEOUT_504\\n", () => { process.stdin.resume(); setInterval(() => {}, 1000) })',
+        '} else if (mode === "verify-cause") {',
+        '  process.stderr.write("verify ctx ".repeat(50) + "VERIFY_BALANCE_402_ROOT\\n", () => { process.stdin.resume(); setInterval(() => {}, 1000) })',
+        '} else if (mode === "ring-nowhite") {',
+        '  const keyBody = "m2Pq7Rv4Tx8Wy1Zb3Nc6Fd5Hg0Jk7Lq9Zz"',
+        '  const pre = "," + q + "token" + q + ":" + q',
+        '  const R = 32776 - keyBody.length',
+        '  const payload = "x".repeat(500) + "sk-" + keyBody + pre + "p".repeat(R - pre.length - 1) + q',
+        '  process.stderr.write(payload, () => { process.stdin.resume(); setInterval(() => {}, 1000) })',
+        '} else if (mode === "no-boundary-run") {',
+        '  const payload = "m".repeat(200) + "K3yB0dYFr4gM7nP9sT2vW5xZ8aC1eH4jL6" + "m".repeat(33400)',
+        '  process.stderr.write(payload, () => { process.stdin.resume(); setInterval(() => {}, 1000) })',
+        '} else if (mode === "compact-root") {',
+        '  const line = q + "err" + q + ":" + q + "bad " + q + "token" + q + ":" + q + "sk-abcdef1234567890" + q + "," + q + "code" + q + ":" + q + "COMPACT_JSON_ROOT_504" + q',
+        '  process.stderr.write(("{" + "k".repeat(400) + line + "\\n"), () => { process.stdin.resume(); setInterval(() => {}, 1000) })',
+        '} else if (mode === "exit-leaks") {',
+        '  const leaks = [',
+        '    "Authorization: Bearer " + q + "abcd1234efgh5678ijkl" + q,',
+        '    "cfg={" + bs + q + "DEEPSEEK_API_KEY" + bs + q + ":" + bs + q + "f47ac10b58cc4372a5670e02b2c3d479" + bs + q + "}",',
+        '    "DEEPSEEK_API_KEY=" + q + "start with spaces f47ac10b58cc4372a5670e02b2c3d479",',
+        '    "api_key=" + q + "abc" + bs + q + "def123456789secret" + q',
+        '  ].join(" | ")',
+        '  process.stderr.write(leaks + "\\n", () => process.exit(7))',
+        '} else if (mode === "mixed") {',
+        '  process.stderr.write(Buffer.from("node utf8 中文错误说明行 ok\\n", "utf8"), () => {',
+        '    // 模拟 cmd 层 GBK 字节行混在同一 stderr 流',
+        '    process.stderr.write(Buffer.from([0xcc, 0xd7, 0xbd, 0xd3, 0xd7, 0xd6, 0xd2, 0xd1, 0xb6, 0xcf, 0xbf, 0xaa, 10]))',
+        '  })',
+        '  setTimeout(() => process.exit(3), 150)',
+        '}'
+      ].join('\n'),
+      'utf8'
+    )
+    const fakeCmd = join(probeTmp, 'fake-h5b.cmd')
+    writeFileSync(fakeCmd, `@echo off\r\n"${process.execPath}" "%~dp0fake-h5b.mjs" %*\r\n`, 'utf8')
+
+    // 互不共享状态的独立探针子进程并发跑（缩短套件墙钟时间，超时预算不缩水）
+    const captureProbeError = (cmd, args, timeoutMs) =>
+      probeAcpHarness(cmd, args, probeTmp, timeoutMs).then(
+        () => '',
+        (error) => (error instanceof Error ? error.message : String(error))
+      )
+    const cpCmd = join(probeTmp, 'cp936-missing.cmd')
+    if (process.platform === 'win32') {
+      writeFileSync(cpCmd, '@echo off\r\nchcp 936 >nul\r\nnonexistent_cmd_umi_h5b_999\r\n', 'utf8')
+    }
+    const [ringMsg, nowhiteMsg, noBoundaryMsg, exitLeaksMsg, mixedMsg, cpMsg] = await Promise.all([
+      captureProbeError(fakeCmd, ['ring'], 4000),
+      captureProbeError(fakeCmd, ['ring-nowhite'], 4000),
+      captureProbeError(fakeCmd, ['no-boundary-run'], 4000),
+      captureProbeError(fakeCmd, ['exit-leaks'], 10_000),
+      captureProbeError(fakeCmd, ['mixed'], 10_000),
+      process.platform === 'win32'
+        ? captureProbeError(cpCmd, [], 10_000)
+        : Promise.resolve('')
+    ])
+
+    assert(ringMsg.includes('RING_TAIL_ROOT_CAUSE'), '32KB 环形截断后末尾根因标记仍在')
+    const ringKeyFragments = ['Zx9Wv8Ut7Sr6', 'Qp5On4Ml3Kj2', 'Ih1Gf0Ea9z', 'Ut7Sr6Qp5O']
+    for (const fragment of ringKeyFragments) {
+      assert(!ringMsg.includes(fragment), `半截密钥尾部片段不得泄漏进摘要：${fragment}`)
+    }
+
+    // 2b) 第二轮审查 N1 反例：32KB 窗口内无空白（紧凑 JSON）从密钥中段起，后续字段坍缩
+    assert(
+      !nowhiteMsg.includes('m2Pq7Rv4Tx8Wy1Zb3') &&
+        !nowhiteMsg.includes('Zb3Nc6Fd5') &&
+        !nowhiteMsg.includes('Fd5Hg0Jk7Lq9Zz'),
+      `N1 无空白窗口内半截密钥不得泄漏：${nowhiteMsg}`
+    )
+    assert(nowhiteMsg.includes('token=***'), `无空白窗口内后续 token 字段被正常脱敏：${nowhiteMsg}`)
+
+    // 2c) 32KB 窗口内连任何值边界分隔符都没有：宁可不附 stderr 摘要也不带残缺 token
+    assert(noBoundaryMsg.includes('ACP 握手超时'), `无边界超长串仍正常返回超时错误：${noBoundaryMsg}`)
+    assert(!noBoundaryMsg.includes('stderr 末尾'), `无边界超长串不附未经 token 对齐的 stderr 尾部：${noBoundaryMsg}`)
+
+    // 2d) N2 四种形态经真实 probe 子进程早退路径同样全部脱敏
+    for (const frag of [
+      'abcd1234efgh5678ijkl',
+      'f47ac10b58cc4372a5670e02b2c3d479',
+      'start with spaces',
+      'def123456789secret'
+    ]) {
+      assert(!exitLeaksMsg.includes(frag), `exit-leaks 真探针路径不得泄漏 ${frag}：${exitLeaksMsg}`)
+    }
+
+    // 3) initializeDsh：首探针超时（注入 probe 走真 probeAcpHarness 子进程，短 timeoutMs 免等 60s）
+    const dshHome = resolve(tmpdir(), 'umi-fake-dsh-h5b')
+    const profilePath = join(dshHome, 'profiles', 'acp', 'package.json')
+    const patchPath = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml')
+    const credentialsPath = join(dshHome, '.credentials.yaml')
+    const initialPatch = '[]\n'
+    const patchTexts = new Map([
+      [profilePath, '{"name":"dsh-profile-acp"}'],
+      [patchPath, initialPatch],
+      [
+        credentialsPath,
+        'version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\nrefs:\n'
+      ]
+    ])
+    const goodProbe = {
+      agentInfo: {},
+      authMethods: [],
+      current: { provider: 'deepseek-account', model: 'deepseek-flash' },
+      models: [{ provider: 'deepseek-account', model: 'deepseek-flash' }]
+    }
+    const clientForProbe = (probeImpl) =>
+      createAcpHarnessClient({
+        commandExists: (command) => command === 'dsh',
+        findCommand: () => fakeCmd,
+        run: async () => ({
+          code: 0,
+          stdout: '- id: acp\n  config:\n    provider: deepseek-official\n    model: deepseek-v4-flash\n',
+          stderr: ''
+        }),
+        probe: probeImpl,
+        readText: (path) => (patchTexts.has(path) ? patchTexts.get(path) : null),
+        writeText: (path, content) => {
+          patchTexts.set(path, content)
+        },
+        removeText: (path) => {
+          patchTexts.delete(path)
+        },
+        env: (name) => (name === 'DSH_HOME' ? dshHome : undefined),
+        homeDir: () => 'C:/fake-home',
+        cwd: () => 'C:/fake-cwd'
+      })
+
+    const firstInit = await clientForProbe((_cmd, _args, _cwd, timeoutMs) =>
+      probeAcpHarness(fakeCmd, ['hang-cause'], probeTmp, Math.min(timeoutMs, 2500))
+    ).initialize({ id: 'dsh', command: 'dsh', args: ['--profile', 'acp'], detected: true })
+    assertEq(firstInit.ok, false, '首探针超时初始化失败')
+    assert(
+      firstInit.message.includes('MODEL_LISTING_TIMEOUT_504'),
+      `首探针 result.message 保尾根因未被 errorText 切掉：${firstInit.message}`
+    )
+    assert(firstInit.status.error.includes('MODEL_LISTING_TIMEOUT_504'), '首探针 status.error 含末尾根因')
+
+    // 3b) N6 端到端：紧凑 JSON 根因 code 紧跟在 token 值后无空格，经过探针脱敏 + errorText 二次脱敏后仍保留
+    const compactInit = await clientForProbe((_cmd, _args, _cwd, timeoutMs) =>
+      probeAcpHarness(fakeCmd, ['compact-root'], probeTmp, Math.min(timeoutMs, 2500))
+    ).initialize({ id: 'dsh', command: 'dsh', args: ['--profile', 'acp'], detected: true })
+    assertEq(compactInit.ok, false, '紧凑 JSON 场景初始化失败符合预期')
+    assert(
+      compactInit.message.includes('COMPACT_JSON_ROOT_504'),
+      `紧凑 JSON 根因不得被二次脱敏吞掉：${compactInit.message}`
+    )
+
+    // 4) 写后校验（第二次 probe）真实子进程失败：横幅 message 与卡片 error 都带根因且 patch 回滚
+    let callCount = 0
+    const verifyInit = await clientForProbe((_cmd, _args, _cwd, timeoutMs) => {
+      callCount += 1
+      if (callCount === 1) return Promise.resolve(goodProbe)
+      return probeAcpHarness(fakeCmd, ['verify-cause'], probeTmp, Math.min(timeoutMs, 2500))
+    }).initialize({ id: 'dsh', command: 'dsh', args: ['--profile', 'acp'], detected: true })
+    assertEq(verifyInit.ok, false, '写后校验失败初始化 ok=false')
+    assert(
+      verifyInit.message.includes('VERIFY_BALANCE_402_ROOT'),
+      `写后校验失败 result.message（横幅/Toast 文案）含 stderr 根因：${verifyInit.message}`
+    )
+    assert(
+      verifyInit.status.error.includes('VERIFY_BALANCE_402_ROOT'),
+      '写后校验失败 status.error 同样含 stderr 根因'
+    )
+    assertEq(patchTexts.get(patchPath), initialPatch, '写后校验失败后 patch 已回滚原内容')
+
+    // 5b) UTF-8 与 GBK 行混流：两行各自按原编码解码，互不误转
+    assert(mixedMsg.includes('中文错误说明行'), `UTF-8 行在 GBK 混流中保持可读：${mixedMsg}`)
+    assert(mixedMsg.includes('套接字已断开'), `GBK 行在 UTF-8 混流中正确回退解码：${mixedMsg}`)
+
+    // 5) Windows cmd.exe CP936 stderr 不再被 UTF-8 解成  乱码
+    if (process.platform === 'win32') {
+      assert(!cpMsg.includes('\uFFFD'), `CP936 stderr 解码不含替换符：${cpMsg}`)
+      assert(
+        cpMsg.includes('不是内部或外部命令') || cpMsg.toLowerCase().includes('not recognized'),
+        `CP936 命令找不到提示可读：${cpMsg}`
+      )
+    }
+  } finally {
+    let cleaned = false
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        rmSync(probeTmp, { recursive: true, force: true })
+      } catch {
+        /* 下一轮重试 */
+      }
+      if (!existsSync(probeTmp)) {
+        cleaned = true
+        break
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 200))
+    }
+    if (!cleaned) {
+      console.warn(`[agents.accept] H5b 临时目录未能在重试后清理：${probeTmp}`)
+    }
+  }
+  return '脱敏全形态 / 32KB 半截 Key / CP936 / 根因保尾 ✓'
 })
 
 await r.check('IPC6', 'IPC ACP：status/setup 信封与透传', async () => {

@@ -502,6 +502,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { showToast } from '@/composables/useToast'
+import { executeAcpHarnessInit } from './acpHarnessInit'
 import type {
   AcpStatusView,
   AgentChannelView,
@@ -728,20 +729,21 @@ async function setupAcp(): Promise<void> {
 
 async function initHarness(agentId: string): Promise<void> {
   if (harnessBusy.value[agentId]) return
-  harnessBusy.value = { ...harnessBusy.value, [agentId]: true }
-  acpError.value = ''
-  try {
-    const result = await window.api.agents.acp.initHarness(agentId)
-    const target = acpStatus.value?.agents.find((agent) => agent.id === agentId)
-    if (target) target.harness = result.status
-    showToast(result.message, result.ok ? 'success' : 'warning')
-    await loadAcpStatus()
-  } catch (value) {
-    acpError.value = errorMessage(value, '初始化 ACP harness 失败')
-    showToast(acpError.value, 'error')
-  } finally {
-    harnessBusy.value = { ...harnessBusy.value, [agentId]: false }
-  }
+  const label = acpStatus.value?.agents.find((agent) => agent.id === agentId)?.label ?? agentId
+  await executeAcpHarnessInit({
+    runInit: () => window.api.agents.acp.initHarness(agentId),
+    findTarget: () => acpStatus.value?.agents.find((agent) => agent.id === agentId),
+    reloadStatus: loadAcpStatus,
+    setBannerError: (message) => {
+      acpError.value = message
+    },
+    toast: (message, kind) => showToast(message, kind),
+    formatError: (value) => errorMessage(value, '初始化 ACP harness 失败'),
+    onBusyChange: (busy) => {
+      harnessBusy.value = { ...harnessBusy.value, [agentId]: busy }
+    },
+    pendingHint: `正在初始化 ${label}：冷启动与写后校验最长可能需要约 2–3 分钟，请稍候`
+  })
 }
 
 function scrollChatToBottom(): void {
