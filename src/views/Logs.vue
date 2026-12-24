@@ -135,6 +135,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import { useClawStore } from '@/stores/claw'
 import { useApprovalsStore } from '@/stores/approvals'
+import { mergeLogEntries } from './logsMerge'
 
 const clawStore = useClawStore()
 const approvalsStore = useApprovalsStore()
@@ -359,22 +360,9 @@ async function exportDiagnostics() {
 
 onMounted(async () => {
   // 初次加载历史日志：主进程环形缓冲与 IPC 实时订阅是同一批数据，直接追加会把重合段
-  // 重复塞进 store（每次进入本页都叠一遍）。按 type+time+line（含同键出现序号）去重后
-  // 再按时间合并；实时日志沿用环缓冲的 time，正常重合段能稳定折叠。
+  // 重复塞进 store（每次进入本页都叠一遍）。合并规则见 logsMerge（可被验收直接测）。
   const logs = await window.api.log.getLogs()
-  const merged = new Map<string, (typeof logs)[number]>()
-  // 每个来源各自计数：同一 base 在历史与实时各出现一次 → 都是 #1，合并后折叠；
-  // 真重复（同毫秒同文案）在任一来源出现 N 次 → 保留 #1..#N。
-  for (const source of [logs, clawStore.logs]) {
-    const occurrences = new Map<string, number>()
-    for (const l of source) {
-      const base = `${l.type}|${l.time}|${l.line}`
-      const nth = (occurrences.get(base) ?? 0) + 1
-      occurrences.set(base, nth)
-      merged.set(`${base}#${nth}`, l)
-    }
-  }
-  const ordered = [...merged.values()].sort((a, b) => a.time - b.time)
+  const ordered = mergeLogEntries(logs, clawStore.logs)
   clawStore.clearLogs()
   ordered.forEach((l) => clawStore.addLog(l))
   nextTick(() => {

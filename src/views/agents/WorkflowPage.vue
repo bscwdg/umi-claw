@@ -32,18 +32,18 @@
       <div class="card workflow-stat">
         <span class="text-sm text-muted">活跃运行</span>
         <strong class="workflow-stat-value">{{ stats.active }}</strong>
-        <span class="text-muted text-sm workflow-stat-sub">状态为 active / running 或带活动 Run</span>
+        <span class="text-muted text-sm workflow-stat-sub">按当前筛选：状态为 active / running 或带活动 Run</span>
       </div>
       <div class="card workflow-stat">
         <span class="text-sm text-muted">子代理会话</span>
         <strong class="workflow-stat-value">{{ stats.subagents }}</strong>
-        <span class="text-muted text-sm workflow-stat-sub">来自 sessions 元数据</span>
+        <span class="text-muted text-sm workflow-stat-sub">按当前筛选：来自 sessions 元数据</span>
       </div>
       <div class="card workflow-stat">
         <span class="text-sm text-muted">Token 消耗</span>
         <strong class="workflow-stat-value">{{ formatTokens(stats.totalTokens) }}</strong>
         <span class="text-muted text-sm workflow-stat-sub">
-          新鲜计数 {{ formatTokens(stats.freshTokens) }}
+          按当前筛选 · 新鲜计数 {{ formatTokens(stats.freshTokens) }}
         </span>
       </div>
     </div>
@@ -62,7 +62,7 @@
             <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
           </div>
         </div>
-        <div class="workflow-filter-row" aria-label="流程状态筛选">
+        <div class="workflow-filter-row" role="group" aria-label="流程状态筛选">
           <span class="text-muted text-sm">筛选</span>
           <label v-for="option in FILTER_OPTIONS" :key="option.value" class="workflow-filter-item">
             <input v-model="stateFilter" type="checkbox" :value="option.value" />
@@ -70,7 +70,11 @@
           </label>
           <span class="text-muted text-sm">
             显示 {{ filteredSessions.length }} / {{ sessions.length }}
+            <template v-if="contextSessions.length > filteredSessions.length">
+              （含父上下文 {{ contextSessions.length - filteredSessions.length }}）
+            </template>
           </span>
+          <button type="button" class="btn btn-sm" @click="selectAllStates">全选</button>
         </div>
         <span v-if="snapshotHasMore" class="badge badge-yellow workflow-more-badge">
           快照还有更多会话未展示
@@ -109,16 +113,18 @@
                 'workflow-node-active': nodeState(item.node.session) === 'active',
                 'workflow-node-done': nodeState(item.node.session) === 'done',
                 'workflow-node-error': nodeState(item.node.session) === 'error',
-                'workflow-node-selected': item.node.session.key === selectedKey
+                'workflow-node-selected': item.node.session.key === selectedKey,
+                'workflow-node-context': !filteredSessions.some((session) => session.key === item.node.session.key)
               }"
               :style="{ left: item.x + 'px', top: item.y + 'px' }"
               :aria-label="nodeTooltip(item.node.session)"
+              :aria-pressed="item.node.session.key === selectedKey"
               role="button"
               tabindex="0"
-              @mouseenter="hoveredKey = item.node.session.key"
-              @mouseleave="hoveredKey = ''"
-              @focus="hoveredKey = item.node.session.key"
-              @blur="hoveredKey = ''"
+              @mouseenter="showHover(item.node.session.key, $event)"
+              @mouseleave="scheduleHideHover"
+              @focus="focusNode(item.node.session.key, $event)"
+              @blur="blurNode"
               @click="selectedKey = item.node.session.key"
               @keydown.enter.prevent="selectedKey = item.node.session.key"
               @keydown.space.prevent="selectedKey = item.node.session.key"
@@ -134,7 +140,14 @@
             </div>
           </div>
         </div>
-        <div v-if="hoveredSession" class="workflow-hover-card" role="tooltip">
+        <div
+          v-if="hoveredSession"
+          class="workflow-hover-card"
+          role="tooltip"
+          :style="hoverCardStyle"
+          @mouseenter="cancelHideHover"
+          @mouseleave="scheduleHideHover"
+        >
           <div class="workflow-hover-head">
             <strong>{{ hoveredSession.agentId }}</strong>
             <span class="workflow-node-status">{{ statusLabel(hoveredSession) }}</span>
@@ -343,6 +356,9 @@ const logs = ref<WorkflowLogEntry[]>([])
 const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(['active'])
 const selectedKey = ref('')
 const hoveredKey = ref('')
+const focusedKey = ref('')
+const hoverCardStyle = ref<Record<string, string>>({})
+let hoverHideTimer: ReturnType<typeof setTimeout> | null = null
 const error = ref('')
 const connection = ref<'connecting' | 'online' | 'offline'>('connecting')
 const snapshotHasMore = ref(false)
@@ -350,17 +366,37 @@ const routeStatus = ref<WorkflowRouteStatusView | null>(null)
 const logListRef = ref<HTMLOListElement | null>(null)
 let workflowCleanup: (() => void) | null = null
 let logSeq = 0
+let focusedElement: HTMLElement | null = null
 
 const filteredSessions = computed(() =>
   sessions.value.filter((session) => stateFilter.value.includes(nodeState(session)))
 )
-const forest = computed(() => buildWorkflowForest(filteredSessions.value))
-const stats = computed(() => summarizeWorkflow(sessions.value))
+// 过滤只筛“展示的节点”，但把被过滤父链作为上下文节点保留，避免子代理被画成根、连线丢失
+const contextSessions = computed(() => {
+  const included = new Map(filteredSessions.value.map((session) => [session.key, session]))
+  const byKey = new Map(sessions.value.map((session) => [session.key, session]))
+  for (const session of filteredSessions.value) {
+    let parentKey = session.parentSessionKey || session.spawnedBy
+    const seen = new Set<string>()
+    while (parentKey && !included.has(parentKey) && !seen.has(parentKey)) {
+      seen.add(parentKey)
+      const parent = byKey.get(parentKey)
+      if (!parent) break
+      included.set(parent.key, parent)
+      parentKey = parent.parentSessionKey || parent.spawnedBy
+    }
+  }
+  return sessions.value.filter((session) => included.has(session.key))
+})
+const forest = computed(() => buildWorkflowForest(contextSessions.value))
+const stats = computed(() => summarizeWorkflow(filteredSessions.value))
 const selected = computed(
-  () => filteredSessions.value.find((session) => session.key === selectedKey.value) ?? null
+  () => contextSessions.value.find((session) => session.key === selectedKey.value) ?? null
 )
+// hover 优先于 focus：点击节点会原生 focus，之后 hover 其它节点仍应显示被 hover 的内容
+const activeHoverKey = computed(() => hoveredKey.value || focusedKey.value)
 const hoveredSession = computed(
-  () => filteredSessions.value.find((session) => session.key === hoveredKey.value) ?? null
+  () => contextSessions.value.find((session) => session.key === activeHoverKey.value) ?? null
 )
 const currentSession = computed(
   () =>
@@ -461,16 +497,18 @@ function isActive(session: WorkflowSessionView): boolean {
   )
 }
 
+function isErrorStatus(status?: string): boolean {
+  return (
+    status === 'error' ||
+    status === 'failed' ||
+    status === 'timeout' ||
+    status === 'killed' ||
+    status === 'aborted'
+  )
+}
+
 function nodeState(session: WorkflowSessionView): 'active' | 'done' | 'error' | 'idle' {
-  if (
-    session.status === 'error' ||
-    session.status === 'failed' ||
-    session.status === 'timeout' ||
-    session.status === 'killed' ||
-    session.status === 'aborted'
-  ) {
-    return 'error'
-  }
+  if (isErrorStatus(session.status)) return 'error'
   if (session.subagentRunState === 'interrupted' || session.subagentRunState === 'paused') {
     return 'idle'
   }
@@ -486,6 +524,9 @@ function nodeState(session: WorkflowSessionView): 'active' | 'done' | 'error' | 
 }
 
 function statusLabel(session: WorkflowSessionView): string {
+  if (isErrorStatus(session.status)) {
+    return STATUS_LABELS[session.status ?? ''] ?? session.status ?? '错误'
+  }
   if (session.subagentRunState) {
     return STATUS_LABELS[session.subagentRunState] ?? session.subagentRunState
   }
@@ -506,7 +547,12 @@ function nodeTooltip(session: WorkflowSessionView): string {
     `模型：${formatModel(session)}`,
     `Token：${formatTokens(session.totalTokens)}（上下文 ${formatTokens(session.contextTokens)}）`,
     `父会话：${session.parentSessionKey || session.spawnedBy || '—'}`,
-    `派生深度：${session.spawnDepth ?? 0}`
+    `派生深度：${session.spawnDepth ?? 0}`,
+    `上下文：${
+      filteredSessions.value.some((item) => item.key === session.key)
+        ? '当前筛选'
+        : '父链上下文（不在当前筛选）'
+    }`
   ].join('\n')
 }
 
@@ -545,31 +591,97 @@ function errorMessage(value: unknown, fallback: string): string {
   return value instanceof Error && value.message ? value.message : fallback
 }
 
+function cancelHideHover(): void {
+  if (hoverHideTimer) {
+    clearTimeout(hoverHideTimer)
+    hoverHideTimer = null
+  }
+}
+
+function scheduleHideHover(): void {
+  cancelHideHover()
+  hoverHideTimer = setTimeout(() => {
+    hoverHideTimer = null
+    hoveredKey.value = ''
+    if (focusedKey.value && focusedElement) placeHoverCard(focusedElement)
+  }, 180)
+}
+
+function placeHoverCard(el: HTMLElement): void {
+  const rect = el.getBoundingClientRect()
+  const cardWidth = Math.min(320, window.innerWidth - 16)
+  const cardHeight = 300
+  let left = rect.right + 10
+  if (left + cardWidth > window.innerWidth - 8) left = rect.left - cardWidth - 10
+  left = Math.max(8, left)
+  let top = rect.top
+  if (top + cardHeight > window.innerHeight - 8) {
+    top = Math.max(8, window.innerHeight - cardHeight - 8)
+  }
+  top = Math.max(8, top)
+  const maxHeight = Math.max(120, window.innerHeight - top - 8)
+  hoverCardStyle.value = { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` }
+}
+
+function showHover(key: string, event: MouseEvent): void {
+  cancelHideHover()
+  hoveredKey.value = key
+  placeHoverCard(event.currentTarget as HTMLElement)
+}
+
+function focusNode(key: string, event: FocusEvent): void {
+  focusedKey.value = key
+  focusedElement = event.currentTarget as HTMLElement
+  placeHoverCard(focusedElement)
+}
+
+function blurNode(): void {
+  focusedKey.value = ''
+  focusedElement = null
+}
+
+function selectAllStates(): void {
+  stateFilter.value = FILTER_OPTIONS.map((option) => option.value)
+}
+
+function pruneHoverState(): void {
+  const keys = new Set(contextSessions.value.map((session) => session.key))
+  if (hoveredKey.value && !keys.has(hoveredKey.value)) hoveredKey.value = ''
+  if (focusedKey.value && !keys.has(focusedKey.value)) {
+    focusedKey.value = ''
+    focusedElement = null
+  }
+}
+
 function selectFirstIfNeeded(): void {
   if (
     selectedKey.value &&
-    filteredSessions.value.some((session) => session.key === selectedKey.value)
+    contextSessions.value.some((session) => session.key === selectedKey.value)
   ) {
     return
   }
   selectedKey.value =
     filteredSessions.value.find((session) => isActive(session))?.key ??
     filteredSessions.value[0]?.key ??
+    contextSessions.value[0]?.key ??
     ''
 }
 
 watch(
   stateFilter,
   () => {
+    cancelHideHover()
     hoveredKey.value = ''
+    focusedKey.value = ''
+    focusedElement = null
     selectFirstIfNeeded()
-  },
-  { deep: true }
+  }
 )
 
 function applySnapshot(snapshot: WorkflowSnapshotView): void {
   sessions.value = snapshot.sessions
   snapshotHasMore.value = snapshot.hasMore
+  pruneHoverState()
   selectFirstIfNeeded()
 }
 
@@ -578,6 +690,7 @@ function upsertRows(rows: WorkflowSessionView[]): void {
   const map = new Map(sessions.value.map((session) => [session.key, session]))
   for (const row of rows) map.set(row.key, row)
   sessions.value = [...map.values()]
+  pruneHoverState()
   selectFirstIfNeeded()
 }
 
@@ -589,7 +702,10 @@ function handleSessionChanged(change: {
   if (change.deletedKey) {
     const before = sessions.value.length
     sessions.value = sessions.value.filter((session) => session.key !== change.deletedKey)
-    if (sessions.value.length !== before) selectFirstIfNeeded()
+    if (sessions.value.length !== before) {
+      pruneHoverState()
+      selectFirstIfNeeded()
+    }
   }
 }
 
@@ -619,6 +735,10 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
     connection.value = 'connecting'
     sessions.value = []
     selectedKey.value = ''
+    cancelHideHover()
+    hoveredKey.value = ''
+    focusedKey.value = ''
+    focusedElement = null
     snapshotHasMore.value = false
     return
   }
@@ -641,6 +761,19 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
   }
 }
 
+function handleViewportChange(event: Event): void {
+  const target = event.target
+  if (target instanceof HTMLElement) {
+    // 卡片自身滚动/日志自动滚动不属于画布或页面滚动，不能把悬停卡关掉
+    if (target.closest('.workflow-hover-card') || target.closest('.workflow-logs')) return
+  }
+  if (hoveredKey.value) {
+    scheduleHideHover()
+    return
+  }
+  if (focusedKey.value && focusedElement) placeHoverCard(focusedElement)
+}
+
 async function refresh(): Promise<void> {
   try {
     routeStatus.value = await window.api.agents.workflow.start()
@@ -660,10 +793,15 @@ async function openWeb(): Promise<void> {
 
 onMounted(() => {
   workflowCleanup = window.api.agents.workflow.onEvent(handleWorkflowEvent)
+  window.addEventListener('scroll', handleViewportChange, true)
+  window.addEventListener('resize', handleViewportChange)
   void refresh()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('scroll', handleViewportChange, true)
+  window.removeEventListener('resize', handleViewportChange)
+  cancelHideHover()
   workflowCleanup?.()
   workflowCleanup = null
   void window.api.agents.workflow.stop().catch(() => {

@@ -15,6 +15,9 @@ import { Recorder, assert, assertEq, assertDeepEq, bundleEntry, printResult, rep
 const mod = await import(
   pathToFileURL(bundleEntry('electron/main/startup/logForwarding.ts', 'c-log-forwarding.mjs')).href
 )
+const { mergeLogEntries } = await import(
+  pathToFileURL(bundleEntry('src/views/logsMerge.ts', 'logs-merge.mjs')).href
+)
 const r = new Recorder('startup-log-forwarding')
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8')
 
@@ -92,6 +95,23 @@ await r.check('L1', '转发：claw/channel 日志、download 进度都进窗口�
   assert(
     emitCalls.every((line) => line.includes('entry.time')),
     '每处日志 emit 都带环形缓冲 entry.time（否则历史/实时去重回归测试抓不到）'
+  )
+  const a = { line: 'same', type: 'stdout', time: 10 }
+  const b = { line: 'other', type: 'stderr', time: 20 }
+  const merged = mergeLogEntries([a, b], [a, b])
+  assertEq(merged.length, 2, '历史与实时重合段折叠为 2 条')
+  const dup = mergeLogEntries([a, a], [a])
+  assertEq(dup.length, 2, '同毫秒同文案真重复保留 2 条')
+  assertDeepEq(
+    mergeLogEntries([b, a], []).map((entry) => entry.time),
+    [10, 20],
+    '反向输入也按时间排序'
+  )
+  const logsVue = read('src/views/Logs.vue')
+  assert(logsVue.includes('mergeLogEntries(logs, clawStore.logs)'), 'Logs.vue 调用合并 helper')
+  assert(
+    logsVue.includes('clawStore.clearLogs()') && logsVue.includes('ordered.forEach('),
+    '合并结果回填 store（去重后不再重复追加）'
   )
   return '日志/进度转发 ✓'
 })

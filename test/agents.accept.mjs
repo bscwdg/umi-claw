@@ -2701,11 +2701,19 @@ await r.check('H3', 'service：ACP 状态补 harness、初始化并发去重、�
     configText: () =>
       JSON.stringify({
         acp: { enabled: true, backend: 'acpx' },
+        agents: {
+          defaults: { workspace: workspaceDir },
+          ...(multiAgent ? { entries: { feiyu: { workspace: 'C:/fake-feiyu' } } } : {})
+        },
         plugins: { entries: { acpx: { enabled: true } } }
       }),
     commandExists: (command) => command === 'dsh',
     acpHarness: {
       async detect(target) {
+        if (target.id === 'dsh') {
+          assertEq(target.workspace, expectedWorkspace, 'harness target 带主 Agent workspace')
+          if (multiAgent) multiWorkspaceChecked = true
+        }
         return target.id === 'dsh' ? harnessStatus : null
       },
       async initialize(target) {
@@ -2724,6 +2732,10 @@ await r.check('H3', 'service：ACP 状态补 harness、初始化并发去重、�
     undefined,
     'Claude 未接入 harness 检测'
   )
+  multiAgent = true
+  expectedWorkspace = join(workspaceDir, 'main')
+  await service.getAcpStatus()
+  assertEq(multiWorkspaceChecked, true, '多 Agent roster 下 main workspace 追加 /main')
   const first = service.initializeAcpHarness('dsh')
   const second = service.initializeAcpHarness('dsh')
   release()
@@ -2746,6 +2758,7 @@ await r.check('H3', 'service：ACP 状态补 harness、初始化并发去重、�
     'VALIDATION_ERROR',
     '空 Agent ID 拒绝'
   )
+  rmSync(workspaceDir, { recursive: true, force: true })
   return 'DSH harness service ✓'
 })
 
@@ -3220,6 +3233,22 @@ await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workb
   const page = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'WorkflowPage.vue'), 'utf8')
   assert(page.includes('workflow.onEvent'), '页面订阅实时事件')
   assert(page.includes('session-message') || page.includes('session.message'), '页面展示消息日志')
+  assert(page.includes('contextSessions'), '筛选保留父链上下文节点')
+  assert(page.includes('summarizeWorkflow(filteredSessions.value)'), '统计按当前筛选口径')
+  assert(page.includes('hoveredKey.value || focusedKey.value'), 'hover 优先于 focus，避免卡片内容/位置错位')
+  assert(page.includes('role="group"') && page.includes('selectAllStates'), '筛选区可访问性与全选入口')
+  assert(page.includes('aria-pressed'), '节点选中态暴露给读屏')
+  assert(
+    page.includes("target.closest('.workflow-hover-card')") &&
+      page.includes("target.closest('.workflow-logs')"),
+    '悬停卡/日志滚动不得关闭悬停卡'
+  )
+  assert(
+    page.includes(
+      '  if (hoveredKey.value) {\n    scheduleHideHover()\n    return\n  }\n  if (focusedKey.value && focusedElement) placeHoverCard(focusedElement)'
+    ),
+    'focus-only 卡片在滚动/resize 后重定位，hover 时先隐藏再切 focus'
+  )
   const app = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf8')
   assert(app.includes("to: '/agents/workflow'"), '导航有工作流入口')
   const router = readFileSync(join(repoRoot, 'src', 'renderer', 'main.ts'), 'utf8')
