@@ -860,16 +860,30 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   const runtimeDir = join(sandbox, 'cache')
   mkdirSync(runtimeDir, { recursive: true })
   const runtimeFile = join(runtimeDir, 'gateway-runtime.json')
+  const fakeAcpHomeEnv = {
+    DSH_HOME: 'C:/fake-dsh',
+    CODEX_HOME: 'C:/fake-codex',
+    CLAUDE_CONFIG_DIR: 'C:/fake-claude',
+    QODER_CONFIG_DIR: 'C:/fake-qoder',
+    QODERCN_CONFIG_DIR: 'C:/fake-qoder-cn',
+    TRAE_HOME: 'C:/fake-trae'
+  }
   writeFileSync(
     runtimeFile,
-    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, logFile: join(sandbox, 'gw.log'), dshHome: 'C:/fake-dsh', nodeIntegrity: 'medium' })
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, logFile: join(sandbox, 'gw.log'), dshHome: 'C:/fake-dsh', nodeIntegrity: 'medium', acpHomeEnv: fakeAcpHomeEnv })
   )
-  const makeCm = (keep) =>
-    new ClawManager({
+  const makeCm = (keep) => {
+    const instance = new ClawManager({
       getDataDir: () => sandbox,
       getNodePath: () => process.execPath,
       getConfig: () => ({ port: 3213, keepGatewayOnQuit: keep })
     })
+    instance._readAcpHomeEnv = () => fakeAcpHomeEnv
+    // 与 fixture 的 dshHome='C:/fake-dsh' 对齐：否则未显式打桩 _readDshHome 的用例会永远先命中 dshMismatch，
+    // 把 acpHomeMismatch / nodeIntegrity 分支全遮蔽成假绿（审查 F1/F2 实测变异存活）
+    instance._readDshHome = () => 'C:/fake-dsh'
+    return instance
+  }
 
   // 1) 复用：健康 + 进程存活 → 直接 running/ready，不 spawn
   const cm = makeCm(true)
@@ -903,6 +917,7 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   assertEq(runtime.openclawVersion, '2026.test.1', '运行时描述必须写 openclawVersion')
   assertEq(runtime.dshHome, 'C:/fake-dsh', '运行时描述必须写 dshHome（跨版本复用校验）')
   assertEq(runtime.nodeIntegrity, 'medium', '运行时描述必须写便携 Node 完整性')
+  assertDeepEq(runtime.acpHomeEnv, fakeAcpHomeEnv, '运行时描述必须写 acpHomeEnv（ACP home 环境复用指纹）')
   await cm.stop()
   assertEq(cm.getStatus().running, false, 'stop 后不再运行')
   assert(!existsSync(runtimeFile), 'stop 后运行时描述应清理')
@@ -946,7 +961,7 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
   // 2d) 旧网关描述缺 dshHome 字段：同样视为不一致，owner 一致才杀
   writeFileSync(
     runtimeFile,
-    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true })
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, nodeIntegrity: 'medium', acpHomeEnv: fakeAcpHomeEnv })
   )
   const cmMissingDsh = makeCm(true)
   cmMissingDsh._fetchHealthOk = async () => true
@@ -973,15 +988,21 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
       detached: true,
       logFile: join(sandbox, 'gw.log'),
       dshHome: 'C:/fake-dsh',
-      nodeIntegrity: 'low'
+      nodeIntegrity: 'low',
+      acpHomeEnv: fakeAcpHomeEnv
     })
   )
   const cmIntegrity = makeCm(true)
   cmIntegrity._fetchHealthOk = async () => true
+  cmIntegrity._fetchReadyOk = async () => true
   cmIntegrity._isPidAlive = () => true
   cmIntegrity._findPidListeningOnPort = async () => 4321
   cmIntegrity._readDshHome = () => 'C:/fake-dsh'
   cmIntegrity._clearGatewayRuntime = () => undefined
+  cmIntegrity._startGatewayLogTails = () => undefined
+  cmIntegrity._stopGatewayLogTails = () => undefined
+  cmIntegrity._startAdoptedHealthWatch = () => undefined
+  cmIntegrity._stopAdoptedHealthWatch = () => undefined
   let integrityKilled = 0
   cmIntegrity._killAdoptedProcess = async () => {
     integrityKilled += 1
@@ -1004,15 +1025,21 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
       startedAt: Date.now(),
       detached: true,
       logFile: join(sandbox, 'gw.log'),
-      dshHome: 'C:/fake-dsh'
+      dshHome: 'C:/fake-dsh',
+      acpHomeEnv: fakeAcpHomeEnv
     })
   )
   const cmOldIntegrity = makeCm(true)
   cmOldIntegrity._fetchHealthOk = async () => true
+  cmOldIntegrity._fetchReadyOk = async () => true
   cmOldIntegrity._isPidAlive = () => true
   cmOldIntegrity._findPidListeningOnPort = async () => 4321
   cmOldIntegrity._readDshHome = () => 'C:/fake-dsh'
   cmOldIntegrity._clearGatewayRuntime = () => undefined
+  cmOldIntegrity._startGatewayLogTails = () => undefined
+  cmOldIntegrity._stopGatewayLogTails = () => undefined
+  cmOldIntegrity._startAdoptedHealthWatch = () => undefined
+  cmOldIntegrity._stopAdoptedHealthWatch = () => undefined
   let oldIntegrityKilled = 0
   cmOldIntegrity._killAdoptedProcess = async () => {
     oldIntegrityKilled += 1
@@ -1024,6 +1051,134 @@ await rec.check('keep-gateway', '保留网关：复用健康的后台网关 + �
     '缺 nodeIntegrity 的旧描述不复用'
   )
   assertEq(oldIntegrityKilled, 1, 'owner 一致时结束缺完整性记录的旧网关')
+
+  // 2g) 旧网关描述只缺 acpHomeEnv（dshHome/nodeIntegrity 均匹配）：也不复用，owner 确认才杀旧进程
+  writeFileSync(
+    runtimeFile,
+    JSON.stringify({
+      version: 1,
+      pid: 4321,
+      port: 3213,
+      startedAt: Date.now(),
+      detached: true,
+      logFile: join(sandbox, 'gw.log'),
+      dshHome: 'C:/fake-dsh',
+      nodeIntegrity: 'medium'
+    })
+  )
+  const cmNoAcpEnv = makeCm(true)
+  cmNoAcpEnv._fetchHealthOk = async () => true
+  cmNoAcpEnv._fetchReadyOk = async () => true
+  cmNoAcpEnv._isPidAlive = () => true
+  cmNoAcpEnv._findPidListeningOnPort = async () => 4321
+  cmNoAcpEnv._clearGatewayRuntime = () => undefined
+  cmNoAcpEnv._startGatewayLogTails = () => undefined
+  cmNoAcpEnv._stopGatewayLogTails = () => undefined
+  cmNoAcpEnv._startAdoptedHealthWatch = () => undefined
+  cmNoAcpEnv._stopAdoptedHealthWatch = () => undefined
+  const noAcpLogs = []
+  cmNoAcpEnv._addLog = (msg) => {
+    noAcpLogs.push(String(msg))
+  }
+  let missingAcpEnvKilled = 0
+  cmNoAcpEnv._killAdoptedProcess = async () => {
+    missingAcpEnvKilled += 1
+    return true
+  }
+  assertEq(await cmNoAcpEnv.adoptRunningGateway(), false, '缺 acpHomeEnv 的旧描述不复用')
+  assertEq(missingAcpEnvKilled, 1, '缺 acpHomeEnv 且 owner 一致时结束旧网关以对齐 env')
+  assert(noAcpLogs.some((l) => l.includes('ACP_HOME')), '缺 acpHomeEnv 拒绝日志明确命中 ACP_HOME 分支（非 dshMismatch 冒充）')
+
+  // 2h) acpHomeEnv 某项路径不一致 → 不复用
+  writeFileSync(
+    runtimeFile,
+    JSON.stringify({
+      version: 1,
+      pid: 4321,
+      port: 3213,
+      startedAt: Date.now(),
+      detached: true,
+      logFile: join(sandbox, 'gw.log'),
+      dshHome: 'C:/fake-dsh',
+      nodeIntegrity: 'medium',
+      acpHomeEnv: { ...fakeAcpHomeEnv, CODEX_HOME: 'C:/other-codex' }
+    })
+  )
+  const cmDiffAcpEnv = makeCm(true)
+  cmDiffAcpEnv._fetchHealthOk = async () => true
+  cmDiffAcpEnv._fetchReadyOk = async () => true
+  cmDiffAcpEnv._isPidAlive = () => true
+  cmDiffAcpEnv._findPidListeningOnPort = async () => 4321
+  cmDiffAcpEnv._clearGatewayRuntime = () => undefined
+  cmDiffAcpEnv._startGatewayLogTails = () => undefined
+  cmDiffAcpEnv._stopGatewayLogTails = () => undefined
+  cmDiffAcpEnv._startAdoptedHealthWatch = () => undefined
+  cmDiffAcpEnv._stopAdoptedHealthWatch = () => undefined
+  const diffAcpLogs = []
+  cmDiffAcpEnv._addLog = (msg) => {
+    diffAcpLogs.push(String(msg))
+  }
+  let diffAcpEnvKilled = 0
+  cmDiffAcpEnv._killAdoptedProcess = async () => {
+    diffAcpEnvKilled += 1
+    return true
+  }
+  assertEq(await cmDiffAcpEnv.adoptRunningGateway(), false, 'acpHomeEnv 不一致时不复用')
+  assertEq(diffAcpEnvKilled, 1, 'acpHomeEnv 不一致且 owner 一致时结束旧网关')
+  assert(diffAcpLogs.some((l) => l.includes('ACP_HOME')), '不一致拒绝日志明确命中 ACP_HOME 分支')
+
+  // 2j) acpHomeEnv 不一致但端口当前无监听 owner（ownerPid=undefined）：只清描述走冷启动，绝不误杀 desc.pid
+  writeFileSync(
+    runtimeFile,
+    JSON.stringify({
+      version: 1,
+      pid: 4321,
+      port: 3213,
+      startedAt: Date.now(),
+      detached: true,
+      logFile: join(sandbox, 'gw.log'),
+      dshHome: 'C:/fake-dsh',
+      nodeIntegrity: 'medium',
+      acpHomeEnv: { ...fakeAcpHomeEnv, CODEX_HOME: 'C:/other-codex' }
+    })
+  )
+  const cmNoOwner = makeCm(true)
+  cmNoOwner._fetchHealthOk = async () => true
+  cmNoOwner._isPidAlive = () => true
+  cmNoOwner._findPidListeningOnPort = async () => undefined
+  let noOwnerCleared = 0
+  cmNoOwner._clearGatewayRuntime = () => {
+    noOwnerCleared += 1
+  }
+  let noOwnerKilled = 0
+  cmNoOwner._killAdoptedProcess = async () => {
+    noOwnerKilled += 1
+    return true
+  }
+  assertEq(await cmNoOwner.adoptRunningGateway(), false, 'acpHomeEnv 不一致且无监听 owner 时不复用')
+  assertEq(noOwnerKilled, 0, 'ownerPid=undefined 时绝不杀可能已被复用的旧 PID（防 pid 复用误杀）')
+  assert(noOwnerCleared >= 1, 'ownerPid=undefined 时清理陈旧运行时描述')
+
+  // 2i) 纯函数 isSameAcpHomeEnv：斜杠/尾部斜杠规范化；Windows 大小写不敏感、非 Windows 大小写敏感；键集必须一致
+  const gwRtMod = await import(
+    pathToFileURL(bundleEntry('electron/main/claw/gatewayRuntime.ts', 'claw-maintenance-gw-runtime.mjs')).href
+  )
+  const { isSameAcpHomeEnv } = gwRtMod
+  assertEq(typeof isSameAcpHomeEnv, 'function', '导出纯函数 isSameAcpHomeEnv')
+  assertEq(isSameAcpHomeEnv({ CODEX_HOME: 'C:\\fake-codex\\' }, { CODEX_HOME: 'C:/fake-codex' }, 'win32'), true, 'win32 斜杠与大小写等价视为同源')
+  assertEq(isSameAcpHomeEnv({ CODEX_HOME: 'C:/FAKE-CODEX' }, { CODEX_HOME: 'C:/fake-codex' }, 'linux'), false, '非 win32 大小写敏感')
+  assertEq(isSameAcpHomeEnv({ CODEX_HOME: 'C:/fake-codex' }, { CODEX_HOME: 'C:/fake-codex', TRAE_HOME: 'C:/fake-trae' }, 'win32'), false, '缺键视为不一致（防旧子集蒙混过关）')
+  assertEq(isSameAcpHomeEnv(undefined, fakeAcpHomeEnv, 'win32'), false, 'undefined 指纹判不一致')
+  assertEq(isSameAcpHomeEnv('bad', fakeAcpHomeEnv, 'win32'), false, '非对象指纹判不一致')
+
+  // 真实（未打桩）原型 _readAcpHomeEnv 与原型的 _readDshHome 同源（两个实例桩都删掉）
+  const cmRealAcp = makeCm(true)
+  delete cmRealAcp._readAcpHomeEnv
+  delete cmRealAcp._readDshHome
+  assertEq(typeof cmRealAcp._readAcpHomeEnv, 'function', 'ClawManager 原型实现 _readAcpHomeEnv')
+  const realAcpEnv = cmRealAcp._readAcpHomeEnv(sandbox)
+  assertEq(realAcpEnv.DSH_HOME, cmRealAcp._readDshHome(sandbox), '_readAcpHomeEnv 的 DSH_HOME 与原型 _readDshHome 同源')
+  assert(typeof realAcpEnv.CODEX_HOME === 'string' && realAcpEnv.CODEX_HOME.length > 0, '_readAcpHomeEnv 产出真实 CODEX_HOME')
 
   // 3) 退出：开启保留时不停网关；关闭时照常 stop
   const cmKeep = makeCm(true)
@@ -1611,7 +1766,8 @@ await rec.check('adopt-loading-gateway', '复用后台网关：仍在加载插�
       detached: true,
       dshHome: 'C:/fake-dsh',
       nodeIntegrity: 'medium',
-      logFile: join(sandbox, 'gw.log')
+      logFile: join(sandbox, 'gw.log'),
+      acpHomeEnv: { CODEX_HOME: 'C:/fake-codex' }
     })
   )
   const cm = new ClawManager({
@@ -1619,6 +1775,7 @@ await rec.check('adopt-loading-gateway', '复用后台网关：仍在加载插�
     getNodePath: () => process.execPath,
     getConfig: () => ({ port: 3213, keepGatewayOnQuit: true })
   })
+  cm._readAcpHomeEnv = () => ({ CODEX_HOME: 'C:/fake-codex' })
   let readyFlag = false
   const killed = []
   try {
@@ -1676,7 +1833,7 @@ await rec.check('adopt-entry-guard', 'adoptRunningGateway 入口守卫：已持�
   mkdirSync(join(sandbox, 'cache'), { recursive: true })
   writeFileSync(
     join(sandbox, 'cache', 'gateway-runtime.json'),
-    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, dshHome: 'C:/fake-dsh', nodeIntegrity: 'medium' })
+    JSON.stringify({ version: 1, pid: 4321, port: 3213, startedAt: Date.now(), detached: true, dshHome: 'C:/fake-dsh', nodeIntegrity: 'medium', acpHomeEnv: { CODEX_HOME: 'C:/fake-codex' } })
   )
   const cm = new ClawManager({
     getDataDir: () => sandbox,
@@ -1690,6 +1847,7 @@ await rec.check('adopt-entry-guard', 'adoptRunningGateway 入口守卫：已持�
     cm._fetchReadyOk = async () => true
     cm._findPidListeningOnPort = async () => 4321
     cm._readDshHome = () => 'C:/fake-dsh'
+    cm._readAcpHomeEnv = () => ({ CODEX_HOME: 'C:/fake-codex' })
     let killed = 0
     cm._killAdoptedProcess = async () => {
       killed++
@@ -1875,7 +2033,8 @@ await rec.check('adopt-health-watch-tolerates-stall', '复用健康巡检：PID 
       detached: true,
       dshHome: 'C:/fake-dsh',
       nodeIntegrity: 'medium',
-      logFile: join(sandbox, 'gw.log')
+      logFile: join(sandbox, 'gw.log'),
+      acpHomeEnv: { CODEX_HOME: 'C:/fake-codex' }
     })
   )
 
@@ -1912,6 +2071,7 @@ await rec.check('adopt-health-watch-tolerates-stall', '复用健康巡检：PID 
     cm._isPidAlive = (p) => (p === 4321 ? oldPidAlive : pidAlive)
     cm._findPidListeningOnPort = async () => 4321
     cm._readDshHome = () => 'C:/fake-dsh'
+    cm._readAcpHomeEnv = () => ({ CODEX_HOME: 'C:/fake-codex' })
     cm._startGatewayLogTails = () => undefined
     cm._stopGatewayLogTails = () => undefined
 

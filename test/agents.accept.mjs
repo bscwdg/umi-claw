@@ -6,9 +6,9 @@
 //   3) IPC 用 fake registrar 验证通道/信封/参数校验。
 
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   Recorder,
@@ -1630,13 +1630,14 @@ function mergeConfig(base, patch) {
   return out
 }
 
-await r.check('AC1', 'ACP 状态：检测内置/自定义适配器、acpx 未启用与 Qoder 回退', async () => {
+await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检测（不回退国际版 qodercli）、自定义 Agent 配置标记', async () => {
   const client = createAgentsClient({
     dataDir: 'C:/fake-umi',
     nodePath: 'C:/fake-node',
     configText: () => JSON.stringify({ plugins: { entries: {} } }),
+    // 同时放入国际版 qodercli、qodercn、qoderclicn，验证 qoder 卡片只认国内版命令且优先 qoderclicn
     commandExists: (command) =>
-      ['claude', 'codex', 'qodercn', 'qodercli', 'dsh', 'codebuddy'].includes(command),
+      ['claude', 'codex', 'qodercn', 'qoderclicn', 'qodercli', 'dsh', 'codebuddy'].includes(command),
     acpHarness: {
       async detect(target) {
         if (target.id !== 'dsh') return null
@@ -1663,11 +1664,40 @@ await r.check('AC1', 'ACP 状态：检测内置/自定义适配器、acpx 未启
   const status = await client.getAcpStatus()
   assertEq(status.ready, false, '未启用时未就绪')
   assertEq(status.pluginEntryPresent, false, 'acpx 未安装')
-  assertEq(status.agents.length, 5, '五个外部 Agent')
+  const catalog = mods.acp.ACP_EXTERNAL_AGENTS
+  assertEq(status.agents.length, 13, '声明式目录 13 项（7 个主力 + 6 个候选，无 workbuddy）')
+  assertEq(status.agents.length, catalog.length, '状态与声明式目录同源')
+  const ids = status.agents.map((agent) => agent.id)
+  assertEq(new Set(ids).size, ids.length, '目录 id 不重复')
+  for (const requiredId of ['claude', 'codex', 'qoder', 'trae', 'dsh', 'cline', 'codebuddy', 'gemini', 'opencode', 'qwen', 'kimi', 'iflow', 'copilot']) {
+    assert(ids.includes(requiredId), `目录包含 ${requiredId}`)
+  }
+  assert(!ids.includes('workbuddy'), '目录不再含 workbuddy')
+  for (const agent of status.agents) {
+    assertEq(agent.supportsHarness, agent.id === 'dsh', `supportsHarness 标记 ${agent.id}`)
+  }
+
   const qoder = status.agents.find((agent) => agent.id === 'qoder')
-  assertEq(qoder.command, 'qodercn', 'Qoder 优先 qodercn')
-  assertEq(qoder.detected, true, 'Qoder 命令检测')
+  assertEq(qoder.label, 'Qoder（国内版）', 'qoder 卡片明确国内版')
+  assertEq(qoder.mode, 'custom', '国内版 Qoder 显式 custom 命令，不用内置国际版别名')
+  assertEq(qoder.command, 'qoderclicn', 'Qoder 国内版优先 qoderclicn')
+  assertDeepEq(qoder.args, ['--acp'], 'Qoder 国内版参数 --acp')
+  assertEq(qoder.detected, true, 'Qoder 国内版命令检测')
+  assertEq(qoder.detectedCommand, 'qoderclicn', '检测到 qoderclicn 优先于 qodercn')
   assertEq(qoder.configured, false, 'Qoder 尚未写入配置')
+
+  const trae = status.agents.find((agent) => agent.id === 'trae')
+  assertEq(trae.label, 'TRAE CLI（国内版）', 'TRAE 卡片明确国内版')
+  assertEq(trae.command, 'traecli', 'TRAE 国内版命令 traecli（非 trae）')
+  assertDeepEq(trae.args, ['acp', 'serve'], 'TRAE 国内版 ACP serve 参数（无 --permission-mode auto）')
+  assert(!trae.args.some((a) => /auto|bypass|yolo/i.test(a)), 'TRAE 参数不含跳过审批/自动批准参数')
+  assertEq(trae.detected, false, '未装 traecli 时 detected=false')
+  assert(trae.installHint && trae.installHint.includes('trae.cn'), '未安装时给出 trae.cn 官方安装指引')
+
+  const codebuddy = status.agents.find((agent) => agent.id === 'codebuddy')
+  assertEq(codebuddy.command, 'codebuddy', 'CodeBuddy Code 使用独立 codebuddy 命令')
+  assert(codebuddy.installHint && codebuddy.installHint.includes('@tencent-ai/codebuddy-code'), 'CodeBuddy 官方包安装指引')
+
   const dsh = status.agents.find((agent) => agent.id === 'dsh')
   assertEq(dsh.command, 'dsh', 'DSH 默认命令')
   assertDeepEq(dsh.args, ['--profile', 'acp'], 'DSH 适配器参数')
@@ -1679,23 +1709,30 @@ await r.check('AC1', 'ACP 状态：检测内置/自定义适配器、acpx 未启
   const claude = status.agents.find((agent) => agent.id === 'claude')
   assertEq(claude.mode, 'builtin', 'Claude 使用内置别名')
 
+  // 只有国际版 qodercli：绝不回退到国际版内置 qoder（qodercli --acp），也不把默认命令写进配置
+  const fallbackCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: { entries: { acpx: { enabled: true } } }
+  }
   const fallback = createAgentsClient({
     dataDir: 'C:/fake-umi',
     nodePath: 'C:/fake-node',
-    configText: () =>
-      JSON.stringify({
-        acp: { enabled: true, backend: 'acpx' },
-        plugins: { entries: { acpx: { enabled: true } } }
-      }),
+    configText: () => JSON.stringify(fallbackCfg),
     commandExists: (command) => command === 'qodercli'
   })
   const fallbackStatus = await fallback.getAcpStatus()
   assertEq(fallbackStatus.ready, true, 'acpx + acp 就绪')
   const fallbackQoder = fallbackStatus.agents.find((agent) => agent.id === 'qoder')
-  assertEq(fallbackQoder.command, null, 'Qoder 回退 acpx 内置别名')
-  assertEq(fallbackQoder.mode, 'builtin', 'Qoder 内置模式')
-  assertEq(fallbackQoder.detectedCommand, 'qodercli', 'Qoder 检测到 qodercli')
-  assertEq(fallbackQoder.configured, true, 'Qoder 内置别名可用')
+  assertEq(fallbackQoder.mode, 'custom', '国内版 Qoder 恒 custom 不回退国际版 builtin')
+  assertEq(fallbackQoder.detected, false, '只有国际版 qodercli 时国内版 Qoder 判为未检测到')
+  assertEq(fallbackQoder.detectedCommand, undefined, '国际版 qodercli 不作为国内版 detectedCommand')
+  assertEq(fallbackQoder.configured, false, '未写入配置时 configured=false')
+  const fallbackPatch = mods.acp.buildAcpConfigPatch(fallbackCfg, fallbackStatus)
+  const fbAgents = fallbackPatch.plugins.entries.acpx.config?.agents ?? {}
+  assert(
+    !Object.prototype.hasOwnProperty.call(fbAgents, 'qoder'),
+    '国内版 Qoder 未安装时 patch agents 不含 qoder 键（连 null 删除标记也不写）'
+  )
   const whitelist = createAgentsClient({
     dataDir: 'C:/fake-umi',
     nodePath: 'C:/fake-node',
@@ -1770,9 +1807,8 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
               agents: {
                 qoder: { command: 'qodercn', args: ['--acp'] },
                 dsh: { command: 'dsh', args: ['--profile', 'acp'] },
-                workbuddy: { command: 'codebuddy', args: ['--acp'] }
-              },
-              probeAgent: 'qoder'
+                codebuddy: { command: 'codebuddy', args: ['--acp'] }
+              }
             }
           }
         }
@@ -2015,7 +2051,7 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
   assert(/registry/.test(registryWarn.warning ?? ''), 'registry 刷新失败以 warning 返回')
   assertEq(registryWarnPatches.length, 1, 'registry 失败仍继续写 ACP 配置')
 
-  // 已有 allowedAgents：patch 追加 5 个外部 Agent，保留原顺序
+  // 已有 allowedAgents：只追加「本机已检测到命令」的 Agent id，不再把未安装的整个目录塞进白名单
   const whitelistPatches = []
   const whitelistClient = createAgentsClient({
     dataDir: 'C:/fake-umi',
@@ -2040,11 +2076,44 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
     commandExists: () => false
   })
   await whitelistClient.setupAcp()
-  assertDeepEq(
+  assertEq(
     whitelistPatches[0].acp.allowedAgents,
-    ['claude', 'codex', 'qoder', 'dsh', 'workbuddy'],
-    'allowedAgents 追加外部 Agent'
+    undefined,
+    '所有其它 Agent 均未检测到时 allowedAgents 不写入补丁（保留用户原白名单）'
   )
+  assert(
+    !whitelistPatches[0].plugins.entries.acpx.config ||
+      !whitelistPatches[0].plugins.entries.acpx.config.agents ||
+      Object.keys(whitelistPatches[0].plugins.entries.acpx.config.agents).length === 0,
+    '未配置且未检测到的 custom Agent 不写 config.agents 假配置'
+  )
+
+  // 部分命令检测到（只装了 dsh）：allowedAgents 只追加 dsh，不追加未检测的 qoder/trae 等
+  const partialWlPatches = []
+  const partialWlConfig = {
+    acp: { enabled: true, backend: 'acpx', allowedAgents: ['claude'] },
+    plugins: { entries: { acpx: { enabled: true } } }
+  }
+  const partialWlClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: {
+      async run(args) {
+        if (args[0] === 'plugins' && args[1] === 'list') {
+          return { code: 0, stdout: JSON.stringify({ plugins: [{ id: 'acpx' }] }), stderr: '' }
+        }
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+    },
+    configText: () => JSON.stringify(partialWlConfig),
+    applyPatch: async (patch) => {
+      partialWlPatches.push(patch)
+      return { ok: true }
+    },
+    commandExists: (command) => command === 'dsh'
+  })
+  await partialWlClient.setupAcp()
+  assertDeepEq(partialWlPatches[0].acp.allowedAgents, ['claude', 'dsh'], 'allowedAgents 只追加已检测到的 dsh')
 
   // 已有 probeAgent 时不得静默覆盖用户配置
   const probePatches = []
@@ -3856,6 +3925,273 @@ await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workb
   assert(startup.includes('createWorkflowRoute') && startup.includes('workflow-route.mjs'), 'startup 创建工作流路由')
   assert(startup.includes('openClawPackageJson'), 'startup 注入 OpenClaw 版本路径')
   return '接线与只读边界 ✓'
+})
+
+await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精确清理、configured 命令保留、probeAgent/allowedAgents 与 extraDirs 检测', () => {
+  const {
+    ACP_EXTERNAL_AGENTS,
+    readAcpStatus,
+    buildAcpConfigPatch,
+    createCommandExists
+  } = mods.acp
+  // 1) 声明式配置纯数据检查：无 international qoder 回退参数、无跳过审批参数
+  const qoderDef = ACP_EXTERNAL_AGENTS.find((d) => d.id === 'qoder')
+  assertDeepEq(qoderDef.detect, ['qoderclicn', 'qodercn'], 'qoder detect 只含国内版命令')
+  assertEq(qoderDef.command, 'qoderclicn', 'qoder 默认命令 qoderclicn')
+  assertEq(qoderDef.mode, 'custom', 'qoder 声明式 custom')
+  assert(!ACP_EXTERNAL_AGENTS.some((d) => d.id === 'workbuddy' || d.detect.includes('qodercli')), '无 workbuddy 与国际版 qodercli')
+  for (const d of ACP_EXTERNAL_AGENTS) {
+    for (const arg of d.args) {
+      assert(!/(?:^|-)(yolo|auto|bypass_permissions|dangerously-skip-permissions)(?:$|-|=)/i.test(arg) && arg !== '--permission-mode', `目录参数无自动审批跳过标志：${d.id} ${arg}`)
+    }
+  }
+
+  // 2) 已存在 configuredCommand 的 custom 命令保留（不因默认名覆盖用户配置）
+  const existingCfg = {
+    acpxNever: 1,
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { dsh: { command: 'my-dsh-wrapper', args: ['acp', '--custom'] } } } } } }
+  }
+  const stExisting = readAcpStatus(existingCfg, (cmd) => cmd === 'dsh')
+  const dshView = stExisting.agents.find((a) => a.id === 'dsh')
+  assertEq(dshView.command, 'my-dsh-wrapper', 'custom 保留已配置 command')
+  assertDeepEq(dshView.args, ['acp', '--custom'], 'custom 保留已配置 args')
+  assertEq(dshView.configured, true, 'custom 已写入配置 configured=true')
+  assertEq(stExisting.probeAgent, '', '未配置时 probeAgent 透传空串')
+
+  // 3) 清理旧 Umi 写入的假 workbuddy（command=codebuddy,args=['--acp'] → RFC7396 null 删除）
+  const dirtyCfg = {
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: {
+            agents: {
+              workbuddy: { command: 'codebuddy', args: ['--acp'] }
+            }
+          }
+        }
+      }
+    }
+  }
+  const stDirty = readAcpStatus(dirtyCfg, () => false)
+  const patchClean = buildAcpConfigPatch(dirtyCfg, stDirty)
+  assert(patchClean.plugins.entries.acpx.config?.agents, '清理 workbuddy 时输出 agents 补丁')
+  assertEq(patchClean.plugins.entries.acpx.config.agents.workbuddy, null, '旧 workbuddy 假配置 patch 写 null 删除')
+  // mergeConfig（非 RFC7396 null 展开 helper 也在 AC2 验证过 applyPatch 走官方 patch）
+  assertEq(patchClean.acp.probeAgent, undefined, 'probeAgent 不在顶层 acp')
+
+  // 用户自己改过的同名 workbuddy 绝不误删：patch 中连 workbuddy 键都不能有（null 在 RFC7396 里就是删除！）
+  const customWbCfg = {
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { workbuddy: { command: 'my-own-wb', args: ['--acp'] } } } } } }
+  }
+  const patchKeepWb = buildAcpConfigPatch(customWbCfg, readAcpStatus(customWbCfg, () => false))
+  const keepWbAgents = patchKeepWb.plugins.entries.acpx.config?.agents ?? {}
+  assert(
+    !Object.prototype.hasOwnProperty.call(keepWbAgents, 'workbuddy'),
+    '自定义 command 的同名 workbuddy 不得在 patch 中出现（含 null 删除标记）'
+  )
+  // 额外参数/不同命令的同名义项也绝不删（锁住 command 与 args 长度两道签名判断）
+  const extraArgsWbCfg = {
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { workbuddy: { command: 'codebuddy', args: ['--acp', '--extra'] } } } } } }
+  }
+  const patchExtraWb = buildAcpConfigPatch(extraArgsWbCfg, readAcpStatus(extraArgsWbCfg, () => false))
+  assert(
+    !Object.prototype.hasOwnProperty.call(
+      patchExtraWb.plugins.entries.acpx.config?.agents ?? {},
+      'workbuddy'
+    ),
+    '用户给 codebuddy 加了额外参数的 workbuddy 不得删除'
+  )
+  const otherCmdWbCfg = {
+    plugins: { entries: { acpx: { enabled: true, config: { agents: { workbuddy: { command: 'other-wb-launcher', args: ['--acp'] } } } } } }
+  }
+  const patchOtherWb = buildAcpConfigPatch(otherCmdWbCfg, readAcpStatus(otherCmdWbCfg, () => false))
+  assert(
+    !Object.prototype.hasOwnProperty.call(
+      patchOtherWb.plugins.entries.acpx.config?.agents ?? {},
+      'workbuddy'
+    ),
+    '不同 command 的同名 workbuddy 不得删除'
+  )
+
+  // 4) probeAgent 默认策略：仅 dsh 已检测且 harness.initialized===true 时才默认写 dsh；
+  //    只有二进制但未确认初始化时不盲写任何 probeAgent（交回 acpx 默认）；显式配置绝不覆盖。
+  const mkHarness = (initialized) => ({
+    id: 'dsh',
+    installed: true,
+    profilePresent: initialized,
+    initialized,
+    authState: 'ready',
+    authDetail: '',
+    accountLoggedIn: true,
+    apiKeyConfigured: true,
+    ready: initialized
+  })
+  const withDshHarness = (detectCmds, initialized) => {
+    const st = readAcpStatus({ plugins: { entries: {} } }, (c) => detectCmds.includes(c))
+    const dshView = st.agents.find((a) => a.id === 'dsh')
+    if (initialized !== undefined) dshView.harness = mkHarness(initialized)
+    return st
+  }
+  const probeReadyDsh = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['claude', 'dsh'], true))
+  assertEq(probeReadyDsh.plugins.entries.acpx.config.probeAgent, 'dsh', 'dsh 已检测且 profile 已初始化时默认 probeAgent 为 dsh')
+  const probeUnverifiedDsh = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['claude', 'dsh'], undefined))
+  assert(
+    !Object.prototype.hasOwnProperty.call(probeUnverifiedDsh.plugins.entries.acpx.config ?? {}, 'probeAgent'),
+    '仅 PATH 有 dsh/claude 但未确认 profile 初始化时不盲写 probeAgent（防冷启动 >9s 卡健康探针）'
+  )
+  const probeUninitDsh = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['dsh'], false))
+  assert(
+    !Object.prototype.hasOwnProperty.call(probeUninitDsh.plugins.entries.acpx.config ?? {}, 'probeAgent'),
+    'dsh profile initialized=false 时不写 probeAgent=dsh'
+  )
+  const probeClaudeOnly = buildAcpConfigPatch({ plugins: { entries: {} } }, withDshHarness(['claude'], undefined))
+  assert(
+    !Object.prototype.hasOwnProperty.call(probeClaudeOnly.plugins.entries.acpx.config ?? {}, 'probeAgent'),
+    '只检测到 claude 命令时不盲猜 probeAgent=claude（交回 acpx 默认本地预装探针）'
+  )
+  const probeKeep = buildAcpConfigPatch(
+    { plugins: { entries: { acpx: { enabled: true, config: { probeAgent: 'codex' } } } } },
+    withDshHarness(['dsh'], true)
+  )
+  assert(
+    !Object.prototype.hasOwnProperty.call(probeKeep.plugins.entries.acpx.config ?? {}, 'probeAgent'),
+    '显式 probeAgent=codex 不被默认 dsh 覆盖（patch 不携带 probeAgent 键）'
+  )
+
+  // 5) createCommandExists 支持 extraDirs（不在 PATH 的安装目录也能检测到）
+  const tmpExtra = mkdtempSync(join(tmpdir(), 'umi-acp-extra-dir-'))
+  try {
+    writeFileSync(join(tmpExtra, process.platform === 'win32' ? 'traecli.exe' : 'traecli'), 'fake')
+    if (process.platform !== 'win32') chmodSync(join(tmpExtra, 'traecli'), 0o755)
+    const checkFn = createCommandExists({ pathEnv: '', extraDirs: [tmpExtra] })
+    assertEq(checkFn('traecli'), true, 'extraDirs 内 traecli 被检测到（即使不在 PATH）')
+    assertEq(checkFn('missing-cli-xyz'), false, '不存在的命令仍为 false')
+  } finally {
+    rmSync(tmpExtra, { recursive: true, force: true })
+  }
+  return '0C 目录与 patch 纯函数 ✓'
+})
+
+await r.check('H6', '0C 网关 ACP home env：6 个目录同源钉住真实 home、Qoder CN/国际版冲突 fail-closed、buildOpenClawEnv 集成', () => {
+  const { resolveAcpHarnessHomeEnv, inspectQoderHomeConflict, buildOpenClawEnv: buildEnv, defaultAcpExtraSearchDirs } = mods.openClawPaths
+  const dataDir = resolve(tmpdir(), 'umi-acp-home-data')
+  const userHome = resolve(tmpdir(), 'umi-real-user-home')
+
+  // 1) 默认全落到用户真实 homeDir（不跟随被隔离的便携 HOME）
+  const defaults = resolveAcpHarnessHomeEnv({ dataDir, homeDir: userHome, env: {} })
+  assertEq(defaults.DSH_HOME, join(userHome, '.dsh'), 'DSH_HOME 默认真实 ~/.dsh')
+  assertEq(defaults.CODEX_HOME, join(userHome, '.codex'), 'CODEX_HOME 默认真实 ~/.codex（供 OpenClaw prepareIsolatedCodexHome 读源 config.toml）')
+  assertEq(defaults.CLAUDE_CONFIG_DIR, join(userHome, '.claude'), 'CLAUDE_CONFIG_DIR 默认真实 ~/.claude')
+  assertEq(defaults.QODER_CONFIG_DIR, join(userHome, '.qoder'), 'QODER_CONFIG_DIR 默认 ~/.qoder')
+  assertEq(defaults.QODERCN_CONFIG_DIR, join(userHome, '.qoder-cn'), 'QODERCN_CONFIG_DIR 默认 ~/.qoder-cn（国内版独立目录）')
+  assertEq(defaults.TRAE_HOME, join(userHome, '.trae'), 'TRAE_HOME 默认 ~/.trae')
+  assertEq(inspectQoderHomeConflict(defaults, userHome), null, '默认目录无 Qoder 冲突')
+
+  // 2) 自定义值：~ 展开为 homeDir、相对路径以 dataDir 解析、绝对路径规范化
+  const custom = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir: userHome,
+    env: {
+      CLAUDE_CONFIG_DIR: '~/.claude-work',
+      CODEX_HOME: 'custom/codex-home',
+      QODERCN_CONFIG_DIR: resolve(tmpdir(), 'qoder-cn-custom'),
+      TRAE_HOME: '~\\trae-custom'
+    }
+  })
+  assertEq(custom.CLAUDE_CONFIG_DIR, join(userHome, '.claude-work'), '~ 展开用真实 homeDir')
+  assertEq(custom.CODEX_HOME, resolve(dataDir, 'custom/codex-home'), '相对路径以 dataDir 为基准')
+  assertEq(custom.QODERCN_CONFIG_DIR, resolve(tmpdir(), 'qoder-cn-custom'), '显式绝对路径保留规范化')
+  assertEq(custom.TRAE_HOME, join(userHome, 'trae-custom'), 'Windows 反斜杠 ~\\ 展开')
+
+  // 3) 安全红线：Qoder CN 指向国际版目录/默认目录，或两变量指向同一目录 → 回退各自安全默认并给出告警
+  // 原 crossCn 输入同时令 qCn === 默认 .qoder 与两目录同根；保留基础断言，并由 crossCnIsolated 精确隔离单分支
+  const crossCn = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir: userHome,
+    env: { QODERCN_CONFIG_DIR: join(userHome, '.qoder') }
+  })
+  assertEq(crossCn.QODERCN_CONFIG_DIR, join(userHome, '.qoder-cn'), '冲突时 QODERCN_CONFIG_DIR 强制回退 .qoder-cn')
+  assert(crossCn.QODERCN_CONFIG_DIR !== crossCn.QODER_CONFIG_DIR, '冲突回退后两目录不同')
+  const crossRaw = resolveAcpHarnessHomeEnv({ dataDir, homeDir: userHome, env: { QODERCN_CONFIG_DIR: join(userHome, '.qoder') } })
+  assert(inspectQoderHomeConflict({ ...crossRaw, QODERCN_CONFIG_DIR: join(userHome, '.qoder') }, userHome), 'inspectQoderHomeConflict 对错误交叉能识别')
+  const sameDirEnv = { ...defaults, QODERCN_CONFIG_DIR: defaults.QODER_CONFIG_DIR }
+  assert(inspectQoderHomeConflict(sameDirEnv, userHome), '两目录指向同一根时冲突检测非空')
+
+  // 3b) 反向交叉与单分支隔离：QODER_CONFIG_DIR 指向国内版 ~/.qoder-cn（配合第三路径避开「两目录相等」分支单独测 cnDefault 分支）；
+  //     两变量同指一个自定义第三目录 → 一并回退各自默认
+  const crossGlobal = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir: userHome,
+    env: { QODER_CONFIG_DIR: join(userHome, '.qoder-cn'), QODERCN_CONFIG_DIR: resolve(tmpdir(), 'qoder-cn-third-custom') }
+  })
+  assertEq(crossGlobal.QODER_CONFIG_DIR, join(userHome, '.qoder'), '国际版误指 .qoder-cn 时 QODER_CONFIG_DIR 回退 .qoder')
+  assertEq(crossGlobal.QODERCN_CONFIG_DIR, join(userHome, '.qoder-cn'), '国际版误指 .qoder-cn 时国内版一并回退默认 .qoder-cn')
+  const crossCnIsolated = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir: userHome,
+    env: { QODER_CONFIG_DIR: resolve(tmpdir(), 'qoder-global-third-custom'), QODERCN_CONFIG_DIR: join(userHome, '.qoder') }
+  })
+  assertEq(crossCnIsolated.QODERCN_CONFIG_DIR, join(userHome, '.qoder-cn'), '国内版误指 .qoder 且国际版为第三目录时单独触发 CN 回退')
+  assertEq(crossCnIsolated.QODER_CONFIG_DIR, join(userHome, '.qoder'), '国内版误指 .qoder 触发回退时国际版一并回默认 .qoder')
+  const thirdDir = resolve(tmpdir(), 'qoder-shared-third-dir')
+  const crossSameThird = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir: userHome,
+    env: { QODER_CONFIG_DIR: thirdDir, QODERCN_CONFIG_DIR: thirdDir }
+  })
+  assertEq(crossSameThird.QODER_CONFIG_DIR, join(userHome, '.qoder'), '两版同指第三目录时国际版回退默认')
+  assertEq(crossSameThird.QODERCN_CONFIG_DIR, join(userHome, '.qoder-cn'), '两版同指第三目录时国内版回退默认')
+
+  // 3c) 符号链接/junction 别名串根（指向真实 .qoder 目录的链接路径）也经 realpath 识别并回退
+  const linkSandbox = mkdtempSync(join(tmpdir(), 'umi-qoder-link-'))
+  try {
+    const linkHome = join(linkSandbox, 'home')
+    mkdirSync(join(linkHome, '.qoder'), { recursive: true })
+    const linkToGlobal = join(linkSandbox, 'cn-alias')
+    symlinkSync(join(linkHome, '.qoder'), linkToGlobal, process.platform === 'win32' ? 'junction' : 'dir')
+    const viaLink = resolveAcpHarnessHomeEnv({
+      dataDir: linkSandbox,
+      homeDir: linkHome,
+      env: { QODERCN_CONFIG_DIR: linkToGlobal }
+    })
+    assertEq(viaLink.QODERCN_CONFIG_DIR, join(linkHome, '.qoder-cn'), 'junction 别名指向真实国际版目录也回退到 .qoder-cn')
+    assert(inspectQoderHomeConflict({ ...viaLink, QODERCN_CONFIG_DIR: linkToGlobal }, linkHome) !== null, 'inspectQoderHomeConflict 对 junction 别名也返回告警')
+  } finally {
+    rmSync(linkSandbox, { recursive: true, force: true })
+  }
+
+  // 4) buildOpenClawEnv 集成：HOME/USERPROFILE 仍隔离在 dataDir/config，但 6 个 harness home 独立钉住
+  const prev = {}
+  for (const k of ['DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'QODER_CONFIG_DIR', 'QODERCN_CONFIG_DIR', 'TRAE_HOME']) {
+    prev[k] = process.env[k]
+    delete process.env[k]
+  }
+  try {
+    const env = buildEnv(dataDir, 'C:/node/node.exe')
+    assertEq(env.HOME, join(dataDir, 'config').replace(/\\/g, '/'), '网关 HOME 仍是便携隔离目录')
+    for (const k of ['DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'QODER_CONFIG_DIR', 'QODERCN_CONFIG_DIR', 'TRAE_HOME']) {
+      assert(typeof env[k] === 'string' && env[k].length > 0, `buildOpenClawEnv 注入 ${k}`)
+      assert(!env[k].startsWith(join(dataDir, 'config')), `${k} 不落在被隔离的便携 HOME 里`)
+    }
+    assertEq(env.DSH_HOME, join(homedir(), '.dsh'), 'DSH_HOME 与 H4 同源不变')
+    assertEq(env.CODEX_HOME, join(homedir(), '.codex'), 'CODEX_HOME 默认用户真实 .codex')
+    assert(String(env.PATH).startsWith(dirname('C:/node/node.exe')), 'PATH 首位仍为便携 Node bin（不影响 N10）')
+    // extra 显式覆盖仍最高优先级
+    const overridden = buildEnv(dataDir, 'C:/node/node.exe', { CODEX_HOME: resolve(tmpdir(), 'override-codex') })
+    assertEq(overridden.CODEX_HOME, resolve(tmpdir(), 'override-codex'), 'extra 覆盖优先级保持')
+  } finally {
+    for (const k of Object.keys(prev)) {
+      if (prev[k] === undefined) delete process.env[k]
+      else process.env[k] = prev[k]
+    }
+  }
+
+  // 5) defaultAcpExtraSearchDirs 只从显式 env 派生常见安装目录
+  const extraDirs = defaultAcpExtraSearchDirs({ APPDATA: 'C:\\Roaming', LOCALAPPDATA: 'C:\\Local' })
+  assert(extraDirs.some((d) => d.endsWith('npm')), 'extraDirs 含 APPDATA/npm')
+  assert(extraDirs.some((d) => d.includes('TraeCLI')), 'extraDirs 含 TraeCLI bin 目录')
+  return 'ACP 网关 home env ✓'
 })
 
 const result = r.toJSON({ bundles })
