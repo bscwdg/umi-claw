@@ -222,13 +222,25 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     if (!root) throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '未找到可用的 openclaw.json')
     const agents = asRecord(root.agents)
     const entries = asRecord(agents?.entries)
-    if (!entries) {
+    if (entries) return { entries, root }
+    // 显式声明了 entries/list 属性（含 null/空数组）时，OpenClaw 认为 roster 已存在且不隐式生成 main；
+    // 旧版 agents.list 数组同样拒绝应用内修改（写方法只会写 entries，混用会破坏旧配置）。
+    if (
+      agents &&
+      (Object.prototype.hasOwnProperty.call(agents, 'entries') ||
+        Object.prototype.hasOwnProperty.call(agents, 'list'))
+    ) {
       throw new AppError(
         ERROR_CODES.VALIDATION_ERROR,
         '当前配置不是 agents.entries 形态，暂不支持应用内修改'
       )
     }
-    return { entries, root }
+    // OpenClaw 2026.12 的单 Agent 配置可以整体省略 agents.entries（隐式 main），
+    // 首次 agents add 才会落盘 entries/ownership。这里按隐式 sole agent 合成一条内存态，
+    // 否则全新安装后连渠道绑定（getAgentChannels）和新建 Agent 都会被误判为不支持。
+    // 隐式 id 恒为 main（与 OpenClaw LEGACY_IMPLICIT_AGENT_ID 一致）；defaults.systemAgent 只是
+    // ambient owner 选择，不代表该 id 已配置，不能拿来当 roster 成员。
+    return { entries: { main: {} }, root }
   }
 
   const resolveAgent = (

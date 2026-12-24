@@ -699,6 +699,103 @@ await r.check('V3', 'service 写方法：协作/默认/编辑/创建/删除', as
   return '写方法 ✓'
 })
 
+await r.check('V3b', '单 Agent 隐式配置（无 agents.entries）：渠道绑定/编辑/新建不被误判', async () => {
+  const implicit = { agents: { defaults: { workspace: '/ws/main' } } }
+  const calls = []
+  const patches = []
+  const implicitRunner = {
+    async run(args) {
+      calls.push(args)
+      if (args[0] === 'channels' && args[1] === 'list') {
+        return { code: 0, stdout: JSON.stringify({ chat: {} }), stderr: '' }
+      }
+      if (args[0] === 'agents' && args[1] === 'bindings') {
+        return { code: 0, stdout: '[]', stderr: '' }
+      }
+      if (args[0] === 'agents' && args[1] === 'add') {
+        return { code: 0, stdout: JSON.stringify({ agentId: 'demo' }), stderr: '' }
+      }
+      return { code: 1, stdout: '', stderr: 'unexpected' }
+    }
+  }
+  const client = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: implicitRunner,
+    configText: () => JSON.stringify(implicit),
+    applyPatch: async (patch) => {
+      patches.push(patch)
+      return { ok: true }
+    }
+  })
+  assertDeepEq(
+    await client.getAgentChannels('main'),
+    [],
+    '隐式 main 可读渠道绑定（不再报「不是 agents.entries 形态」）'
+  )
+  await client.updateAgent({ agentId: 'main', name: '主 Agent' })
+  assertDeepEq(
+    patches[0],
+    { agents: { entries: { main: { name: '主 Agent' } } } },
+    '隐式 main 编辑落 entries.main'
+  )
+  await client.createAgent({ id: 'demo' })
+  assert(
+    calls.some((call) => call[0] === 'agents' && call[1] === 'add'),
+    '隐式配置允许走官方 agents add 新建'
+  )
+  await assertReject(
+    () => client.updateAgent({ agentId: 'ghost', name: 'ghost' }),
+    'NOT_FOUND',
+    '隐式模式仍只认合成出的当前 Agent'
+  )
+
+  const systemAgentClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: implicitRunner,
+    configText: () =>
+      JSON.stringify({ agents: { defaults: { systemAgent: { agentId: 'foo' } } } }),
+    applyPatch: async () => ({ ok: true })
+  })
+  assertDeepEq(
+    await systemAgentClient.getAgentChannels('main'),
+    [],
+    'systemAgent 不改变隐式成员，仍为 main'
+  )
+  await assertReject(
+    () => systemAgentClient.updateAgent({ agentId: 'foo', name: 'foo' }),
+    'NOT_FOUND',
+    'systemAgent 指定的 id 不被当作已配置成员'
+  )
+
+  const explicitNullClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: implicitRunner,
+    configText: () => JSON.stringify({ agents: { entries: null } }),
+    applyPatch: async () => ({ ok: true })
+  })
+  await assertReject(
+    () => explicitNullClient.getAgentChannels('main'),
+    'VALIDATION_ERROR',
+    '显式 entries:null 不隐式生成 main'
+  )
+  const explicitListClient = createAgentsClient({
+    dataDir: 'C:/fake-umi',
+    nodePath: 'C:/fake-node',
+    runner: implicitRunner,
+    configText: () => JSON.stringify({ agents: { list: null } }),
+    applyPatch: async () => ({ ok: true })
+  })
+  await assertReject(
+    () => explicitListClient.getAgentChannels('main'),
+    'VALIDATION_ERROR',
+    '显式 list:null 不隐式生成 main'
+  )
+  return '隐式单 Agent 可管理 ✓'
+})
+
 await r.check('V4', 'service 渠道：列表映射/多账号阻塞/角色托管拒绝', async () => {
   const channelRunner = {
     async run(args) {
