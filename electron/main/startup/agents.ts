@@ -14,6 +14,7 @@ import type { GatewayApi } from '../services/gateway/types'
 import { createWorkflowRoute } from '../services/workflowRoute'
 import { readGatewayToken } from '../services/approvalClient'
 import { CHARACTER_AGENT_ID } from '../character/agentConfig'
+import { openClawPaths } from '../openClawPaths'
 
 export interface AgentsStartupConfig {
   getDataDir(): string
@@ -42,6 +43,7 @@ export function registerAgentsStartup(
     scriptPath: () => join(resourcesRoot(), 'workflow-route.mjs'),
     gatewayUrl: () => `ws://127.0.0.1:${configManager.getConfig().port || 3213}`,
     gatewayToken: () => readGatewayToken(configManager.getDataDir()),
+    openClawPackageJson: () => openClawPaths.openClawPackageJson(configManager.getDataDir()),
     logger: (line) => console.log(line),
     onEvent: (event) => {
       const win = getMainWindow()

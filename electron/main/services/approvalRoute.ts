@@ -37,6 +37,8 @@ export interface ApprovalRouteDeps {
   scriptPath: () => string
   gatewayUrl: () => string
   gatewayToken: () => string
+  /** 已安装 OpenClaw 的 package.json 路径；子进程每次握手读取版本，避免写死旧客户端版本 */
+  openClawPackageJson: () => string
   spawn?: (command: string, args: string[], options: Record<string, unknown>) => ChildProcessWithoutNullStreams
   logger?: (line: string) => void
   restartDelayMs?: number
@@ -107,7 +109,8 @@ export function createApprovalRoute(deps: ApprovalRouteDeps) {
           HOME: process.env.HOME,
           USERPROFILE: process.env.USERPROFILE,
           UMI_APPROVAL_GATEWAY_URL: deps.gatewayUrl(),
-          UMI_APPROVAL_GATEWAY_TOKEN: deps.gatewayToken()
+          UMI_APPROVAL_GATEWAY_TOKEN: deps.gatewayToken(),
+          UMI_OPENCLAW_PACKAGE_JSON: deps.openClawPackageJson()
         } as NodeJS.ProcessEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true

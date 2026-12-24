@@ -13,10 +13,10 @@
 //   - 依赖 Node 26+ 全局 WebSocket（随包绿色 Node 满足）。
 
 import { normalizeApproval, normalizeRequestedEvent, normalizeResolvedEvent, parseControlLine, clipText } from './approval-route-lib.mjs'
+import { resolveGatewayClientVersion } from './gateway-client-version.mjs'
 
 const url = process.env.UMI_APPROVAL_GATEWAY_URL || 'ws://127.0.0.1:3213'
 const token = process.env.UMI_APPROVAL_GATEWAY_TOKEN || ''
-const CLIENT_VERSION = '2026.11.1'
 const RECONNECT_STEPS = [1000, 2000, 5000, 10000, 30000]
 
 let ws = null
@@ -125,7 +125,12 @@ async function connect(challenge) {
         params: {
           minProtocol: 4,
           maxProtocol: 4,
-          client: { id: 'cli', version: CLIENT_VERSION, platform: process.platform, mode: 'cli' },
+          client: {
+            id: 'cli',
+            version: resolveGatewayClientVersion(),
+            platform: process.platform,
+            mode: 'cli'
+          },
           role: 'operator',
           scopes: ['operator.read', 'operator.write', 'operator.approvals', 'operator.admin'],
           caps: ['approvals', 'plugin-approvals', 'exec-approvals'],

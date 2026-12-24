@@ -20,6 +20,9 @@ rmSync(TMP, { recursive: true, force: true })
 mkdirSync(TMP, { recursive: true })
 
 const lib = await import(pathToFileURL(join(repoRoot, 'resources', 'approval-route-lib.mjs')).href)
+const gatewayClientVersionMod = await import(
+  pathToFileURL(join(repoRoot, 'resources', 'gateway-client-version.mjs')).href
+)
 const routeMod = await import(pathToFileURL(bundleEntry('electron/main/services/approvalRoute.ts', 'approval-route.mjs')).href)
 const gateMod = await import(pathToFileURL(bundleEntry('electron/main/services/approvalGateConfig.ts', 'approval-gate-config.mjs')).href)
 const ipcMod = await import(pathToFileURL(bundleEntry('electron/main/ipc/host/approvals.ts', 'approvals-ipc.mjs')).href)
@@ -76,6 +79,61 @@ await r.check('R1', 'approval-route-lib：requested/resolved/control 行归一�
   return '事件/控制行 ✓'
 })
 
+await r.check('R1b', '路由握手版本：从 OpenClaw package.json 实时读取，不再写死旧版本', () => {
+  const pkgPath = join(TMP, 'openclaw-package.json')
+  writeFileSync(pkgPath, JSON.stringify({ version: '2026.12.18' }))
+  assertEq(
+    gatewayClientVersionMod.resolveGatewayClientVersion({ UMI_OPENCLAW_PACKAGE_JSON: pkgPath }),
+    '2026.12.18',
+    '读取 package.json version'
+  )
+  writeFileSync(pkgPath, JSON.stringify({ version: '2026.12.19' }))
+  assertEq(
+    gatewayClientVersionMod.resolveGatewayClientVersion({ UMI_OPENCLAW_PACKAGE_JSON: pkgPath }),
+    '2026.12.19',
+    '每次握手重新读取，核心升级后不残留旧版本'
+  )
+  assertEq(
+    gatewayClientVersionMod.resolveGatewayClientVersion({
+      UMI_OPENCLAW_PACKAGE_JSON: join(TMP, 'missing-openclaw-package.json')
+    }),
+    'unknown',
+    '版本文件缺失时回退 unknown'
+  )
+  writeFileSync(pkgPath, 'not-json')
+  assertEq(
+    gatewayClientVersionMod.resolveGatewayClientVersion({ UMI_OPENCLAW_PACKAGE_JSON: pkgPath }),
+    'unknown',
+    'package.json 损坏时回退 unknown'
+  )
+  writeFileSync(pkgPath, JSON.stringify({ version: 123 }))
+  assertEq(
+    gatewayClientVersionMod.resolveGatewayClientVersion({ UMI_OPENCLAW_PACKAGE_JSON: pkgPath }),
+    'unknown',
+    'version 非字符串时回退 unknown'
+  )
+  assertEq(
+    gatewayClientVersionMod.resolveGatewayClientVersion({}),
+    'unknown',
+    '未注入路径时回退 unknown'
+  )
+  assertEq(
+    gatewayClientVersionMod.resolveGatewayClientVersion({ UMI_OPENCLAW_PACKAGE_JSON: '   ' }),
+    'unknown',
+    '路径空白时回退 unknown'
+  )
+  for (const [name, file] of [
+    ['approval-route', 'approval-route.mjs'],
+    ['workflow-route', 'workflow-route.mjs']
+  ]) {
+    const source = readFileSync(join(repoRoot, 'resources', file), 'utf8')
+    assert(source.includes('resolveGatewayClientVersion'), `${name} 使用版本读取助手`)
+    assert(source.includes('version: resolveGatewayClientVersion()'), `${name} 握手使用实时版本`)
+    assert(!source.includes("'2026.11.1'") && !source.includes("'2026.11.13'"), `${name} 不再写死旧版本`)
+  }
+  return '版本实时读取 ✓'
+})
+
 // ── R2 宿主服务：fake child 事件/状态/resolve/stop ──
 await r.check('R2', 'approvalRoute：ready→requested→resolve-result；断线 offline；stop 杀进程', async () => {
   const child = new EventEmitter()
@@ -93,6 +151,7 @@ await r.check('R2', 'approvalRoute：ready→requested→resolve-result；断线
     scriptPath: () => 'C:/resources/approval-route.mjs',
     gatewayUrl: () => 'ws://127.0.0.1:3213',
     gatewayToken: () => 'token',
+    openClawPackageJson: () => 'C:/openclaw/package.json',
     spawn: (command, args, options) => {
       spawns.push({ command, args, options })
       return child
@@ -103,6 +162,11 @@ await r.check('R2', 'approvalRoute：ready→requested→resolve-result；断线
   assertEq(spawns.length, 1, 'spawn 一次')
   assertEq(spawns[0].options.env.UMI_APPROVAL_GATEWAY_URL, 'ws://127.0.0.1:3213', 'env URL')
   assertEq(spawns[0].options.env.UMI_APPROVAL_GATEWAY_TOKEN, 'token', 'env token')
+  assertEq(
+    spawns[0].options.env.UMI_OPENCLAW_PACKAGE_JSON,
+    'C:/openclaw/package.json',
+    'env 传当前 OpenClaw package.json 路径'
+  )
 
   child.stdout.emit('data', `${JSON.stringify({ type: 'ready', connId: 'conn-1' })}\n`)
   assertEq(route.status().connected, true, 'ready 后 connected')
@@ -236,6 +300,7 @@ await r.check('R5', '接线：宿主启动 route；preload/Logs 有路由状态�
   const index = readFileSync(join(repoRoot, 'electron/main/index.ts'), 'utf8')
   assert(index.includes('createApprovalRoute') && index.includes('approvalRoute.start()'), '宿主启动路由')
   assert(index.includes('approval-route.mjs'), '脚本路径')
+  assert(index.includes('openClawPackageJson'), '审批路由注入 OpenClaw 版本路径')
   const preload = readFileSync(join(repoRoot, 'electron/preload/index.ts'), 'utf8')
   assert(preload.includes("'approvals:set-gate'"), 'preload setGate')
   assert(preload.includes('routeConnected'), 'preload 路由状态')

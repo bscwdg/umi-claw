@@ -113,6 +113,7 @@ await r.check('N2', 'approvalRoute onPendingChange：新增/解决/断线都推�
     scriptPath: () => 'script',
     gatewayUrl: () => 'ws://127.0.0.1:3213',
     gatewayToken: () => 'token',
+    openClawPackageJson: () => 'C:/openclaw/package.json',
     spawn: () => child,
     onPendingChange: (entries) => snapshots.push(entries.map((item) => item.id).join(',')),
     restartDelayMs: 60_000

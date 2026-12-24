@@ -1129,6 +1129,7 @@ function registerIpcHandlers(): void {
     scriptPath: () => join(resourcesRoot(), 'approval-route.mjs'),
     gatewayUrl: () => `ws://127.0.0.1:${configManager.getConfig().port || 3213}`,
     gatewayToken: () => readGatewayToken(configManager.getDataDir()),
+    openClawPackageJson: () => openClawPaths.openClawPackageJson(configManager.getDataDir()),
     logger: (line) => console.log(line),
     onPendingChange: (entries) => {
       approvalNotifier.update(entries)

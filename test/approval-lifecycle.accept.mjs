@@ -77,6 +77,7 @@ function makeRoute({ child, onPendingChange, resolveTimeoutMs, restartDelayMs = 
     scriptPath: () => 'C:/resources/approval-route.mjs',
     gatewayUrl: () => 'ws://127.0.0.1:3213',
     gatewayToken: () => 'token',
+    openClawPackageJson: () => 'C:/openclaw/package.json',
     spawn: (command, args, options) => {
       spawns.push({ command, args, options })
       return child

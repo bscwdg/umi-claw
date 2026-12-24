@@ -2046,6 +2046,7 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
     scriptPath: () => 'C:/resources/workflow-route.mjs',
     gatewayUrl: () => 'ws://127.0.0.1:3213',
     gatewayToken: () => 'secret-token',
+    openClawPackageJson: () => 'C:/openclaw/package.json',
     spawn: (_command, _args, options) => {
       spawnCount += 1
       spawnOptions.push(options)
@@ -2064,6 +2065,11 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
   const child = children[0]
   assertEq(spawnOptions[0].env.UMI_WORKFLOW_GATEWAY_URL, 'ws://127.0.0.1:3213', '传 URL')
   assertEq(spawnOptions[0].env.UMI_WORKFLOW_GATEWAY_TOKEN, 'secret-token', '传 token')
+  assertEq(
+    spawnOptions[0].env.UMI_OPENCLAW_PACKAGE_JSON,
+    'C:/openclaw/package.json',
+    'env 传当前 OpenClaw package.json 路径'
+  )
   assert(!JSON.stringify(spawnArgs[0]).includes('secret-token'), 'token 不进 argv')
   child.stdout.emit('data', `${JSON.stringify({ type: 'reset' })}\n`)
   child.stdout.emit('data', `${JSON.stringify({ type: 'ready', connId: 'conn-1' })}\n`)
@@ -2121,6 +2127,7 @@ await r.check('WF6', 'workflowRoute：子进程异常/断线重连与错误状�
     scriptPath: () => 'C:/resources/workflow-route.mjs',
     gatewayUrl: () => 'ws://127.0.0.1:3213',
     gatewayToken: () => 't',
+    openClawPackageJson: () => 'C:/openclaw/package.json',
     spawn: () => {
       spawnCount += 1
       const child = fakeChild()
@@ -2146,6 +2153,8 @@ await r.check('WF6', 'workflowRoute：子进程异常/断线重连与错误状�
 await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workboard dispatch', () => {
   const routeScript = readFileSync(join(repoRoot, 'resources', 'workflow-route.mjs'), 'utf8')
   assert(routeScript.includes('sessions.subscribe'), '订阅 sessions')
+  assert(routeScript.includes('resolveGatewayClientVersion'), '握手版本从 OpenClaw 包实时读取')
+  assert(!routeScript.includes('2026.11.13'), '不再写死旧客户端版本')
   const stripComments = (text) =>
     text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
   assert(!/workboard/i.test(stripComments(routeScript)), '路由脚本不碰 Workboard')
@@ -2165,6 +2174,7 @@ await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workb
   assert(preload.includes('workflow:') && preload.includes('AGENTS_WORKFLOW_EVENTS'), 'preload 暴露 workflow')
   const startup = readFileSync(join(repoRoot, 'electron', 'main', 'startup', 'agents.ts'), 'utf8')
   assert(startup.includes('createWorkflowRoute') && startup.includes('workflow-route.mjs'), 'startup 创建工作流路由')
+  assert(startup.includes('openClawPackageJson'), 'startup 注入 OpenClaw 版本路径')
   return '接线与只读边界 ✓'
 })
 

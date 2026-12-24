@@ -15,10 +15,10 @@ import {
   sanitizeWorkflowEvent,
   sanitizeWorkflowSnapshot
 } from './workflow-route-lib.mjs'
+import { resolveGatewayClientVersion } from './gateway-client-version.mjs'
 
 const url = process.env.UMI_WORKFLOW_GATEWAY_URL || 'ws://127.0.0.1:3213'
 const token = process.env.UMI_WORKFLOW_GATEWAY_TOKEN || ''
-const CLIENT_VERSION = '2026.11.13'
 const RECONNECT_STEPS = [1000, 2000, 5000, 10000, 30000]
 const LIST_PARAMS = { limit: 100, includeMessageBodies: true }
 
@@ -131,7 +131,7 @@ async function connect(challenge) {
           maxProtocol: 4,
           client: {
             id: 'cli',
-            version: CLIENT_VERSION,
+            version: resolveGatewayClientVersion(),
             platform: process.platform,
             mode: 'cli'
           },

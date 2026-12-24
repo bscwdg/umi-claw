@@ -42,6 +42,10 @@ export const openClawPaths = {
   openClawConfig: (dataDir: string) =>
     join(dataDir, 'config', '.openclaw', 'openclaw.json'),
 
+  /** 已安装 OpenClaw 核心包清单（读取当前 CLI/网关版本用） */
+  openClawPackageJson: (dataDir: string) =>
+    join(dataDir, 'openclaw', 'node_modules', 'openclaw', 'package.json'),
+
   /**
    * 插件在 OpenClaw 状态目录下的私有数据目录（config/.openclaw/<pluginId>/）。
    * 插件用 `resolveStateDir()/openclaw-weixin` 这类路径存登录态，而 resolveStateDir()
