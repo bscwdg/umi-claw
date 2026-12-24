@@ -286,7 +286,7 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 
 ### 3.8 页面骨架与自适应
 
-- `.page-container`：`width:100%; display:flex; flex-direction:column; gap:var(--space-5)`。**自身不带 padding、也不再做 1200px 居中**——外层 `.content` 已统一承担 `padding:var(--space-6)`；窗口最大化时宿主页与插件页（work/marketing）同为满宽、左右边缘对齐（2026-12 修正：旧 `max-width:1200px` 居中导致插件管理页比工作/营销页两侧多出上百 px 留白）。需要窄栏的「阅读/表单」页在**页面本地类**写 `max-width`（先例：work `ContextPage` 900 / `SettingsPage` 860 / 宿主 `Config` 1100），不得靠全局居中；
+- `.page-container`：`width:100%; display:flex; flex-direction:column; gap:var(--space-5)`。**自身不带 padding、也不再做 1200px 居中**——外层 `.content` 已统一承担 `padding:var(--space-6)`；窗口最大化时宿主页与插件页（work/marketing）同为满宽、左右边缘对齐（2026-12 修正：旧 `max-width:1200px` 居中导致插件管理页比工作/营销页两侧多出上百 px 留白）。需要窄栏的「阅读/表单」页在**页面本地类**写 `max-width`（先例：work `ContextPage` 900 / `SettingsPage` 860；宿主 `Config` 已按满宽处理，不再限宽），不得靠全局居中；
 - **所有页面根节点必须挂 `.page-container`**（宿主页与插件页一视同仁），页面自有布局类作为修饰并列挂；唯一例外是 TerminalPage（恒定深色全幅终端，见下）与 PetWindow（桌宠透明窗）；
 - `.page-head`：页头标准结构（左：标题 `h1/h2` `--text-title` + 副标题 `.page-sub`；右：操作按钮区）。宿主页与插件页统一使用，**禁止再出现本地 `.page-header` 或 `cx-header/k-header/qa-header/...` 等各自命名的页头**；页头与下方内容的间距由 `.page-container` 的 gap 承担，需要额外间距时用本地修饰选择器（如 `.channels-page .page-head`），不得 scoped 重定义 `.page-head` 本身。`accept:ui` U47 扫全仓拦截；
 - 网格工具类：

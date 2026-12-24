@@ -13,32 +13,36 @@
         <div class="card add-panel">
           <div class="add-head" @click="showAddForm = !showAddForm">
             <span>{{ editingId ? `✏️ 编辑模型：${editingId}` : `➕ ${showAddForm ? "收起" : "新增自定义模型"}` }}</span>
-            <span class="hint-icon" @click.stop>ℹ️<span class="hint-pop">提示：增加模型建议先搜索模型参数（上下文窗口、最大输出、输入模态、是否支持推理等），参数不准可能限制模型能力。</span></span>
+            <span
+              class="hint-icon"
+              title="提示：增加模型建议先搜索模型参数（上下文窗口、最大输出、输入模态、是否支持推理等），参数不准可能限制模型能力。"
+              @click.stop
+            >ℹ️</span>
           </div>
           <div v-if="showAddForm" class="add-form">
             <div class="add-row">
-              <label>模型 ID<span class="req">*</span></label>
+              <label class="form-label">模型 ID<span class="req">*</span></label>
               <input class="form-input mono" v-model="form.id" placeholder="如 gpt-4o-mini" />
             </div>
             <div class="add-row">
-              <label>显示名称</label>
+              <label class="form-label">显示名称</label>
               <input class="form-input" v-model="form.name" placeholder="留空则同 ID" />
             </div>
-            <div class="add-grid">
+            <div class="form-grid">
               <div class="add-row">
-                <label>上下文窗口 <span class="unit">(最大输入长度，如 128K / 1M / 128000)</span></label>
+                <label class="form-label">上下文窗口 <span class="unit">(最大输入长度，如 128K / 1M / 128000)</span></label>
                 <input class="form-input mono" v-model="form.contextWindowRaw" placeholder="如 128K 或 128000" />
                 <span v-if="parsedContextWindow != null" class="converted-hint">= {{ parsedContextWindow.toLocaleString() }} tokens</span>
               </div>
               <div class="add-row">
-                <label>最大输出 <span class="unit">(单次回复上限，如 16K / 1M / 16384)</span></label>
+                <label class="form-label">最大输出 <span class="unit">(单次回复上限，如 16K / 1M / 16384)</span></label>
                 <input class="form-input mono" v-model="form.maxTokensRaw" placeholder="如 16K 或 16384" />
                 <span v-if="parsedMaxTokens != null" class="converted-hint">= {{ parsedMaxTokens.toLocaleString() }} tokens</span>
               </div>
             </div>
-            <div class="add-grid">
+            <div class="form-grid">
               <div class="add-row">
-                <label>输入模态</label>
+                <label class="form-label">输入模态</label>
                 <div class="checks">
                   <label class="chk"><input type="checkbox" value="text" v-model="form.input" />文本</label>
                   <label class="chk"><input type="checkbox" value="image" v-model="form.input" />图片</label>
@@ -46,14 +50,14 @@
                 </div>
               </div>
               <div class="add-row">
-                <label>能力</label>
+                <label class="form-label">能力</label>
                 <label class="chk"><input type="checkbox" v-model="form.reasoning" />支持推理</label>
               </div>
             </div>
-            <div class="add-actions">
-              <button v-if="editingId" class="btn btn-sm" @click="cancelEdit">取消编辑</button>
-              <button class="btn btn-sm" @click="resetForm">{{ editingId ? "清空重填" : "重置" }}</button>
-              <button class="btn btn-primary btn-sm" @click="saveModel" :disabled="!form.id.trim()">
+            <div class="btn-row add-actions">
+              <button v-if="editingId" class="btn" @click="cancelEdit">取消编辑</button>
+              <button class="btn" @click="resetForm">{{ editingId ? "清空重填" : "重置" }}</button>
+              <button class="btn btn-primary" @click="saveModel" :disabled="!form.id.trim()">
                 {{ editingId ? "💾 保存修改" : "➕ 添加" }}
               </button>
             </div>
@@ -61,10 +65,10 @@
         </div>
 
         <div class="toolbar">
-          <div class="text-sm text-muted">
+          <div class="text-sm text-secondary">
             {{ loading ? "正在拉取在线模型..." : `预设 ${presetCount} · 自定义 ${customCount} · 在线 ${remoteCount} · 共 ${models.length}` }}
           </div>
-          <button class="btn btn-sm" @click="fetchRemote" :disabled="loading">
+          <button class="btn" @click="fetchRemote" :disabled="loading">
             {{ loading ? "刷新中..." : "🔄 拉取在线模型" }}
           </button>
         </div>
@@ -94,11 +98,11 @@
                 <span v-if="m.input && m.input.length" class="tag">{{ m.input.join("/") }}</span>
               </div>
             </div>
-            <div class="model-actions">
+            <div class="btn-row model-actions">
               <span v-if="m.id === current" class="badge badge-green">当前</span>
               <button
                 v-if="m.source === 'remote'"
-                class="btn btn-sm"
+                class="btn btn-sm btn-outline"
                 title="添加到自定义模型列表"
                 @click.stop="addRemoteModel(m)"
               >
@@ -121,14 +125,14 @@
               </button>
             </div>
           </div>
-          <div v-if="!loading && !models.length && !error" class="card empty-card empty picker-empty">
+          <div v-if="!loading && !models.length && !error" class="card empty-card picker-empty">
             <p class="empty-desc">暂无模型，可点击「拉取在线模型」或在上方新增</p>
           </div>
         </div>
       </div>
 
       <div class="modal-footer">
-        <span class="text-sm text-muted footer-hint">改动保存后需点页面「💾 保存配置」生效</span>
+        <span class="text-sm text-secondary footer-hint">改动保存后需点页面「💾 保存配置」生效</span>
         <button class="btn" @click="requestClose">关闭</button>
       </div>
     </div>
@@ -533,11 +537,6 @@ function requestClose() {
   align-items: center;
   gap: var(--space-2);
 }
-.title-group h4 {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: 600;
-}
 .toolbar {
   display: flex;
   align-items: center;
@@ -546,7 +545,7 @@ function requestClose() {
 .model-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-2);
   border: 1px solid var(--border-muted);
   border-radius: var(--radius-sm);
   padding: var(--space-2);
@@ -557,7 +556,7 @@ function requestClose() {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: 8px 10px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   cursor: pointer;
   border: 1px solid transparent;
@@ -591,14 +590,11 @@ function requestClose() {
 .model-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   margin-top: var(--space-1);
   flex-wrap: wrap;
 }
 .model-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
   flex-shrink: 0;
 }
 /* 列表行操作统一走全局 .btn btn-sm：编辑 btn-outline、删除 btn-danger（§3.1 列表行内动作） */
@@ -606,7 +602,7 @@ function requestClose() {
   font-size: var(--text-xs);
   color: var(--text-secondary);
   background: var(--bg-overlay);
-  padding: 1px 6px;
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-xs);
 }
 /* 分类徽标：badge-blue 吃全局 info 样式；gray/purple 是本页分类，走本地修饰类 + token */
@@ -630,7 +626,7 @@ function requestClose() {
   background: var(--accent-muted);
 }
 .add-head {
-  padding: 10px var(--space-3);
+  padding: var(--space-3);
   cursor: pointer;
   font-size: var(--text-sm);
   font-weight: 600;
@@ -641,9 +637,8 @@ function requestClose() {
   justify-content: space-between;
   gap: var(--space-2);
 }
-/* 表单头部的提示图标：悬停弹出说明气泡 */
+/* 表单头部的提示图标：悬停显示原生 title 说明（补充信息，不用自造气泡） */
 .hint-icon {
-  position: relative;
   cursor: help;
   font-size: var(--text-sm);
   font-weight: 400;
@@ -653,29 +648,6 @@ function requestClose() {
 .hint-icon:hover {
   color: var(--accent-text);
 }
-.hint-pop {
-  display: none;
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 250px;
-  padding: var(--space-2) 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  color: var(--text-primary);
-  font-size: var(--text-xs);
-  font-weight: 400;
-  line-height: var(--leading-normal);
-  white-space: normal;
-  text-align: left;
-  z-index: 10;
-  cursor: default;
-}
-.hint-icon:hover .hint-pop {
-  display: block;
-}
 .add-head:hover {
   background: var(--hover-overlay);
 }
@@ -683,17 +655,13 @@ function requestClose() {
   padding: var(--space-1) var(--space-3) var(--space-3);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
   border-top: 1px solid var(--border-muted);
 }
 .add-row {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-}
-.add-row label {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
 }
 .unit {
   color: var(--text-secondary);
@@ -705,12 +673,7 @@ function requestClose() {
 }
 .req {
   color: var(--danger);
-  margin-left: 2px;
-}
-.add-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-3);
+  margin-left: var(--space-1);
 }
 .checks {
   display: flex;
@@ -726,9 +689,7 @@ function requestClose() {
   cursor: pointer;
 }
 .add-actions {
-  display: flex;
   justify-content: flex-end;
-  gap: var(--space-2);
 }
 .footer-hint {
   font-size: var(--text-xs);

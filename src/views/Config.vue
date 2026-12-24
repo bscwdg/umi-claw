@@ -7,7 +7,7 @@
           配置 AI 服务商和 API Key，保存后在 OpenClaw 聊天里输入 /model 可随时切换当前服务商的模型（无需重启）
         </p>
       </div>
-      <div class="flex gap-2">
+      <div class="btn-row">
         <button class="btn" @click="resetConfig">恢复默认</button>
         <button class="btn btn-primary" @click="saveConfig" :disabled="saving">
           {{ saving ? "保存中..." : "💾 保存配置" }}
@@ -20,12 +20,12 @@
     <template v-else>
       <!-- 当前激活服务商 -->
       <div class="card section">
-        <div class="section-head">
-          <h3>激活服务商</h3>
-          <div class="head-actions">
+        <div class="card-head mb-4">
+          <h3 class="card-title">激活服务商</h3>
+          <div class="flex items-center gap-3">
             <span
               v-if="presetInfo && presetInfo.source !== 'empty'"
-              class="text-sm text-muted"
+              class="text-sm text-secondary"
               :title="presetInfo.source === 'overlay' ? '预设来源：已拉取的远程数据' : '预设来源：应用内置快照'"
             >
               预设 {{ presetInfo.providerCount }} 家<template v-if="presetInfo.updatedAt"> · 更新于 {{ presetInfo.updatedAt }}</template>
@@ -40,7 +40,7 @@
             </button>
           </div>
         </div>
-        <p class="text-sm text-muted section-sub">
+        <p class="text-sm text-secondary section-sub">
           💡 保存后可在 OpenClaw 聊天里输入 /model 随时切换当前服务商的模型，无需重启；如需更换服务商，点选上方卡片后保存即可
         </p>
         <div class="grid-auto-narrow">
@@ -55,7 +55,7 @@
             @click="config.activeProvider = p.id"
           >
             <div class="provider-name">{{ p.name }}</div>
-            <div class="provider-model text-sm text-muted">{{ p.model }}</div>
+            <div class="provider-model text-sm text-secondary">{{ p.model }}</div>
             <div class="provider-status">
               <span v-if="p.apiKey" class="badge badge-green">已配置</span>
               <span v-else class="badge badge-yellow">未配置</span>
@@ -153,12 +153,12 @@
       <!-- 各服务商快捷填入 -->
       <div class="card section">
         <h3 class="section-title mb-3">所有服务商 API Key</h3>
-        <p class="text-sm text-muted mb-4">
+        <p class="text-sm text-secondary mb-4">
           快速配置所有服务商，保存后生效
         </p>
         <div class="all-providers">
           <div v-for="p in config.providers" :key="p.id" class="provider-row">
-            <div class="provider-row-name">{{ p.name }}</div>
+            <div class="form-label provider-row-name">{{ p.name }}</div>
             <input
               class="form-input mono provider-key-input"
               :type="'password'"
@@ -188,7 +188,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-name">服务端口</div>
-              <div class="text-sm text-muted">OpenClaw 监听端口</div>
+              <div class="text-sm text-secondary">OpenClaw 监听端口</div>
             </div>
             <input
               class="form-input port-input"
@@ -199,7 +199,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-name">系统开机自启</div>
-              <div class="text-sm text-muted">开机时自动启动本应用（后台驻留托盘）</div>
+              <div class="text-sm text-secondary">开机时自动启动本应用（后台驻留托盘）</div>
             </div>
             <label class="toggle">
               <input type="checkbox" v-model="config.launchOnBoot" />
@@ -209,7 +209,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-name">自动启动服务</div>
-              <div class="text-sm text-muted">应用启动时自动运行 OpenClaw 服务</div>
+              <div class="text-sm text-secondary">应用启动时自动运行 OpenClaw 服务</div>
             </div>
             <label class="toggle">
               <input type="checkbox" v-model="config.autoStart" />
@@ -219,7 +219,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-name">退出应用时保留网关</div>
-              <div class="text-sm text-muted">退出后网关继续在后台运行，下次启动直接复用（跳过冷启动）；改完需重启应用生效</div>
+              <div class="text-sm text-secondary">退出后网关继续在后台运行，下次启动直接复用（跳过冷启动）；改完需重启应用生效</div>
             </div>
             <label class="toggle">
               <input type="checkbox" v-model="config.keepGatewayOnQuit" />
@@ -229,7 +229,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-name">关闭窗口时</div>
-              <div class="text-sm text-muted">点击右上角 X 时的行为</div>
+              <div class="text-sm text-secondary">点击右上角 X 时的行为</div>
             </div>
             <select class="form-select select-narrow" v-model="config.closeAction">
               <option value="ask">每次询问</option>
@@ -240,7 +240,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-name">使用国内镜像</div>
-              <div class="text-sm text-muted">
+              <div class="text-sm text-secondary">
                 下载时使用 npmmirror 等国内加速源
               </div>
             </div>
@@ -255,7 +255,7 @@
       <!-- 主题外观 -->
       <div class="card section">
         <h3 class="section-title mb-1">主题外观</h3>
-        <p class="text-sm text-muted mb-4">
+        <p class="text-sm text-secondary mb-4">
           选择内置主题或自定义颜色，字体颜色会根据背景明暗自动适配
         </p>
 
@@ -537,24 +537,12 @@ async function testConnection() {
   gap: var(--space-5);
   width: 100%;
 }
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: var(--space-4);
-}
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
 
 /* Provider 网格吃全局 .grid-auto-narrow（auto-fill minmax(160px)，含断点）；
    卡片外观吃全局 .card.card-compact，本类只保留可点选态的差异 */
 .provider-card {
   cursor: pointer;
-  transition: all var(--duration-fast);
-  background: var(--bg-elevated);
+  transition: all var(--duration-fast) var(--ease-out);
 }
 .provider-card:hover {
   border-color: var(--text-muted);
@@ -566,7 +554,7 @@ async function testConnection() {
 .provider-name {
   font-size: var(--text-sm);
   font-weight: 500;
-  margin-bottom: 2px;
+  margin-bottom: var(--space-1);
 }
 .provider-status {
   margin-top: var(--space-2);
@@ -602,7 +590,6 @@ async function testConnection() {
 }
 .provider-row-name {
   width: 160px;
-  font-size: var(--text-sm);
   flex-shrink: 0;
 }
 
@@ -625,7 +612,7 @@ async function testConnection() {
 .setting-name {
   font-size: var(--text-base);
   font-weight: 500;
-  margin-bottom: 2px;
+  margin-bottom: var(--space-1);
 }
 
 /* Toast 收编全局 .toast-container/.toast，本页不再自定义 */
@@ -644,17 +631,21 @@ async function testConnection() {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  font-family: inherit;
   cursor: pointer;
-  transition: all var(--duration-fast);
+  transition: all var(--duration-fast) var(--ease-out);
   text-align: left;
-  outline: none;
+}
+.theme-card:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: var(--space-1);
 }
 .theme-card:hover {
   transform: translateY(-1px);
   box-shadow: var(--shadow-sm);
 }
 .theme-card.active {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-text);
 }
 /* 预览卡底色是动态主题 base 色，difference 混合保证任意底色可读；白色为混合模式固定输入 */
 .theme-swatch {
@@ -669,7 +660,7 @@ async function testConnection() {
 .theme-dot {
   width: 14px;
   height: 14px;
-  border-radius: 50%;
+  border-radius: var(--radius-pill);
   flex-shrink: 0;
 }
 .theme-card-name {
@@ -695,8 +686,8 @@ async function testConnection() {
 }
 .color-field input[type="color"] {
   width: 40px;
-  height: 36px;
-  padding: 2px;
+  height: var(--control-h-md);
+  padding: var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-base);
@@ -709,6 +700,4 @@ async function testConnection() {
 .port-input { width: 120px; }
 .select-narrow { width: 200px; }
 
-/* 表单/阅读优先的窄栏：满宽页面下限制行长（对齐 work ContextPage 900 / SettingsPage 860 先例） */
-.config-page { max-width: 1100px; }
 </style>
