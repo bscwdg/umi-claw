@@ -332,8 +332,8 @@ Invoke-WebRequest -Uri 'http://127.0.0.1:3213/health' -UseBasicParsing | Select-
     - `adoptRunningGateway` 先按 `/health` 判存活，再查核心就绪：未就绪时**正常复用、不杀进程**，保持 `ready=false`/`bootPhase='loading'`
       并启动探针等待核心就绪（且不写冷启动耗时样本）；
     - `_startAdoptedHealthWatch` 加固：捕获发起请求时的 `pid` 并在响应回来后核对仍是同一个 `adoptedPid`；只要 `_isPidAlive(pid)`
-      仍为 true，绝不因单次或连续多次 1.5s `/health` 超时清 `adoptedPid`、删 `gateway-runtime.json` 或停 `/ready` 探针；确认进程死亡才走
-      `_markNotReady()` 清理复用状态；
+      仍为 true，绝不因单次或连续多次 1.5s `/health` 超时清 `adoptedPid`、删 `gateway-runtime.json` 或停 `/ready` 探针（2026-12-24 起增加连续失败上界与端口 owner 复核，见 9.3；超阈值或 owner 变更时会清理复用状态）；
+      确认进程死亡，或超阈值/owner 变更时，都会走 `_markNotReady()` 清理复用状态；
     - `waitReady` 在 `await _fetchReadyOk()` 之后复核前后 `process` 句柄与 `adoptedPid` 完全一致且仍在运行（不用轮询循环自增的 `readyProbeSeq` 判实例），
       迟到响应跨 `stop()` 或被新实例取代时立即返回 `ready:false`（不跨代续等），不再返回假 `ready:true`、不发 `running:true` 事件、不写耗时样本；
     - `fetchReadyOk` 除 socket 空闲超时外另设总墙钟定时器（时长 `timeoutMs`），防慢速 trickle 刷新空闲超时把单次探测拖长数倍；
@@ -348,18 +348,17 @@ Invoke-WebRequest -Uri 'http://127.0.0.1:3213/health' -UseBasicParsing | Select-
   按包名匹配解析实装包路径（错包名 `package.json` 不回传，回退传统哈希路径）；`downloadManager.ts` 安装前清理走 `listManagedProjectDirs`
   枚举（含 generation 目录），安装后验收与手动组装结果走 `isChannelPluginInstalled` 包完整判定，手动组装固定落传统 `<hash>` 项目目录并先清残留受管项目。
 - 验收与变异复核：
-  - `test/claw-maintenance.accept.mjs` **40/40**、`test/channel-plugins.accept.mjs` **6/6**（新增 `P6` 用真打包的 `DownloadManager` + 真子进程假 CLI
+  - `test/claw-maintenance.accept.mjs` **41/41**、`test/channel-plugins.accept.mjs` **7/7**（新增 `P6` 用真打包的 `DownloadManager` + 真子进程假 CLI
     行为测试清理/不假成功/force（含 `force=false` 已装跳过与 `force=true`）/真实 CLI argv/兄弟目录保护/手动组装，替代可被绕过的纯文本断言）；
   - 独立镜像自测变异全红：两轮审查提出的变异（含 `CP-M1`–`M4`、`CP-NEW1`–`NEW5`、丢弃 `resolve` 返回值、去 pid 归属守卫、去 `_isPidAlive` 保护、
     禁用复用补 emit、忽略 `coreReady`、去掉总墙钟 timer、去 `adopt` 入口守卫、`waitReady` 句柄守卫禁用、跨实例替换后迟到的旧探测、接受 v1 旧样本）
     均 exit 1 且精确落在对应新增断言上。
 
-### 9.3 已知边界与后续跟进（本轮明确不改的范围外项）
+### 9.3 后续跟进（2026-12-24 第二轮已落地）
 
-- **更新探针 `gatewayReady` 仍是 `GatewayClient` 口径**（预存基线问题，非本轮引入）：`electron/main/index.ts:1237` 给 `env.ts` 更新探针
-  （`probeStartup(() => deps.gatewayReady())`）注入的是 `getWorkGatewayClient().getStatus().ready`（`gatewayClient.ts` 走 `/health` + `/v1/models`；
-  `/v1/models` 只拼静态配置模型列表，在已认证且兼容面开启时 HTTP 起来即可 200）。这可能导致更新后启动探针在插件未就绪时提前判 `probe.ok=true` 并丢弃回滚备份。
-  本轮未改原因：`index.ts` / `gatewayClient.ts` 正被并行任务修改且不在本轮 scope。建议后续独立小批把该 `gatewayReady` 切到 `clawManager`
-  的核心就绪口径（如直接调 `clawManager` 暴露的核心就绪查询方法），改时同步跑 `claw-maintenance` 与 `env` 更新探针套件。
-- **插件 `openclawService.ensureReady`**（`electron/main/services/openclawService.ts`）同样使用 `GatewayClient` 的 `ready`（含缓存），
-  属预存基线行为，本轮未改；若后续统一接 `clawManager.getStatus().ready`（核心就绪口径），需一并检查其 `readyCache` 失效逻辑。
+- `GatewayClient` 新增可选 `readiness` 回调（`index.ts` 注入 `clawManager.getStatus().ready`）：`/health` + `/v1/models`
+  通过但核心未就绪时仍判 false，`ensureReady` 的就绪缓存也会复核 readiness。env 更新探针与插件 `openclawService.ensureReady`
+  都复用同一个 GatewayClient，因此不再走 /health 假就绪；验收见 `gateway` 套件 G2b/G20。
+- 复用后台网关增加连续健康探测失败上界（默认 15 分钟，测试可注入）、端口 owner 复核、`start()` 等待 `adoptInFlight` 归并；
+  `gateway-runtime.json` 记录 `dshHome`，旧网关/DSH_HOME 不一致时拒绝复用并重启对齐。
+- 遥测 `gateway_ready` 增加 `readyMetric=core-ready`，summary 只汇总新口径样本，避免与历史 /health 样本混算 p50。

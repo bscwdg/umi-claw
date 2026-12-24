@@ -179,7 +179,7 @@ node test/one-day.e2e.mjs   # 「一天」端到端
 ```powershell
 $env:TEMP='C:\Windows\Temp'; $env:TMP='C:\Windows\Temp'; $env:UMI_ALLOW_PACKAGE_SKIP='1'
 Remove-Item Env:UMI_ACCEPT_NODE -ErrorAction SilentlyContinue
-npm run accept   # ✅ 全部 138 套验收通过
+  npm run accept   # ✅ 全部 144 套验收通过
 ```
 
 > 注：`TEMP` 需为短路径（Windows 长 TEMP 会让 `claw-maintenance` 的 junction 用例失败）；CI 已固定 `runner.temp`。
