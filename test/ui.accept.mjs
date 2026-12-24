@@ -3667,7 +3667,7 @@ await r.check('U51', 'Agent 管理 ACP harness 按钮与模型展示按 label/�
   assert(tplSection.includes('formatHarnessModelText('), '模型展示走 formatHarnessModelText 兼容无 provider 场景')
   assert(tplSection.includes('anyHarnessInitBusy('), 'F5：任一 harness 初始化进行中时互斥禁用其它 harness 初始化按钮（防并发停启网关竞争）')
   const crossBusyGuardCount = (pageSrc.match(/acpBusy \|\| anyHarnessInitBusy\(harnessBusy\)/g) || []).length
-  assertEq(crossBusyGuardCount, 2, '「初始化 ACP」与 harness 初始化两个入口按钮在对方 busy 时互相禁用（防跨入口并发停启网关）')
+  assertEq(crossBusyGuardCount, 3, '「初始化 ACP」、harness 初始化与一键安装三个入口按钮在对方 busy 时互相禁用（防跨入口并发停启网关/安装竞争）')
 
   const pure = await import(
     pathToFileURL(bundleEntry('src/views/agents/acpHarnessInit.ts', 'ui-acp-harness-init.mjs')).href
@@ -3683,6 +3683,76 @@ await r.check('U51', 'Agent 管理 ACP harness 按钮与模型展示按 label/�
   assertEq(pure.formatHarnessModelText({ model: 'm-x' }), 'm-x', '无 provider 时仅显示 model 不显示未配置')
   assertEq(pure.formatHarnessModelText({}), '未配置', '无 model 时显示未配置')
   return 'ACP harness 按钮与模型泛化 ✓'
+})
+
+await r.check('U52', 'Agent 管理 ACP 一键安装：仅未检测到命令的可安装 Agent 显示按钮，走 acp:install 并刷新状态', async () => {
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'AgentsPage.vue'), 'utf8')
+  assert(pageSrc.includes('v-if="agent.installable && !agent.detected"'), '仅可安装且未检测到命令的卡片显示一键安装按钮')
+  assert(pageSrc.includes('acpInstallButtonText(Boolean(installBusy[agent.id]))'), '按钮文案走 acpInstallButtonText 并带单卡片 busy')
+  assert(pageSrc.includes('@click="installAgent(agent.id)"'), '点击调用 installAgent')
+  assert(pageSrc.includes('window.api.agents.acp.install(agentId)'), '安装走宿主 IPC acp.install（非渲染端自装）')
+  assert(pageSrc.includes('result.status') && pageSrc.includes('loadAcpStatus()'), '安装返回状态直接替换；无状态时刷新')
+  assert(pageSrc.includes('anyInstallBusy'), '安装期间与初始化/ACP 配置入口互斥')
+  const preload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
+  assert(preload.includes('call<AcpInstallResultView>(AGENTS_IPC.acpInstall, agentId)'), 'preload 走单一真源 AGENTS_IPC.acpInstall')
+  const ipcSrc = readFileSync(join(repoRoot, 'electron', 'main', 'ipc', 'host', 'agents.ts'), 'utf8')
+  assert(ipcSrc.includes('deps.client.installAcpAgent(agentId.trim())'), '宿主 IPC 透传 installAcpAgent')
+  const pure = await import(
+    pathToFileURL(bundleEntry('src/views/agents/acpHarnessInit.ts', 'ui-acp-install-init.mjs')).href
+  )
+  assertEq(pure.acpInstallButtonText(false), '一键安装', '空闲时按钮文案')
+  assertEq(pure.acpInstallButtonText(true), '安装中…', '安装中按钮文案')
+  assert(pageSrc.includes('executeAcpInstall<'), '一键安装流程走 executeAcpInstall 纯函数')
+  assert(pageSrc.includes('runInstall: () => window.api.agents.acp.install(agentId)'), '流程内调用宿主 IPC')
+
+  const events = []
+  const runFlow = (overrides) =>
+    pure.executeAcpInstall({
+      runInstall: async () => ({ ok: true, message: '安装成功', status: { ready: true } }),
+      applyStatus: (status) => events.push(['status', status?.ready]),
+      reloadStatus: async () => events.push(['reload']),
+      setBannerError: (message) => events.push(['banner', message]),
+      toast: (message, kind) => events.push(['toast', kind, message]),
+      formatError: (value) => String(value),
+      onBusyChange: (busy) => events.push(['busy', busy]),
+      pendingHint: '安装中',
+      ...overrides
+    })
+  await runFlow({})
+  assertDeepEq(
+    events,
+    [
+      ['busy', true],
+      ['banner', ''],
+      ['toast', 'info', '安装中'],
+      ['status', true],
+      ['toast', 'success', '安装成功'],
+      ['busy', false]
+    ],
+    '成功结果带 status 直接替换、不额外 reload、busy 复位'
+  )
+  events.length = 0
+  await runFlow({
+    runInstall: async () => ({ ok: true, message: '安装成功' })
+  })
+  assert(events.some((event) => event[0] === 'reload'), '结果无 status 时刷新 ACP 状态')
+  events.length = 0
+  await runFlow({
+    runInstall: async () => ({ ok: false, message: '安装失败' })
+  })
+  assert(events.some((event) => event[0] === 'banner' && event[1] === '安装失败'), '失败写横幅')
+  assert(events.some((event) => event[0] === 'toast' && event[1] === 'warning'), '失败弹 warning')
+  assertDeepEq(events[events.length - 1], ['busy', false], '失败也复位 busy')
+  events.length = 0
+  await runFlow({
+    runInstall: async () => {
+      throw new Error('ipc down')
+    }
+  })
+  assert(events.some((event) => event[0] === 'banner' && event[1].includes('ipc down')), '异常写横幅')
+  assert(events.some((event) => event[0] === 'toast' && event[1] === 'error'), '异常弹 error')
+  assertDeepEq(events[events.length - 1], ['busy', false], '异常也复位 busy')
+  return 'ACP 一键安装 UI/IPC 接线 ✓'
 })
 
 function buttonsInFooter(node, inside = false, out = []) {

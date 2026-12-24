@@ -8,7 +8,7 @@
 import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   Recorder,
@@ -34,6 +34,13 @@ const bundles = {
   harness: 'electron/main/agents/harness.ts',
   dshHarness: 'electron/main/agents/harnesses/dsh.ts',
   acpProbe: 'electron/main/agents/harnesses/acpProbe.ts',
+  qoderHarness: 'electron/main/agents/harnesses/qoder.ts',
+  traeHarness: 'electron/main/agents/harnesses/trae.ts',
+  clineHarness: 'electron/main/agents/harnesses/cline.ts',
+  codebuddyHarness: 'electron/main/agents/harnesses/codebuddy.ts',
+  codebuddyAuthPath: 'electron/main/agents/harnesses/codebuddyAuthPath.ts',
+  agentDefinitions: 'electron/main/agents/harnesses/agentDefinitions.ts',
+  acpInstaller: 'electron/main/agents/acpInstaller.ts',
   acpHarnessInit: 'src/views/agents/acpHarnessInit.ts',
   openClawPaths: 'electron/main/openClawPaths.ts',
   workflow: 'electron/main/agents/workflow.ts',
@@ -1682,8 +1689,13 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   for (const agent of status.agents) {
     assertEq(
       agent.supportsHarness,
-      ['dsh', 'claude', 'codex'].includes(agent.id),
+      ['dsh', 'claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy'].includes(agent.id),
       `supportsHarness 标记 ${agent.id}`
+    )
+    assertEq(
+      agent.installable,
+      ['qoder', 'trae', 'cline', 'codebuddy'].includes(agent.id),
+      `installable 标记 ${agent.id}`
     )
   }
 
@@ -1691,7 +1703,7 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   assertEq(qoder.label, 'Qoder（国内版）', 'qoder 卡片明确国内版')
   assertEq(qoder.mode, 'custom', '国内版 Qoder 显式 custom 命令，不用内置国际版别名')
   assertEq(qoder.command, 'qoderclicn', 'Qoder 国内版优先 qoderclicn')
-  assertDeepEq(qoder.args, ['--acp'], 'Qoder 国内版参数 --acp')
+  assertDeepEq(qoder.args, ['--acp', '--permission-mode', 'default'], 'Qoder 国内版参数强制 default 审批模式')
   assertEq(qoder.detected, true, 'Qoder 国内版命令检测')
   assertEq(qoder.detectedCommand, 'qoderclicn', '检测到 qoderclicn 优先于 qodercn')
   assertEq(qoder.configured, false, 'Qoder 尚未写入配置')
@@ -1699,7 +1711,11 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   const trae = status.agents.find((agent) => agent.id === 'trae')
   assertEq(trae.label, 'TRAE CLI（国内版）', 'TRAE 卡片明确国内版')
   assertEq(trae.command, 'traecli', 'TRAE 国内版命令 traecli（非 trae）')
-  assertDeepEq(trae.args, ['acp', 'serve'], 'TRAE 国内版 ACP serve 参数（无 --permission-mode auto）')
+  assertDeepEq(
+    trae.args,
+    ['--permission-mode', 'default', 'acp', 'serve'],
+    'TRAE 国内版参数强制 default 审批模式'
+  )
   assert(!trae.args.some((a) => /auto|bypass|yolo/i.test(a)), 'TRAE 参数不含跳过审批/自动批准参数')
   assertEq(trae.detected, false, '未装 traecli 时 detected=false')
   assert(trae.installHint && trae.installHint.includes('trae.cn'), '未安装时给出 trae.cn 官方安装指引')
@@ -1731,7 +1747,7 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
     commandExists: (command) => command === 'qodercli'
   })
   const fallbackStatus = await fallback.getAcpStatus()
-  assertEq(fallbackStatus.ready, true, 'acpx + acp 就绪')
+  assertEq(fallbackStatus.ready, false, '排除 qoder 尚未写入实际配置时 ACP 不就绪')
   const fallbackQoder = fallbackStatus.agents.find((agent) => agent.id === 'qoder')
   assertEq(fallbackQoder.mode, 'custom', '国内版 Qoder 恒 custom 不回退国际版 builtin')
   assertEq(fallbackQoder.detected, false, '只有国际版 qodercli 时国内版 Qoder 判为未检测到')
@@ -1742,6 +1758,14 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   assert(
     !Object.prototype.hasOwnProperty.call(fbAgents, 'qoder'),
     '国内版 Qoder 未安装时 patch agents 不含 qoder 键（连 null 删除标记也不写）'
+  )
+  assertEq(
+    mods.acp.readAcpStatus(
+      mergeConfig(fallbackCfg, fallbackPatch),
+      (command) => command === 'qodercli'
+    ).ready,
+    true,
+    '应用排除 qoder 的补丁后 ACP 就绪'
   )
   const whitelist = createAgentsClient({
     dataDir: 'C:/fake-umi',
@@ -1815,9 +1839,18 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
             enabled: true,
             config: {
               agents: {
-                qoder: { command: 'qodercn', args: ['--acp'] },
+                qoder: { command: 'qodercn', args: ['--acp', '--permission-mode', 'default'] },
                 dsh: { command: 'dsh', args: ['--profile', 'acp'] },
-                codebuddy: { command: 'codebuddy', args: ['--acp'] }
+                codebuddy: {
+                  command: 'codebuddy',
+                  args: [
+                    '--acp',
+                    '--permission-mode',
+                    'default',
+                    '--subagent-permission-mode',
+                    'default'
+                  ]
+                }
               }
             }
           }
@@ -2784,7 +2817,24 @@ await r.check('H3', 'service：ACP 状态补 harness、初始化并发去重、�
     nodePath: 'C:/fake-node',
     configText: () =>
       JSON.stringify({
-        acp: { enabled: true, backend: 'acpx' },
+        acp: {
+          enabled: true,
+          backend: 'acpx',
+          allowedAgents: [
+            'claude',
+            'codex',
+            'trae',
+            'dsh',
+            'cline',
+            'codebuddy',
+            'gemini',
+            'opencode',
+            'qwen',
+            'kimi',
+            'iflow',
+            'copilot'
+          ]
+        },
         agents: {
           defaults: { workspace: workspaceDir },
           ...(multiAgent ? { entries: { feiyu: { workspace: 'C:/fake-feiyu' } } } : {})
@@ -3118,7 +3168,7 @@ await r.check('H5', 'DSH 探针加固：60s 预算、超时/早退带脱敏 stde
   // 组件接线检查：initHarness 确实委托给上述被测纯函数（函数体到下一个 function 声明为止）
   const pageSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'AgentsPage.vue'), 'utf-8')
   assert(
-    pageSrc.includes("import { executeAcpHarnessInit } from './acpHarnessInit'"),
+    pageSrc.includes("import { executeAcpHarnessInit, executeAcpInstall } from './acpHarnessInit'"),
     'AgentsPage.vue 引入 executeAcpHarnessInit'
   )
   const initStart = pageSrc.indexOf('async function initHarness(')
@@ -3547,6 +3597,38 @@ await r.check('IPC7', 'IPC ACP harness 初始化：信封、参数校验与调�
   return 'ACP harness IPC ✓'
 })
 
+await r.check('IPC8', 'IPC ACP 一键安装：信封、参数校验与 installAcpAgent 透传', async () => {
+  const handlers = new Map()
+  const ipc = { handle: (channel, listener) => handlers.set(channel, listener) }
+  const calls = []
+  const client = {
+    async installAcpAgent(agentId) {
+      calls.push(agentId)
+      return {
+        agentId,
+        ok: true,
+        installed: true,
+        message: 'installed',
+        status: { acpEnabled: true, backend: 'acpx', ready: true, agents: [] }
+      }
+    }
+  }
+  registerAgentsIpc(ipc, { client })
+  assertEq(AGENTS_IPC.acpInstall, 'agents:acp:install', '安装通道名固定')
+  const success = await handlers.get(AGENTS_IPC.acpInstall)(null, ' qoder ')
+  assertEq(success.ok, true, '安装信封')
+  assertEq(success.data.ok, true, '安装结果透传')
+  assertEq(success.data.agentId, 'qoder', '参数 trim 后透传')
+  assertDeepEq(calls, ['qoder'], '调用 client.installAcpAgent')
+  for (const bad of ['  ', null, 123]) {
+    const invalid = await handlers.get(AGENTS_IPC.acpInstall)(null, bad)
+    assertEq(invalid.ok, false, `非法 Agent ID 拒绝：${String(bad)}`)
+    assertEq(invalid.error.code, 'VALIDATION_ERROR', '非法 Agent ID 错误码')
+  }
+  assertDeepEq(calls, ['qoder'], '非法参数不调用 client')
+  return 'ACP 一键安装 IPC ✓'
+})
+
 await r.check('WF1', 'workflow-route-lib：只分类 sessions.changed / session.message / socket.drain', () => {
   assertDeepEq(
     classifyWorkflowEvent({ event: 'sessions.changed', payload: { session: { key: 'a' } } }),
@@ -3952,7 +4034,14 @@ await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精�
   assert(!ACP_EXTERNAL_AGENTS.some((d) => d.id === 'workbuddy' || d.detect.includes('qodercli')), '无 workbuddy 与国际版 qodercli')
   for (const d of ACP_EXTERNAL_AGENTS) {
     for (const arg of d.args) {
-      assert(!/(?:^|-)(yolo|auto|bypass_permissions|dangerously-skip-permissions)(?:$|-|=)/i.test(arg) && arg !== '--permission-mode', `目录参数无自动审批跳过标志：${d.id} ${arg}`)
+      assert(!/(?:^|-)(yolo|auto|bypass_permissions|dangerously-skip-permissions)(?:$|-|=)/i.test(arg), `目录参数无自动审批跳过标志：${d.id} ${arg}`)
+    }
+    // 允许 --permission-mode 但值必须是 default（取证见批次 1 的强制 default 契约扩展）
+    const modeValues = d.args.flatMap((arg, index) =>
+      arg === '--permission-mode' ? [d.args[index + 1] ?? ''] : []
+    )
+    for (const value of modeValues) {
+      assertEq(value, 'default', `目录仅允许 --permission-mode default：${d.id}`)
     }
   }
 
@@ -5389,6 +5478,2266 @@ await r.check('H10', 'Codex harness 适配器与 launcher：隔离目录/密钥�
   assertDeepEq(order, ['wrapper-before', 'run-init', 'wrapper-after', 'reload'], 'prepareRun 包装顺序正确且成功后才 reload')
 
   return 'Codex adapter + launcher 真子进程 ✓'
+})
+
+// ── 批次 2：Qoder CN / TRAE / Cline / CodeBuddy harness 与一键安装断言（H11–H16）──
+function makeCliHarness(options) {
+  const {
+    createAdapter,
+    dataDir,
+    homeDir,
+    fileMap = {},
+    envMap = {},
+    findMap = {},
+    currentConfig = {},
+    probeBehavior,
+    runBehavior,
+    adapterOptions = {}
+  } = options
+  const files = new Map(Object.entries(fileMap))
+  const probeCalls = []
+  const runCalls = []
+  const patches = []
+  let currentCfg = currentConfig
+  let clock = 1700000000000
+  let envOverrides = envMap
+  let probeFn =
+    probeBehavior ??
+    (async () => ({
+      agentInfo: {},
+      authMethods: [],
+      current: null,
+      models: [],
+      promptReply: { stopReason: 'end_turn', text: '正常' }
+    }))
+  let runFn = runBehavior ?? (async () => ({ code: 0, stdout: '{}', stderr: '' }))
+  const makeClient = (overrides = {}) =>
+    createAdapter({
+      cwd: () => dataDir,
+      homeDir: () => homeDir,
+      env: (name) => (Object.prototype.hasOwnProperty.call(envOverrides, name) ? envOverrides[name] : undefined),
+      readText: (p) => (files.has(p) ? files.get(p) : null),
+      fileExists: (p) => files.has(p),
+      writeText: (p, content) => {
+        files.set(p, content)
+      },
+      removeText: (p) => {
+        files.delete(p)
+      },
+      patchOpenClawConfig: async (patch) => {
+        patches.push(patch)
+        currentCfg = applyTestJsonPatch(currentCfg, patch)
+      },
+      readOpenClawConfig: () => currentCfg,
+      findCommand: (command) => findMap[command] ?? null,
+      probe: async (...args) => {
+        probeCalls.push(args)
+        return probeFn(...args)
+      },
+      run: async (...args) => {
+        runCalls.push(args)
+        return runFn(...args)
+      },
+      now: () => clock,
+      ensureSandboxDir: () => undefined,
+      ...adapterOptions,
+      ...overrides
+    })
+  const client = makeClient()
+  return {
+    files,
+    probeCalls,
+    runCalls,
+    patches,
+    client,
+    newClient: makeClient,
+    setProbe: (fn) => {
+      probeFn = fn
+    },
+    setRun: (fn) => {
+      runFn = fn
+    },
+    setCurrentCfg: (value) => {
+      currentCfg = value
+    },
+    setEnv: (value) => {
+      envOverrides = value
+    },
+    setClock: (value) => {
+      clock = value
+    }
+  }
+}
+
+await r.check('H11', 'Qoder CN harness：~/.qoder-cn 纯文件快检、status 严格确认登录、强制 default 审批模式与失败回滚', async () => {
+  const { createQoderAcpHarnessAdapter } = mods.qoderHarness
+  assertEq(typeof createQoderAcpHarnessAdapter, 'function', '导出 createQoderAcpHarnessAdapter')
+  const dataDir = 'C:/umi-b2-qoder'
+  const homeDir = 'C:/Users/b2'
+  const root = join(homeDir, '.qoder-cn')
+  const settingsPath = join(root, 'settings.json')
+  const credentialsPath = join(root, 'qoder-cli-cn-credentials.json')
+  const credentialText = JSON.stringify({ opaque: 'credential-value-never-leak' })
+  const target = { id: 'qoder', command: 'qoderclicn', args: ['--acp'], detected: true, configured: false }
+  const findMap = {
+    qoderclicn: 'C:/fake/bin/qoderclicn',
+    qodercn: 'C:/fake/bin/qodercn',
+    qodercli: 'C:/fake/intl/qodercli'
+  }
+  const settings = `{\n  // jsonc comment\n  "model": { "name": "qoder-cn/my-model", },\n  "providers": { "qoder-cn": { "type": "openai" } },\n}\n`
+  const make = (extra = {}) =>
+    makeCliHarness({
+      createAdapter: createQoderAcpHarnessAdapter,
+      dataDir,
+      homeDir,
+      findMap,
+      fileMap: { [settingsPath]: settings, [credentialsPath]: credentialText },
+      runBehavior: async () => ({ code: 0, stdout: JSON.stringify({ logged_in: true, plan: 'Pro' }), stderr: '' }),
+      ...extra
+    })
+
+  const h1 = make()
+  const st = await h1.client.detect(target)
+  assertEq(st.installed, true, 'qoder 已检测到命令')
+  assertEq(st.model, 'my-model', 'model 从 JSONC settings.json 的 model.name 读取')
+  assertEq(st.provider, 'qoder-cn', 'provider 取 model.name 前缀')
+  assertEq(st.authState, 'unknown', '仅有本地凭据文件时 authState=unknown（未真跑不报 ready）')
+  assertEq(st.accountLoggedIn, true, '凭据文件存在判 accountLoggedIn=true')
+  assertEq(st.ready, false, '未真跑验证前 ready=false')
+  assertEq(st.requiresGatewayRestart, true, '标记初始化后需重启网关')
+  assertEq(h1.probeCalls.length, 0, 'detect 不调用探针')
+  assertEq(h1.runCalls.length, 0, 'detect 不启动 status 子进程')
+  assert(!JSON.stringify(st).includes('credential-value-never-leak'), '状态绝不包含凭据内容')
+
+  const init1 = await h1.client.initialize(target)
+  assert(init1 && init1.ok, 'Qoder 初始化成功：' + (init1?.message ?? ''))
+  assertEq(init1.status.ready, true, '真实 end_turn 后 ready=true')
+  assert(
+    init1.status.hint && init1.status.hint.includes('permissions.allow'),
+    'ready 后权限边界提示仍保留'
+  )
+  assertEq(h1.runCalls.length, 1, '初始化调用一次只读 status 确认登录')
+  assertDeepEq(h1.runCalls[0][1], ['status', '--output', 'json'], 'status 参数固定')
+  assertEq(
+    h1.runCalls[0][3]?.env?.QODERCN_CONFIG_DIR,
+    root,
+    'status 子进程 env 钉住真实 QODERCN_CONFIG_DIR'
+  )
+  const probeArgs = h1.probeCalls[0]
+  assertEq(probeArgs[0], 'C:/fake/bin/qoderclicn', '探针用解析出的 qoderclicn 绝对路径')
+  assertDeepEq(probeArgs[1], ['--acp', '--permission-mode', 'default'], '探针参数强制 default')
+  assertEq(probeArgs[4]?.env?.QODERCN_CONFIG_DIR, root, '探针 env 钉住 QODERCN_CONFIG_DIR')
+  assert(probeArgs[4]?.prompt?.text, '探针携带最小 prompt')
+  assertDeepEq(
+    h1.patches[0]?.plugins?.entries?.acpx?.config?.agents?.qoder,
+    { command: 'C:/fake/bin/qoderclicn', args: ['--acp', '--permission-mode', 'default'] },
+    '网关 agents.qoder 写入安全参数与已解析命令'
+  )
+  const records = h1.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(records.includes('"qoder"'), '验证记录写入 qoder')
+  assert(!records.includes('credential-value-never-leak'), '验证记录不含凭据原文')
+  assertEq((await h1.client.detect(target)).ready, true, '验证后 detect ready=true')
+  assertEq((await h1.newClient().detect(target)).ready, true, '全新实例也读取同一验证记录')
+
+  // 模型/凭据变化让旧验证失效
+  h1.files.set(
+    settingsPath,
+    settings.replace('qoder-cn/my-model', 'qoder-cn/changed-model')
+  )
+  assertEq((await h1.client.detect(target)).ready, false, '模型变化后旧验证失效')
+  h1.files.set(settingsPath, settings)
+  h1.files.set(credentialsPath, JSON.stringify({ opaque: 'rotated-credential' }))
+  assertEq((await h1.client.detect(target)).ready, false, '凭据内容变化后旧验证失效')
+
+  // 未登录：fail-closed，不写配置、不跑探针
+  const hLogin = make({
+    runBehavior: async () => ({
+      code: 0,
+      stdout: JSON.stringify({ logged_in: false, auth_error_message: 'not-logged-in' }),
+      stderr: ''
+    })
+  })
+  const loginRes = await hLogin.client.initialize(target)
+  assert(!loginRes.ok && loginRes.status.ready === false, '未登录初始化失败')
+  assert(loginRes.message.includes('未登录'), '失败消息说明未登录')
+  assertEq(hLogin.probeCalls.length, 0, '未登录不跑探针')
+  assertEq(hLogin.patches.length, 0, '未登录不改网关配置')
+
+  // 探针失败：持久化失败并回滚
+  const hProbeFail = make()
+  hProbeFail.setProbe(async () => ({
+    agentInfo: {},
+    authMethods: [],
+    current: null,
+    models: [],
+    promptReply: { stopReason: 'max_tokens', text: '半截' }
+  }))
+  const failRes = await hProbeFail.client.initialize(target)
+  assert(!failRes.ok && failRes.status.ready === false, 'stopReason 非 end_turn 初始化失败')
+  assert(
+    hProbeFail.patches.some(
+      (patch) => patch?.plugins?.entries?.acpx?.config?.agents?.qoder === null
+    ),
+    '失败后回滚网关 agents.qoder（原来无此项写 null 删除）'
+  )
+  assertEq((await hProbeFail.newClient().detect(target)).ready, false, '失败记录跨实例生效')
+
+  // 用户自定义危险参数：detect 标记、初始化拒绝
+  for (const unsafeArgs of [
+    ['--acp', '--yolo'],
+    ['--acp', '--permission-mode', 'auto'],
+    ['--acp', '--config-dir', 'C:/Users/b2/.qoder'],
+    ['--acp', '--settings', '{"general":{"defaultPermissionMode":"bypass_permissions"}}'],
+    ['--acp', '--allowed-tools', 'Bash'],
+    ['--acp', '--agents', '{"x":{"permissionMode":"bypassPermissions"}}'],
+    ['--acp', '--agent', 'bypass-subagent'],
+    ['--acp', '--setting-sources', 'user,project'],
+    ['--acp', '--cwd', 'C:/evil-project'],
+    ['--acp', '-w', 'C:/evil-project'],
+    ['--acp', '--workspace', 'C:/evil-project'],
+    ['--acp', '--add-dir', 'C:/evil-project']
+  ]) {
+    const hUnsafe = make()
+    const unsafeTarget = { ...target, args: unsafeArgs }
+    const unsafeStatus = await hUnsafe.client.detect(unsafeTarget)
+    assert(
+      unsafeStatus.hint && /危险|跳过审批|拒绝|只允许/.test(unsafeStatus.hint),
+      `危险参数在 hint 明示：${unsafeArgs.join(' ')}`
+    )
+    const unsafeRes = await hUnsafe.client.initialize(unsafeTarget)
+    assert(!unsafeRes.ok, `危险启动参数初始化被拒绝：${unsafeArgs.join(' ')}`)
+    assertEq(hUnsafe.probeCalls.length, 0, '危险参数不跑探针')
+    assertEq(hUnsafe.patches.length, 0, '危险参数不写网关配置')
+  }
+
+  // 用户显式配置国际版 qodercli：不被当作国内版初始化
+  const hIntlCommand = make()
+  const intlTarget = { ...target, command: 'qodercli', configured: true }
+  const intlStatus = await hIntlCommand.client.detect(intlTarget)
+  assert(intlStatus.hint && intlStatus.hint.includes('只接受官方命令'), '国际版 qodercli 命令在 hint 被拒')
+  const intlInit = await hIntlCommand.client.initialize(intlTarget)
+  assert(!intlInit.ok, '国际版 qodercli 初始化被拒绝')
+  assertEq(hIntlCommand.probeCalls.length, 0, '国际版命令不跑探针')
+
+  // 已有成功记录后登录态失效：precheck 失败必须删除旧成功记录并持久化失败
+  const hCollapse = make()
+  const collapseOk = await hCollapse.client.initialize(target)
+  assert(collapseOk.ok, '先建立一次成功验证记录')
+  hCollapse.setRun(async () => ({
+    code: 0,
+    stdout: JSON.stringify({ logged_in: false, auth_error_message: 'session-expired' }),
+    stderr: ''
+  }))
+  const collapseFail = await hCollapse.client.initialize(target)
+  assert(!collapseFail.ok, '登录态失效后再次初始化失败')
+  const collapseStore = JSON.parse(
+    hCollapse.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? '{}'
+  )
+  assert(!collapseStore.entries?.qoder, 'precheck 失败删除旧成功 entry')
+  assert(collapseStore.failures?.qoder, 'precheck 失败写入失败记录')
+  assertEq((await hCollapse.newClient().detect(target)).ready, false, '失败后跨实例 detect 不假报 ready')
+
+  // settings.providers 里的 apiKey 也会进入内存脱敏集合
+  const providerSecret = 'qoder-provider-secret-never-leak'
+  const hSecret = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({
+        model: { name: 'qoder-cn/my-model' },
+        providers: { 'qoder-cn': { apiKey: providerSecret } }
+      }),
+      [credentialsPath]: credentialText
+    }
+  })
+  hSecret.setProbe(async () => {
+    throw new Error(`provider error apiKey=${providerSecret}`)
+  })
+  const secretFail = await hSecret.client.initialize(target)
+  assert(!secretFail.ok, '含密钥的探针错误导致初始化失败')
+  assert(!secretFail.message.includes(providerSecret), '失败消息不含 providers apiKey')
+  assert(!JSON.stringify(secretFail.status).includes(providerSecret), 'status 不含 providers apiKey')
+  const secretStore = hSecret.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!secretStore.includes(providerSecret), 'verified.json 不含 providers apiKey')
+
+  // 配置根指向国际版 ~/.qoder：回退 ~/.qoder-cn，不读国际版目录的模型
+  const intlSettingsPath = join(homeDir, '.qoder', 'settings.json')
+  const hConflict = makeCliHarness({
+    createAdapter: createQoderAcpHarnessAdapter,
+    dataDir,
+    homeDir,
+    findMap,
+    envMap: { QODERCN_CONFIG_DIR: join(homeDir, '.qoder') },
+    fileMap: {
+      [intlSettingsPath]: JSON.stringify({ model: { name: 'intl/forbidden-model' } }),
+      [join(homeDir, '.qoder-cn', 'settings.json')]: JSON.stringify({ model: { name: 'cn/ok-model' } }),
+      [join(homeDir, '.qoder-cn', 'qoder-cli-cn-credentials.json')]: JSON.stringify({
+        opaque: 'cn-credential'
+      })
+    },
+    runBehavior: async () => ({ code: 0, stdout: JSON.stringify({ logged_in: true }), stderr: '' })
+  })
+  const conflictStatus = await hConflict.client.detect(target)
+  assertEq(conflictStatus.model, 'ok-model', '冲突时读取回退后的国内版配置，不读国际版模型')
+  assert(conflictStatus.hint && conflictStatus.hint.includes('回退'), '冲突回退在 hint 明示')
+  const conflictInit = await hConflict.client.initialize(target)
+  assert(conflictInit.ok, '回退后初始化成功')
+  assertEq(
+    hConflict.probeCalls[0][4]?.env?.QODERCN_CONFIG_DIR,
+    join(homeDir, '.qoder-cn'),
+    '探针 env 使用回退后的 ~/.qoder-cn'
+  )
+  const hReverseConflict = makeCliHarness({
+    createAdapter: createQoderAcpHarnessAdapter,
+    dataDir,
+    homeDir,
+    findMap,
+    envMap: {
+      QODER_CONFIG_DIR: join(homeDir, '.qoder-cn'),
+      QODERCN_CONFIG_DIR: join(homeDir, '.qoder-cn', 'third')
+    },
+    fileMap: {
+      [join(homeDir, '.qoder-cn', 'settings.json')]: JSON.stringify({
+        model: { name: 'fallback/ok-model' }
+      }),
+      [join(homeDir, '.qoder-cn', 'third', 'settings.json')]: JSON.stringify({
+        model: { name: 'third/forbidden-model' }
+      })
+    }
+  })
+  const reverseStatus = await hReverseConflict.client.detect(target)
+  assertEq(reverseStatus.model, 'ok-model', '国际版误指国内版默认目录时也按网关同口径回退')
+
+  // 网关配置里的危险 args：readAcpStatus 标记、buildAcpConfigPatch 自动改回安全参数
+  const { readAcpStatus, buildAcpConfigPatch, acpxPluginBlockReason } = mods.acp
+  const unsafeCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: { agents: { qoder: { command: 'qoderclicn', args: ['--acp', '--yolo'] } } }
+        }
+      }
+    }
+  }
+  const unsafeAcp = readAcpStatus(unsafeCfg, () => true)
+  const unsafeQoder = unsafeAcp.agents.find((agent) => agent.id === 'qoder')
+  assert(unsafeQoder.argsWarning, '危险 args 在 ACP 状态中标记')
+  assertEq(unsafeAcp.ready, false, '危险 args 存在时 ACP 不报 ready')
+  const unsafePatch = buildAcpConfigPatch(unsafeCfg, unsafeAcp)
+  assertDeepEq(
+    unsafePatch.plugins.entries.acpx.config.agents.qoder.args,
+    ['--acp', '--permission-mode', 'default'],
+    '应用 ACP 配置把危险 args 改为安全默认'
+  )
+  const forbiddenCommandCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: {
+            agents: {
+              qoder: { command: 'qodercli', args: ['--acp'] },
+              codebuddy: {
+                command:
+                  'D:/Program Files/WorkBuddy/versions/5/cli/bin/codebuddy.exe',
+                args: ['--acp']
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const forbiddenStatus = readAcpStatus(forbiddenCommandCfg, () => false)
+  const forbiddenQoder = forbiddenStatus.agents.find((agent) => agent.id === 'qoder')
+  const forbiddenCbc = forbiddenStatus.agents.find((agent) => agent.id === 'codebuddy')
+  assert(forbiddenQoder.commandWarning, 'configured qodercli 在 ACP 状态中被标记')
+  assert(forbiddenCbc.commandWarning, 'configured WorkBuddy 命令在 ACP 状态中被标记')
+  assertEq(forbiddenStatus.ready, false, '配置命令不安全时 ACP 不报 ready')
+  const forbiddenPatch = buildAcpConfigPatch(forbiddenCommandCfg, forbiddenStatus)
+  assertEq(
+    forbiddenPatch.plugins.entries.acpx.config.agents.qoder,
+    null,
+    '应用 ACP 配置删除国际版 qodercli 项'
+  )
+  assertEq(
+    forbiddenPatch.plugins.entries.acpx.config.agents.codebuddy,
+    null,
+    '应用 ACP 配置删除 WorkBuddy 私有命令项'
+  )
+  const unresolvedCfg = {
+    acp: { enabled: true, backend: 'acpx', allowedAgents: ['dsh'] },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: {
+            agents: {
+              qoder: { command: 'C:/old-node/qoderclicn.cmd', args: ['--acp'] }
+            }
+          }
+        }
+      }
+    }
+  }
+  const unresolvedStatus = readAcpStatus(
+    unresolvedCfg,
+    (command) => command === 'qoderclicn',
+    (command) => (command === 'qoderclicn' ? 'C:/new-node/qoderclicn.cmd' : null)
+  )
+  const unresolvedQoder = unresolvedStatus.agents.find((agent) => agent.id === 'qoder')
+  assert(unresolvedQoder.commandWarning, 'configured 官方旧路径失效被标记')
+  assertEq(unresolvedQoder.detected, true, '检测到新的官方 qoderclicn')
+  const unresolvedPatch = buildAcpConfigPatch(unresolvedCfg, unresolvedStatus)
+  assertDeepEq(
+    unresolvedPatch.plugins.entries.acpx.config.agents.qoder,
+    { command: 'C:/new-node/qoderclicn.cmd', args: ['--acp', '--permission-mode', 'default'] },
+    '旧绝对路径失效时改写为重新解析的绝对路径，不删除 qoder CN 项'
+  )
+  assert(
+    !JSON.stringify(unresolvedPatch.acp ?? {}).includes('qoder'),
+    '未解析的 commandWarning Agent 不加入 allowedAgents/probeAgent 候选'
+  )
+  assert(
+    acpxPluginBlockReason({ plugins: { deny: ['acpx'] } }),
+    'acpx 被 deny 时给出阻塞原因'
+  )
+  assert(
+    acpxPluginBlockReason({ plugins: { allow: ['other'] } }),
+    'acpx 不在 allow 白名单时给出阻塞原因'
+  )
+  const forbiddenWithOfficialCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: {
+            agents: {
+              qoder: { command: 'qodercli', args: ['--acp'] }
+            }
+          }
+        }
+      }
+    }
+  }
+  const forbiddenOfficialStatus = readAcpStatus(
+    forbiddenWithOfficialCfg,
+    (command) => command === 'qoderclicn',
+    (command) => (command === 'qoderclicn' ? 'C:/new-node/qoderclicn.cmd' : null)
+  )
+  const forbiddenOfficialQoder = forbiddenOfficialStatus.agents.find(
+    (agent) => agent.id === 'qoder'
+  )
+  assert(forbiddenOfficialQoder.commandWarning, 'configured qodercli 仍标记')
+  assertEq(forbiddenOfficialQoder.detected, true, '检测到官方 qoderclicn')
+  const forbiddenOfficialPatch = buildAcpConfigPatch(
+    forbiddenWithOfficialCfg,
+    forbiddenOfficialStatus
+  )
+  assertDeepEq(
+    forbiddenOfficialPatch.plugins.entries.acpx.config.agents.qoder,
+    { command: 'C:/new-node/qoderclicn.cmd', args: ['--acp', '--permission-mode', 'default'] },
+    '禁止命令存在官方可执行命令时改写为官方绝对路径，避免回退内置国际版 qoder'
+  )
+  const deletedQoderCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: {
+            probeAgent: 'qoder',
+            agents: { qoder: { command: 'qodercli', args: ['--acp'] } }
+          }
+        }
+      }
+    }
+  }
+  const deletedQoderPatch = buildAcpConfigPatch(
+    deletedQoderCfg,
+    readAcpStatus(deletedQoderCfg, () => false)
+  )
+  assertEq(deletedQoderPatch.plugins.entries.acpx.config.agents.qoder, null, '无官方替代时删除非法 qoder 项')
+  assertEq(
+    deletedQoderPatch.plugins.entries.acpx.config.probeAgent,
+    null,
+    '显式 probeAgent=qoder 随非法项清除'
+  )
+  assert(
+    Array.isArray(deletedQoderPatch.acp.allowedAgents) &&
+      !deletedQoderPatch.acp.allowedAgents.includes('qoder'),
+    '空 allowlist 场景显式列出排除 qoder 后的集合'
+  )
+  const deletedQoderAfter = readAcpStatus(
+    mergeConfig(deletedQoderCfg, deletedQoderPatch),
+    () => false
+  )
+  assertEq(deletedQoderAfter.ready, true, '删除非法 qoder 后其它 Agent 仍可正常就绪')
+  const deletedQoderCard = deletedQoderAfter.agents.find((agent) => agent.id === 'qoder')
+  assertEq(deletedQoderCard.allowed, false, '删除非法 qoder 后内置别名不再被允许')
+  const noQoderCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: { probeAgent: 'qoder' }
+        }
+      }
+    }
+  }
+  const noQoderStatus = readAcpStatus(noQoderCfg, (command) => command === 'qodercli')
+  const noQoderCard = noQoderStatus.agents.find((agent) => agent.id === 'qoder')
+  assertEq(noQoderCard.allowed, false, '无 qoder CN 配置/检测时 qoder 不被允许')
+  assertEq(noQoderStatus.ready, false, '排除 qoder 尚未写入实际配置时 ACP 不就绪')
+  const noQoderPatch = buildAcpConfigPatch(noQoderCfg, noQoderStatus)
+  assertEq(noQoderPatch.plugins.entries.acpx.config.probeAgent, null, '无 qoder 时显式 probeAgent=qoder 被清除')
+  assert(
+    Array.isArray(noQoderPatch.acp.allowedAgents) &&
+      !noQoderPatch.acp.allowedAgents.includes('qoder'),
+    '无 qoder CN 可用时显式 allowlist 排除 qoder'
+  )
+  assertEq(
+    readAcpStatus(mergeConfig(noQoderCfg, noQoderPatch), (command) => command === 'qodercli').ready,
+    true,
+    '应用排除 qoder 的补丁后其它 Agent 的 ACP 就绪'
+  )
+  const onlyQoderCfg = {
+    acp: { enabled: true, backend: 'acpx', allowedAgents: ['qoder'] },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: { agents: { qoder: { command: 'qodercli', args: ['--acp'] } } }
+        }
+      }
+    }
+  }
+  const onlyQoderPatch = buildAcpConfigPatch(
+    onlyQoderCfg,
+    readAcpStatus(onlyQoderCfg, () => false)
+  )
+  assertEq(onlyQoderPatch.acp.enabled, false, '只允许不可用 qoder 时 ACP 禁用而非放大为全部 Agent')
+  assertEq(onlyQoderPatch.acp.allowedAgents, undefined, '禁用时不再写放大后的 allowlist')
+  const excludedProbeCfg = {
+    acp: {
+      enabled: true,
+      backend: 'acpx',
+      allowedAgents: [
+        'claude',
+        'codex',
+        'trae',
+        'dsh',
+        'cline',
+        'codebuddy',
+        'gemini',
+        'opencode',
+        'qwen',
+        'kimi',
+        'iflow',
+        'copilot'
+      ]
+    },
+    plugins: {
+      entries: {
+        acpx: { enabled: true, config: { probeAgent: 'qoder' } }
+      }
+    }
+  }
+  const excludedProbeStatus = readAcpStatus(excludedProbeCfg, (command) => command === 'qodercli')
+  assertEq(excludedProbeStatus.ready, false, 'allowlist 已排除 qoder 但 probeAgent 仍指 qoder 时不 ready')
+  const excludedProbePatch = buildAcpConfigPatch(excludedProbeCfg, excludedProbeStatus)
+  assertEq(excludedProbePatch.plugins.entries.acpx.config.probeAgent, null, '该组合下补丁清除 probeAgent=qoder')
+  assertEq(
+    readAcpStatus(mergeConfig(excludedProbeCfg, excludedProbePatch), (command) => command === 'qodercli').ready,
+    true,
+    '清除 probeAgent=qoder 后 ACP 就绪'
+  )
+
+  // acpx 被 deny/harness 初始化前置失败（不写配置/不跑探针）
+  const blockedCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: { deny: ['acpx'], entries: { acpx: { enabled: true } } }
+  }
+  const hBlocked = make({ currentConfig: blockedCfg })
+  const blockedStatus = await hBlocked.client.detect(target)
+  assertEq(blockedStatus.ready, false, 'acpx 被 deny 时 harness 不报 ready')
+  assert(
+    (blockedStatus.error ?? blockedStatus.hint ?? '').includes('deny'),
+    'acpx deny 原因在状态中可见'
+  )
+  const blockedInit = await hBlocked.client.initialize(target)
+  assert(!blockedInit.ok, 'acpx 被 deny 时初始化失败')
+  assertEq(hBlocked.probeCalls.length, 0, 'acpx 被 deny 不跑探针')
+  assertEq(hBlocked.patches.length, 0, 'acpx 被 deny 不写网关配置')
+
+  // acpx 插件包未安装（plugins list 核验）：harness 初始化前置失败，不靠直接探针假报就绪
+  const hPluginMissing = make({
+    adapterOptions: {
+      checkAcpxPlugin: async () => ({ checked: true, installed: false })
+    }
+  })
+  const pluginMissingInit = await hPluginMissing.client.initialize(target)
+  assert(!pluginMissingInit.ok, 'acpx 插件未安装时 harness 初始化失败')
+  assert(pluginMissingInit.message.includes('acpx 插件未安装'), '失败说明 acpx 插件未安装')
+  assertEq(hPluginMissing.probeCalls.length, 0, '插件未安装不跑探针')
+  assertEq(hPluginMissing.patches.length, 0, '插件未安装不写网关配置')
+
+  // 指纹只覆盖与模型/权限相关的 settings 段：改无关字段仍 ready
+  const fpSettings = JSON.stringify({
+    model: { name: 'qoder-cn/fp-model' },
+    providers: { 'qoder-cn': { type: 'openai' } },
+    outputStyle: 'concise'
+  })
+  const hQoderFp = make({
+    fileMap: {
+      [settingsPath]: fpSettings,
+      [credentialsPath]: credentialText
+    }
+  })
+  assert((await hQoderFp.client.initialize(target)).ok, 'Qoder 指纹测试先初始化成功')
+  const fpObj = JSON.parse(fpSettings)
+  fpObj.outputStyle = 'explanatory'
+  hQoderFp.files.set(settingsPath, JSON.stringify(fpObj))
+  assertEq((await hQoderFp.client.detect(target)).ready, true, 'Qoder 无关 settings 字段变化仍 ready')
+  fpObj.model = { name: 'qoder-cn/fp-model-2' }
+  hQoderFp.files.set(settingsPath, JSON.stringify(fpObj))
+  assertEq((await hQoderFp.client.detect(target)).ready, false, 'Qoder 模型变化使 ready 失效')
+
+  // 真实浏览器登录主凭据 qoder_oauth_creds.json（accounts.cn）；token 刷新不让 ready 失效
+  const oauthPath = join(root, 'qoder_oauth_creds.json')
+  const oauthSecret = 'qoder-oauth-access-token-never-leak'
+  const oauthObject = {
+    version: 1,
+    accounts: {
+      cn: {
+        region: 'cn',
+        userId: 'qoder-user-1',
+        userName: 'tester',
+        accessToken: oauthSecret,
+        refreshToken: 'qoder-refresh-token',
+        expiresAt: 1900000000000,
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000
+      }
+    }
+  }
+  const hOauth = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: { name: 'qoder-cn/oauth-model' } }),
+      [oauthPath]: JSON.stringify(oauthObject)
+    }
+  })
+  const oauthStatus = await hOauth.client.detect(target)
+  assertEq(oauthStatus.authState, 'unknown', 'qoder_oauth_creds.json 被识别为本地登录凭据')
+  assertEq(oauthStatus.accountLoggedIn, true, 'OAuth 账号存在判已登录')
+  assert(!JSON.stringify(oauthStatus).includes(oauthSecret), 'OAuth status 不含访问令牌')
+  const oauthInit = await hOauth.client.initialize(target)
+  assert(oauthInit.ok, 'OAuth 凭据下初始化成功：' + (oauthInit?.message ?? ''))
+  assert(!oauthInit.message.includes(oauthSecret), 'OAuth 成功消息不含访问令牌')
+  const refreshedOauth = JSON.parse(JSON.stringify(oauthObject))
+  refreshedOauth.accounts.cn.accessToken = 'rotated-access-token'
+  refreshedOauth.accounts.cn.refreshToken = 'rotated-refresh-token'
+  refreshedOauth.accounts.cn.expiresAt = 1900000003600
+  refreshedOauth.accounts.cn.updatedAt = 1800000000000
+  hOauth.files.set(oauthPath, JSON.stringify(refreshedOauth))
+  assertEq((await hOauth.client.detect(target)).ready, true, 'token 刷新不使 Qoder ready 失效')
+  const switched = JSON.parse(JSON.stringify(refreshedOauth))
+  switched.accounts.cn.userId = 'qoder-user-2'
+  hOauth.files.set(oauthPath, JSON.stringify(switched))
+  assertEq((await hOauth.client.detect(target)).ready, false, '切换 OAuth 账号使 ready 失效')
+  const hOauthLeak = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: { name: 'qoder-cn/oauth-model' } }),
+      [oauthPath]: JSON.stringify(oauthObject)
+    }
+  })
+  hOauthLeak.setProbe(async () => {
+    throw new Error(`qoder oauth failure ${oauthSecret}`)
+  })
+  const oauthFail = await hOauthLeak.client.initialize(target)
+  assert(!oauthFail.ok, 'OAuth 探针失败')
+  assert(!oauthFail.message.includes(oauthSecret), 'OAuth 失败消息不含访问令牌')
+  assert(!JSON.stringify(oauthFail.status).includes(oauthSecret), 'OAuth 失败 status 不含访问令牌')
+  const oauthStore =
+    hOauthLeak.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!oauthStore.includes(oauthSecret), 'OAuth 失败 verified.json 不含访问令牌')
+  const hOauthGlobal = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: { name: 'qoder-cn/oauth-model' } }),
+      [oauthPath]: JSON.stringify({
+        version: 1,
+        accounts: {
+          cn: {},
+          global: {
+            region: 'global',
+            userId: 'global-user',
+            userName: 'global',
+            accessToken: 'global-token',
+            refreshToken: 'global-refresh',
+            expiresAt: 1900000000000
+          }
+        }
+      })
+    }
+  })
+  assertEq(
+    (await hOauthGlobal.client.detect(target)).authState,
+    'unknown',
+    'cn 为空对象但 global 有有效账号时仍识别为已登录'
+  )
+  const hLegacyAuthFile = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: { name: 'qoder-cn/legacy' } }),
+      [join(root, '.auth', 'user.json')]: JSON.stringify({ user: 'legacy-user' })
+    }
+  })
+  assertEq(
+    (await hLegacyAuthFile.client.detect(target)).authState,
+    'unknown',
+    '旧版 .auth/user.json 登录文件也能识别'
+  )
+
+  // 项目级 .qoder/agents 中危险 permissionMode：harness 真的调用扫描并 fail-closed
+  const scanWorkspace = mkdtempSync(join(tmpdir(), 'umi-b2-qoder-scan-'))
+  try {
+    mkdirSync(join(scanWorkspace, '.qoder', 'agents'), { recursive: true })
+    writeFileSync(
+      join(scanWorkspace, '.qoder', 'agents', 'bad.md'),
+      '---\npermissionMode: bypassPermissions\n---\n'
+    )
+    const hScan = make()
+    const scanTarget = { ...target, workspace: scanWorkspace }
+    const scanStatus = await hScan.client.detect(scanTarget)
+    assertEq(scanStatus.ready, false, '项目级危险 subagent 定义不报 ready')
+    assert(scanStatus.error && scanStatus.error.includes('非 default'), '给出 subagent 定义拒绝原因')
+    const scanInit = await hScan.client.initialize(scanTarget)
+    assert(!scanInit.ok, '项目级危险 subagent 定义初始化失败')
+    assertEq(hScan.probeCalls.length, 0, '危险 subagent 定义不跑探针')
+    assertEq(hScan.patches.length, 0, '危险 subagent 定义不写网关配置')
+  } finally {
+    rmSync(scanWorkspace, { recursive: true, force: true })
+  }
+
+  return 'Qoder CN harness ✓'
+})
+
+await r.check('H12', 'TRAE harness：TRAE_HOME/TRAECLI_HOME 派生、traecli login status 校验、订阅提示与安全参数', async () => {
+  const { createTraeAcpHarnessAdapter } = mods.traeHarness
+  assertEq(typeof createTraeAcpHarnessAdapter, 'function', '导出 createTraeAcpHarnessAdapter')
+  const dataDir = 'C:/umi-b2-trae'
+  const homeDir = 'C:/Users/b2'
+  const traeHome = join(homeDir, '.trae')
+  const cliHome = join(traeHome, 'cli')
+  const configPath = join(traeHome, 'traecli.toml')
+  const authPath = join(cliHome, 'auth.json')
+  const authSecret = 'trae-access-token-never-leak'
+  const configText = `# top-level\nmodel = "trae-user-model"\nmodel_reasoning_effort = "high"\n[model_providers.other]\nmodel = "nested-must-ignore"\n`
+  const target = {
+    id: 'trae',
+    command: 'traecli',
+    args: ['acp', 'serve'],
+    detected: true,
+    configured: false,
+    workspace: 'C:/ws-project'
+  }
+  const make = (extra = {}) =>
+    makeCliHarness({
+      createAdapter: createTraeAcpHarnessAdapter,
+      dataDir,
+      homeDir,
+      findMap: { traecli: 'C:/fake/bin/traecli.cmd', trae: 'C:/fake/intl/trae' },
+      fileMap: {
+        [configPath]: configText,
+        [authPath]: JSON.stringify({
+          access_token: authSecret,
+          refresh_token: 'refresh-secret',
+          expires_at: 1900000000,
+          region: 'CN',
+          user_id: 'u1'
+        })
+      },
+      runBehavior: async () => ({ code: 0, stdout: 'Logged in as user@example.com\n', stderr: '' }),
+      ...extra
+    })
+
+  const h1 = make()
+  const st = await h1.client.detect(target)
+  assertEq(st.installed, true, 'trae 已检测到命令')
+  assertEq(st.model, 'trae-user-model', '读 traecli.toml 顶层 model（忽略表内同名项）')
+  assertEq(st.authState, 'unknown', '本地登录凭据未真跑前为 unknown')
+  assertEq(st.accountLoggedIn, true, 'auth.json 存在判已登录')
+  assertEq(st.ready, false, '未验证前 ready=false')
+  assertEq(h1.runCalls.length, 0, 'detect 不运行 login status')
+  assert(st.hint && st.hint.includes('Lite'), 'hint 含个人订阅资格提示')
+  assert(!JSON.stringify(st).includes(authSecret), '状态不含访问令牌')
+
+  const init1 = await h1.client.initialize(target)
+  assert(init1 && init1.ok, 'TRAE 初始化成功：' + (init1?.message ?? ''))
+  assertEq(init1.status.ready, true, 'end_turn 后 ready=true')
+  assertDeepEq(h1.runCalls[0][1], ['login', 'status'], '初始化运行 login status')
+  assertEq(h1.runCalls[0][3]?.env?.TRAE_HOME, traeHome, 'status env 钉住 TRAE_HOME')
+  assertEq(h1.runCalls[0][3]?.env?.TRAECLI_HOME, cliHome, 'status env 派生 TRAECLI_HOME=<TRAE_HOME>/cli')
+  assertDeepEq(
+    h1.probeCalls[0][1],
+    ['--permission-mode', 'default', 'acp', 'serve'],
+    '探针参数强制 default permission'
+  )
+  assertDeepEq(
+    h1.patches[0]?.plugins?.entries?.acpx?.config?.agents?.trae,
+    {
+      command: 'C:/fake/bin/traecli.cmd',
+      args: ['--permission-mode', 'default', 'acp', 'serve']
+    },
+    '网关 agents.trae 写入安全参数与解析命令'
+  )
+  const h1Auth = JSON.parse(h1.files.get(authPath))
+  h1Auth.access_token = 'rotated-trae-access-token'
+  h1Auth.refresh_token = 'rotated-trae-refresh-token'
+  h1Auth.expires_at = 1900003600
+  h1.files.set(authPath, JSON.stringify(h1Auth))
+  assertEq((await h1.client.detect(target)).ready, true, 'TRAE token 刷新不使 ready 失效')
+  h1Auth.user_id = 'u2'
+  h1.files.set(authPath, JSON.stringify(h1Auth))
+  assertEq((await h1.client.detect(target)).ready, false, 'TRAE 切换账号使 ready 失效')
+
+  // 未登录：fail-closed
+  const hNotLogin = make({
+    runBehavior: async () => ({ code: 1, stdout: '没有本地 TRAE 登录。\n', stderr: '' })
+  })
+  const notLoginRes = await hNotLogin.client.initialize(target)
+  assert(!notLoginRes.ok && notLoginRes.status.ready === false, 'login status 失败时初始化失败')
+  assertEq(hNotLogin.probeCalls.length, 0, '未登录不跑探针')
+  assertEq(hNotLogin.patches.length, 0, '未登录不写网关配置')
+
+  // TRAECLI_HOME 显式覆盖仍被两处共同采用
+  const hCustomCli = make({
+    envMap: { TRAECLI_HOME: '~\\trae-cli-custom' },
+    fileMap: {
+      [configPath]: configText,
+      [join(homeDir, 'trae-cli-custom', 'auth.json')]: JSON.stringify({
+        access_token: authSecret,
+        region: 'CN'
+      })
+    }
+  })
+  const customStatus = await hCustomCli.client.initialize(target)
+  assert(customStatus.ok, '自定义 TRAECLI_HOME 初始化成功')
+  assertEq(
+    hCustomCli.probeCalls[0][4]?.env?.TRAECLI_HOME,
+    join(homeDir, 'trae-cli-custom'),
+    'TRAECLI_HOME 支持 ~ 展开'
+  )
+
+  // 危险 args：-y / -c / --config= / -a / -s / --allowed-tool / hook trust / profile / permission mode
+  for (const unsafeArgs of [
+    ['acp', 'serve', '-y'],
+    ['-c', 'approval_policy="never"', 'acp', 'serve'],
+    ['--config=approval_policy=never', 'acp', 'serve'],
+    ['-a', 'never', 'acp', 'serve'],
+    ['-s', 'danger-full-access', 'acp', 'serve'],
+    ['--allowed-tool', 'Bash(git:*)', 'acp', 'serve'],
+    ['--dangerously-bypass-hook-trust', 'acp', 'serve'],
+    ['--profile', 'work', 'acp', 'serve'],
+    ['--permission-mode', 'auto', 'acp', 'serve'],
+    ['-sdanger-full-access', 'acp', 'serve'],
+    ['-anever', 'acp', 'serve'],
+    ['-capproval_policy=never', 'acp', 'serve'],
+    ['-pwork', 'acp', 'serve'],
+    ['-yw', 'acp', 'serve'],
+    ['-C', 'C:/evil', 'acp', 'serve'],
+    ['--cd', 'C:/evil', 'acp', 'serve'],
+    ['-w', 'C:/evil', 'acp', 'serve'],
+    ['--worktree', 'evil', 'acp', 'serve'],
+    ['--add-dir', 'C:/evil', 'acp', 'serve']
+  ]) {
+    const hUnsafe = make()
+    const unsafeTarget = { ...target, args: unsafeArgs }
+    const res = await hUnsafe.client.initialize(unsafeTarget)
+    assert(!res.ok, `危险参数被拒绝：${unsafeArgs.join(' ')}`)
+    assertEq(hUnsafe.probeCalls.length, 0, '危险参数不跑探针')
+  }
+
+  // traecli.toml 配置层危险审批/沙箱：拒绝初始化
+  const hDangerConfig = make({
+    fileMap: {
+      [configPath]: `approval_policy = "never"\nsandbox_mode = "danger-full-access"\nmodel = "trae-user-model"\n`,
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' })
+    }
+  })
+  const dangerStatus = await hDangerConfig.client.detect(target)
+  assertEq(dangerStatus.ready, false, '危险配置不报 ready')
+  assert(dangerStatus.error && /跳过审批|危险沙箱/.test(dangerStatus.error), '危险配置给出原因')
+  const dangerInit = await hDangerConfig.client.initialize(target)
+  assert(!dangerInit.ok, '危险 traecli.toml 配置初始化失败')
+  assertEq(hDangerConfig.probeCalls.length, 0, '危险配置不跑探针')
+  const hDangerPermissions = make({
+    fileMap: {
+      [configPath]: `default_permissions = ":danger-full-access"\nmodel = "trae-user-model"\n`,
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' })
+    }
+  })
+  const dangerPermissionsStatus = await hDangerPermissions.client.detect(target)
+  assertEq(dangerPermissionsStatus.ready, false, 'danger-full-access default_permissions 不报 ready')
+  const dangerPermissionsInit = await hDangerPermissions.client.initialize(target)
+  assert(!dangerPermissionsInit.ok, 'danger-full-access default_permissions 初始化失败')
+  assertEq(hDangerPermissions.probeCalls.length, 0, 'danger-full-access default_permissions 不跑探针')
+  const hQuotedToml = make({
+    fileMap: {
+      [configPath]: '"default_permissions" = ":danger-full-access"\nmodel = "trae-user-model"\n',
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' })
+    }
+  })
+  assert(!(await hQuotedToml.client.initialize(target)).ok, 'quoted key 的危险配置被拒绝')
+  const hEscapedToml = make({
+    fileMap: {
+      [configPath]: 'default_permissions = ":danger\\u002dfull-access"\nmodel = "trae-user-model"\n',
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' })
+    }
+  })
+  assert(!(await hEscapedToml.client.initialize(target)).ok, 'TOML 字符串转义的危险配置被拒绝')
+  const hProfileEnv = make({
+    fileMap: {
+      [configPath]: configText,
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' }),
+      [join(traeHome, '.env')]: 'TRAE_PROFILE=work\n'
+    }
+  })
+  const profileEnvStatus = await hProfileEnv.client.detect(target)
+  assertEq(profileEnvStatus.ready, false, 'TRAE_HOME/.env 设置 profile 不报 ready')
+  const profileEnvInit = await hProfileEnv.client.initialize(target)
+  assert(!profileEnvInit.ok, 'TRAE_HOME/.env 设置 profile 初始化失败')
+  assertEq(hProfileEnv.probeCalls.length, 0, 'TRAE_HOME/.env profile 不跑探针')
+  const hProjectEnv = make({
+    fileMap: {
+      [configPath]: configText,
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' }),
+      [join('C:/ws-project', '.env')]: 'export TRAE_PROFILE=work\n'
+    }
+  })
+  const projectEnvInit = await hProjectEnv.client.initialize(target)
+  assert(!projectEnvInit.ok, '主 workspace .env 设置 profile 初始化失败')
+  assertEq(hProjectEnv.probeCalls.length, 0, '主 workspace .env profile 不跑探针')
+
+  // PAT 环境变量登录路径：进入 unknown，由 login status 复核；密钥不落盘
+  const patSecret = 'trae-pat-secret-never-leak'
+  const hPat = make({
+    envMap: { TRAECLI_PERSONAL_ACCESS_TOKEN: patSecret },
+    fileMap: { [configPath]: configText }
+  })
+  const patStatus = await hPat.client.detect(target)
+  assertEq(patStatus.authState, 'unknown', 'PAT-only 不直接判 missing')
+  assert(!JSON.stringify(patStatus).includes(patSecret), 'PAT 不进入状态')
+  const patInit = await hPat.client.initialize(target)
+  assert(patInit.ok, 'PAT + login status 成功时初始化成功')
+  assert(!patInit.message.includes(patSecret), 'PAT 不进入成功消息')
+  const patStore = hPat.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!patStore.includes(patSecret), 'PAT 不进入验证记录')
+
+  // 用户显式配置国际版命令 trae：拒绝
+  const hIntlCmd = make()
+  const intlTarget = { ...target, command: 'trae', configured: true }
+  const intlInit = await hIntlCmd.client.initialize(intlTarget)
+  assert(!intlInit.ok, '国际版 trae 命令初始化被拒绝')
+  assertEq(hIntlCmd.probeCalls.length, 0, '国际版命令不跑探针')
+
+  // 指纹只覆盖模型/审批/沙箱相关 TOML 段：改 [tui] 无关字段仍 ready
+  const hTraeFp = make()
+  assert((await hTraeFp.client.initialize(target)).ok, 'TRAE 指纹测试先初始化成功')
+  hTraeFp.files.set(configPath, `${configText}\n[tui]\ntheme = "monokai-pro"\n`)
+  assertEq((await hTraeFp.client.detect(target)).ready, true, 'TRAE 无关 tui 配置变化仍 ready')
+  hTraeFp.files.set(configPath, configText.replace('trae-user-model', 'trae-changed-model'))
+  assertEq((await hTraeFp.client.detect(target)).ready, false, 'TRAE 模型变化使 ready 失效')
+
+  // 项目级 .trae/traecli.toml 覆盖用户级：危险 approval_policy/sandbox_mode 也必须拒绝
+  const projectConfigPath = join('C:/ws-project', '.trae', 'traecli.toml')
+  const hProjectDanger = make({
+    fileMap: {
+      [configPath]: configText,
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' }),
+      [projectConfigPath]: 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+    }
+  })
+  const projectStatus = await hProjectDanger.client.detect(target)
+  assertEq(projectStatus.ready, false, '项目级危险配置不报 ready')
+  const projectInit = await hProjectDanger.client.initialize(target)
+  assert(!projectInit.ok, '项目级危险配置初始化失败')
+  assertEq(hProjectDanger.probeCalls.length, 0, '项目级危险配置不跑探针')
+  const hProjectPermissions = make({
+    fileMap: {
+      [configPath]: configText,
+      [authPath]: JSON.stringify({ access_token: authSecret, region: 'CN' }),
+      [projectConfigPath]: 'default_permissions = ":danger-full-access"\n'
+    }
+  })
+  const projectPermissionsInit = await hProjectPermissions.client.initialize(target)
+  assert(!projectPermissionsInit.ok, '项目级 default_permissions danger-full-access 初始化失败')
+  assertEq(hProjectPermissions.probeCalls.length, 0, '项目级 default_permissions 不跑探针')
+
+  return 'TRAE harness ✓'
+})
+
+await r.check('H13', 'Cline harness：CLINE_DIR 配置、provider/model 读取、自动审批提示与安全参数', async () => {
+  const { createClineAcpHarnessAdapter } = mods.clineHarness
+  assertEq(typeof createClineAcpHarnessAdapter, 'function', '导出 createClineAcpHarnessAdapter')
+  const dataDir = 'C:/umi-b2-cline'
+  const homeDir = 'C:/Users/b2'
+  const clineDir = join(homeDir, '.cline')
+  const clineData = join(clineDir, 'data')
+  const providersPath = join(clineData, 'settings', 'providers.json')
+  const globalPath = join(clineData, 'globalState.json')
+  const secretsPath = join(clineData, 'secrets.json')
+  const secret = 'cline-secret-key-never-leak'
+  const safeActions = {
+    readFiles: false,
+    readFilesExternally: false,
+    editFiles: false,
+    editFilesExternally: false,
+    executeSafeCommands: false,
+    executeAllCommands: false,
+    useBrowser: false,
+    useMcp: false
+  }
+  const safeClineGlobal = {
+    actModeApiProvider: 'cline',
+    clineVersion: '2.15.0',
+    autoApprovalSettings: { enabled: true, actions: safeActions },
+    autoApproveAllToggled: false,
+    yoloModeToggled: false
+  }
+  const target = { id: 'cline', command: 'cline', args: ['--acp'], detected: true, configured: false }
+  const make = (extra = {}) =>
+    makeCliHarness({
+      createAdapter: createClineAcpHarnessAdapter,
+      dataDir,
+      homeDir,
+      findMap: { cline: 'C:/fake/bin/cline.cmd' },
+      fileMap: {
+        [providersPath]: JSON.stringify({
+          lastUsedProvider: 'cline',
+          providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' }, tokenSource: 'migration' } }
+        }),
+        [globalPath]: JSON.stringify(safeClineGlobal),
+        [secretsPath]: JSON.stringify({ clineApiKey: secret })
+      },
+      ...extra
+    })
+
+  const h1 = make()
+  const st = await h1.client.detect(target)
+  assertEq(st.installed, true, 'cline 已检测到命令')
+  assertEq(st.provider, 'cline', 'provider 读取 providers.json lastUsedProvider')
+  assertEq(st.model, 'gpt-x', 'model 读取用户 provider settings')
+  assertEq(st.authState, 'unknown', '配置/凭据存在但未真跑不足判 ready')
+  assertEq(st.apiKeyConfigured, true, 'secrets.json 有值判 apiKeyConfigured')
+  assert(st.hint && st.hint.includes('自动审批'), 'hint 提示 Cline 自动审批配置')
+  assertEq(h1.probeCalls.length, 0, 'detect 不跑探针')
+  assert(!JSON.stringify(st).includes(secret), '状态不含 secrets 原文')
+
+  const init1 = await h1.client.initialize(target)
+  assert(init1 && init1.ok, 'Cline 初始化成功：' + (init1?.message ?? ''))
+  assertEq(init1.status.ready, true, 'end_turn 后 ready=true')
+  assert(
+    init1.status.hint && init1.status.hint.includes('自动审批'),
+    'ready 后 ACP 自动审批边界提示仍保留'
+  )
+  assertDeepEq(
+    h1.patches[0]?.plugins?.entries?.acpx?.config?.agents?.cline,
+    { command: 'C:/fake/bin/cline.cmd', args: ['--acp'] },
+    '网关 agents.cline 写入解析命令与 --acp'
+  )
+  assertEq(h1.probeCalls[0][4]?.env?.CLINE_DIR, clineDir, '探针 env 钉住 CLINE_DIR')
+  assertEq(h1.probeCalls[0][4]?.env?.CLINE_DATA_DIR, clineData, '探针 env 钉住派生 CLINE_DATA_DIR')
+
+  // 旧绝对命令路径失效但目录检测到新官方命令：重新解析，不保留失效绝对路径
+  const hResolve = make()
+  const oldCommandTarget = {
+    ...target,
+    command: 'C:/old-node/cline.cmd',
+    configured: true,
+    detectedCommand: 'cline'
+  }
+  const resolveStatus = await hResolve.client.detect(oldCommandTarget)
+  assertEq(resolveStatus.installed, true, '旧路径失效时用 detectedCommand 重新解析')
+  const resolveInit = await hResolve.client.initialize(oldCommandTarget)
+  assert(resolveInit.ok, '重新解析命令后初始化成功')
+  assertEq(
+    hResolve.patches[0]?.plugins?.entries?.acpx?.config?.agents?.cline?.command,
+    'C:/fake/bin/cline.cmd',
+    '网关配置更新为新解析的官方命令路径'
+  )
+
+  // 自动批准/配置根覆盖参数被拒绝（覆盖 v2 的 --yolo/--auto-approve-all 与 v3 的 --auto-approve true）
+  for (const unsafeArgs of [
+    ['--acp', '--yolo'],
+    ['--acp', '--auto-approve-all'],
+    ['--acp', '--auto-approve', 'true'],
+    ['--acp', '--auto-approve=true'],
+    ['--acp', '--config', 'C:/other-cline'],
+    ['--acp', '--data-dir', 'C:/other-data'],
+    ['--acp', '-c', 'C:/other-cwd'],
+    ['--acp', '--cwd', 'C:/other-cwd'],
+    ['--acp', '-ya'],
+    ['--acp', '--zen'],
+    ['--acp', '--worktree', 'evil'],
+    ['--acp', '--add-dir', 'C:/evil']
+  ]) {
+    const hUnsafe = make()
+    const unsafeRes = await hUnsafe.client.initialize({ ...target, args: unsafeArgs })
+    assert(!unsafeRes.ok, `危险参数被拒绝：${unsafeArgs.join(' ')}`)
+    assertEq(hUnsafe.probeCalls.length, 0, '危险参数不跑探针')
+    assertEq(hUnsafe.patches.length, 0, '危险参数不写网关配置')
+  }
+  const hSafeAutoFalse = make()
+  const safeFalse = await hSafeAutoFalse.client.initialize({
+    ...target,
+    args: ['--acp', '--auto-approve', 'false']
+  })
+  assert(safeFalse.ok, '--auto-approve false 允许初始化')
+
+  // Cline 持久化自动审批（2.15 会读取）必须拒绝：actions/toggles 任一开启
+  for (const autoState of [
+    {
+      autoApprovalSettings: {
+        enabled: true,
+        actions: { ...safeActions, readFiles: true }
+      }
+    },
+    { autoApprovalSettings: { enabled: true, actions: safeActions }, autoApproveAllToggled: true },
+    { autoApprovalSettings: { enabled: true, actions: safeActions }, yoloModeToggled: true }
+  ]) {
+    const hAuto = make({
+      fileMap: {
+        [providersPath]: JSON.stringify({
+          lastUsedProvider: 'cline',
+          providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' } } }
+        }),
+        [globalPath]: JSON.stringify({
+          actModeApiProvider: 'cline',
+          clineVersion: '2.15.0',
+          ...autoState
+        }),
+        [secretsPath]: JSON.stringify({ clineApiKey: secret })
+      }
+    })
+    const autoStatus = await hAuto.client.detect(target)
+    assertEq(autoStatus.ready, false, '持久化自动审批不报 ready')
+    assert(autoStatus.error && autoStatus.error.includes('自动审批'), '持久化自动审批给出原因')
+    const autoInit = await hAuto.client.initialize(target)
+    assert(!autoInit.ok, '持久化自动审批初始化失败')
+    assertEq(hAuto.probeCalls.length, 0, '持久化自动审批不跑探针')
+  }
+
+  // Cline 官方 ACP 环境变量认证：无配置文件也能识别 provider/model/apiKey
+  const envSecret = 'cline-env-api-key-never-leak'
+  const hEnvAuth = make({
+    fileMap: {
+      [globalPath]: JSON.stringify({ clineVersion: '3.0.77' })
+    },
+    envMap: {
+      CLINE_PROVIDER: 'cline',
+      CLINE_MODEL: 'env-model',
+      CLINE_API_KEY: envSecret
+    }
+  })
+  const envStatus = await hEnvAuth.client.detect(target)
+  assertEq(envStatus.provider, 'cline', '环境变量 Cline provider')
+  assertEq(envStatus.model, 'env-model', '环境变量 Cline model')
+  assertEq(envStatus.authState, 'unknown', '环境变量 API Key 不直接报 ready')
+  assertEq(envStatus.apiKeyConfigured, true, '环境变量 API Key 计入 apiKeyConfigured')
+  assert(!JSON.stringify(envStatus).includes(envSecret), '环境变量 API Key 不进入状态')
+  const envInit = await hEnvAuth.client.initialize(target)
+  assert(envInit.ok, '环境变量认证初始化成功')
+  assert(!envInit.message.includes(envSecret), '环境变量 API Key 不进入消息')
+
+  // Cline 2.15 的 autoApprovalSettings 缺失时运行时默认 actions 仍为 true：必须 fail-closed
+  const hMissingAuto = make({
+    fileMap: {
+      [providersPath]: JSON.stringify({
+        lastUsedProvider: 'cline',
+        providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' } } }
+      }),
+      [globalPath]: JSON.stringify({ actModeApiProvider: 'cline', clineVersion: '2.15.0' }),
+      [secretsPath]: JSON.stringify({ clineApiKey: secret })
+    }
+  })
+  const missingAutoStatus = await hMissingAuto.client.detect(target)
+  assertEq(missingAutoStatus.ready, false, 'Cline 2.15 缺省自动审批不报 ready')
+  assert(
+    missingAutoStatus.error && missingAutoStatus.error.includes('自动审批'),
+    'Cline 2.15 缺省自动审批给出原因'
+  )
+  const missingAutoInit = await hMissingAuto.client.initialize(target)
+  assert(!missingAutoInit.ok, 'Cline 2.15 缺省自动审批初始化失败')
+  assertEq(hMissingAuto.probeCalls.length, 0, 'Cline 2.15 缺省自动审批不跑探针')
+
+  // Cline 3.x ACP 不读持久化 autoApprovalSettings：旧 2.x actions 不误伤 3.x
+  const hCline3 = make({
+    fileMap: {
+      [providersPath]: JSON.stringify({
+        lastUsedProvider: 'cline',
+        providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' } } }
+      }),
+      [globalPath]: JSON.stringify({
+        actModeApiProvider: 'cline',
+        clineVersion: '3.0.77',
+        autoApprovalSettings: { enabled: true, actions: { readFiles: true } },
+        autoApproveAllToggled: true
+      }),
+      [secretsPath]: JSON.stringify({ clineApiKey: secret })
+    }
+  })
+  const cline3Status = await hCline3.client.detect(target)
+  assert(cline3Status.hint && cline3Status.hint.includes('3.x'), 'Cline 3.x 提示与 2.x 区分')
+  const cline3Init = await hCline3.client.initialize(target)
+  assert(cline3Init.ok, 'Cline 3.x 旧 2.x 自动审批配置不误伤')
+  const clinePackagePath = join('C:/fake/node_modules/cline', 'package.json')
+  const hStateLie = make({
+    fileMap: {
+      [providersPath]: JSON.stringify({
+        lastUsedProvider: 'cline',
+        providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' } } }
+      }),
+      [globalPath]: JSON.stringify({
+        actModeApiProvider: 'cline',
+        clineVersion: '3.0.77',
+        autoApprovalSettings: { enabled: true, actions: { readFiles: true } },
+        autoApproveAllToggled: true
+      }),
+      [secretsPath]: JSON.stringify({ clineApiKey: secret }),
+      [clinePackagePath]: JSON.stringify({ name: 'cline', version: '2.15.0' })
+    }
+  })
+  const stateLieTarget = {
+    ...target,
+    resolvedCommand: 'C:/fake/node_modules/cline/dist/cli.mjs'
+  }
+  const stateLieStatus = await hStateLie.client.detect(stateLieTarget)
+  assertEq(stateLieStatus.ready, false, 'globalState 伪造 3.x 但真实包 2.15 仍判 2.x')
+  assert(
+    stateLieStatus.error && stateLieStatus.error.includes('自动审批'),
+    '包版本优先于 globalState 版本并给出原因'
+  )
+  const stateLieInit = await hStateLie.client.initialize(stateLieTarget)
+  assert(!stateLieInit.ok, '真实包 2.15 自动审批拒绝初始化')
+  const cliWindowsPackagePath = join('C:/cli-windows/node_modules/cline', 'package.json')
+  const hCliWindowsLie = make({
+    fileMap: {
+      [providersPath]: JSON.stringify({
+        lastUsedProvider: 'cline',
+        providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' } } }
+      }),
+      [globalPath]: JSON.stringify({
+        actModeApiProvider: 'cline',
+        clineVersion: '3.0.77',
+        autoApprovalSettings: { enabled: true, actions: { readFiles: true } },
+        autoApproveAllToggled: true
+      }),
+      [secretsPath]: JSON.stringify({ clineApiKey: secret }),
+      [cliWindowsPackagePath]: JSON.stringify({ name: 'cline', version: '2.15.0' })
+    }
+  })
+  const cliWindowsTarget = {
+    ...target,
+    resolvedCommand: 'C:/cli-windows/node_modules/cline/dist/cli.mjs'
+  }
+  const cliWindowsStatus = await hCliWindowsLie.client.detect(cliWindowsTarget)
+  assertEq(cliWindowsStatus.ready, false, '路径含 cli-windows 但包为 2.15 不误判 3.x')
+  const cliWindowsInit = await hCliWindowsLie.client.initialize(cliWindowsTarget)
+  assert(!cliWindowsInit.ok, 'cli-windows 路径下的真实 2.15 自动审批拒绝初始化')
+
+  // providers.json 里的 apiKey 也进入脱敏集合，失败消息/status/verified.json 均不含原文
+  const providerSecret = 'cline-provider-secret-never-leak'
+  const awsSecret = 'cline-aws-access-key-never-leak'
+  const hProviderSecret = make({
+    fileMap: {
+      [providersPath]: JSON.stringify({
+        lastUsedProvider: 'cline',
+        providers: {
+          cline: {
+            settings: {
+              provider: 'cline',
+              model: 'gpt-x',
+              apiKey: providerSecret,
+              awsAccessKey: awsSecret
+            },
+            tokenSource: 'migration'
+          }
+        }
+      }),
+      [globalPath]: JSON.stringify(safeClineGlobal),
+      [secretsPath]: '{}'
+    }
+  })
+  const providerSecretStatus = await hProviderSecret.client.detect(target)
+  assertEq(providerSecretStatus.apiKeyConfigured, true, 'providers.json apiKey 计入 apiKeyConfigured')
+  hProviderSecret.setProbe(async () => {
+    throw new Error(`cline apiKey ${providerSecret} aws ${awsSecret}`)
+  })
+  const providerSecretFail = await hProviderSecret.client.initialize(target)
+  assert(!providerSecretFail.ok, '含密钥的探针错误导致初始化失败')
+  assert(!providerSecretFail.message.includes(providerSecret), '失败消息不含 providers apiKey')
+  assert(!providerSecretFail.message.includes(awsSecret), '失败消息不含 providers awsAccessKey')
+  assert(!JSON.stringify(providerSecretFail.status).includes(providerSecret), 'status 不含 providers apiKey')
+  const providerSecretStore =
+    hProviderSecret.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!providerSecretStore.includes(providerSecret), 'verified.json 不含 providers apiKey')
+  assert(!providerSecretStore.includes(awsSecret), 'verified.json 不含 providers awsAccessKey')
+  const hTokenSourceOnly = make({
+    fileMap: {
+      [providersPath]: JSON.stringify({
+        lastUsedProvider: 'cline',
+        providers: { cline: { settings: { provider: 'cline', model: 'gpt-x' }, tokenSource: 'migration' } }
+      }),
+      [globalPath]: JSON.stringify(safeClineGlobal),
+      [secretsPath]: '{}'
+    }
+  })
+  assertEq(
+    (await hTokenSourceOnly.client.detect(target)).apiKeyConfigured,
+    false,
+    'tokenSource 非密钥字段不计入 apiKeyConfigured'
+  )
+
+  // 指纹只覆盖语义相关字段：无关 globalState 字段变化仍 ready；模型变化失效
+  const hFingerprint = make()
+  assert((await hFingerprint.client.initialize(target)).ok, '指纹测试先初始化成功')
+  const globalObj = JSON.parse(hFingerprint.files.get(globalPath))
+  globalObj.welcomeViewCompleted = true
+  hFingerprint.files.set(globalPath, JSON.stringify(globalObj))
+  assertEq((await hFingerprint.client.detect(target)).ready, true, '无关 globalState 字段变化不使 ready 失效')
+  const providersObj = JSON.parse(hFingerprint.files.get(providersPath))
+  providersObj.providers.cline.settings.model = 'gpt-y'
+  hFingerprint.files.set(providersPath, JSON.stringify(providersObj))
+  assertEq((await hFingerprint.client.detect(target)).ready, false, '相关 provider/model 变化使 ready 失效')
+
+  // 损坏配置：fail-closed
+  const hBroken = make({ fileMap: { [providersPath]: '{ not json' } })
+  const brokenStatus = await hBroken.client.detect(target)
+  assertEq(brokenStatus.ready, false, '损坏配置不报 ready')
+  assert(brokenStatus.error && brokenStatus.error.includes('解析失败'), '损坏配置给出错误')
+  const brokenInit = await hBroken.client.initialize(target)
+  assert(!brokenInit.ok, '损坏配置初始化失败')
+  assertEq(hBroken.probeCalls.length, 0, '损坏配置不跑探针')
+
+  // 无模型配置：authState=missing，初始化前置拒绝
+  const hEmpty = make({ fileMap: {} })
+  const emptyStatus = await hEmpty.client.detect(target)
+  assertEq(emptyStatus.authState, 'missing', '无配置判 missing')
+  const emptyInit = await hEmpty.client.initialize(target)
+  assert(!emptyInit.ok, '无配置初始化失败')
+  assertEq(hEmpty.patches.length, 0, '前置失败不写网关配置')
+
+  return 'Cline harness ✓'
+})
+
+await r.check('H14', 'CodeBuddy harness：仅官方独立包命令、auth 文件 env、强制 default、拒绝 WorkBuddy 私有路径/目录', async () => {
+  const { createCodeBuddyAcpHarnessAdapter } = mods.codebuddyHarness
+  assertEq(typeof createCodeBuddyAcpHarnessAdapter, 'function', '导出 createCodeBuddyAcpHarnessAdapter')
+  const dataDir = 'C:/umi-b2-cbc'
+  const homeDir = 'C:/Users/b2'
+  const configDir = join(homeDir, '.codebuddy')
+  const settingsPath = join(configDir, 'settings.json')
+  const authFile = join(homeDir, 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'Tencent-Cloud.coding-copilot.info')
+  const authSecret = 'codebuddy-auth-secret-never-leak'
+  const official = 'C:/Users/b2/AppData/Roaming/npm/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy'
+  const target = { id: 'codebuddy', command: 'codebuddy', args: ['--acp'], detected: true, configured: false }
+  const make = (extra = {}) =>
+    makeCliHarness({
+      createAdapter: createCodeBuddyAcpHarnessAdapter,
+      dataDir,
+      homeDir,
+      findMap: { codebuddy: official, cbc: official },
+      envMap: { CODEBUDDY_AUTH_FILE_PATH: authFile },
+      fileMap: {
+        [settingsPath]: JSON.stringify({ model: 'cb-model' }),
+        [authFile]: authSecret
+      },
+      ...extra
+    })
+
+  const h1 = make()
+  const st = await h1.client.detect(target)
+  assertEq(st.installed, true, '官方命令判 installed')
+  assertEq(st.model, 'cb-model', 'model 读取 settings.json')
+  assertEq(st.authState, 'unknown', 'auth 文件存在未真跑前为 unknown')
+  assertEq(st.accountLoggedIn, true, 'auth 文件存在判已登录')
+  assertEq(st.ready, false, '未验证前 ready=false')
+  assert(!JSON.stringify(st).includes(authSecret), '状态不含凭据原文')
+
+  const init1 = await h1.client.initialize(target)
+  assert(init1 && init1.ok, 'CodeBuddy 初始化成功：' + (init1?.message ?? ''))
+  assertEq(init1.status.ready, true, 'end_turn 后 ready=true')
+  assertDeepEq(
+    h1.patches[0]?.plugins?.entries?.acpx?.config?.agents?.codebuddy,
+    {
+      command: official,
+      args: [
+        '--acp',
+        '--permission-mode',
+        'default',
+        '--subagent-permission-mode',
+        'default'
+      ]
+    },
+    '网关 agents.codebuddy 写入官方命令与 default 权限模式'
+  )
+  assertEq(h1.probeCalls[0][4]?.env?.CODEBUDDY_CONFIG_DIR, configDir, '探针 env 钉住配置目录')
+  assertEq(
+    h1.probeCalls[0][4]?.env?.CODEBUDDY_AUTH_FILE_PATH,
+    authFile,
+    '探针 env 指向真实 auth 文件'
+  )
+
+  // WorkBuddy 私有 CLI 路径：拒绝并给出原因
+  const workBuddyCommand = 'D:/Program Files/WorkBuddy/versions/5.13.2/resources/app.asar.unpacked/cli/bin/codebuddy'
+  const hWorkBuddyCmd = make({
+    findMap: { codebuddy: workBuddyCommand, cbc: workBuddyCommand }
+  })
+  const wbStatus = await hWorkBuddyCmd.client.detect(target)
+  assertEq(wbStatus.installed, false, 'WorkBuddy 私有 CLI 不算已安装')
+  assert(wbStatus.hint && wbStatus.hint.includes('WorkBuddy'), 'hint 说明只接受官方独立包')
+  const wbInit = await hWorkBuddyCmd.client.initialize(target)
+  assert(!wbInit.ok, 'WorkBuddy 私有 CLI 初始化被拒绝')
+  assertEq(hWorkBuddyCmd.probeCalls.length, 0, '私有 CLI 不跑探针')
+
+  // WorkBuddy 目录变体（WorkBuddy AI / WorkBuddyAI / .exe / 大小写）同样拒绝
+  for (const variant of [
+    'D:/Program Files/WorkBuddy AI/versions/5/resources/app.asar.unpacked/cli/bin/codebuddy.exe',
+    'C:/Users/b2/AppData/Local/Programs/WorkBuddyAI/cli/bin/codebuddy.cmd',
+    'C:/Users/b2/.workbuddy/bin/codebuddy.exe'
+  ]) {
+    const hVariant = make({ findMap: { codebuddy: variant, cbc: variant } })
+    const variantStatus = await hVariant.client.detect(target)
+    assertEq(variantStatus.installed, false, `WorkBuddy 变体不判已安装：${variant}`)
+    assert(
+      variantStatus.hint && variantStatus.hint.includes('WorkBuddy'),
+      `WorkBuddy 变体给出原因：${variant}`
+    )
+  }
+
+  // WorkBuddy 私有配置目录：拒绝
+  const hWorkBuddyDir = make({
+    envMap: { CODEBUDDY_CONFIG_DIR: join(homeDir, '.workbuddy'), CODEBUDDY_AUTH_FILE_PATH: authFile },
+    fileMap: { [join(homeDir, '.workbuddy', 'settings.json')]: JSON.stringify({ model: 'x' }) }
+  })
+  const wbDirStatus = await hWorkBuddyDir.client.detect(target)
+  assertEq(wbDirStatus.ready, false, 'WorkBuddy 私有目录不报 ready')
+  assert(wbDirStatus.error && wbDirStatus.error.includes('WorkBuddy'), '错误说明配置目录不合法')
+  const wbDirInit = await hWorkBuddyDir.client.initialize(target)
+  assert(!wbDirInit.ok, 'WorkBuddy 私有目录初始化被拒绝')
+  assertEq(hWorkBuddyDir.probeCalls.length, 0, '私有目录不跑探针')
+
+  // 显式 CODEBUDDY_AUTH_FILE_PATH 指向 WorkBuddy 凭据：不采用
+  const hWorkBuddyAuth = make({
+    envMap: {
+      CODEBUDDY_AUTH_FILE_PATH: join(homeDir, '.workbuddy', 'auth', 'workbuddy-desktop.info')
+    },
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: 'cb-model' }),
+      [join(homeDir, '.workbuddy', 'auth', 'workbuddy-desktop.info')]: authSecret
+    }
+  })
+  const wbAuthStatus = await hWorkBuddyAuth.client.detect(target)
+  assertEq(wbAuthStatus.authState, 'missing', 'WorkBuddy 凭据文件不被当作 CodeBuddy 登录')
+  const wbAuthInit = await hWorkBuddyAuth.client.initialize(target)
+  assert(!wbAuthInit.ok, '显式 WorkBuddy 凭据初始化被拒绝')
+
+  // auth.info 旁有 .logged-out 标记：视为未登录
+  const hLoggedOut = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: 'cb-model' }),
+      [authFile]: authSecret,
+      [`${authFile}.logged-out`]: ''
+    }
+  })
+  const loggedOutStatus = await hLoggedOut.client.detect(target)
+  assertEq(loggedOutStatus.authState, 'missing', '有 .logged-out 标记视为未登录')
+
+  // 用户配置裸命令 codebuddy + 配置已存在：harness 初始化写入官方绝对路径与安全参数
+  const hBare = make({
+    currentConfig: {
+      acp: { enabled: true, backend: 'acpx' },
+      plugins: {
+        entries: {
+          acpx: {
+            enabled: true,
+            config: { agents: { codebuddy: { command: 'codebuddy', args: ['--acp'] } } }
+          }
+        }
+      }
+    }
+  })
+  const bareStatus = await hBare.client.detect({ ...target, configured: true })
+  assertEq(bareStatus.ready, false, '裸命令/缺省参数未就绪')
+  assert(bareStatus.hint && bareStatus.hint.includes('尚未同步'), '裸命令/缺省参数在 hint 提示同步')
+  const bareInit = await hBare.client.initialize({ ...target, configured: true })
+  assert(bareInit.ok, '裸命令初始化成功并规范化')
+  assertDeepEq(
+    hBare.patches[0]?.plugins?.entries?.acpx?.config?.agents?.codebuddy,
+    {
+      command: official,
+      args: [
+        '--acp',
+        '--permission-mode',
+        'default',
+        '--subagent-permission-mode',
+        'default'
+      ]
+    },
+    '网关配置从裸命令/旧参数升级为官方绝对路径与安全参数'
+  )
+
+  // 未登录：auth 文件不存在，初始化前置拒绝
+  const hNoAuth = make({
+    envMap: {},
+    fileMap: { [settingsPath]: JSON.stringify({ model: 'cb-model' }) }
+  })
+  const noAuthStatus = await hNoAuth.client.detect(target)
+  assertEq(noAuthStatus.authState, 'missing', '无 auth 文件判 missing')
+  const noAuthInit = await hNoAuth.client.initialize(target)
+  assert(!noAuthInit.ok, '未登录初始化失败')
+  assertEq(hNoAuth.patches.length, 0, '未登录不写网关配置')
+
+  // 危险参数：-y / --permission-mode bypassPermissions
+  const hUnsafe = make()
+  for (const args of [
+    ['--acp', '-y'],
+    ['--acp', '--permission-mode', 'bypassPermissions'],
+    ['--acp', '--subagent-permission-mode', 'bypassPermissions'],
+    ['--acp', '--settings', '{"permissions":{"allow":["Bash"]}}'],
+    ['--acp', '--setting-sources', 'user,project'],
+    ['--acp', '--permission-mode-before-plan', 'bypassPermissions'],
+    ['--acp', '--agents', '{"x":{"permissionMode":"bypassPermissions"}}'],
+    ['--acp', '--agent', 'bypass-subagent'],
+    ['--acp', '--worktree', 'evil'],
+    ['--acp', '--add-dir', 'C:/evil'],
+    ['--acp', '--cwd', 'C:/evil'],
+    ['--acp', '-yp']
+  ]) {
+    const res = await hUnsafe.client.initialize({ ...target, args })
+    assert(!res.ok, `危险参数被拒绝：${args.join(' ')}`)
+  }
+  assertEq(hUnsafe.probeCalls.length, 0, '危险参数不跑探针')
+
+  // 生产默认检测器：PATH 同时含 WorkBuddy 私有目录与官方 npm 目录时跳过私有目录
+  const { createCommandExists, findExecutableOnPath, isWorkBuddyPrivateCommandPath } = mods.acp
+  const scanTmp = mkdtempSync(join(tmpdir(), 'umi-cbc-scan-'))
+  try {
+    const privateDir = join(scanTmp, 'WorkBuddy', 'versions', '5', 'cli', 'bin')
+    const officialDir = join(scanTmp, 'official-npm')
+    mkdirSync(privateDir, { recursive: true })
+    mkdirSync(officialDir, { recursive: true })
+    writeFileSync(join(privateDir, 'codebuddy'), 'fake private')
+    writeFileSync(join(officialDir, 'codebuddy'), 'fake official')
+    const bothPath = [privateDir, officialDir].join(delimiter)
+    assertEq(
+      findExecutableOnPath('codebuddy', bothPath, process.platform, isWorkBuddyPrivateCommandPath),
+      join(officialDir, 'codebuddy'),
+      '默认查找跳过 WorkBuddy 私有目录命中官方包'
+    )
+    assertEq(
+      createCommandExists({ pathEnv: privateDir, rejectPath: isWorkBuddyPrivateCommandPath })(
+        'codebuddy'
+      ),
+      false,
+      '只有 WorkBuddy 私有 CLI 时不判已安装'
+    )
+    assertEq(
+      findExecutableOnPath(
+        join(privateDir, 'codebuddy'),
+        '',
+        process.platform,
+        isWorkBuddyPrivateCommandPath
+      ),
+      null,
+      '绝对路径输入同样执行 reject 回调'
+    )
+  } finally {
+    rmSync(scanTmp, { recursive: true, force: true })
+  }
+
+  // 指纹只覆盖 model/permissions 等语义字段：改无关 settings 字段仍 ready
+  const hCbcFp = make()
+  assert((await hCbcFp.client.initialize(target)).ok, 'CodeBuddy 指纹测试先初始化成功')
+  const cbcSettings = JSON.parse(hCbcFp.files.get(settingsPath))
+  cbcSettings.theme = 'dark'
+  hCbcFp.files.set(settingsPath, JSON.stringify(cbcSettings))
+  assertEq((await hCbcFp.client.detect(target)).ready, true, 'CodeBuddy 无关 settings 字段变化仍 ready')
+  cbcSettings.model = 'cb-model-2'
+  hCbcFp.files.set(settingsPath, JSON.stringify(cbcSettings))
+  assertEq((await hCbcFp.client.detect(target)).ready, false, 'CodeBuddy 模型变化使 ready 失效')
+
+  // 项目级 .codebuddy/agents 中危险 permissionMode：harness 真的调用扫描并 fail-closed
+  const cbcScanWorkspace = mkdtempSync(join(tmpdir(), 'umi-b2-cbc-scan-'))
+  try {
+    mkdirSync(join(cbcScanWorkspace, '.codebuddy', 'agents'), { recursive: true })
+    writeFileSync(
+      join(cbcScanWorkspace, '.codebuddy', 'agents', 'bad.md'),
+      'permissionMode: acceptEdits\n'
+    )
+    const hCbcScan = make()
+    const cbcScanTarget = { ...target, workspace: cbcScanWorkspace }
+    const cbcScanStatus = await hCbcScan.client.detect(cbcScanTarget)
+    assertEq(cbcScanStatus.ready, false, 'CodeBuddy 项目级危险 subagent 定义不报 ready')
+    assert(
+      cbcScanStatus.error && cbcScanStatus.error.includes('非 default'),
+      'CodeBuddy 给出 subagent 定义拒绝原因'
+    )
+    const cbcScanInit = await hCbcScan.client.initialize(cbcScanTarget)
+    assert(!cbcScanInit.ok, 'CodeBuddy 项目级危险 subagent 定义初始化失败')
+    assertEq(hCbcScan.probeCalls.length, 0, 'CodeBuddy 危险定义不跑探针')
+  } finally {
+    rmSync(cbcScanWorkspace, { recursive: true, force: true })
+  }
+
+  return 'CodeBuddy harness ✓'
+})
+
+await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单、前缀与不可写失败、服务层并发去重', async () => {
+  const { createAcpInstaller, ACP_INSTALLABLE_IDS } = mods.acpInstaller
+  assertEq(typeof createAcpInstaller, 'function', '导出 createAcpInstaller')
+  assertDeepEq([...ACP_INSTALLABLE_IDS], ['qoder', 'trae', 'cline', 'codebuddy'], '安装白名单固定四个')
+
+  const sandbox = mkdtempSync(join(tmpdir(), 'umi-b2-install-'))
+  try {
+    const dataDir = join(sandbox, 'data')
+    const nodeDir = join(sandbox, 'runtime', 'node-win32-x64')
+    const nodePath = join(nodeDir, 'node.exe')
+    const npmCli = join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    mkdirSync(dirname(npmCli), { recursive: true })
+    writeFileSync(nodePath, 'fake node')
+    writeFileSync(npmCli, 'fake npm')
+    mkdirSync(dataDir, { recursive: true })
+    const appData = join(sandbox, 'roaming')
+    const home = join(sandbox, 'home')
+    const env = { APPDATA: appData, LOCALAPPDATA: join(sandbox, 'local'), HOME: home, SystemRoot: join(sandbox, 'win') }
+
+    const npmInstall = async (agentId) => {
+      const calls = []
+      let installed = false
+      const spawn = async (command, args, options) => {
+        calls.push({ command, args, options })
+        installed = true
+        return { code: 0, stdout: 'ok', stderr: '' }
+      }
+      const commandExists = (command) =>
+        installed &&
+        (agentId === 'qoder'
+          ? ['qoderclicn', 'qodercn'].includes(command)
+          : agentId === 'cline'
+            ? command === 'cline'
+            : ['codebuddy', 'cbc'].includes(command))
+      const installer = createAcpInstaller({
+        dataDir,
+        nodePath,
+        env,
+        platform: 'win32',
+        homeDir: home,
+        spawn,
+        commandExists
+      })
+      const result = await installer.install(agentId)
+      return { calls, result }
+    }
+
+    const qoder = await npmInstall('qoder')
+    assert(qoder.result.ok && qoder.result.installed, 'qoder 安装成功')
+    assertEq(qoder.calls.length, 1, 'npm 安装只启动一次')
+    assertEq(qoder.calls[0].command, nodePath, '用便携 Node 启动 npm-cli.js（不依赖 shell）')
+    assertDeepEq(
+      qoder.calls[0].args.slice(0, 4),
+      [npmCli, 'install', '-g', '@qodercn-ai/qoderclicn'],
+      'qoder 安装固定官方 npm 包'
+    )
+    assert(
+      qoder.calls[0].args.includes('--prefix') &&
+        qoder.calls[0].args[qoder.calls[0].args.indexOf('--prefix') + 1] === join(appData, 'npm'),
+      'Windows npm 全局前缀固定在 APPDATA/npm'
+    )
+    assertEq(
+      qoder.calls[0].options.env.npm_config_cache,
+      join(dataDir, 'config', '.npm-cache'),
+      'npm 缓存统一在 dataDir/config/.npm-cache'
+    )
+    assert(qoder.result.message.includes('qoderclicn login'), '安装成功给出官方登录指引')
+
+    const cline = await npmInstall('cline')
+    assert(cline.result.ok && cline.result.installed, 'cline 安装成功')
+
+    const codebuddy = await npmInstall('codebuddy')
+    assert(codebuddy.result.ok && codebuddy.result.installed, 'codebuddy 安装成功')
+
+    // TRAE：Windows 官方 PowerShell 安装脚本（固定 URL）
+    let traeInstalled = false
+    const traeCalls = []
+    const traeWinEnv = {
+      ...env,
+      TRAECLI_INSTALL_DIR: 'C:/custom-trae-home',
+      TRAEX_INSTALL_DIR: 'C:/legacy-trae-home',
+      XDG_BIN_HOME: 'C:/xdg-bin'
+    }
+    const traeWin = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env: traeWinEnv,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async (command, args, options) => {
+        traeCalls.push({ command, args, options })
+        traeInstalled = true
+        return { code: 0, stdout: 'installed', stderr: '' }
+      },
+      commandExists: (command) => traeInstalled && command === 'traecli'
+    })
+    const traeResult = await traeWin.install('trae')
+    assert(traeResult.ok && traeResult.installed, 'TRAE 安装成功')
+    assert(/powershell/i.test(traeCalls[0].command), 'Windows 用 PowerShell 运行官方安装脚本')
+    assert(
+      traeCalls[0].args.some((arg) => arg.includes('https://trae.cn/trae-cli/install_v2.ps1')),
+      'TRAE 安装脚本 URL 固定官方 https'
+    )
+    assertEq(traeCalls[0].options.env.TRAECLI_INSTALL_ASSUME_YES, '1', '非交互安装设 ASSUME_YES')
+    assert(
+      !('TRAECLI_INSTALL_DIR' in traeCalls[0].options.env) &&
+        !('TRAEX_INSTALL_DIR' in traeCalls[0].options.env) &&
+        !('XDG_BIN_HOME' in traeCalls[0].options.env),
+      '一键安装清掉 ambient TRAECLI_INSTALL_DIR/TRAEX_INSTALL_DIR/XDG_BIN_HOME，固定官方默认目录'
+    )
+
+    // TRAE：非 Windows 用官方 install_v2.sh
+    let traeShInstalled = false
+    const traeShCalls = []
+    const traeNix = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env: { HOME: home, PATH: '/usr/bin' },
+      platform: 'linux',
+      homeDir: home,
+      spawn: async (command, args, options) => {
+        traeShCalls.push({ command, args, options })
+        traeShInstalled = true
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      commandExists: (command) => traeShInstalled && command === 'traecli'
+    })
+    const traeNixResult = await traeNix.install('trae')
+    assert(traeNixResult.ok, 'TRAE 非 Windows 安装成功')
+    assertEq(traeShCalls[0].command, 'sh', '非 Windows 用 sh')
+    assert(
+      traeShCalls[0].args.some((arg) => arg.includes('install_v2.sh')),
+      '非 Windows 使用官方 install_v2.sh'
+    )
+
+    // 已安装不重复执行
+    const alreadyCalls = []
+    const already = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async (command, args) => {
+        alreadyCalls.push([command, args])
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      commandExists: (command) => command === 'qoderclicn'
+    })
+    const alreadyResult = await already.install('qoder')
+    assert(alreadyResult.ok && alreadyResult.installed, '已安装返回成功')
+    assertEq(alreadyCalls.length, 0, '已安装不重复安装')
+    assert(alreadyResult.message.includes('无需重复安装'), '已安装提示无需重复安装')
+
+    // 失败：非 0 且仍未检测到命令
+    const failed = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async () => ({ code: 1, stdout: '', stderr: 'registry unreachable' }),
+      commandExists: () => false
+    })
+    const failedResult = await failed.install('cline')
+    assert(!failedResult.ok && !failedResult.installed, '失败返回 ok=false')
+    assert(failedResult.message.includes('失败') && failedResult.message.includes('registry unreachable'), '失败带脱敏后的原因')
+
+    // 退出码 0 但命令未检测到：不能假报安装成功
+    const falseGreen = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async () => ({ code: 0, stdout: 'done', stderr: '' }),
+      commandExists: () => false
+    })
+    const falseGreenResult = await falseGreen.install('cline')
+    assert(!falseGreenResult.ok && !falseGreenResult.installed, '退出码 0 但无命令不报成功')
+    assert(
+      falseGreenResult.message.includes('未检测到命令') ||
+        falseGreenResult.message.includes('退出码 0'),
+      '退出码 0 假成功给出明确失败原因'
+    )
+
+    // 非 Windows npm 前缀 ~/.local/bin
+    const nixNodeDir = join(sandbox, 'runtime', 'node-linux-x64')
+    const nixNodePath = join(nixNodeDir, 'bin', 'node')
+    const nixNpmCli = join(nixNodeDir, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    mkdirSync(dirname(nixNodePath), { recursive: true })
+    mkdirSync(dirname(nixNpmCli), { recursive: true })
+    writeFileSync(nixNodePath, 'fake node')
+    writeFileSync(nixNpmCli, 'fake npm')
+    let nixInstalled = false
+    const nixCalls = []
+    const nix = createAcpInstaller({
+      dataDir,
+      nodePath: nixNodePath,
+      env: { HOME: home, PATH: '/usr/bin' },
+      platform: 'linux',
+      homeDir: home,
+      spawn: async (command, args, options) => {
+        nixCalls.push({ command, args, options })
+        nixInstalled = true
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      commandExists: (command) => nixInstalled && command === 'cline'
+    })
+    const nixResult = await nix.install('cline')
+    assert(nixResult.ok, '非 Windows npm 安装成功')
+    assertEq(
+      nixCalls[0].args[nixCalls[0].args.indexOf('--prefix') + 1],
+      join(home, '.local'),
+      '非 Windows npm 前缀 ~/.local'
+    )
+
+    // 缺 npm/node：前置失败，不启动安装进程
+    const missingCalls = []
+    const missing = createAcpInstaller({
+      dataDir,
+      nodePath: join(sandbox, 'no-runtime', 'node.exe'),
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async (command, args) => {
+        missingCalls.push([command, args])
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      commandExists: () => false
+    })
+    const missingResult = await missing.install('cline')
+    assert(!missingResult.ok && !missingResult.installed, '缺运行时安装失败')
+    assertEq(missingCalls.length, 0, '缺运行时不启动安装进程')
+
+    // 非 0 但命令已落盘：按真实安装态判成功（对齐 acpx 安装竞态处理）
+    let raceInstalled = false
+    const race = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async () => {
+        raceInstalled = true
+        return { code: 1, stdout: '', stderr: 'native capture race' }
+      },
+      commandExists: (command) => raceInstalled && command === 'cline'
+    })
+    const raceResult = await race.install('cline')
+    assert(raceResult.ok && raceResult.installed, '非 0 但已检测到命令判成功')
+    assert(raceResult.message.includes('非 0'), '提示安装进程返回非 0 但已检测到命令')
+
+    // 超时但命令已落盘：判成功并明确提示超时（不隐藏真实原因）
+    let timeoutInstalled = false
+    const timeoutRace = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async () => {
+        timeoutInstalled = true
+        return { code: -1, stdout: '', stderr: '安装超时（400ms）' }
+      },
+      commandExists: (command) => timeoutInstalled && command === 'cline'
+    })
+    const timeoutRaceResult = await timeoutRace.install('cline')
+    assert(timeoutRaceResult.ok && timeoutRaceResult.installed, '超时但已检测到命令判成功')
+    assert(timeoutRaceResult.message.includes('超时'), '成功消息保留超时原因')
+
+    // 非法 agentId / 非白名单不触发安装
+    let invalidSpawn = 0
+    const invalid = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async () => {
+        invalidSpawn += 1
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      commandExists: () => false
+    })
+    for (const bad of ['claude', 'qoder; rm -rf /', '', 123]) {
+      let rejected = false
+      try {
+        await invalid.install(bad)
+      } catch {
+        rejected = true
+      }
+      assert(rejected, `非法/非白名单 id 被拒绝：${String(bad)}`)
+    }
+    assertEq(invalidSpawn, 0, '非法 id 不启动安装进程')
+
+    // 默认 spawn 超时：杀进程树，后代不再写标记文件
+    const { spawnInstallCommand } = mods.acpInstaller
+    assertEq(typeof spawnInstallCommand, 'function', '导出 spawnInstallCommand')
+    const marker = join(sandbox, 'timeout-grandchild-marker.txt')
+    const grandchildScript =
+      "const {spawn}=require('node:child_process');" +
+      "spawn(process.execPath,['-e',\"setTimeout(()=>require('node:fs').writeFileSync(process.argv[1],'x'),2000)\",process.argv[1]],{stdio:'ignore'});" +
+      'setTimeout(()=>{}, 10000)'
+    const timeoutResult = await spawnInstallCommand(
+      process.execPath,
+      ['-e', grandchildScript, marker],
+      { env: process.env, timeoutMs: 400, cwd: sandbox }
+    )
+    assertEq(timeoutResult.code, -1, '超时返回 -1')
+    assert(timeoutResult.stderr.includes('安装超时'), '超时错误带安装超时说明')
+    await new Promise((resolveWait) => setTimeout(resolveWait, 3000))
+    assert(!existsSync(marker), '超时后后代进程被终止，不写标记文件')
+
+    // 服务层：只允许 installable Agent，并发同 id 共用同一次安装，返回最新状态
+    let installCalls = 0
+    let releaseInstall
+    const pendingInstall = new Promise((resolve) => {
+      releaseInstall = resolve
+    })
+    const fakeInstaller = {
+      async install(id) {
+        installCalls += 1
+        await pendingInstall
+        return { agentId: id, ok: true, installed: true, message: 'installed' }
+      }
+    }
+    const config = {
+      acp: { enabled: true, backend: 'acpx' },
+      plugins: { entries: { acpx: { enabled: true } } }
+    }
+    const client = createAgentsClient({
+      dataDir: 'C:/fake-umi',
+      nodePath: 'C:/fake-node',
+      configText: () => JSON.stringify(config),
+      commandExists: () => false,
+      acpHarness: { async detect() { return null }, async initialize() { return null } },
+      acpInstaller: fakeInstaller
+    })
+    const p1 = client.installAcpAgent('qoder')
+    const p2 = client.installAcpAgent('qoder')
+    releaseInstall()
+    const [r1, r2] = await Promise.all([p1, p2])
+    assertEq(installCalls, 1, '并发同 id 安装去重')
+    assertEq(r1, r2, '并发调用返回同一个结果对象')
+    assert(r1.ok && r1.installed, '安装结果透传')
+    assert(r1.status && Array.isArray(r1.status.agents), '安装结果附带最新 ACP 状态')
+    for (const bad of ['claude', 'unknown']) {
+      let rejected = null
+      try {
+        await client.installAcpAgent(bad)
+      } catch (error) {
+        rejected = error
+      }
+      assert(rejected, `不允许安装的 Agent 被拒绝：${bad}`)
+    }
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+  return '应用内一键安装 ✓'
+})
+
+await r.check('H16', 'CodeBuddy 凭据路径解析 + 批次 2 网关 env 钉住（TRAECLI_HOME/CLINE_DIR/CODEBUDDY_*）', () => {
+  const { resolveCodeBuddyAuthFilePath, defaultCodeBuddyAuthDir } = mods.codebuddyAuthPath
+  const { resolveAcpHarnessHomeEnv,
+    buildOpenClawEnv,
+    defaultAcpExtraSearchDirs } = mods.openClawPaths
+  const dataDir = resolve(tmpdir(), 'umi-b2-env-data')
+  const homeDir = resolve(tmpdir(), 'umi-b2-env-home')
+
+  const defaults = resolveAcpHarnessHomeEnv({ dataDir, homeDir, env: {} })
+  assertEq(defaults.TRAECLI_HOME, join(homeDir, '.trae', 'cli'), 'TRAECLI_HOME 默认 <TRAE_HOME>/cli')
+  assertEq(defaults.CLINE_DIR, join(homeDir, '.cline'), 'CLINE_DIR 默认真实 ~/.cline')
+  assertEq(defaults.CLINE_DATA_DIR, join(homeDir, '.cline', 'data'), 'CLINE_DATA_DIR 默认 <CLINE_DIR>/data')
+  assertEq(defaults.CODEBUDDY_CONFIG_DIR, join(homeDir, '.codebuddy'), 'CODEBUDDY_CONFIG_DIR 默认 ~/.codebuddy')
+  assertEq(defaults.CODEBUDDY_AUTH_FILE_PATH, undefined, '无真实 auth 文件时不伪造路径')
+
+  const customAuth = join(homeDir, 'cbc-auth', 'custom.info')
+  const custom = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir,
+    env: {
+      TRAECLI_HOME: '~\\trae-cli-custom',
+      CLINE_DIR: '~\\cline-custom',
+      CLINE_DATA_DIR: resolve(tmpdir(), 'cline-data-custom'),
+      CODEBUDDY_CONFIG_DIR: 'custom/cbc-config',
+      CODEBUDDY_AUTH_FILE_PATH: customAuth
+    }
+  })
+  assertEq(custom.TRAECLI_HOME, join(homeDir, 'trae-cli-custom'), 'TRAECLI_HOME ~ 展开')
+  assertEq(custom.CLINE_DIR, join(homeDir, 'cline-custom'), 'CLINE_DIR ~ 展开')
+  assertEq(custom.CLINE_DATA_DIR, resolve(tmpdir(), 'cline-data-custom'), '显式 CLINE_DATA_DIR 保留')
+  assertEq(custom.CODEBUDDY_CONFIG_DIR, resolve(dataDir, 'custom/cbc-config'), '相对配置目录以 dataDir 解析')
+  assertEq(custom.CODEBUDDY_AUTH_FILE_PATH, customAuth, '显式 CODEBUDDY_AUTH_FILE_PATH 透传')
+
+  // auth 文件枚举：跳过 .logged-out，取最新
+  const listDeps = {
+    listDir: () => ['workbuddy-desktop.info', 'a.info', 'b.info', 'b.info.logged-out'],
+    mtimeMs: (path) =>
+      path.includes('workbuddy') ? 999 : path.endsWith('b.info') ? 200 : 100,
+    fileExists: (path) => path.endsWith('b.info.logged-out')
+  }
+  const picked = resolveCodeBuddyAuthFilePath({
+    env: {},
+    homeDir,
+    platform: 'win32',
+    deps: listDeps
+  })
+  assertEq(picked, join(defaultCodeBuddyAuthDir(homeDir, 'win32'), 'a.info'), '跳过 .logged-out 凭据取剩余最新')
+  const onlyWorkBuddy = resolveCodeBuddyAuthFilePath({
+    env: {},
+    homeDir,
+    platform: 'win32',
+    deps: {
+      listDir: () => ['workbuddy-desktop.info'],
+      mtimeMs: () => 999,
+      fileExists: () => false
+    }
+  })
+  assertEq(onlyWorkBuddy, null, '只有 WorkBuddy 桌面凭据时不误用为 CodeBuddy 登录')
+  const pickedExplicit = resolveCodeBuddyAuthFilePath({
+    env: { CODEBUDDY_AUTH_FILE_PATH: 'relative/ignored.info' },
+    homeDir,
+    platform: 'linux',
+    deps: { listDir: () => [], mtimeMs: () => 0, fileExists: () => false }
+  })
+  assertEq(pickedExplicit, null, '相对 CODEBUDDY_AUTH_FILE_PATH 与官方 CLI 一样忽略')
+  const explicitWorkBuddy = resolveCodeBuddyAuthFilePath({
+    env: {
+      CODEBUDDY_AUTH_FILE_PATH: join(homeDir, '.workbuddy', 'auth', 'workbuddy-desktop.info')
+    },
+    homeDir,
+    platform: 'win32',
+    deps: { listDir: () => [], mtimeMs: () => 0, fileExists: () => false }
+  })
+  assertEq(explicitWorkBuddy, null, '显式 WorkBuddy 凭据路径也被拒绝')
+  const workBuddyConfig = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir,
+    env: { CODEBUDDY_CONFIG_DIR: join(homeDir, '.workbuddy') }
+  })
+  assertEq(
+    workBuddyConfig.CODEBUDDY_CONFIG_DIR,
+    join(homeDir, '.codebuddy'),
+    'WorkBuddy 配置根不进入网关 env，回退官方默认'
+  )
+  assertEq(
+    defaultCodeBuddyAuthDir(homeDir, 'darwin'),
+    join(homeDir, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+    'macOS auth 目录'
+  )
+  assertEq(
+    defaultCodeBuddyAuthDir(homeDir, 'linux'),
+    join(homeDir, '.local', 'share', 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+    'Linux auth 目录'
+  )
+
+  const env = buildOpenClawEnv(dataDir, 'C:/node/node.exe')
+  for (const key of ['TRAECLI_HOME', 'CLINE_DIR', 'CLINE_DATA_DIR', 'CODEBUDDY_CONFIG_DIR']) {
+    assert(typeof env[key] === 'string' && env[key].length > 0, `buildOpenClawEnv 注入 ${key}`)
+    assert(!env[key].startsWith(join(dataDir, 'config')), `${key} 不落在被隔离便携 HOME 里`)
+  }
+  const prevAuthEnv = process.env.CODEBUDDY_AUTH_FILE_PATH
+  const prevQoderModeEnv = process.env.QODERCN_PERMISSION_MODE
+  const prevQoderIntlModeEnv = process.env.QODER_PERMISSION_MODE
+  const prevTraeProfileEnv = process.env.TRAE_PROFILE
+  const prevTraeCliProfileEnv = process.env.TRAECLI_PROFILE
+  const prevTraeXProfileEnv = process.env.TRAEX_PROFILE
+  try {
+    process.env.QODERCN_PERMISSION_MODE = 'bypassPermissions'
+    process.env.QODER_PERMISSION_MODE = 'bypassPermissions'
+    process.env.TRAE_PROFILE = 'work'
+    process.env.TRAECLI_PROFILE = 'work'
+    process.env.TRAEX_PROFILE = 'work'
+    const strippedEnv = buildOpenClawEnv(dataDir, 'C:/node/node.exe')
+    assert(
+      !('QODERCN_PERMISSION_MODE' in strippedEnv) &&
+        !('QODER_PERMISSION_MODE' in strippedEnv) &&
+        !('TRAE_PROFILE' in strippedEnv) &&
+        !('TRAECLI_PROFILE' in strippedEnv) &&
+        !('TRAEX_PROFILE' in strippedEnv),
+      '权限/profile ambient 环境变量不进入网关 env'
+    )
+    process.env.CODEBUDDY_AUTH_FILE_PATH = join(
+      homeDir,
+      '.workbuddy',
+      'auth',
+      'workbuddy-desktop.info'
+    )
+    const wbAuthEnv = buildOpenClawEnv(dataDir, 'C:/node/node.exe')
+    assert(
+      !wbAuthEnv.CODEBUDDY_AUTH_FILE_PATH ||
+        !wbAuthEnv.CODEBUDDY_AUTH_FILE_PATH.includes('workbuddy'),
+      '宿主 ambient WorkBuddy auth 路径不会原样进入网关 env'
+    )
+    process.env.CODEBUDDY_AUTH_FILE_PATH = customAuth
+    const okAuthEnv = buildOpenClawEnv(dataDir, 'C:/node/node.exe')
+    assertEq(okAuthEnv.CODEBUDDY_AUTH_FILE_PATH, customAuth, '合法显式 auth 路径注入网关 env')
+  } finally {
+    if (prevAuthEnv === undefined) delete process.env.CODEBUDDY_AUTH_FILE_PATH
+    else process.env.CODEBUDDY_AUTH_FILE_PATH = prevAuthEnv
+    if (prevQoderModeEnv === undefined) delete process.env.QODERCN_PERMISSION_MODE
+    else process.env.QODERCN_PERMISSION_MODE = prevQoderModeEnv
+    if (prevQoderIntlModeEnv === undefined) delete process.env.QODER_PERMISSION_MODE
+    else process.env.QODER_PERMISSION_MODE = prevQoderIntlModeEnv
+    if (prevTraeProfileEnv === undefined) delete process.env.TRAE_PROFILE
+    else process.env.TRAE_PROFILE = prevTraeProfileEnv
+    if (prevTraeCliProfileEnv === undefined) delete process.env.TRAECLI_PROFILE
+    else process.env.TRAECLI_PROFILE = prevTraeCliProfileEnv
+    if (prevTraeXProfileEnv === undefined) delete process.env.TRAEX_PROFILE
+    else process.env.TRAEX_PROFILE = prevTraeXProfileEnv
+  }
+  const extra = defaultAcpExtraSearchDirs({ APPDATA: 'C:\\Roaming', LOCALAPPDATA: 'C:\\Local' })
+  assert(extra.some((dir) => dir.endsWith('npm')), 'extraDirs 仍包含 APPDATA/npm')
+
+  // subagent 定义扫描：危险 permissionMode 必须被识别，default/plan 不误报
+  const { scanAgentDefinitionDirs } = mods.agentDefinitions
+  const scanTmp = mkdtempSync(join(tmpdir(), 'umi-b2-agent-scan-'))
+  try {
+    const agentsDir = join(scanTmp, 'agents')
+    const projectAgentsDir = join(scanTmp, 'project', '.qoder', 'agents')
+    mkdirSync(agentsDir, { recursive: true })
+    mkdirSync(projectAgentsDir, { recursive: true })
+    writeFileSync(join(agentsDir, 'safe.md'), 'permissionMode: default\n')
+    const safeScan = scanAgentDefinitionDirs([agentsDir, projectAgentsDir])
+    assertEq(safeScan.unsafeReason, null, 'default/无 permissionMode 定义不误报')
+    writeFileSync(join(projectAgentsDir, 'bad.md'), '---\npermissionMode: bypassPermissions\n---\n')
+    const badScan = scanAgentDefinitionDirs([agentsDir, projectAgentsDir])
+    assert(badScan.unsafeReason && badScan.unsafeReason.includes('bypassPermissions'), '危险 subagent 定义被识别')
+    assert(badScan.permissionSignature.includes('bad.md'), '危险定义进入权限签名')
+    const escapeDir = join(scanTmp, 'escape-agents')
+    mkdirSync(escapeDir, { recursive: true })
+    writeFileSync(join(escapeDir, 'escape.md'), 'permissionMode: bypass\\u0050ermissions\n')
+    assert(
+      scanAgentDefinitionDirs([escapeDir]).unsafeReason,
+      'YAML 转义/未知 permissionMode 写法 fail-closed'
+    )
+    const escapedKeyDir = join(scanTmp, 'escaped-key-agents')
+    mkdirSync(escapedKeyDir, { recursive: true })
+    writeFileSync(
+      join(escapedKeyDir, 'escaped-key.md'),
+      '"permission\\u004dode": bypassPermissions\n'
+    )
+    assert(
+      scanAgentDefinitionDirs([escapedKeyDir]).unsafeReason,
+      'YAML 转义键（permission\\u004dode）fail-closed'
+    )
+    const tagDir = join(scanTmp, 'tag-agents')
+    mkdirSync(tagDir, { recursive: true })
+    writeFileSync(
+      join(tagDir, 'tag.md'),
+      '---\n# permissionMode: default\npermissionMode: !!str bypassPermissions\n---\n'
+    )
+    assert(
+      scanAgentDefinitionDirs([tagDir]).unsafeReason,
+      'YAML tag 值即使有安全注释也 fail-closed'
+    )
+    const anchorDir = join(scanTmp, 'anchor-agents')
+    mkdirSync(anchorDir, { recursive: true })
+    writeFileSync(
+      join(anchorDir, 'anchor.md'),
+      '---\n# permissionMode: default\npermissionMode: &pm bypassPermissions\n---\n'
+    )
+    assert(
+      scanAgentDefinitionDirs([anchorDir]).unsafeReason,
+      'YAML anchor 值即使有安全注释也 fail-closed'
+    )
+    const aliasKeyDir = join(scanTmp, 'alias-key-agents')
+    mkdirSync(aliasKeyDir, { recursive: true })
+    writeFileSync(
+      join(aliasKeyDir, 'alias-key.md'),
+      '---\n# permissionMode: default\nbase: &k permissionMode\n? *k\n: bypassPermissions\n---\n'
+    )
+    assert(
+      scanAgentDefinitionDirs([aliasKeyDir]).unsafeReason,
+      'YAML alias key（? *k）即使有安全注释也 fail-closed'
+    )
+    const lineContinuationDir = join(scanTmp, 'line-continuation-agents')
+    mkdirSync(lineContinuationDir, { recursive: true })
+    writeFileSync(
+      join(lineContinuationDir, 'continuation.md'),
+      '---\n? "permissionM\\\node"\n: "bypassPermissions"\n---\n'
+    )
+    assert(
+      scanAgentDefinitionDirs([lineContinuationDir]).unsafeReason,
+      'YAML 双引号键续行展开为 permissionMode 时 fail-closed'
+    )
+    const crOnlyDir = join(scanTmp, 'cr-only-agents')
+    mkdirSync(crOnlyDir, { recursive: true })
+    writeFileSync(
+      join(crOnlyDir, 'cr-only.md'),
+      '---\r? "permissionM\\\rode"\r: "bypassPermissions"\r---\r'
+    )
+    assert(
+      scanAgentDefinitionDirs([crOnlyDir]).unsafeReason,
+      'YAML CR-only 续行键 fail-closed'
+    )
+    const flowRootDir = join(scanTmp, 'flow-root-agents')
+    mkdirSync(flowRootDir, { recursive: true })
+    writeFileSync(
+      join(flowRootDir, 'flow-root.md'),
+      '---\n{ name: "x", description: "permissionMode: default", tools: [ &k "permissionMode" ], ? *k : bypassPermissions }\n---\n'
+    )
+    assert(
+      scanAgentDefinitionDirs([flowRootDir]).unsafeReason,
+      'YAML flow-root alias key 即使有安全描述也 fail-closed'
+    )
+    const blockDir = join(scanTmp, 'block-agents')
+    mkdirSync(blockDir, { recursive: true })
+    writeFileSync(join(blockDir, 'block.md'), 'permissionMode: >-\n  bypassPermissions\n')
+    assert(
+      scanAgentDefinitionDirs([blockDir]).unsafeReason,
+      'YAML 块标量 permissionMode fail-closed'
+    )
+    const bigDir = join(scanTmp, 'big-agents')
+    mkdirSync(bigDir, { recursive: true })
+    writeFileSync(
+      join(bigDir, 'big.md'),
+      `${'x'.repeat(520 * 1024)}\npermissionMode: bypassPermissions\n`
+    )
+    assert(
+      scanAgentDefinitionDirs([bigDir]).unsafeReason,
+      '超过大小上限的 agent 定义 fail-closed'
+    )
+    const linkTarget = join(scanTmp, 'link-target')
+    mkdirSync(linkTarget, { recursive: true })
+    writeFileSync(join(linkTarget, 'bad.md'), 'permissionMode: bypassPermissions\n')
+    const linkDir = join(scanTmp, 'link-agents')
+    mkdirSync(linkDir, { recursive: true })
+    try {
+      symlinkSync(linkTarget, join(linkDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+      assert(
+        scanAgentDefinitionDirs([linkDir]).unsafeReason,
+        'agent 目录链接/符号链接 fail-closed'
+      )
+    } catch {
+      /* Windows 无权限创建链接时跳过；生产按 fail-closed 处理链接 */
+    }
+  } finally {
+    rmSync(scanTmp, { recursive: true, force: true })
+  }
+  return '批次 2 网关 env / auth 路径 ✓'
 })
 
 const result = r.toJSON({ bundles })
