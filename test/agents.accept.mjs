@@ -51,6 +51,7 @@ const bundles = {
   workflow: 'electron/main/agents/workflow.ts',
   workflowRoute: 'electron/main/services/workflowRoute.ts',
   workflowShared: 'electron/shared/agentsWorkflow.ts',
+  externalCliHarness: 'electron/main/agents/harnesses/externalCliHarness.ts',
   acpChat: 'electron/main/agents/acpChat.ts',
   acpGatewayCall: 'electron/main/agents/acpGatewayCall.ts',
   ipc: 'electron/main/ipc/host/agents.ts',
@@ -93,6 +94,7 @@ const {
 } = mods.workflow
 const { createWorkflowRoute } = mods.workflowRoute
 const { buildWorkflowForest, summarizeWorkflow } = mods.workflowShared
+const { isAuthFailureReason } = mods.externalCliHarness
 const { registerAgentsIpc } = mods.ipc
 const { AGENTS_IPC, AGENTS_CHAT_EVENTS } = mods.ipcConstants
 const routeLib = await import(
@@ -7291,6 +7293,61 @@ await r.check('H14', 'CodeBuddy harness：仅官方独立包命令、auth 文件
   hCbcFp.files.set(settingsPath, JSON.stringify(cbcSettings))
   assertEq((await hCbcFp.client.detect(target)).ready, false, 'CodeBuddy 模型变化使 ready 失效')
 
+  // 凭据指纹只取稳定账号身份：CLI 自己轮换 token 不让验证失效，切换账号才失效
+  const cbcAuthJson = (uid, token) =>
+    JSON.stringify({
+      account: { uid, type: 'personal', uniqueUserId: `personal_${uid}` },
+      auth: {
+        accessToken: token,
+        refreshToken: `refresh-${token}`,
+        expiresAt: 1000,
+        refreshExpiresAt: 2000,
+        lastRefreshTime: 3000,
+        domain: 'www.codebuddy.cn',
+        tokenType: 'Bearer'
+      }
+    })
+  const hCbcJsonAuth = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: 'cb-model' }),
+      [authFile]: cbcAuthJson('cbc-uid-1', 'token-a')
+    }
+  })
+  assert((await hCbcJsonAuth.client.initialize(target)).ok, 'CodeBuddy JSON 凭据初始化成功')
+  hCbcJsonAuth.files.set(authFile, cbcAuthJson('cbc-uid-1', 'token-b'))
+  assertEq((await hCbcJsonAuth.client.detect(target)).ready, true, 'CodeBuddy token 轮换后旧验证仍有效')
+  hCbcJsonAuth.files.set(authFile, cbcAuthJson('cbc-uid-2', 'token-c'))
+  assertEq((await hCbcJsonAuth.client.detect(target)).ready, false, 'CodeBuddy 切换账号后旧验证失效')
+  const hCbcRawAuth = make()
+  assert((await hCbcRawAuth.client.initialize(target)).ok, 'CodeBuddy 非 JSON 凭据初始化成功')
+  hCbcRawAuth.files.set(authFile, 'rotated-raw-auth-secret')
+  assertEq((await hCbcRawAuth.client.detect(target)).ready, false, '非 JSON 凭据文本变化仍使旧验证失效')
+  const cbcTokenOnlyAuth = (token) =>
+    JSON.stringify({
+      auth: {
+        accessToken: token,
+        refreshToken: `r-${token}`,
+        domain: 'www.codebuddy.cn',
+        tokenType: 'Bearer'
+      }
+    })
+  const hCbcTokenOnlyAuth = make({
+    fileMap: {
+      [settingsPath]: JSON.stringify({ model: 'cb-model' }),
+      [authFile]: cbcTokenOnlyAuth('token-a')
+    }
+  })
+  assert(
+    (await hCbcTokenOnlyAuth.client.initialize(target)).ok,
+    'CodeBuddy 无账号身份的 JSON 凭据初始化成功'
+  )
+  hCbcTokenOnlyAuth.files.set(authFile, cbcTokenOnlyAuth('token-b'))
+  assertEq(
+    (await hCbcTokenOnlyAuth.client.detect(target)).ready,
+    false,
+    'JSON 凭据缺少账号身份时退回整段哈希，token 变化使旧验证失效'
+  )
+
   // 项目级 .codebuddy/agents 中危险 permissionMode：harness 真的调用扫描并 fail-closed
   const cbcScanWorkspace = mkdtempSync(join(tmpdir(), 'umi-b2-cbc-scan-'))
   try {
@@ -7776,6 +7833,135 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher、�
     hWb.files.set(hLauncher, hLauncherText + '\n// changed')
     assertEq((await hWb.client.detect(hTarget)).ready, false, 'launcher 变化使旧验证失效')
 
+    // 探针期间 CLI 自行刷新 token 写回 auth 文件，不得被判为「验证期间用户配置/凭据发生变化」
+    const wbAuthJson = (uid, token) =>
+      JSON.stringify({
+        account: { uid, type: 'personal', uniqueUserId: `personal_${uid}` },
+        auth: {
+          accessToken: token,
+          refreshToken: `refresh-${token}`,
+          expiresAt: 1000,
+          refreshExpiresAt: 2000,
+          lastRefreshTime: 3000,
+          domain: 'www.workbuddy.cn',
+          tokenType: 'Bearer'
+        }
+      })
+    let hWbRefresh
+    hWbRefresh = makeWbHarness({
+      fileMap: {
+        [hSettings]: JSON.stringify({ model: 'wb-model' }),
+        [hAuth]: wbAuthJson('wb-uid-1', 'token-a'),
+        [hLauncher]: hLauncherText
+      },
+      probeBehavior: async () => {
+        hWbRefresh.files.set(hAuth, wbAuthJson('wb-uid-1', 'token-b'))
+        return {
+          agentInfo: {},
+          authMethods: [],
+          current: null,
+          models: [],
+          promptReply: { stopReason: 'end_turn', text: '正常' }
+        }
+      }
+    })
+    const wbRefreshInit = await hWbRefresh.client.initialize(hTarget)
+    assert(
+      wbRefreshInit.ok,
+      'WorkBuddy 探针期间 CLI 刷新 token 后仍判定验证成功：' + (wbRefreshInit?.message ?? '')
+    )
+    assertEq(wbRefreshInit.status.ready, true, 'WorkBuddy token 轮换后 ready=true')
+    hWbRefresh.files.set(hAuth, wbAuthJson('wb-uid-1', 'token-c'))
+    assertEq(
+      (await hWbRefresh.client.detect(hTarget)).ready,
+      true,
+      'WorkBuddy 后续 token 轮换不让旧验证失效'
+    )
+    hWbRefresh.files.set(hAuth, wbAuthJson('wb-uid-2', 'token-d'))
+    assertEq(
+      (await hWbRefresh.client.detect(hTarget)).ready,
+      false,
+      '切换 WorkBuddy 账号后旧验证失效'
+    )
+
+    // 探针返回认证类错误：保留原始原因并追加中文重登录指引（仍 fail-closed）
+    const hAuthFailWb = makeWbHarness({
+      probeBehavior: async () => {
+        throw new Error('Authentication required')
+      }
+    })
+    const wbAuthFailInit = await hAuthFailWb.client.initialize(hTarget)
+    assert(!wbAuthFailInit.ok, 'WorkBuddy 探针认证失败时初始化不通过')
+    assert(
+      wbAuthFailInit.message.includes('真实对话验证失败') &&
+        wbAuthFailInit.message.includes('Authentication required') &&
+        wbAuthFailInit.message.includes('登录态已失效') &&
+        wbAuthFailInit.message.includes('接入向导'),
+      'WorkBuddy 认证失败保留原始原因并追加中文重登录指引：' + wbAuthFailInit.message
+    )
+    assert(
+      wbAuthFailInit.status.error && wbAuthFailInit.status.error.includes('登录态已失效'),
+      'WorkBuddy 认证失败的状态 error 同样带重登录指引'
+    )
+    const wbFailHintText = wbAuthFailInit.status.hint ?? ''
+    assert(
+      wbFailHintText.includes('上次初始化验证未通过') && wbFailHintText.includes('登录态已失效'),
+      'WorkBuddy 卡片 hint 展示上次失败原因与重登录指引'
+    )
+    const wbFailRecordText =
+      hAuthFailWb.files.get(join(hData, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+    assert(wbFailRecordText.includes('登录态已失效'), '失败记录落盘含重登录指引')
+
+    // 超长 reason 会触发失败记录 240 字截断：重登录指引必须在截断后仍保留在 hint/记录中
+    const hLongAuthFailWb = makeWbHarness({
+      probeBehavior: async () => {
+        throw new Error(`Authentication required ${'x'.repeat(300)}`)
+      }
+    })
+    const wbLongAuthFailInit = await hLongAuthFailWb.client.initialize(hTarget)
+    assert(!wbLongAuthFailInit.ok, '超长认证失败原因初始化不通过')
+    assert(
+      (wbLongAuthFailInit.status.hint ?? '').includes('登录态已失效'),
+      '超长认证失败原因下 status.hint 仍带重登录指引'
+    )
+    const wbLongFailRecordText =
+      hLongAuthFailWb.files.get(join(hData, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+    assert(
+      wbLongFailRecordText.includes('登录态已失效'),
+      '超长认证失败原因下失败记录仍保留重登录指引'
+    )
+
+    for (const authReason of [
+      'Authentication required',
+      'invalid token',
+      'token expired',
+      'invalid access token',
+      'login required',
+      'session expired',
+      'invalid credentials',
+      'Unauthorized',
+      'HTTP 401',
+      '登录已过期',
+      '凭证已失效'
+    ]) {
+      assert(isAuthFailureReason(authReason), `认证失败识别：${authReason}`)
+    }
+    for (const plainReason of ['模型最小对话验证未通过', 'connection refused', 'probe timeout']) {
+      assert(!isAuthFailureReason(plainReason), `普通失败不误判为认证失败：${plainReason}`)
+    }
+
+    const hPlainFailWb = makeWbHarness({
+      probeBehavior: async () => {
+        throw new Error('模型最小对话验证未通过')
+      }
+    })
+    const wbPlainFailInit = await hPlainFailWb.client.initialize(hTarget)
+    assert(!wbPlainFailInit.ok, 'WorkBuddy 普通探针错误初始化失败')
+    assert(
+      !wbPlainFailInit.message.includes('登录态已失效'),
+      '非认证类探针错误不追加登录失效指引'
+    )
+
     const hUnsafeWb = makeWbHarness()
     const wbUnsafe = await hUnsafeWb.client.initialize({
       ...hTarget,
@@ -7940,6 +8126,17 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher、�
         loginHelper.includes('CODEBUDDY_AUTH_TOKEN|CODEBUDDY_API_KEY|apiKeyHelper'),
       '登录助手检测 settings*.json 的 CodeBuddy token/apiKeyHelper 旁路'
     )
+    assert(
+      loginHelper.includes('prepareFreshLogin') &&
+        loginHelper.includes('WORKBUDDY_AUTH_FILE}.logged-out') &&
+        loginHelper.includes('writeFileSync(markerPath, randomUUID()'),
+      '登录助手在拉起 CLI 前写 .logged-out 标记（规避 5.13.2 ACP 重新登录被自身 auth 文件监视器取消）'
+    )
+    assert(
+      loginHelper.includes('AUTHENTICATE_TIMEOUT_MS') &&
+        loginHelper.includes("withTimeout(request('authenticate'"),
+      '登录助手给 authenticate 加超时，CLI 卡死时终端不会无限等待'
+    )
     const loginScripts = wb.writeWorkBuddyLoginScripts({
       outputDir: join(rootParent, 'login-scripts'),
       platform: 'win32',
@@ -7983,11 +8180,15 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher、�
       'utf8'
     )
     const fakeLoginHelper = join(rootParent, 'fake-workbuddy-login-helper.mjs')
+    // 隔离 auth 文件：默认路径是真实用户的凭据文件，绝不能拿它做执行测试
+    const fakeLoginAuth = join(rootParent, 'fake-login-auth', 'workbuddy-desktop.info')
+    mkdirSync(dirname(fakeLoginAuth), { recursive: true })
+    writeFileSync(fakeLoginAuth, 'fake-existing-workbuddy-auth', 'utf8')
     writeFileSync(
       fakeLoginHelper,
       wb.buildWorkBuddyLoginHelperScript(
         fakeLoginCli,
-        undefined,
+        fakeLoginAuth,
         join(rootParent, 'fake-login-config')
       ),
       'utf8'
@@ -8000,6 +8201,37 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher、�
     })
     assert(helperStdout.includes('WorkBuddy 登录成功：Tester'), '助手完成 ACP 登录并打印成功')
     assert(helperStdout.includes('正在启动 WorkBuddy 登录（微信登录（国内站））'), '助手按用户选择微信登录')
+    assert(
+      existsSync(`${fakeLoginAuth}.logged-out`),
+      '已有旧凭据时，登录助手启动前写 .logged-out 标记让 CLI 以未登录状态启动'
+    )
+    assertEq(
+      readFileSync(fakeLoginAuth, 'utf8'),
+      'fake-existing-workbuddy-auth',
+      '登录助手只写退出标记，不删除旧凭据文件'
+    )
+    const fakeLoginAuthEmpty = join(rootParent, 'fake-login-auth-empty', 'workbuddy-desktop.info')
+    const fakeLoginHelperEmpty = join(rootParent, 'fake-workbuddy-login-helper-empty.mjs')
+    writeFileSync(
+      fakeLoginHelperEmpty,
+      wb.buildWorkBuddyLoginHelperScript(
+        fakeLoginCli,
+        fakeLoginAuthEmpty,
+        join(rootParent, 'fake-login-config')
+      ),
+      'utf8'
+    )
+    const helperStdoutEmpty = execFileSync(process.execPath, [fakeLoginHelperEmpty], {
+      input: '1\n',
+      timeout: 20000,
+      encoding: 'utf8',
+      env: { ...process.env, CODEBUDDY_CONFIG_DIR: join(rootParent, 'fake-login-config') }
+    })
+    assert(helperStdoutEmpty.includes('WorkBuddy 登录成功：Tester'), '没有旧凭据时登录助手仍能完成 ACP 登录')
+    assert(
+      !existsSync(`${fakeLoginAuthEmpty}.logged-out`),
+      '没有旧凭据时不写 .logged-out 标记'
+    )
   } finally {
     rmSync(rootParent, { recursive: true, force: true })
   }
