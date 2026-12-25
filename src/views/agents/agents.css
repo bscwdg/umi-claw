@@ -456,6 +456,33 @@
   margin: var(--space-2) 0 var(--space-3);
 }
 
+/* 全局 .alert 默认是横向 flex；本提示是标题+列表+说明的纵向块，显式改回块级纵排 */
+.agents-acp-guide {
+  display: block;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.agents-acp-guide-title {
+  margin: 0 0 var(--space-2);
+  font-weight: 600;
+}
+
+.agents-acp-guide ul {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-4);
+  display: grid;
+  gap: var(--space-1);
+}
+
+.agents-acp-guide p:last-child {
+  margin-bottom: 0;
+}
+
+.agents-roster-hint {
+  margin: var(--space-2) 0 var(--space-3);
+}
+
 .agents-acp-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

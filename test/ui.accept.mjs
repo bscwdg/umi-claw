@@ -3757,6 +3757,7 @@ await r.check('U52', 'Agent 管理 ACP 一键安装：仅未检测到命令的�
 
 await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP Gateway 对话说明与工作流 owner 分组', async () => {
   const pageSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'AgentsPage.vue'), 'utf8')
+  const agentsCss = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'agents.css'), 'utf8')
   // 名册卡片与详情都按 runtime.kind==='acp' 显示徽标
   assert(pageSrc.includes("agent.runtime?.kind === 'acp'"), '名册卡片按 runtime.kind 判定 ACP')
   assert(pageSrc.includes('badge-acp'), 'ACP 徽标使用独立 badge-acp 样式类')
@@ -3767,6 +3768,18 @@ await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP 
   assert(pageSrc.includes('@click="enrollHarness(agent.id)"'), 'ACP 目录卡片有「加入名册」按钮')
   assert(pageSrc.includes('window.api.agents.acp.enroll('), '加入名册走 preload acp.enroll')
   assert(pageSrc.includes('已入名册'), '已入列 harness 显示已入名册态')
+  // 页面提示：让用户看懂「加入名册」与安装/初始化的区别（用户反馈不知道这个按钮干嘛）
+  assert(pageSrc.includes('agents-acp-guide'), 'ACP 区有加入名册引导提示块')
+  assert(pageSrc.includes('这些按钮分别做什么？'), '引导标题说明两个动作')
+  assert(pageSrc.includes('把该引擎任命给下方名册里的一个 Agent'), '解释加入名册的含义')
+  assert(pageSrc.includes('消息会真正交给这个外部引擎回答，而不是内置模型'), '说明加入名册后的对话效果')
+  assert(pageSrc.includes('若名册中已有协调者，还会自动把它加入这些协调者的委派白名单'), '协作授权限定为已有协调者（不夸大）')
+  assert(pageSrc.includes('建议顺序：先安装并在终端完成登录'), '给出安装→登录→加入名册顺序')
+  assert(pageSrc.includes('本页直接对话会按新配置自动使用新会话'), '直接对话无需重启的口径限定')
+  assert(pageSrc.includes('网关侧的协调者委派或在途会话若未生效，重启网关'), '网关侧重启建议限定范围')
+  assert(pageSrc.includes('agents-roster-hint'), '名册区有 ACP 徽标说明行')
+  assert(pageSrc.includes('紫色'), '名册提示点明紫色 ACP 徽标')
+  assert(/\.agents-acp-guide\s*\{[^}]*display:\s*block/s.test(agentsCss), '引导块覆盖全局 .alert 横向 flex，显式纵排（审查 P1）')
   // 对抗复审 F1：performCreateAgent 会 reset 清空 pending，必须在调用前保存局部变量再续跑
   assert(
     /const pendingHarness = pendingEnrollHarness\.value[\s\S]{0,400}?performCreateAgent/.test(pageSrc),
