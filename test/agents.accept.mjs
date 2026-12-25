@@ -11,6 +11,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import {
   Recorder,
   assert,
@@ -51,6 +52,8 @@ const bundles = {
   workflow: 'electron/main/agents/workflow.ts',
   workflowRoute: 'electron/main/services/workflowRoute.ts',
   workflowShared: 'electron/shared/agentsWorkflow.ts',
+  workflowLogsShared: 'electron/shared/agentsWorkflowLogs.ts',
+  workflowLogCache: 'src/views/agents/workflowLogCache.ts',
   externalCliHarness: 'electron/main/agents/harnesses/externalCliHarness.ts',
   acpChat: 'electron/main/agents/acpChat.ts',
   acpGatewayCall: 'electron/main/agents/acpGatewayCall.ts',
@@ -94,13 +97,33 @@ const {
 } = mods.workflow
 const { createWorkflowRoute } = mods.workflowRoute
 const { buildWorkflowForest, summarizeWorkflow } = mods.workflowShared
+const {
+  mergeWorkflowLogs,
+  filterWorkflowLogsBySession,
+  latestWorkflowActivity,
+  workflowLogPreview,
+  WORKFLOW_LOG_LIMIT_PER_SESSION,
+  WORKFLOW_LOG_LIMIT_TOTAL,
+  WORKFLOW_LOG_UNKNOWN_SESSION
+} = mods.workflowLogsShared
 const { isAuthFailureReason } = mods.externalCliHarness
 const { registerAgentsIpc } = mods.ipc
 const { AGENTS_IPC, AGENTS_CHAT_EVENTS } = mods.ipcConstants
 const routeLib = await import(
   pathToFileURL(join(repoRoot, 'resources', 'workflow-route-lib.mjs')).href
 )
-const { classifyWorkflowEvent, sanitizeWorkflowEvent, sanitizeWorkflowSnapshot } = routeLib
+const acpMetaModule = await import(
+  pathToFileURL(join(repoRoot, 'resources', 'workflow-acp-meta.mjs')).href
+)
+const { createAcpMetaReader } = acpMetaModule
+const {
+  classifyWorkflowEvent,
+  sanitizeWorkflowEvent,
+  sanitizeWorkflowSnapshot,
+  decodeAcpSessionKey,
+  buildAcpMetaMap,
+  attachAcpMeta
+} = routeLib
 
 const r = new Recorder('多 Agent 管理/协作工作台（P1a–P2 + 工作流 V1）')
 
@@ -3767,6 +3790,21 @@ await r.check('WF1', 'workflow-route-lib：只分类 sessions.changed / session.
   })
   assertEq(sanitizedMessage.message.content, 'hello', '消息保留正文')
   assertEq(sanitizedMessage.message.huge, undefined, '消息丢弃未知大字段')
+  const isoMessage = sanitizeWorkflowEvent('session-message', {
+    sessionKey: 'agent:main:acp:1',
+    message: {
+      role: 'assistant',
+      content: 'iso',
+      timestamp: '2026-12-25T17:29:43.063Z',
+      id: 'm-iso',
+      seq: 3
+    }
+  })
+  assertEq(
+    isoMessage.message.timestamp,
+    Date.parse('2026-12-25T17:29:43.063Z'),
+    '消息 ISO 时间戳转为毫秒（transcript 实测格式）'
+  )
   const sanitizedSnapshot = sanitizeWorkflowSnapshot({
     subscribed: true,
     list: { sessions: [{ key: 'k', agentId: 'main', huge: 'x' }], totalCount: 1, hasMore: false }
@@ -3796,6 +3834,7 @@ await r.check('WF2', 'workflow.ts：快照/父子/活跃字段/Token 归一化',
           agentId: 'main',
           key: 'agent:main:subagent:child',
           sessionId: 's-child',
+          lifecycleRevision: 'lr-child',
           parentSessionKey: 'agent:main:root',
           spawnedBy: 'agent:main:root',
           spawnDepth: 1,
@@ -3804,7 +3843,12 @@ await r.check('WF2', 'workflow.ts：快照/父子/活跃字段/Token 归一化',
           hasActiveRun: true,
           activeRunIds: ['run-1', 2],
           totalTokens: 30,
-          totalTokensFresh: false
+          totalTokensFresh: false,
+          acp: { agent: 'dsh', backend: 'acpx', mode: 'persistent', state: 'running', secret: 'drop' },
+          displayName: '展示标题',
+          derivedTitle: '派生标题',
+          lastMessagePreview: '最近消息',
+          lastAssistantMessage: { text: '助手摘要', timestamp: 456, huge: 'drop' }
         },
         { key: 'missing-agent' }
       ],
@@ -3823,6 +3867,20 @@ await r.check('WF2', 'workflow.ts：快照/父子/活跃字段/Token 归一化',
   assertEq(child.hasActiveRun, true, 'hasActiveRun')
   assertDeepEq(child.activeRunIds, ['run-1'], 'activeRunIds 只保留字符串')
   assertEq(child.totalTokensFresh, false, 'totalTokensFresh')
+  assertEq(child.lifecycleRevision, 'lr-child', 'lifecycleRevision 归一化')
+  assertDeepEq(
+    child.acp,
+    { agent: 'dsh', backend: 'acpx', mode: 'persistent', state: 'running' },
+    'acp meta 归一化（未知字段丢弃）'
+  )
+  assertEq(child.displayName, '展示标题', 'displayName 归一化')
+  assertEq(child.derivedTitle, '派生标题', 'derivedTitle 归一化')
+  assertEq(child.lastMessagePreview, '最近消息', 'lastMessagePreview 归一化')
+  assertDeepEq(
+    child.lastAssistantMessage,
+    { text: '助手摘要', timestamp: 456 },
+    'lastAssistantMessage 归一化（未知字段丢弃）'
+  )
   return '快照归一化 ✓'
 })
 
@@ -3893,6 +3951,19 @@ await r.check('WF3', 'workflow.ts：sessions.changed（祖先行/删除）与 se
   })
   assertEq(textMessage.text, 'plain text', '控制字符替换为空格')
   assertEq(mapWorkflowMessage({ message: {} }).role, 'message', 'role 兜底')
+  const isoMessage = mapWorkflowMessage({
+    sessionKey: 'agent:main:acp:1',
+    message: {
+      role: 'assistant',
+      content: 'iso',
+      timestamp: '2026-12-25T17:29:43.063Z'
+    }
+  })
+  assertEq(
+    isoMessage.at,
+    Date.parse('2026-12-25T17:29:43.063Z'),
+    'ISO 时间戳转为毫秒（transcript 实测格式）'
+  )
   assertEq(clipWorkflowText('a\nb', 1), 'a…', '裁剪保留省略')
   return '事件与消息归一化 ✓'
 })
@@ -3970,6 +4041,7 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
     gatewayUrl: () => 'ws://127.0.0.1:3213',
     gatewayToken: () => 'secret-token',
     openClawPackageJson: () => 'C:/openclaw/package.json',
+    acpStateDbPath: () => 'C:/openclaw-state/openclaw.sqlite',
     spawn: (_command, _args, options) => {
       spawnCount += 1
       spawnOptions.push(options)
@@ -3992,6 +4064,11 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
     spawnOptions[0].env.UMI_OPENCLAW_PACKAGE_JSON,
     'C:/openclaw/package.json',
     'env 传当前 OpenClaw package.json 路径'
+  )
+  assertEq(
+    spawnOptions[0].env.UMI_WORKFLOW_ACP_DB_PATH,
+    'C:/openclaw-state/openclaw.sqlite',
+    'env 传 ACP 元数据 SQLite 路径'
   )
   assert(!JSON.stringify(spawnArgs[0]).includes('secret-token'), 'token 不进 argv')
   child.stdout.emit('data', `${JSON.stringify({ type: 'reset' })}\n`)
@@ -4076,6 +4153,24 @@ await r.check('WF6', 'workflowRoute：子进程异常/断线重连与错误状�
 await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workboard dispatch', () => {
   const routeScript = readFileSync(join(repoRoot, 'resources', 'workflow-route.mjs'), 'utf8')
   assert(routeScript.includes('sessions.subscribe'), '订阅 sessions')
+  assert(
+    routeScript.includes('createAcpMetaReader') &&
+      routeScript.includes('UMI_WORKFLOW_ACP_DB_PATH') &&
+      routeScript.includes('attachAcpMeta'),
+    '工作流路由注入 ACP 元数据读取器并附加到会话行'
+  )
+  const acpMetaScript = readFileSync(
+    join(repoRoot, 'resources', 'workflow-acp-meta.mjs'),
+    'utf8'
+  )
+  assert(
+    acpMetaScript.includes('acp_sessions') && acpMetaScript.includes('readOnly: true'),
+    'ACP 元数据读取器只读 state/openclaw.sqlite 的 acp_sessions'
+  )
+  assert(
+    routeScript.includes('includeDerivedTitles') && routeScript.includes('includeLastMessage'),
+    '订阅请求标题/最近消息派生字段（ACP 子会话 label 为空时才有任务可读）'
+  )
   assert(routeScript.includes('resolveGatewayClientVersion'), '握手版本从 OpenClaw 包实时读取')
   assert(!routeScript.includes('2026.11.13'), '不再写死旧客户端版本')
   const stripComments = (text) =>
@@ -4114,7 +4209,200 @@ await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workb
   const startup = readFileSync(join(repoRoot, 'electron', 'main', 'startup', 'agents.ts'), 'utf8')
   assert(startup.includes('createWorkflowRoute') && startup.includes('workflow-route.mjs'), 'startup 创建工作流路由')
   assert(startup.includes('openClawPackageJson'), 'startup 注入 OpenClaw 版本路径')
+  assert(
+    startup.includes('acpStateDbPath') && startup.includes("'state', 'openclaw.sqlite'"),
+    'startup 注入 ACP state DB 路径'
+  )
   return '接线与只读边界 ✓'
+})
+
+await r.check('WF8', '工作流日志 shared：按会话归桶、实时/历史去重、上限与最近活动', () => {
+  assertEq(WORKFLOW_LOG_LIMIT_PER_SESSION, 200, '每会话上限 200')
+  assertEq(WORKFLOW_LOG_LIMIT_TOTAL, 2000, '全局上限 2000')
+  const live = mergeWorkflowLogs([], [
+    {
+      key: 'agent:claude:acp:1',
+      agentId: 'claude',
+      role: 'assistant',
+      text: '实时回复',
+      at: 200,
+      messageId: 'm2'
+    },
+    { key: 'agent:main:root', agentId: 'main', role: 'user', text: '调度', at: 150, messageId: 'm0' }
+  ])
+  const merged = mergeWorkflowLogs(
+    live,
+    [
+      { key: 'agent:claude:acp:1', role: 'assistant', text: '历史回复', at: 100, messageId: 'm1' },
+      {
+        key: 'agent:claude:acp:1',
+        role: 'assistant',
+        text: '重复的实时消息',
+        at: 200,
+        messageId: 'm2'
+      }
+    ],
+    { origin: 'history' }
+  )
+  assertEq(merged.length, 3, '实时与历史按 id 去重')
+  assertDeepEq(merged.map((entry) => entry.messageId), ['m1', 'm0', 'm2'], '按时间稳定排序')
+  assertEq(merged[0].origin, 'history', '历史回补标记 history')
+  assertEq(merged[2].origin, 'live', '重复时保留实时条目')
+  assertEq(
+    filterWorkflowLogsBySession(merged, 'agent:claude:acp:1').length,
+    2,
+    '按会话过滤 claude'
+  )
+  assertEq(filterWorkflowLogsBySession(merged, 'agent:main:root').length, 1, '按会话过滤 main')
+  assertEq(
+    latestWorkflowActivity(merged, 'agent:claude:acp:1')?.messageId,
+    'm2',
+    '最近活动取该会话最新一条'
+  )
+  assertEq(latestWorkflowActivity(merged, 'missing'), null, '无活动返回 null')
+  const seqDedup = mergeWorkflowLogs(
+    mergeWorkflowLogs(
+      [],
+      [{ key: 'agent:main:root', role: 'assistant', text: 'a', at: 1, messageSeq: 7 }]
+    ),
+    [{ key: 'agent:main:root', role: 'assistant', text: 'a', at: 1, messageSeq: 7 }],
+    { origin: 'history' }
+  )
+  assertEq(seqDedup.length, 1, 'messageSeq 相同视为同一消息')
+  const scopedA = mergeWorkflowLogs([], [
+    {
+      key: 'agent:main:acp:1',
+      sessionId: 's1',
+      lifecycleRevision: 'l1',
+      role: 'assistant',
+      text: 'a',
+      at: 1,
+      messageSeq: 1
+    }
+  ])
+  const scopedB = mergeWorkflowLogs(scopedA, [
+    {
+      key: 'agent:main:acp:1',
+      sessionId: 's1',
+      lifecycleRevision: 'l2',
+      role: 'assistant',
+      text: 'b',
+      at: 2,
+      messageSeq: 1
+    }
+  ])
+  assertEq(scopedB.length, 2, 'lifecycleRevision 变化后同 seq 新消息不被误判重复')
+  const unknown = mergeWorkflowLogs([], [{ role: 'system', text: '无主日志', at: 50 }])
+  assertEq(unknown[0].sessionKey, WORKFLOW_LOG_UNKNOWN_SESSION, '空 key 归 unknown')
+  const previewEntry = {
+    sessionKey: 's',
+    role: 'assistant',
+    text: '  第一行\n第二行   第三行  ',
+    at: 1,
+    origin: 'live'
+  }
+  assertEq(workflowLogPreview(previewEntry), '第一行 第二行 第三行', '预览折叠空白')
+  assertEq(workflowLogPreview({ ...previewEntry, text: '😀😀😀' }, 2), '😀😀…', '按码点截断且带省略号')
+  assertEq(workflowLogPreview(null), '', '无活动预览为空')
+  const many = Array.from({ length: 205 }, (_, index) => ({
+    key: 'agent:claude:acp:1',
+    role: 'assistant',
+    text: `第${index + 1}条`,
+    at: index,
+    messageSeq: index + 1
+  }))
+  const capped = mergeWorkflowLogs([], many)
+  assertEq(capped.length, 200, '每会话只保留最近 200 条')
+  assertEq(capped[0].messageSeq, 6, '丢弃最旧 5 条')
+  assertEq(capped[199].messageSeq, 205, '保留最新一条')
+  const spread = []
+  for (let session = 0; session < 11; session += 1) {
+    for (let index = 0; index < 200; index += 1) {
+      spread.push({
+        key: `agent:a${session}:root`,
+        role: 'assistant',
+        text: `${session}-${index}`,
+        at: session * 1000 + index,
+        messageSeq: index + 1
+      })
+    }
+  }
+  const total = mergeWorkflowLogs([], spread)
+  assertEq(total.length, WORKFLOW_LOG_LIMIT_TOTAL, '全局只保留最近 2000 条')
+  assert(!total.some((entry) => entry.sessionKey === 'agent:a0:root'), '全局上限淘汰最旧会话')
+  assert(total.some((entry) => entry.sessionKey === 'agent:a10:root'), '保留最新会话')
+  return '日志归桶/去重/上限/最近活动 ✓'
+})
+
+await r.check('WF9', 'workflowLogCache：应用内按会话缓存跨调用保留、历史去重、清空可用', () => {
+  const cache = mods.workflowLogCache
+  cache.clearWorkflowLogCache()
+  cache.appendWorkflowLogCache([
+    { key: 'agent:claude:acp:1', role: 'assistant', text: 'a', at: 1, messageId: 'a1' }
+  ])
+  assertEq(cache.getWorkflowLogCache().length, 1, '首次写入 1 条')
+  cache.appendWorkflowLogCache([
+    { key: 'agent:claude:acp:1', role: 'assistant', text: 'b', at: 2, messageId: 'b1' }
+  ])
+  cache.appendWorkflowLogCache(
+    [{ key: 'agent:claude:acp:1', role: 'assistant', text: 'a', at: 1, messageId: 'a1' }],
+    'history'
+  )
+  assertDeepEq(
+    cache.getWorkflowLogCache().map((entry) => entry.messageId),
+    ['a1', 'b1'],
+    '重复历史不重复入缓存'
+  )
+  cache.appendWorkflowLogCache([
+    { key: 'agent:main:root', role: 'user', text: '调度', at: 3, messageId: 'm1' }
+  ])
+  assertEq(cache.getWorkflowLogCache().length, 3, '多会话共存')
+  assertEq(
+    cache.getWorkflowLogCache().filter((entry) => entry.key === 'agent:claude:acp:1').length,
+    2,
+    '缓存按会话保留'
+  )
+  cache.clearWorkflowLogCache()
+  assertEq(cache.getWorkflowLogCache().length, 0, '清空缓存')
+  return '应用内按会话缓存 ✓'
+})
+
+await r.check('WF10', 'workflow-acp-meta：只读 state DB acp_sessions 补 ACP harness', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'umi-acp-meta-'))
+  const dbPath = join(dir, 'openclaw.sqlite')
+  let reader = null
+  try {
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.exec(
+        'create table acp_sessions (session_key text primary key, agent text, backend text, mode text, state text)'
+      )
+      db.prepare(
+        'insert into acp_sessions (session_key, agent, backend, mode, state) values (?, ?, ?, ?, ?)'
+      ).run(
+        '@acp:v1:WyJtYWluIiwiYWdlbnQ6bWFpbjphY3A6ZjRkMGU3NzAtZGI1Zi00MDNkLThlZmMtMGE0ZWVkNzkwODNkIl0',
+        'dsh',
+        'acpx',
+        'oneshot',
+        'idle'
+      )
+    } finally {
+      db.close()
+    }
+    reader = createAcpMetaReader(dbPath)
+    const meta = reader.refresh()
+    const key = 'agent:main:acp:f4d0e770-db5f-403d-8efc-0a4eed79083d'
+    assertEq(meta.get(key)?.agent, 'dsh', '真实 @acp:v1 编码键映射到 harness')
+    assertEq(meta.get(key)?.backend, 'acpx', 'backend 白名单')
+    const enriched = attachAcpMeta({ agentId: 'main', key, status: 'done' }, meta)
+    assertEq(enriched.acp?.agent, 'dsh', '真实网关行经读取器补齐 harness')
+    const missing = createAcpMetaReader(join(dir, 'missing.sqlite')).refresh()
+    assertEq(missing.size, 0, 'DB 不存在时 fail-open 返回空 Map')
+  } finally {
+    reader?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return 'ACP state DB 读取 ✓'
 })
 
 await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精确清理、configured 命令保留、probeAgent/allowedAgents 与 extraDirs 检测', () => {
@@ -10288,15 +10576,70 @@ await r.check('B3W1', '工作流 owner：会话行透出 owner，并按 owner �
   return 'owner 投影与分组 ✓'
 })
 
-await r.check('B3W2', '工作流路由白名单：owner 字段穿过子进程裁剪', () => {
+await r.check('B3W2', '工作流路由白名单：owner/标题/ACP 元数据穿过子进程裁剪', () => {
   const row = routeLib.pickSessionRow({
     agentId: 'claude',
     key: 'agent:claude:acp:1',
-    owner: { type: 'agent', id: 'claude', label: 'Claude' }
+    lifecycleRevision: 'lr-row',
+    owner: { type: 'agent', id: 'claude', label: 'Claude' },
+    acp: { agent: 'dsh', backend: 'acpx', mode: 'persistent', state: 'running', secret: 'drop' },
+    displayName: '展示标题',
+    derivedTitle: '派生标题',
+    lastMessagePreview: '最近消息',
+    lastAssistantMessage: { text: '助手摘要', timestamp: 456, huge: 'drop' }
   })
   assert(row.owner && row.owner.id === 'claude', 'pickSessionRow 保留 owner')
+  assertEq(row.lifecycleRevision, 'lr-row', 'pickSessionRow 保留 lifecycleRevision')
+  assertDeepEq(
+    row.acp,
+    { agent: 'dsh', backend: 'acpx', mode: 'persistent', state: 'running' },
+    'pickSessionRow 保留 acp 白名单字段'
+  )
   const snap = sanitizeWorkflowSnapshot({ list: { sessions: [row] } })
   assertEq(snap.list.sessions[0].owner.id, 'claude', '快照保留 owner')
+  assertEq(snap.list.sessions[0].acp.agent, 'dsh', '快照保留 acp.agent')
+  assertEq(snap.list.sessions[0].acp.secret, undefined, 'acp 未知字段丢弃')
+  assertEq(snap.list.sessions[0].displayName, '展示标题', '快照保留 displayName')
+  assertEq(snap.list.sessions[0].derivedTitle, '派生标题', '快照保留 derivedTitle')
+  assertEq(snap.list.sessions[0].lastMessagePreview, '最近消息', '快照保留 lastMessagePreview')
+  assertDeepEq(
+    snap.list.sessions[0].lastAssistantMessage,
+    { text: '助手摘要', timestamp: 456 },
+    '快照保留 lastAssistantMessage 白名单'
+  )
+  const encoded =
+    '@acp:v1:WyJtYWluIiwiYWdlbnQ6bWFpbjphY3A6ZjRkMGU3NzAtZGI1Zi00MDNkLThlZmMtMGE0ZWVkNzkwODNkIl0'
+  const gatewaySessionKey = 'agent:main:acp:f4d0e770-db5f-403d-8efc-0a4eed79083d'
+  assertEq(decodeAcpSessionKey(encoded), gatewaySessionKey, 'acp_sessions.session_key 解码网关会话键')
+  assertEq(decodeAcpSessionKey('@acp:v1:%%%'), null, '非法 base64 解不出返回 null')
+  const acpMap = buildAcpMetaMap([
+    {
+      session_key: encoded,
+      agent: 'dsh',
+      backend: 'acpx',
+      mode: 'oneshot',
+      state: 'idle',
+      secret: 'drop'
+    }
+  ])
+  assertDeepEq(
+    acpMap.get(gatewaySessionKey),
+    { agent: 'dsh', backend: 'acpx', mode: 'oneshot', state: 'idle' },
+    'acp_sessions 行映射为会话元数据白名单'
+  )
+  const plainGatewayRow = { agentId: 'main', key: gatewaySessionKey, status: 'done' }
+  const enrichedRow = attachAcpMeta(plainGatewayRow, acpMap)
+  assertEq(
+    enrichedRow.acp?.agent,
+    'dsh',
+    '真实网关行（无 acp 字段）由 acp_sessions 补齐 harness'
+  )
+  assertEq(plainGatewayRow.acp, undefined, 'attachAcpMeta 不修改原行')
+  assertEq(
+    attachAcpMeta({ key: gatewaySessionKey, acp: { agent: 'codex' } }, acpMap).acp.agent,
+    'codex',
+    '已有 acp 不被覆盖'
+  )
   return '路由 owner 白名单 ✓'
 })
 

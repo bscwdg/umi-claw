@@ -4045,6 +4045,464 @@ await r.check('U55', '接入向导流程修复：关闭/返回、API Key 失败�
   return '向导流程修复 ✓'
 })
 
+await r.check('U56', '实时工作流可读性：撑满应用、按会话日志过滤、节点显示 Agent/任务/最新活动', async () => {
+  const wfSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'WorkflowPage.vue'), 'utf8')
+  const wfCss = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'workflow.css'), 'utf8')
+  assert(
+    wfSrc.includes('撑满应用显示流程图') && wfSrc.includes('还原流程图'),
+    '实时流程图标题栏有撑满/还原图标按钮'
+  )
+  assert(
+    wfSrc.includes('handleExpandedKeydown') && wfSrc.includes("event.key !== 'Escape'"),
+    'Esc 可退出撑满'
+  )
+  assert(
+    wfCss.includes('.workflow-main-grid.workflow-main-grid-expanded') &&
+      wfCss.includes('top: var(--titlebar-h)'),
+    '撑满覆盖内容区且不挡窗口控制'
+  )
+  assert(
+    wfSrc.includes('applyBackgroundScrollLock') &&
+      wfSrc.includes("document.querySelector<HTMLElement>('.content')"),
+    '撑满锁真实滚动容器 .content（不只改 body）'
+  )
+  assert(
+    wfSrc.includes("from './workflowLogCache'") &&
+      wfSrc.includes('getWorkflowLogCache()') &&
+      wfSrc.includes('appendWorkflowLogCache('),
+    '日志走应用内按会话缓存'
+  )
+  assert(
+    wfSrc.includes('filterWorkflowLogsBySession') &&
+      wfSrc.includes('visibleLogs') &&
+      wfSrc.includes('function selectNode') &&
+      wfSrc.includes("logScope.value = 'session'"),
+    '点节点后日志按该会话过滤并保留全部/当前会话切换'
+  )
+  assert(
+    wfSrc.includes('window.api.agents.roster()') &&
+      wfSrc.includes('window.api.agents.acp.status()') &&
+      wfSrc.includes('session.acp') &&
+      wfSrc.includes('agentDisplayName') &&
+      wfSrc.includes('agentDisplayMeta'),
+    '节点从名册与 ACP 目录读取展示名，ACP 会话优先显示 harness'
+  )
+  assert(
+    wfSrc.includes('workflow-node-task') &&
+      wfSrc.includes('sessionTaskLabel') &&
+      wfSrc.includes('workflow-node-activity') &&
+      wfSrc.includes('latestActivityText'),
+    '节点显示任务标题与最近活动'
+  )
+  assert(
+    wfSrc.includes('[stateFilter, ownerFilter]') &&
+      wfSrc.includes('logScope.value === \'session\' && selected.value'),
+    'Owner 筛选变化同样校准选中节点；当前筛选丢失选中时日志回退'
+  )
+
+  const emitted = []
+  const rosterFixture = {
+    agents: [
+      {
+        id: 'main',
+        name: '主 Agent',
+        isDefault: false,
+        isSystemAgent: true,
+        bindings: [],
+        allowAgents: []
+      }
+    ],
+    systemAgentId: 'main',
+    source: 'config',
+    warnings: []
+  }
+  const acpStatusFixture = {
+    agents: [
+      { id: 'claude', label: 'Claude Code' },
+      { id: 'dsh', label: 'DeepSeek Harness (DSH)' },
+      { id: 'codex', label: 'Codex' }
+    ]
+  }
+  const workflowApi = {
+    ...api,
+    agents: {
+      ...api.agents,
+      roster: async () => rosterFixture,
+      acp: {
+        ...api.agents.acp,
+        status: async () => acpStatusFixture
+      },
+      workflow: {
+        ...api.agents.workflow,
+        start: async () => ({ running: true, connected: true, connId: 'wf-test', lastError: '' }),
+        stop: async () => ({ running: false, connected: false, connId: '', lastError: '' }),
+        status: async () => ({ running: true, connected: true, connId: 'wf-test', lastError: '' }),
+        onEvent: (cb) => {
+          emitted.push(cb)
+          return () => {}
+        }
+      }
+    }
+  }
+  const bundle = compileVuePage('src/views/agents/WorkflowPage.vue', 'ui-workflow-live', {
+    routerStub: stubs.routerStub
+  })
+  const mod = await import(pathToFileURL(bundle).href)
+  const res = await mountPage(mod.default, { api: workflowApi, flush: 30 })
+  let activeApp = res.app
+  let documentQueryPatched = false
+  let originalDocumentQuerySelector = null
+  try {
+    assert(!res.mountError, '工作流页挂载无异常：' + (res.mountError?.message ?? ''))
+    assertEq(emitted.length, 1, '页面订阅工作流事件')
+    const emit = (event) => emitted.forEach((cb) => cb(event))
+    const ticks = async (n = 6) => {
+      for (let i = 0; i < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    function* walk(node) {
+      if (!node) return
+      yield node
+      for (const child of node.children ?? []) yield* walk(child)
+    }
+    const textOf = (node) => [...walk(node)].map((item) => item.text ?? '').join('')
+    const classTokens = (node) => String(node?.props?.class ?? '').split(/\s+/).filter(Boolean)
+    const buttons = (root) => [...walk(root)].filter((node) => node.tag === 'button')
+
+    emit({
+      type: 'snapshot',
+      snapshot: {
+        sessions: [
+          {
+            agentId: 'main',
+            key: 'agent:main:root',
+            sessionId: 'sid-root',
+            lifecycleRevision: 'lr-root',
+            label: '调度多 Agent',
+            status: 'active',
+            hasActiveRun: true,
+            totalTokens: 500,
+            updatedAt: 900
+          },
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:1',
+            sessionId: 'sid-claude',
+            lifecycleRevision: 'lr-claude',
+            derivedTitle: '修复登录页 ACP 鉴权',
+            status: 'running',
+            hasActiveRun: true,
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            acp: { agent: 'claude', backend: 'acpx', mode: 'persistent' },
+            lastAssistantMessage: { text: '等待执行测试', timestamp: 150 },
+            totalTokens: 1200,
+            updatedAt: 1000
+          },
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:2',
+            sessionId: 'sid-dsh',
+            lifecycleRevision: 'lr-dsh',
+            label: '检查构建产物',
+            status: 'running',
+            hasActiveRun: true,
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            acp: { agent: 'dsh', backend: 'acpx', mode: 'persistent' },
+            totalTokens: 800,
+            updatedAt: 950
+          },
+          {
+            agentId: 'ops',
+            key: 'agent:ops:main',
+            sessionId: 'sid-ops',
+            lifecycleRevision: 'lr-ops',
+            label: '运维检查',
+            status: 'running',
+            hasActiveRun: true,
+            totalTokens: 200,
+            updatedAt: 800
+          },
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:3',
+            sessionId: 'sid-codex',
+            lifecycleRevision: 'lr-codex',
+            label: 'Codex 任务',
+            status: 'running',
+            hasActiveRun: true,
+            acp: { agent: 'codex', backend: 'acpx', mode: 'persistent' },
+            lastAssistantMessage: { text: '旧的助手输出', timestamp: 100 },
+            lastMessagePreview: '新的用户指令',
+            totalTokens: 100,
+            updatedAt: 500
+          }
+        ],
+        totalCount: 5,
+        limitApplied: 100,
+        hasMore: false
+      }
+    })
+    await ticks()
+    const snapshotHtml = serialize(res.root)
+    assert(
+      snapshotHtml.includes('Claude Code') && snapshotHtml.includes('DeepSeek Harness (DSH)'),
+      'ACP 会话节点显示 harness 展示名（Agent ID 都是 main 时也能分清 claude/dsh）'
+    )
+    assert(snapshotHtml.includes('主 Agent') && snapshotHtml.includes('协调者'), '节点显示名册名称与协调者标记')
+    assert(snapshotHtml.includes('任务：修复登录页 ACP 鉴权'), '无 label 时用 derivedTitle 显示任务')
+    assert(snapshotHtml.includes('等待执行测试'), '无日志时用 lastAssistantMessage 显示最近活动')
+    assert(
+      snapshotHtml.includes('新的用户指令') && !snapshotHtml.includes('旧的助手输出'),
+      '无缓存日志时也按时间选最新：新 lastMessagePreview 覆盖旧 lastAssistantMessage'
+    )
+
+    emit({
+      type: 'session-message',
+      message: {
+        key: 'agent:main:acp:1',
+        agentId: 'main',
+        role: 'assistant',
+        text: '正在运行 npm test',
+        at: 200,
+        messageId: 'm1'
+      }
+    })
+    emit({
+      type: 'session-message',
+      message: {
+        key: 'agent:main:acp:2',
+        agentId: 'main',
+        role: 'assistant',
+        text: '正在检查构建产物',
+        at: 190,
+        messageId: 'm2'
+      }
+    })
+    emit({
+      type: 'session-message',
+      message: {
+        key: 'agent:main:root',
+        agentId: 'main',
+        role: 'user',
+        text: '请并行处理',
+        at: 150,
+        messageId: 'm0'
+      }
+    })
+    emit({
+      type: 'session-message',
+      message: {
+        key: 'agent:ops:main',
+        agentId: 'ops',
+        role: 'assistant',
+        text: '运维日志',
+        at: 140,
+        messageId: 'm3'
+      }
+    })
+    await ticks()
+
+    const currentHtml = serialize(res.root)
+    assert(
+      currentHtml.includes('最新') &&
+        currentHtml.includes('正在运行 npm test') &&
+        currentHtml.includes('正在检查构建产物'),
+      '节点显示最近活动摘要'
+    )
+
+    const logsPanel = [...walk(res.root)].find((node) => classTokens(node).includes('workflow-logs'))
+    assert(logsPanel, '找到日志面板')
+    assert(
+      serialize(logsPanel).includes('正在运行 npm test') &&
+        serialize(logsPanel).includes('正在检查构建产物') &&
+        serialize(logsPanel).includes('请并行处理') &&
+        serialize(logsPanel).includes('运维日志'),
+      '日志面板初始显示全部会话'
+    )
+    const claudeNode = [...walk(res.root)]
+      .filter((node) => classTokens(node).includes('workflow-node'))
+      .find((node) => textOf(node).includes('Claude Code'))
+    assert(claudeNode, '找到 Claude 节点')
+    assertEq(typeof claudeNode.props.onClick, 'function', '节点有点击处理器')
+    claudeNode.props.onClick()
+    await ticks()
+    assert(
+      serialize(logsPanel).includes('正在运行 npm test'),
+      '点节点后日志面板保留该会话消息'
+    )
+    assert(
+      !serialize(logsPanel).includes('请并行处理'),
+      '点节点后日志面板过滤掉其它会话'
+    )
+    assert(
+      !serialize(logsPanel).includes('正在检查构建产物'),
+      '同 Agent ID 的另一个 ACP harness 日志也被过滤掉'
+    )
+    assert(
+      !serialize(logsPanel).includes('运维日志'),
+      '点节点后其它 Owner 的会话日志也被过滤掉'
+    )
+    const allLogsBtn = buttons(logsPanel).find((node) => textOf(node).includes('全部'))
+    assert(allLogsBtn, '日志面板存在「全部」按钮')
+    allLogsBtn.props.onClick()
+    await ticks()
+    assert(serialize(logsPanel).includes('请并行处理'), '切回全部后恢复其它会话日志')
+
+    // Owner 过滤后原选中节点不在当前筛选里：选中应回落到新筛选的节点，日志随之切换
+    const claudeNodeAgain = [...walk(res.root)]
+      .filter((node) => classTokens(node).includes('workflow-node'))
+      .find((node) => textOf(node).includes('Claude Code'))
+    assert(claudeNodeAgain, '切回全部后仍可定位 Claude 节点')
+    claudeNodeAgain.props.onClick()
+    await ticks()
+    const opsChip = buttons(res.root).find(
+      (node) => classTokens(node).includes('workflow-owner-chip') && textOf(node).includes('ops')
+    )
+    assert(opsChip, '存在 ops Owner 过滤 chip')
+    opsChip.props.onClick()
+    await ticks()
+    assert(
+      serialize(logsPanel).includes('运维日志'),
+      'Owner 过滤后选中节点回落到 ops，日志随之切换'
+    )
+    assert(
+      !serialize(logsPanel).includes('正在运行 npm test'),
+      'Owner 过滤后不再显示旧会话日志'
+    )
+    const opsChipAgain = buttons(res.root).find(
+      (node) => classTokens(node).includes('workflow-owner-chip') && textOf(node).includes('ops')
+    )
+    assert(opsChipAgain, '清空 Owner 过滤仍可点 ops chip')
+    opsChipAgain.props.onClick()
+    await ticks()
+
+    // 旧缓存不能盖过快照里更新的最近消息；更新的实时消息再盖过快照
+    emit({
+      type: 'session-changed',
+      change: {
+        rows: [
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:1',
+            sessionId: 'sid-claude',
+            lifecycleRevision: 'lr-claude',
+            derivedTitle: '修复登录页 ACP 鉴权',
+            status: 'running',
+            hasActiveRun: true,
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            acp: { agent: 'claude', backend: 'acpx', mode: 'persistent' },
+            lastAssistantMessage: { text: '快照更新后的活动', timestamp: 300 },
+            totalTokens: 1200,
+            updatedAt: 1100
+          }
+        ]
+      }
+    })
+    await ticks()
+    assert(
+      serialize(res.root).includes('快照更新后的活动'),
+      '快照里更新的最近消息覆盖较旧的日志缓存'
+    )
+    emit({
+      type: 'session-message',
+      message: {
+        key: 'agent:main:acp:1',
+        agentId: 'main',
+        role: 'assistant',
+        text: '实时更新后的活动',
+        at: 400,
+        messageId: 'm4'
+      }
+    })
+    await ticks()
+    assert(serialize(res.root).includes('实时更新后的活动'), '更新的实时消息重新成为最近活动')
+
+    emit({
+      type: 'session-changed',
+      change: {
+        rows: [
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:2',
+            sessionId: 'sid-dsh',
+            lifecycleRevision: 'lr-dsh',
+            label: '检查构建产物',
+            status: 'running',
+            hasActiveRun: true,
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            acp: { agent: 'dsh', backend: 'acpx', mode: 'persistent' },
+            lastMessagePreview: '用户发来的新指令',
+            totalTokens: 800,
+            updatedAt: 500
+          }
+        ]
+      }
+    })
+    await ticks()
+    assert(
+      serialize(res.root).includes('用户发来的新指令'),
+      '缓存日志较旧时用快照 lastMessagePreview（用户消息）作最新活动'
+    )
+
+    const grid = [...walk(res.root)].find((node) => classTokens(node).includes('workflow-main-grid'))
+    assert(grid, '找到工作流主区')
+    const expandBtn = buttons(res.root).find((node) =>
+      Object.values(node.props ?? {}).some(
+        (value) => typeof value === 'string' && value.includes('撑满应用')
+      )
+    )
+    assert(expandBtn, '找到撑满应用图标按钮')
+    const fakeScroller = { style: { overflowY: 'auto' } }
+    if (globalThis.document) {
+      originalDocumentQuerySelector = globalThis.document.querySelector
+      globalThis.document.querySelector = (selector) =>
+        selector === '.content' ? fakeScroller : null
+      documentQueryPatched = true
+    }
+    expandBtn.props.onClick()
+    await ticks()
+    assert(classTokens(grid).includes('workflow-main-grid-expanded'), '点击图标后主区撑满应用')
+    assertEq(fakeScroller.style.overflowY, 'hidden', '撑满锁住 App 真实滚动容器 .content')
+    assert(
+      Object.values(expandBtn.props ?? {}).some(
+        (value) => typeof value === 'string' && value.includes('还原流程图')
+      ),
+      '撑满后按钮切换为还原态'
+    )
+    for (const listener of res.windowListeners.keydown ?? []) {
+      listener({ key: 'Escape', preventDefault() {} })
+    }
+    await ticks()
+    assert(!classTokens(grid).includes('workflow-main-grid-expanded'), 'Esc 退出撑满')
+    assertEq(fakeScroller.style.overflowY, 'auto', '退出撑满后恢复 .content 滚动')
+
+    // 应用内内存缓存：组件卸载再挂回同一个页面模块，日志仍在
+    activeApp.unmount()
+    emitted.length = 0
+    const remount = await mountPage(mod.default, { api: workflowApi, flush: 30 })
+    activeApp = remount.app
+    assert(!remount.mountError, '重挂载工作流页无异常：' + (remount.mountError?.message ?? ''))
+    const cachedHtml = serialize(remount.root)
+    assert(
+      cachedHtml.includes('正在运行 npm test') && cachedHtml.includes('运维日志'),
+      '应用内日志缓存跨页面重挂载保留'
+    )
+  } finally {
+    activeApp.unmount()
+    if (documentQueryPatched && globalThis.document) {
+      globalThis.document.querySelector = originalDocumentQuerySelector
+    }
+  }
+  return '实时工作流可读性（挂载行为）✓'
+})
+
 function buttonsInFooter(node, inside = false, out = []) {
   const cls = typeof node?.props?.class === 'string' ? node.props.class : ''
   const nowInside = inside || cls.split(/\s+/).includes('modal-footer')

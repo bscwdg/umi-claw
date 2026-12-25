@@ -534,7 +534,7 @@ function installDomGlobals() {
       createTextNode: (t) => makeNode('#text', t),
       querySelector: () => null,
       // transition 离场 forceReflow 读 document.body.offsetHeight
-      body: { offsetHeight: 0 },
+      body: { offsetHeight: 0, style: {} },
       getRootNode() { return this }
     }
   }
@@ -563,7 +563,22 @@ export async function mountPage(component, { api, flush = 8, props } = {}) {
     transitionDuration: '', transitionDelay: '', transitionProperty: '',
     animationDuration: '', animationDelay: ''
   }
-  globalThis.window = { api, getComputedStyle: () => emptyStyle }
+  const windowListeners = {}
+  globalThis.window = {
+    api,
+    getComputedStyle: () => emptyStyle,
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener(type, listener) {
+      ;(windowListeners[type] ??= []).push(listener)
+    },
+    removeEventListener(type, listener) {
+      const list = windowListeners[type]
+      if (!list) return
+      const index = list.indexOf(listener)
+      if (index >= 0) list.splice(index, 1)
+    }
+  }
   // Vue 的 vModelText 等 runtime-dom 指令会访问 DOM 全局量（如 document.activeElement），
   // Node 下不存在 → 指令抛错、值不落。这里补最小桩（不做通用 DOM 模拟）。
   installDomGlobals()
@@ -587,5 +602,5 @@ export async function mountPage(component, { api, flush = 8, props } = {}) {
     console.error = origError
   }
 
-  return { app, root, warnings, mountError, html: serialize(root) }
+  return { app, root, warnings, mountError, html: serialize(root), windowListeners }
 }
