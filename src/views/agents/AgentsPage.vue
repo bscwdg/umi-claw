@@ -28,7 +28,7 @@
         <div>
           <h2>外部 ACP Agent（acpx）</h2>
           <p class="text-muted text-sm">
-            通过 OpenClaw 的 acpx 运行时接入本机 Claude、Codex、DSH、Qoder CN、TRAE、Cline、CodeBuddy；未安装的官方 CLI 可应用内一键安装；应用配置时若网关正在运行会自动重启，未运行则需手动启动；已就绪时无需重复操作
+            通过 OpenClaw 的 acpx 运行时接入本机 DeepSeek Harness、Kimi、智谱 GLM、Claude、Codex、Qoder CN、TRAE、Cline、CodeBuddy；未安装的官方 CLI 可应用内一键安装；应用配置时若网关正在运行会自动重启，未运行则需手动启动；已就绪时无需重复操作
           </p>
         </div>
         <div class="agents-actions">

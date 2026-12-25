@@ -246,7 +246,7 @@ export interface AcpAgentView {
   installHint?: string
   /** 是否支持应用内一键安装（仅官方 npm 包/官方安装脚本，不接收任意用户输入） */
   installable: boolean
-  /** 是否支持 Umi 深度 harness 检测与初始化（当前已接入 DSH、Claude、Codex、Qoder CN、TRAE、Cline、CodeBuddy） */
+  /** 是否支持 Umi 深度 harness 检测与初始化（当前已接入 DSH、Kimi、Claude、Codex、Qoder CN、TRAE、Cline、CodeBuddy） */
   supportsHarness?: boolean
   /** 外部 harness 自身状态；未接入检测的 Agent 不带该字段 */
   harness?: AcpHarnessStatusView

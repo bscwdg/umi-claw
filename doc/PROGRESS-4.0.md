@@ -6076,3 +6076,40 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - **仅支持 Umi 声明式 `claude` 目录**：门禁只检查 `agents.claude`；若用户自行配置其它 acpx agent id 复用 Claude adapter，它们会共享同一 gateway env，属于超出 Umi 声明式目录的用户配置，不在支持范围；未来开放自定义 agent 需把门禁扩到所有 Claude adapter 条目或改按 agent 控 env。
 - **env 为进程级**：门禁在 gateway 启动时读取配置；初始化 Claude 或修改 `agents.claude`/launcher 后需重启 Umi/Gateway 才重新计算；模板首行/标记不锁版本，模板升级若改格式会 fail-closed（不注入），需同步测试。
 - **真实聊天验证待用户重启**：本轮未重启用户运行中的 Umi/Gateway；当前只以 acpx CLI 同 env 和 live 门禁计算验证根因/修复，不宣称已在运行中的 OpenClaw 聊天完成端到端。
+
+## 2026-12-25 · Agent 管理排序、智谱 GLM 接入与 Kimi Code harness 初始化
+
+**用户需求**：Agent 管理页的外部 ACP 列表把 DeepSeek Harness 放第一、Kimi 放第二，补充智谱 GLM 放第三，其余顺序不变；同时补 Kimi 的初始化。
+
+**实现**
+
+- `electron/main/agents/acp.ts`：目录顺序改为 `dsh → kimi → zhipu → claude → codex → qoder → trae → cline → codebuddy → gemini → opencode → qwen → iflow → copilot`；Kimi 卡片改名为 Kimi Code、`supportsHarness: true`、内置别名参数 `['acp']`；新增 `zhipu`（label `智谱 GLM`，custom `glm-acp-agent`，`supportsHarness: false`、`installable: false`）。`readAcpStatus` 的 builtin 分支按 definition.args 返回（kimi 实际为 `acp`，其余 builtin 仍为 `[]`）。ready 判定把 zhipu 与 qoder 一起排除出“显式 allowedAgents 必须全含”的集合：旧显式白名单不含 zhipu 时不会把既有 ACP 拖成未就绪；未检测到 zhipu 时也不追加，已检测到时仍按既有“只追加已检测 Agent”契约进入显式白名单。
+- `electron/main/agents/acpArgSafety.ts`：新增 Kimi 启动参数规范化（只接受 `kimi acp` 或空参数），拒绝 `-y/--yolo/--auto/--yes/--auto-approve` 等；**不把 Kimi/智谱加入命令白名单**，以保留用户自定义 wrapper（命令来源仍由用户自己的 acpx 配置决定；zhipu 侧不限制参数，已核对其 ACP 运行参数为 `--max-turns`，无自动放行 flag；`--setup` 是凭据初始化入口）。
+- `electron/main/agents/harnesses/kimi.ts`（新）：目标二进制为 Kimi Code CLI 2.x，单一只读 `KIMI_CODE_HOME`（默认 `~/.kimi-code`）/`config.toml`；解析 `default_model`、`models.<alias>` 的 provider/model/base_url/protocol/api_key/oauth、`providers.<name>` 的 type/base_url/registry/api_key/api_key_env/oauth/env、`provider_registries`；OAuth 按声明 key 优先读取 `credentials/<name>.json`（scoped key 存在时不再误用默认 `kimi-code.json`），默认文件无 oauth 声明时只进脱敏集合、不作认证来源；支持 model 级 api_key/oauth、provider 端点 env 键（kimi/anthropic/openai/openai_responses/google-genai 的 VERTEXAI/GOOGLE 顺序、bedrock 的 AWS_BEARER_TOKEN_BEDROCK）、`provider.type ?? model.protocol` 回退；keyring 存储与 bedrock 无明文 token 时 `authState=unknown` 放行到真实探针；`default_permission_mode` 仅缺省或精确 `manual` 允许，`auto/yolo/AUTO/空串/带空白` 均初始化前置失败。模型/provider/密钥只读用户配置，不写死；OAuth token、API Key 只进内存脱敏集合；失败记录/回滚沿用 externalCliHarness。
+- `electron/main/agents/harness.ts`：注册 Kimi adapter。`electron/main/agents/types.ts`、`src/views/agents/AgentsPage.vue`：同步 supportsHarness 注释与页面副标题（DeepSeek Harness、Kimi、智谱 GLM 在前）。
+- `electron/main/openClawPaths.ts`：网关 env 钉住真实 `KIMI_CODE_HOME`（默认 `~/.kimi-code`）；保留 `KIMI_SHARE_DIR`（默认 `~/.kimi`）钉住，供旧 kimi-cli 运行期与 2.x 迁移来源使用；Kimi harness 自身不把 `~/.kimi` 当 active config。检测到只有旧 `~/.kimi` 数据时提示 `kimi migrate`。该文件中的两行 Kimi env 最早随并行提交 `49c463d`（Claude 修复）一并入库，本段补齐其测试与注释说明。
+
+**验收实测（工作区 HEAD `bbb86a6` + 本轮改动）**
+
+- `npm run typecheck:node` 0 错；`npm run typecheck:web` 0 错；`npm run typecheck:vue` 45<52。
+- `npm run accept:agents` **52/52**；`npm run accept:ui` **51/51**。
+- `npm run check:boundary` 全 0（pluginHostBoundary/pluginHostTypeOnly/managerElectron/pluginSdkLegacy）；`npm run check:style-tokens` 通过；`npm run build` 通过。
+- **全量 `npm run accept` 未跑**（串行 40–50 分钟且用户机器运行中，按 §10.0 分档以相关套件+门禁替代）。
+- **未做真实 Kimi/智谱 live 初始化**：本机 `kimi`、`glm-acp-agent`、`acpx` 均不在 PATH；Kimi Code 2.11.0 包源码/官方文档已核对，但 H17 为假探针，未验证真实模型 `end_turn`/登录；智谱未安装未 live。宿主 Node v24.14.0、便携 Node v26.15.1，而 `@moonshot-ai/kimi-code` engines 为 `>=24.15.0`，宿主探针与网关可能使用不同 Node，未真机验证。
+
+**事实与边界**
+
+- 已核实 acpx 0.26.0/0.27.4 均无 zhipu/glm 内置别名；智谱官方 ZCode 无 ACP 入口；`glm-acp-agent` 是 ACP Registry 的社区桥（非智谱官方包），`--setup` 写真实 `~/.config/glm-acp-agent/credentials.json`，而网关把 `HOME`/`USERPROFILE` 隔离到 `<dataDir>/config`，因此 Umi 里以 `Z_AI_API_KEY` 环境变量为可用路径；页面 hint/note 已明确。
+- Kimi Code 2.x 事实：`KIMI_CODE_HOME ?? ~/.kimi-code/config.toml`；`KIMI_SHARE_DIR`/`~/.kimi` 在 2.x 仅迁移来源；`default_permission_mode` 缺省为 `manual`，枚举为 `manual/auto/yolo`；ACL 支持 `oauth/kimi-code` 与 `oauth/kimi-code-env-<hash>`；provider registry 真实类型为 `anthropic/openai/openai_responses/bedrock/google-genai/kimi`（无 `vertexai` 类型），`google-genai` 依次认 `VERTEXAI_API_KEY`/`GOOGLE_API_KEY`，`bedrock` 认 `AWS_BEARER_TOKEN_BEDROCK`。
+- 显式 allowedAgents：zhipu 不在白名单时不静默授权，旧 12 项（不含不可用 qoder）仍 ready=true；qoder 可用时含 qoder 的旧 13 项也 ready=true；**已检测到的 zhipu 仍按既有“只追加已检测 Agent”契约进入显式白名单**（测试锁住）。
+- 命令白名单取舍：只有 qoder/trae/cline/codebuddy 保留命令白名单；Kimi/智谱不设命令白名单以保留 wrapper，但 Kimi 参数严格化。用户自定义的 acpx agent command/args 属用户配置，视为信任边界。
+- Kimi 权限：`default_permission_mode` 门禁只在 harness 检测/初始化阶段；Kimi ACP 客户端仍可通过 `session/set_mode` 切到 yolo/auto，属外部客户端行为；用户手工绕开 Umi 直接配 acpx 时仍可写 auto/yolo，属外部 CLI 已知边界；用户 permission allow 规则/hooks 按 Kimi 原生规则生效；OAuth token 刷新/账号切换不会使已验记录失效（指纹只含文件/token 存在与配置/密钥哈希）；旧 kimi-cli 运行期仅保留 env 钉住，Umi 不为它提供初始化，需迁移到 2.x。
+- zhipu 审批边界：zhipu 未接入 harness/审批门禁，glm-acp-agent 的 ACP server 自身暴露 `bypass_permissions`/auto-approve 会话模式，Umi 未拦截；与其它未接入 harness 的候选 Agent 同边界。zhipu 侧 CLI 运行参数已核为 `--max-turns`（`--setup` 为凭据初始化入口），无自动放行 flag。
+- 遗留 P3（已登记接受）：Kimi TOML 单行解析器与 codexConfig 辅助函数重复；合法的跨行三引号 `default_permission_mode` 会被 fail-closed 拒绝（不会绕过）；`model.base_url`/`model.protocol`/provider `oauth_host` 等字段已纳入指纹的主要项，但未覆盖所有运行时字段；Kimi 的 env 子表脱敏模式不含 `access_key` 字样，`AWS_ACCESS_KEY_ID` 作为 identifier 不进字面量脱敏（`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN` 已覆盖）；真实 CLI 未安装，无法验证安装态/Node 版本差异。
+
+**对抗审查（§12.1，独立只读子代理 `review-kimi-zhipu`，base `bbb86a6`）**
+
+- 冻结与范围：审查范围为本节列出的 8 个代码/测试文件 + PROGRESS；首轮审查期间作者对 `acp.ts` 的 builtin args 做过一次等价副本调整（`args: [...definition.args]`），该轮结论为不可提交；第二轮、第三轮均为代码冻结状态下的只读复核，未在审查期间改 scope 内代码。
+- 首轮判 **不可提交**：P1-1 新增 zhipu 使显式 allowedAgents 用户永久 ready=false（属实→已修：ready 对 zhipu/qoder 豁免 + 不自动授权 + 旧白名单回归）；P1-2 测试把 zhipu 补进旧夹具掩盖回归（属实→已修：恢复 H3/H11 旧夹具，新增旧 12 项与 qoder 可用旧 13 项断言）；P2-1 Kimi/智谱命令白名单会删除用户 wrapper（属实→已修：移除两者命令白名单，仅保留 Kimi 参数规范化 + wrapper 保留断言）；P2-2 智谱 `--setup` 凭据在隔离 HOME 不可见（属实→已在 hint/note 明确并限定 Z_AI_API_KEY 路径；未改全局 XDG_CONFIG_HOME，避免影响网关其它进程）；P2-3 Kimi 认证解析（属实→已修：scoped oauth key 优先、model 级凭据、provider 端点 env 映射、keyring/bedrock 放行真跑、token 脱敏）；P2-4 旧 `~/.kimi` 当 active config（属实→已修：harness 只支持 2.x，旧目录只做迁移提示；保留 KIMI_SHARE_DIR 网关钉住供旧 CLI/迁移）。
+- 第二轮复核确认 **P1 全闭合**；新提 P2-1 端点映射（属实→已修：删 `vertexai`、补 `google-genai` 顺序/`bedrock`/`model.protocol` 回退与测试）、P2-2 `KIMI_SHARE_DIR` 兼容（属实→已恢复钉住+迁移提示+ambient 保留测试）、P2-3 无 oauth 时默认文件误判（属实→已修：无 oauth 声明不作认证来源，补负例）、P2-4 命令白名单/已检测 zhipu 自动入白名单（登记录入上述边界并补已检测断言）。P3 中可修的：权限模式改为精确 `manual`、AUTO 初始化负例、头部注释/successMessage、内部接口取消导出、model 级 oauth 用例均已处理；重复 TOML 解析、跨行三引号过严、Node 版本/无 live 环境按登记处理。
+- 第三轮最终确认：独立只读复核 `review-kimi-zhipu` 结论 **可提交**；P1/P2 全部闭合，无新增阻断项；剩余 P3/文档项已登记/接受。该结论与第三轮建议的 PROGRESS 措辞同步后提交。

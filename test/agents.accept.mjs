@@ -33,6 +33,8 @@ const bundles = {
   acp: 'electron/main/agents/acp.ts',
   harness: 'electron/main/agents/harness.ts',
   dshHarness: 'electron/main/agents/harnesses/dsh.ts',
+  kimiHarness: 'electron/main/agents/harnesses/kimi.ts',
+  acpArgSafety: 'electron/main/agents/acpArgSafety.ts',
   acpProbe: 'electron/main/agents/harnesses/acpProbe.ts',
   qoderHarness: 'electron/main/agents/harnesses/qoder.ts',
   traeHarness: 'electron/main/agents/harnesses/trae.ts',
@@ -1678,18 +1680,28 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   assertEq(status.ready, false, '未启用时未就绪')
   assertEq(status.pluginEntryPresent, false, 'acpx 未安装')
   const catalog = mods.acp.ACP_EXTERNAL_AGENTS
-  assertEq(status.agents.length, 13, '声明式目录 13 项（7 个主力 + 6 个候选，无 workbuddy）')
+  assertEq(status.agents.length, 14, '声明式目录 14 项（8 个主力 + 6 个候选，无 workbuddy）')
   assertEq(status.agents.length, catalog.length, '状态与声明式目录同源')
   const ids = status.agents.map((agent) => agent.id)
   assertEq(new Set(ids).size, ids.length, '目录 id 不重复')
-  for (const requiredId of ['claude', 'codex', 'qoder', 'trae', 'dsh', 'cline', 'codebuddy', 'gemini', 'opencode', 'qwen', 'kimi', 'iflow', 'copilot']) {
+  assertDeepEq(
+    ids.slice(0, 3),
+    ['dsh', 'kimi', 'zhipu'],
+    'Agent 管理页前三项固定为 DeepSeek Harness、Kimi、智谱 GLM'
+  )
+  assertDeepEq(
+    ids.slice(3),
+    ['claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy', 'gemini', 'opencode', 'qwen', 'iflow', 'copilot'],
+    '其余 Agent 顺序不变'
+  )
+  for (const requiredId of ['claude', 'codex', 'qoder', 'trae', 'dsh', 'cline', 'codebuddy', 'gemini', 'opencode', 'qwen', 'kimi', 'iflow', 'copilot', 'zhipu']) {
     assert(ids.includes(requiredId), `目录包含 ${requiredId}`)
   }
   assert(!ids.includes('workbuddy'), '目录不再含 workbuddy')
   for (const agent of status.agents) {
     assertEq(
       agent.supportsHarness,
-      ['dsh', 'claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy'].includes(agent.id),
+      ['dsh', 'kimi', 'claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy'].includes(agent.id),
       `supportsHarness 标记 ${agent.id}`
     )
     assertEq(
@@ -1734,6 +1746,29 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   assertEq(claudeHarness, undefined, '未接入检测的 Agent 不带 harness')
   const claude = status.agents.find((agent) => agent.id === 'claude')
   assertEq(claude.mode, 'builtin', 'Claude 使用内置别名')
+  const kimi = status.agents.find((agent) => agent.id === 'kimi')
+  assertEq(kimi.label, 'Kimi Code', 'Kimi 卡片使用当前官方名称 Kimi Code')
+  assertEq(kimi.mode, 'builtin', 'Kimi 默认仍用 acpx 内置别名')
+  assertDeepEq(kimi.args, ['acp'], 'Kimi 内置别名参数为 acp')
+  assertEq(kimi.supportsHarness, true, 'Kimi 已接入 harness 初始化')
+  assertDeepEq(
+    mods.acpArgSafety.normalizeAcpAgentArgs('kimi', ['acp']),
+    { ok: true, args: ['acp'] },
+    'Kimi 只接受 kimi acp 启动形状'
+  )
+  assertEq(
+    mods.acpArgSafety.normalizeAcpAgentArgs('kimi', ['acp', '--yolo'])?.ok,
+    false,
+    'Kimi 拒绝 --yolo 等自动放行参数'
+  )
+  const zhipu = status.agents.find((agent) => agent.id === 'zhipu')
+  assertEq(zhipu.label, '智谱 GLM', '智谱卡片标签')
+  assertEq(zhipu.mode, 'custom', '智谱走自定义 ACP 桥而非 acpx 内置别名')
+  assertEq(zhipu.command, 'glm-acp-agent', '智谱使用 ACP Registry 的 glm-acp-agent 桥命令')
+  assertDeepEq(zhipu.args, [], '智谱桥无额外启动参数')
+  assertEq(zhipu.supportsHarness, false, '智谱暂不接入 Umi harness 初始化')
+  assertEq(zhipu.installable, false, '智谱不提供应用内一键安装（避免引入未固定来源的第三方包）')
+  assertEq(zhipu.detected, false, '未安装 glm-acp-agent 时 detected=false')
 
   // 只有国际版 qodercli：绝不回退到国际版内置 qoder（qodercli --acp），也不把默认命令写进配置
   const fallbackCfg = {
@@ -1781,6 +1816,56 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   assertEq(whitelistStatus.ready, false, '白名单缺外部 Agent 时未就绪')
   assertDeepEq(whitelistStatus.allowedAgents, ['claude', 'codex'], 'allowedAgents 透传')
   assertEq(whitelistStatus.agents.find((agent) => agent.id === 'dsh').allowed, false, 'DSH 不在白名单')
+  // 旧版 Umi 写出的全量白名单：排除不可用 qoder，其余 12 项不含本版新增的 zhipu
+  const oldFullWhitelist = ['dsh', 'kimi', 'claude', 'codex', 'trae', 'cline', 'codebuddy', 'gemini', 'opencode', 'qwen', 'iflow', 'copilot']
+  const oldWhitelistCfg = {
+    acp: { enabled: true, backend: 'acpx', allowedAgents: oldFullWhitelist },
+    plugins: { entries: { acpx: { enabled: true } } }
+  }
+  const oldWhitelistStatus = mods.acp.readAcpStatus(oldWhitelistCfg, () => false)
+  assertEq(oldWhitelistStatus.ready, true, '旧 12 项全量白名单在新增 zhipu 后仍就绪')
+  assertEq(
+    oldWhitelistStatus.agents.find((agent) => agent.id === 'zhipu').allowed,
+    false,
+    'zhipu 不在旧白名单时不静默授权'
+  )
+  const oldWhitelistPatch = mods.acp.buildAcpConfigPatch(oldWhitelistCfg, oldWhitelistStatus)
+  assert(
+    !Array.isArray(oldWhitelistPatch.acp.allowedAgents) ||
+      !oldWhitelistPatch.acp.allowedAgents.includes('zhipu'),
+    '应用 ACP 配置不会把 zhipu 静默追加进旧白名单'
+  )
+  assertEq(
+    mods.acp.readAcpStatus(mergeConfig(oldWhitelistCfg, oldWhitelistPatch), () => false).ready,
+    true,
+    '应用补丁后旧 12 项白名单仍就绪'
+  )
+  const oldWhitelistWithQoderCfg = {
+    acp: {
+      enabled: true,
+      backend: 'acpx',
+      allowedAgents: ['qoder', ...oldFullWhitelist]
+    },
+    plugins: { entries: { acpx: { enabled: true } } }
+  }
+  assertEq(
+    mods.acp.readAcpStatus(oldWhitelistWithQoderCfg, (command) => command === 'qoderclicn').ready,
+    true,
+    'qoder 可用时含 qoder 的旧 13 项白名单也仍就绪'
+  )
+  const detectedZhipuStatus = mods.acp.readAcpStatus(
+    oldWhitelistCfg,
+    (command) => command === 'glm-acp-agent'
+  )
+  const detectedZhipuPatch = mods.acp.buildAcpConfigPatch(
+    oldWhitelistCfg,
+    detectedZhipuStatus
+  )
+  assert(
+    Array.isArray(detectedZhipuPatch.acp.allowedAgents) &&
+      detectedZhipuPatch.acp.allowedAgents.includes('zhipu'),
+    '已检测到的 zhipu 按既有“只追加已检测 Agent”规则进入显式白名单'
+  )
   assertEq(findExecutableOnPath(process.execPath, '', process.platform), process.execPath, '绝对路径可执行文件检测')
   assertEq(findExecutableOnPath('__umi_missing_command__', '', process.platform), null, '不存在命令返回 null')
   return 'ACP 状态 ✓'
@@ -1839,8 +1924,8 @@ await r.check('AC2', 'ACP 配置：安装 acpx、写入适配器 patch、allow �
             enabled: true,
             config: {
               agents: {
-                qoder: { command: 'qodercn', args: ['--acp', '--permission-mode', 'default'] },
                 dsh: { command: 'dsh', args: ['--profile', 'acp'] },
+                qoder: { command: 'qodercn', args: ['--acp', '--permission-mode', 'default'] },
                 codebuddy: {
                   command: 'codebuddy',
                   args: [
@@ -7877,6 +7962,557 @@ await r.check('H16', 'CodeBuddy 凭据路径解析 + 批次 2 网关 env 钉住�
     rmSync(scanTmp, { recursive: true, force: true })
   }
   return '批次 2 网关 env / auth 路径 ✓'
+})
+
+await r.check('H17', 'Kimi Code harness：config.toml/凭据纯文件快检、manual 权限门禁、真跑验证、失败回滚与网关 env 钉住', async () => {
+  const { createKimiAcpHarnessAdapter, parseKimiConfig } = mods.kimiHarness
+  const { resolveAcpHarnessHomeEnv } = mods.openClawPaths
+  const dataDir = 'C:/umi-kimi-data'
+  const homeDir = 'C:/Users/kimi'
+  const kimiCodeHome = join(homeDir, '.kimi-code')
+  const kimiShareDir = join(homeDir, '.kimi')
+  const configPath = join(kimiCodeHome, 'config.toml')
+  const credentialsPath = join(kimiCodeHome, 'credentials', 'kimi-code.json')
+  const configText = `default_model = "kimi-code/k3"
+default_permission_mode = "manual"
+
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.com/coding/v1"
+api_key = ""
+oauth = { storage = "file", key = "oauth/kimi-code" }
+
+[models."kimi-code/k3"]
+provider = "managed:kimi-code"
+model = "k3"
+max_context_size = 1048576
+capabilities = ["thinking", "tool_use"]
+`
+  const accessToken = 'kimi-access-token-never-leak'
+  const refreshToken = 'kimi-refresh-token-never-leak'
+  const credentialsText = JSON.stringify({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    expires_at: 1700000000,
+    scope: 'kimi',
+    token_type: 'Bearer'
+  })
+  const target = { id: 'kimi', command: 'kimi', args: ['acp'], detected: true, configured: false }
+  const findMap = { kimi: 'C:/fake/bin/kimi' }
+  const make = (extra = {}) =>
+    makeCliHarness({
+      createAdapter: createKimiAcpHarnessAdapter,
+      dataDir,
+      homeDir,
+      findMap,
+      fileMap: { [configPath]: configText, [credentialsPath]: credentialsText },
+      ...extra
+    })
+
+  const parsed = parseKimiConfig(configText)
+  assertEq(parsed.defaultModel, 'kimi-code/k3', '解析 default_model')
+  assertEq(parsed.defaultPermissionMode, 'manual', '解析 default_permission_mode')
+  assertEq(
+    parsed.providers['managed:kimi-code']?.oauthKey,
+    'oauth/kimi-code',
+    '解析 provider 内联 oauth key'
+  )
+  assertEq(parsed.models['kimi-code/k3']?.provider, 'managed:kimi-code', '解析 models.<alias>.provider')
+  assertEq(parsed.models['kimi-code/k3']?.model, 'k3', '解析 models.<alias>.model')
+  assert(
+    parseKimiConfig('default_model = "x"\ncapabilities = [\n').parseIssues.some((issue) =>
+      issue.includes('未闭合')
+    ),
+    '未闭合数组/内联表在 parseIssues fail-closed'
+  )
+
+  const h1 = make()
+  const st = await h1.client.detect(target)
+  assertEq(st.installed, true, '检测到 kimi 命令')
+  assertEq(st.profilePresent, true, '检测到 config.toml')
+  assertEq(st.provider, 'managed:kimi-code', 'provider 取用户配置')
+  assertEq(st.model, 'k3', 'model 取用户配置')
+  assertEq(st.authState, 'ready', '账号登录入 profile.authState（未真跑不报 ready）')
+  assertEq(st.accountLoggedIn, true, 'OAuth 凭据文件存在判账号已登录')
+  assertEq(st.apiKeyConfigured, false, '空 api_key 不误判已配置 API Key')
+  assertEq(st.ready, false, '未真跑验证前 ready=false')
+  assertEq(st.requiresGatewayRestart, true, '标记初始化后需重启网关')
+  assertEq(h1.probeCalls.length, 0, 'detect 不调用探针')
+  assert(
+    !JSON.stringify(st).includes(accessToken) && !JSON.stringify(st).includes(refreshToken),
+    '状态绝不包含 OAuth token 内容'
+  )
+  assert(st.hint && st.hint.includes('manual'), 'hint 明示 Kimi 权限模式要求')
+
+  const hBadCred = make({
+    fileMap: {
+      [configPath]: configText,
+      [credentialsPath]: JSON.stringify({ access_token: '', refresh_token: '', scope: 'kimi' })
+    }
+  })
+  const badCredStatus = await hBadCred.client.detect(target)
+  assertEq(badCredStatus.authState, 'missing', '凭据文件存在但无有效 token 时不判登录')
+  assert(
+    badCredStatus.authDetail.includes('token'),
+    '无效凭据时 authDetail 提示重新 kimi login'
+  )
+
+  const init = await h1.client.initialize(target)
+  assert(init && init.ok, 'Kimi 初始化成功：' + (init?.message ?? ''))
+  assertEq(init.status.ready, true, '真实 end_turn 后 ready=true')
+  assert(init.message.includes('manual'), '成功消息说明 manual 权限模式')
+  assertDeepEq(
+    h1.patches[0]?.plugins?.entries?.acpx?.config?.agents?.kimi,
+    { command: 'C:/fake/bin/kimi', args: ['acp'] },
+    '网关 agents.kimi 写入已解析命令与 acp 参数'
+  )
+  const probeCall = h1.probeCalls[0]
+  assertEq(probeCall[0], 'C:/fake/bin/kimi', '探针用解析出的绝对路径')
+  assertDeepEq(probeCall[1], ['acp'], '探针只传 acp')
+  assertEq(probeCall[4]?.env?.KIMI_CODE_HOME, kimiCodeHome, '探针 env 钉住真实 KIMI_CODE_HOME')
+  assertEq(probeCall[4]?.env?.KIMI_SHARE_DIR, undefined, '探针不再注入旧 KIMI_SHARE_DIR')
+  assert(probeCall[4]?.prompt?.text, '探针携带最小 prompt')
+  assertEq((await h1.client.detect(target)).ready, true, '验证后 detect ready=true')
+  assertEq((await h1.newClient().detect(target)).ready, true, '全新实例读取同一验证记录')
+  const store = h1.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(store.includes('"kimi"'), '验证记录写入 kimi')
+  assert(!store.includes(accessToken) && !store.includes(refreshToken), '验证记录不含 OAuth token')
+
+  // 显式 scoped oauth key（oauth/kimi-code-env-<hash>）优先；默认文件只用于额外脱敏
+  const scopedConfig = configText.replace(
+    'key = "oauth/kimi-code"',
+    'key = "oauth/kimi-code-env-abc"'
+  )
+  const scopedCredentialsPath = join(kimiCodeHome, 'credentials', 'kimi-code-env-abc.json')
+  const scopedCredentials = JSON.stringify({
+    access_token: 'scoped-access-token-never-leak',
+    refresh_token: 'scoped-refresh-token-never-leak',
+    scope: 'kimi'
+  })
+  const hScoped = make({
+    fileMap: {
+      [configPath]: scopedConfig,
+      [credentialsPath]: JSON.stringify({ access_token: '', refresh_token: '' }),
+      [scopedCredentialsPath]: scopedCredentials
+    }
+  })
+  const scopedStatus = await hScoped.client.detect(target)
+  assertEq(scopedStatus.accountLoggedIn, true, '显式 scoped oauth key 优先读取 scoped 凭据')
+  assert(!JSON.stringify(scopedStatus).includes('scoped-access-token-never-leak'), '状态不泄露 scoped token')
+  hScoped.setProbe(async () => {
+    throw new Error('oauth failed scoped-access-token-never-leak')
+  })
+  const scopedInit = await hScoped.client.initialize(target)
+  assert(!scopedInit.ok && !scopedInit.message.includes('scoped-access-token-never-leak'), 'scoped token 参与失败消息脱敏')
+  const hScopedMissing = make({
+    fileMap: { [configPath]: scopedConfig, [credentialsPath]: credentialsText }
+  })
+  const scopedMissingStatus = await hScopedMissing.client.detect(target)
+  assertEq(scopedMissingStatus.accountLoggedIn, false, 'scoped oauth key 缺失时不误用默认凭据')
+  assertEq(scopedMissingStatus.authState, 'missing', 'scoped 凭据缺失时 authState=missing')
+
+  // Kimi 支持 model 级 api_key（resolveModelAuthMaterial 会先读 model 级凭据）
+  const modelKeySecret = 'sk-kimi-model-level-never-leak'
+  const modelKeyConfig = `default_model = "volc/ark"
+[providers.volc]
+type = "openai"
+base_url = "https://example.invalid/v1"
+[models."volc/ark"]
+provider = "volc"
+model = "ark-code-latest"
+max_context_size = 262144
+api_key = "${modelKeySecret}"
+`
+  const hModelKey = make({ fileMap: { [configPath]: modelKeyConfig } })
+  const modelKeyStatus = await hModelKey.client.detect(target)
+  assertEq(modelKeyStatus.authState, 'ready', 'model 级 api_key 参与认证')
+  assertEq(modelKeyStatus.apiKeyConfigured, true, 'model 级 api_key 判 apiKeyConfigured')
+  assert(!JSON.stringify(modelKeyStatus).includes(modelKeySecret), '状态不泄露 model 级 api_key')
+  const modelKeyInit = await hModelKey.client.initialize(target)
+  assert(modelKeyInit && modelKeyInit.ok, 'model 级 api_key 可完成初始化')
+
+  // keyring 存储无法纯文件快检：不误报 ready/missing，放行到真实探针验证
+  const keyringConfig = configText.replace('storage = "file"', 'storage = "keyring"')
+  const hKeyring = make({
+    fileMap: { [configPath]: keyringConfig, [credentialsPath]: credentialsText }
+  })
+  const keyringStatus = await hKeyring.client.detect(target)
+  assertEq(keyringStatus.authState, 'unknown', 'keyring 存储 authState=unknown')
+  const keyringInit = await hKeyring.client.initialize(target)
+  assert(keyringInit && keyringInit.ok, 'keyring 存储放行到真实探针验证')
+
+  // default_permission_mode=auto/yolo 会绕过审批，必须 fail-closed 且不写配置、不跑探针
+  for (const mode of ['auto', 'yolo']) {
+    const hUnsafe = make({
+      fileMap: {
+        [configPath]: configText.replace('"manual"', `"${mode}"`),
+        [credentialsPath]: credentialsText
+      }
+    })
+    const unsafeStatus = await hUnsafe.client.detect(target)
+    assert(
+      unsafeStatus.hint && unsafeStatus.hint.includes('default_permission_mode'),
+      `权限模式 ${mode} 在 hint 明示被拒`
+    )
+    const unsafeInit = await hUnsafe.client.initialize(target)
+    assert(!unsafeInit.ok, `权限模式 ${mode} 初始化被拒绝`)
+    assertEq(hUnsafe.probeCalls.length, 0, `权限模式 ${mode} 不跑探针`)
+    assertEq(hUnsafe.patches.length, 0, `权限模式 ${mode} 不写网关配置`)
+  }
+  const upperModeConfig = configText.replace('"manual"', '"AUTO"')
+  const hUpperMode = make({
+    fileMap: { [configPath]: upperModeConfig, [credentialsPath]: credentialsText }
+  })
+  const upperModeStatus = await hUpperMode.client.detect(target)
+  assert(
+    upperModeStatus.hint && upperModeStatus.hint.includes('default_permission_mode'),
+    '大写 AUTO 不按 manual 放行'
+  )
+  const upperModeInit = await hUpperMode.client.initialize(target)
+  assert(!upperModeInit.ok, '大写 AUTO 初始化被拒绝')
+  assertEq(hUpperMode.probeCalls.length, 0, '大写 AUTO 不跑探针')
+  for (const rawMode of ['', ' manual ']) {
+    const hBadMode = make({
+      fileMap: {
+        [configPath]: configText.replace(
+          'default_permission_mode = "manual"',
+          `default_permission_mode = "${rawMode}"`
+        ),
+        [credentialsPath]: credentialsText
+      }
+    })
+    const badModeStatus = await hBadMode.client.detect(target)
+    assert(
+      badModeStatus.hint && badModeStatus.hint.includes('default_permission_mode'),
+      `非精确 manual 值被拒：${JSON.stringify(rawMode)}`
+    )
+    const badModeInit = await hBadMode.client.initialize(target)
+    assert(!badModeInit.ok, `非精确 manual 值初始化被拒：${JSON.stringify(rawMode)}`)
+    assertEq(hBadMode.probeCalls.length, 0, '非精确 manual 值不跑探针')
+  }
+  const noModeConfig = configText.replace('default_permission_mode = "manual"\n', '')
+  const hNoMode = make({
+    fileMap: { [configPath]: noModeConfig, [credentialsPath]: credentialsText }
+  })
+  const noModeInit = await hNoMode.client.initialize(target)
+  assert(noModeInit && noModeInit.ok, '缺省 default_permission_mode 等价 manual，允许初始化')
+
+  // 启动参数只接受 kimi acp：-y/--yolo/--auto/--yes 等自动放行或覆盖项一律拒绝
+  for (const unsafeArgs of [
+    ['-y', 'acp'],
+    ['acp', '--yolo'],
+    ['acp', '--auto'],
+    ['acp', '--yes'],
+    ['acp', '--auto-approve']
+  ]) {
+    const hUnsafeArgs = make()
+    const unsafeTarget = { ...target, args: unsafeArgs }
+    const unsafeArgsStatus = await hUnsafeArgs.client.detect(unsafeTarget)
+    assert(
+      unsafeArgsStatus.hint && unsafeArgsStatus.hint.includes('Kimi Code 启动参数'),
+      `危险参数在 hint 明示：${unsafeArgs.join(' ')}`
+    )
+    const unsafeArgsInit = await hUnsafeArgs.client.initialize(unsafeTarget)
+    assert(!unsafeArgsInit.ok, `危险启动参数初始化被拒绝：${unsafeArgs.join(' ')}`)
+    assertEq(hUnsafeArgs.probeCalls.length, 0, '危险参数不跑探针')
+    assertEq(hUnsafeArgs.patches.length, 0, '危险参数不写网关配置')
+  }
+
+  // 无 config：fail-closed，不写配置、不跑探针
+  const hMissing = make({ fileMap: {} })
+  const missingStatus = await hMissing.client.detect(target)
+  assertEq(missingStatus.installed, true, '命令存在但未配置')
+  assertEq(missingStatus.authState, 'missing', '无配置/凭据时不假报登录')
+  const missingInit = await hMissing.client.initialize(target)
+  assert(!missingInit.ok, '未初始化 Kimi Code 时初始化失败')
+  assert(missingInit.message.includes('config.toml'), '失败消息提示 config.toml')
+  assertEq(hMissing.probeCalls.length, 0, '未配置不跑探针')
+  assertEq(hMissing.patches.length, 0, '未配置不写网关配置')
+
+  // api_key_env：只从环境读密钥；探针错误/失败记录不得泄露
+  const apiConfig = `default_model = "volc/ark"
+[providers.volc]
+type = "openai"
+base_url = "https://example.invalid/v1"
+api_key_env = "ARK_API_KEY"
+[models."volc/ark"]
+provider = "volc"
+model = "ark-code-latest"
+max_context_size = 262144
+`
+  const apiSecret = 'sk-kimi-env-secret-never-leak'
+  const hApi = make({
+    fileMap: { [configPath]: apiConfig },
+    envMap: { ARK_API_KEY: apiSecret }
+  })
+  const apiStatus = await hApi.client.detect(target)
+  assertEq(apiStatus.authState, 'ready', 'api_key_env 命中环境变量时认证就绪')
+  assertEq(apiStatus.apiKeyConfigured, true, 'api_key_env 判 apiKeyConfigured')
+  assertEq(apiStatus.accountLoggedIn, false, '无 OAuth 凭据时不判账号登录')
+  assert(!JSON.stringify(apiStatus).includes(apiSecret), '状态不泄露 api_key_env 值')
+  hApi.setProbe(async () => {
+    throw new Error(`provider failed apiKey=${apiSecret}`)
+  })
+  const apiInit = await hApi.client.initialize(target)
+  assert(!apiInit.ok, '探针失败时初始化失败')
+  assert(!apiInit.message.includes(apiSecret), '失败消息不泄露 api_key_env 值')
+  assert(!JSON.stringify(apiInit.status).includes(apiSecret), '失败状态不泄露 api_key_env 值')
+  const apiStore = hApi.files.get(join(dataDir, 'config', 'acp-harnesses', 'verified.json')) ?? ''
+  assert(!apiStore.includes(apiSecret), 'verified.json 不泄露 api_key_env 值')
+  assert(
+    hApi.patches.some((patch) => patch?.plugins?.entries?.acpx?.config?.agents?.kimi === null),
+    '失败后回滚网关 agents.kimi（原来无此项写 null 删除）'
+  )
+
+  // api_key_env 未设置：认证缺失，不跑探针
+  const hNoKey = make({ fileMap: { [configPath]: apiConfig } })
+  const noKeyInit = await hNoKey.client.initialize(target)
+  assert(!noKeyInit.ok, 'api_key_env 未设置时初始化失败')
+  assertEq(hNoKey.probeCalls.length, 0, '缺凭据不跑探针')
+  assertEq(hNoKey.patches.length, 0, '缺凭据不写网关配置')
+
+  // [providers.<name>.env] 里的端点密钥参与认证（Kimi CLI 不读 shell 的同名变量）
+  const envTableConfig = apiConfig.replace(
+    'api_key_env = "ARK_API_KEY"',
+    '[providers.volc.env]\nOPENAI_API_KEY = "sk-kimi-env-table-secret"'
+  )
+  const hEnvTable = make({ fileMap: { [configPath]: envTableConfig } })
+  const envTableStatus = await hEnvTable.client.detect(target)
+  assertEq(envTableStatus.authState, 'ready', 'openai provider 的 OPENAI_API_KEY 端点键参与认证')
+  assertEq(envTableStatus.apiKeyConfigured, true, 'env 子表密钥判 apiKeyConfigured')
+  const wrongEndpointConfig = apiConfig.replace(
+    'api_key_env = "ARK_API_KEY"',
+    '[providers.volc.env]\nKIMI_API_KEY = "sk-wrong-endpoint-key"'
+  )
+  const hWrongEndpoint = make({ fileMap: { [configPath]: wrongEndpointConfig } })
+  const wrongEndpointStatus = await hWrongEndpoint.client.detect(target)
+  assertEq(
+    wrongEndpointStatus.authState,
+    'missing',
+    'openai provider 的 env 里只放 KIMI_API_KEY 不算端点凭据'
+  )
+  const googleConfig = `default_model = "p/m"
+[providers.p]
+type = "google-genai"
+base_url = "https://example.invalid/v1"
+[providers.p.env]
+VERTEXAI_API_KEY = "sk-kimi-google-vertex-secret"
+[models."p/m"]
+provider = "p"
+model = "m"
+max_context_size = 262144
+`
+  const hGoogleVertex = make({ fileMap: { [configPath]: googleConfig } })
+  assertEq(
+    (await hGoogleVertex.client.detect(target)).authState,
+    'ready',
+    'google-genai 的 VERTEXAI_API_KEY 端点键被识别'
+  )
+  const hGoogleFallback = make({
+    fileMap: {
+      [configPath]: googleConfig.replace('VERTEXAI_API_KEY', 'GOOGLE_API_KEY')
+    }
+  })
+  assertEq(
+    (await hGoogleFallback.client.detect(target)).authState,
+    'ready',
+    'google-genai 回退到 GOOGLE_API_KEY'
+  )
+  const bedrockConfig = `default_model = "p/m"
+[providers.p]
+type = "bedrock"
+base_url = "https://example.invalid/v1"
+[providers.p.env]
+AWS_BEARER_TOKEN_BEDROCK = "bedrock-bearer-secret"
+[models."p/m"]
+provider = "p"
+model = "m"
+max_context_size = 262144
+`
+  const hBedrock = make({ fileMap: { [configPath]: bedrockConfig } })
+  assertEq(
+    (await hBedrock.client.detect(target)).authState,
+    'ready',
+    'bedrock 的 AWS_BEARER_TOKEN_BEDROCK 端点键被识别'
+  )
+  const hBedrockUnknown = make({
+    fileMap: {
+      [configPath]: bedrockConfig.replace(
+        '[providers.p.env]\nAWS_BEARER_TOKEN_BEDROCK = "bedrock-bearer-secret"\n',
+        ''
+      )
+    }
+  })
+  assertEq(
+    (await hBedrockUnknown.client.detect(target)).authState,
+    'unknown',
+    '无明文 bedrock token 时不误报 missing，交给真实探针校验 AWS 凭据'
+  )
+  const protocolConfig = `default_model = "p/m"
+[providers.p]
+base_url = "https://example.invalid/v1"
+[providers.p.env]
+ANTHROPIC_API_KEY = "sk-kimi-protocol-secret"
+[models."p/m"]
+provider = "p"
+model = "m"
+protocol = "anthropic"
+max_context_size = 262144
+`
+  const hProtocol = make({ fileMap: { [configPath]: protocolConfig } })
+  assertEq(
+    (await hProtocol.client.detect(target)).authState,
+    'ready',
+    'provider.type 缺省时按 model.protocol 选择端点密钥'
+  )
+  const modelOauthConfig = `default_model = "p/m"
+[providers.p]
+type = "openai"
+base_url = "https://example.invalid/v1"
+[models."p/m"]
+provider = "p"
+model = "m"
+max_context_size = 262144
+oauth = { storage = "file", key = "oauth/model" }
+`
+  const modelOauthPath = join(kimiCodeHome, 'credentials', 'model.json')
+  const hModelOauth = make({
+    fileMap: {
+      [configPath]: modelOauthConfig,
+      [modelOauthPath]: JSON.stringify({
+        access_token: 'model-oauth-access-never-leak',
+        refresh_token: 'model-oauth-refresh-never-leak'
+      })
+    }
+  })
+  const modelOauthStatus = await hModelOauth.client.detect(target)
+  assertEq(modelOauthStatus.accountLoggedIn, true, 'model 级 oauth 凭据参与认证')
+  assertEq(modelOauthStatus.authState, 'ready', 'model 级 oauth 认证就绪')
+  const noDeclaredOAuthConfig = `default_model = "p/m"
+[providers.p]
+type = "openai"
+base_url = "https://example.invalid/v1"
+[models."p/m"]
+provider = "p"
+model = "m"
+max_context_size = 262144
+`
+  const hNoDeclaredOAuth = make({
+    fileMap: { [configPath]: noDeclaredOAuthConfig, [credentialsPath]: credentialsText }
+  })
+  const noDeclaredOAuthStatus = await hNoDeclaredOAuth.client.detect(target)
+  assertEq(
+    noDeclaredOAuthStatus.authState,
+    'missing',
+    '无 oauth 声明时不把默认 kimi-code.json 当认证来源'
+  )
+  assertEq(noDeclaredOAuthStatus.accountLoggedIn, false, '无 oauth 声明时 accountLoggedIn=false')
+
+  // 用户自定义 Kimi/智谱 wrapper 命令必须保留，不能被 "应用 ACP 配置" 删掉
+  const customWrapperCfg = {
+    acp: { enabled: true, backend: 'acpx' },
+    plugins: {
+      entries: {
+        acpx: {
+          enabled: true,
+          config: {
+            agents: {
+              kimi: { command: 'C:/Users/kimi/bin/kimi-wrapper.cmd', args: ['acp'] },
+              zhipu: { command: 'C:/Users/kimi/bin/glm-wrapper.cmd', args: [] }
+            }
+          }
+        }
+      }
+    }
+  }
+  const customWrapperStatus = mods.acp.readAcpStatus(customWrapperCfg, () => false)
+  for (const id of ['kimi', 'zhipu']) {
+    assertEq(
+      customWrapperStatus.agents.find((agent) => agent.id === id)?.commandWarning,
+      undefined,
+      `${id} 的用户自定义 wrapper 不被判为非法命令`
+    )
+  }
+  const customWrapperPatch = mods.acp.buildAcpConfigPatch(customWrapperCfg, customWrapperStatus)
+  assertDeepEq(
+    customWrapperPatch.plugins.entries.acpx.config.agents.kimi,
+    { command: 'C:/Users/kimi/bin/kimi-wrapper.cmd', args: ['acp'] },
+    '应用 ACP 配置保留 Kimi wrapper 命令'
+  )
+  assertDeepEq(
+    customWrapperPatch.plugins.entries.acpx.config.agents.zhipu,
+    { command: 'C:/Users/kimi/bin/glm-wrapper.cmd', args: [] },
+    '应用 ACP 配置保留智谱 wrapper 命令'
+  )
+
+  // 旧 kimi-cli 的 ~/.kimi 在 Kimi Code 2.x 只是迁移来源，不再当 active config
+  const legacyConfigPath = join(kimiShareDir, 'config.toml')
+  const hLegacy = make({
+    fileMap: { [legacyConfigPath]: apiConfig },
+    envMap: { KIMI_SHARE_DIR: kimiShareDir, ARK_API_KEY: apiSecret }
+  })
+  const legacyStatus = await hLegacy.client.detect(target)
+  assertEq(legacyStatus.profilePresent, false, '旧 ~/.kimi 配置不再被当作 active config')
+  assertEq(legacyStatus.authState, 'missing', '旧 ~/.kimi + env 不被误判为 Kimi Code 登录')
+  assert(
+    legacyStatus.hint && legacyStatus.hint.includes('kimi migrate'),
+    '检测到旧 ~/.kimi 时提示 kimi migrate 迁移到 Kimi Code 2.x'
+  )
+  const legacyInit = await hLegacy.client.initialize(target)
+  assert(!legacyInit.ok, '旧 ~/.kimi 配置不能初始化 Kimi Code 2.x')
+  assert(legacyInit.message.includes('kimi migrate'), '旧数据初始化失败消息含迁移指引')
+  assertEq(hLegacy.probeCalls.length, 0, '旧布局不跑探针')
+
+  // 网关 env：Kimi Code 2.x home 钉到真实用户 ~/.kimi-code（HOME 仍便携隔离）
+  const defaults = resolveAcpHarnessHomeEnv({ dataDir, homeDir, env: {} })
+  assertEq(defaults.KIMI_CODE_HOME, kimiCodeHome, 'KIMI_CODE_HOME 默认真实 ~/.kimi-code')
+  assertEq(defaults.KIMI_SHARE_DIR, kimiShareDir, 'KIMI_SHARE_DIR 默认真实 ~/.kimi（旧 CLI/迁移）')
+  const customHomes = resolveAcpHarnessHomeEnv({
+    dataDir,
+    homeDir,
+    env: { KIMI_CODE_HOME: '~\\kimi-custom', KIMI_SHARE_DIR: 'legacy-kimi-custom' }
+  })
+  assertEq(customHomes.KIMI_CODE_HOME, join(homeDir, 'kimi-custom'), 'KIMI_CODE_HOME ~ 展开')
+  assertEq(
+    customHomes.KIMI_SHARE_DIR,
+    resolve(dataDir, 'legacy-kimi-custom'),
+    'KIMI_SHARE_DIR 相对路径以 dataDir 解析'
+  )
+  const prevKimiCodeHome = process.env.KIMI_CODE_HOME
+  const prevKimiShareDir = process.env.KIMI_SHARE_DIR
+  try {
+    delete process.env.KIMI_CODE_HOME
+    delete process.env.KIMI_SHARE_DIR
+    const gatewayEnv = mods.openClawPaths.buildOpenClawEnv(dataDir, 'C:/node/node.exe')
+    assertEq(
+      gatewayEnv.KIMI_CODE_HOME,
+      join(homedir(), '.kimi-code'),
+      'buildOpenClawEnv 注入真实用户 KIMI_CODE_HOME'
+    )
+    assertEq(
+      gatewayEnv.KIMI_SHARE_DIR,
+      join(homedir(), '.kimi'),
+      'buildOpenClawEnv 注入真实用户 KIMI_SHARE_DIR'
+    )
+    const ambientShareDir = resolve(tmpdir(), 'umi-kimi-share-ambient')
+    process.env.KIMI_SHARE_DIR = ambientShareDir
+    assertEq(
+      mods.openClawPaths.buildOpenClawEnv(dataDir, 'C:/node/node.exe').KIMI_SHARE_DIR,
+      ambientShareDir,
+      '显式 KIMI_SHARE_DIR 覆盖仍保留（不落到隔离 HOME）'
+    )
+    assertEq(
+      gatewayEnv.HOME,
+      join(dataDir, 'config').replace(/\\/g, '/'),
+      '网关 HOME 仍是便携隔离目录'
+    )
+  } finally {
+    if (prevKimiCodeHome === undefined) delete process.env.KIMI_CODE_HOME
+    else process.env.KIMI_CODE_HOME = prevKimiCodeHome
+    if (prevKimiShareDir === undefined) delete process.env.KIMI_SHARE_DIR
+    else process.env.KIMI_SHARE_DIR = prevKimiShareDir
+  }
+  return 'Kimi Code harness 与网关 env ✓'
 })
 
 const result = r.toJSON({ bundles })

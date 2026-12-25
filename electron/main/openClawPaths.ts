@@ -367,8 +367,8 @@ export function resolveAcpHarnessHomeEnv(options: {
     QODER_CONFIG_DIR: resolveHomeDirValue(env.QODER_CONFIG_DIR, options.dataDir, homeDir, '.qoder'),
     QODERCN_CONFIG_DIR: resolveHomeDirValue(env.QODERCN_CONFIG_DIR, options.dataDir, homeDir, '.qoder-cn'),
     TRAE_HOME: resolveHomeDirValue(env.TRAE_HOME, options.dataDir, homeDir, '.trae'),
-    // Kimi Code 2.x 读 KIMI_CODE_HOME（默认 ~/.kimi-code）；旧 kimi-cli 读 KIMI_SHARE_DIR（默认 ~/.kimi）。
-    // 网关 HOME 被隔离，两套都钉到真实用户目录，避免 acpx 拉起的 kimi 与宿主 harness 各看一份配置/凭据。
+    // Kimi Code 2.x 读 KIMI_CODE_HOME（默认 ~/.kimi-code）；KIMI_SHARE_DIR/~/.kimi 是旧 kimi-cli 数据目录，
+    // 在 2.x 作为迁移来源。两者都钉到真实用户目录，避免网关隔离 HOME 后旧 CLI/迁移找不到真实数据。
     KIMI_CODE_HOME: resolveHomeDirValue(env.KIMI_CODE_HOME, options.dataDir, homeDir, '.kimi-code'),
     KIMI_SHARE_DIR: resolveHomeDirValue(env.KIMI_SHARE_DIR, options.dataDir, homeDir, '.kimi')
   }

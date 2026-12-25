@@ -32,9 +32,46 @@ export interface AcpAgentDefinition {
   note: string
 }
 
-// 声明式目录：移除 workbuddy（改用独立 codebuddy）；qoder 直接定位国内版 Qoder CN（不回退国际版 qodercli 别名）；
-// 第二梯队候选（gemini/opencode/qwen/kimi/iflow/copilot）用 acpx 内置别名，未安装只展示安装指引绝不写入 config.agents。
+// 声明式目录：数组顺序就是 Agent 管理页展示顺序（DeepSeek Harness → Kimi → 智谱 GLM，其余保持原序）；
+// 移除 workbuddy（改用独立 codebuddy）；qoder 直接定位国内版 Qoder CN（不回退国际版 qodercli 别名）；
+// 第二梯队候选（gemini/opencode/qwen/iflow/copilot）用 acpx 内置别名，未安装只展示安装指引绝不写入 config.agents。
+// zhipu 在 acpx 0.26/0.27 没有内置别名、智谱官方 ZCode 也无 ACP 入口，因此走 ACP Registry 的 glm-acp-agent 自定义桥。
 export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
+  {
+    id: 'dsh',
+    label: 'DeepSeek Harness (DSH)',
+    mode: 'custom',
+    command: 'dsh',
+    args: ['--profile', 'acp'],
+    detect: ['dsh'],
+    supportsHarness: true,
+    installable: false,
+    note: '需本机安装可执行 dsh 并支持 --profile acp（或改用独立 ACP 适配器命令）'
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi Code',
+    mode: 'builtin',
+    command: null,
+    args: ['acp'],
+    detect: ['kimi'],
+    supportsHarness: true,
+    installable: false,
+    installHint: 'npm i -g @moonshot-ai/kimi-code；装后运行 kimi login 完成登录（Kimi Code 2.x 需要 Node.js ≥ 24.15）',
+    note: 'acpx 内置 kimi 别名（kimi acp）；初始化会写入显式 kimi acp 启动项并真跑验证，default_permission_mode 缺省或 manual（Always Ask）才允许，auto/yolo 会被拒绝'
+  },
+  {
+    id: 'zhipu',
+    label: '智谱 GLM',
+    mode: 'custom',
+    command: 'glm-acp-agent',
+    args: [],
+    detect: ['glm-acp-agent'],
+    supportsHarness: false,
+    installable: false,
+    installHint: 'npm i -g glm-acp-agent；在启动 Umi 的环境中设置 Z_AI_API_KEY（智谱 GLM Coding Plan 密钥）；Umi 网关隔离 HOME，不要依赖 glm-acp-agent --setup 的 ~/.config 凭据',
+    note: '智谱官方 ZCode 暂无 ACP 入口；经 ACP Registry 的社区桥 glm-acp-agent 接入 GLM（非智谱官方包），需 Z_AI_API_KEY，不复用 ZCode 登录'
+  },
   {
     id: 'claude',
     label: 'Claude Code',
@@ -80,17 +117,6 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     installable: true,
     installHint: '一键安装官方 TRAE CLI（trae.cn 官方安装脚本）；装后运行 traecli 进入 TUI 用 /login 登录（traecli login status 查状态）',
     note: '国内版 TRAE CLI 2.0（命令为 traecli 而非 trae）；需个人 Lite/Pro/Pro+/Ultra 订阅或企业版资格；主会话强制 default 权限模式，用户级与主 workspace 的危险 approval/sandbox/default_permissions 会被拒绝初始化（其他 workspace/profile 属已知边界；用户 allow 规则/hooks 仍按原生规则生效）'
-  },
-  {
-    id: 'dsh',
-    label: 'DeepSeek Harness (DSH)',
-    mode: 'custom',
-    command: 'dsh',
-    args: ['--profile', 'acp'],
-    detect: ['dsh'],
-    supportsHarness: true,
-    installable: false,
-    note: '需本机安装可执行 dsh 并支持 --profile acp（或改用独立 ACP 适配器命令）'
   },
   {
     id: 'cline',
@@ -151,18 +177,6 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     installable: false,
     installHint: 'npm i -g @qwen-code/qwen-code',
     note: 'acpx 内置 qwen 别名；未安装时仅展示指引，不写入配置'
-  },
-  {
-    id: 'kimi',
-    label: 'Kimi CLI',
-    mode: 'builtin',
-    command: null,
-    args: [],
-    detect: ['kimi'],
-    supportsHarness: false,
-    installable: false,
-    installHint: '安装支持 kimi acp 的官方 Kimi Code CLI',
-    note: 'acpx 内置 kimi 别名；未安装时仅展示指引，不写入配置'
   },
   {
     id: 'iflow',
@@ -334,7 +348,7 @@ export function readAcpStatus(
         label: definition.label,
         mode: 'builtin',
         command: null,
-        args: [],
+        args: [...definition.args],
         detected: Boolean(detectedCommand),
         ...(detectedCommand ? { detectedCommand } : {}),
         configured: true,
@@ -447,8 +461,11 @@ export function readAcpStatus(
     backend === 'acpx' &&
     qoderExclusionPersisted &&
     !qoderProbeUnsafe &&
-    // qoder 在无 CN 配置/检测时会被显式排除；它不应把 Claude/Codex/DSH 的全局 ACP 就绪一起拖死
-    agentsWithSafety.filter((agent) => agent.id !== 'qoder').every((agent) => agent.allowed) &&
+    // qoder 在无 CN 配置/检测时会被显式排除；zhipu 是本版新增的可选社区桥，
+    // 旧显式 allowedAgents 不含它时不应把既有 ACP 拖成未就绪，也不静默把 zhipu 加进白名单。
+    agentsWithSafety
+      .filter((agent) => agent.id !== 'qoder' && agent.id !== 'zhipu')
+      .every((agent) => agent.allowed) &&
     agentsWithSafety.every((agent) => !agent.argsWarning && !agent.commandWarning)
   return {
     acpEnabled,

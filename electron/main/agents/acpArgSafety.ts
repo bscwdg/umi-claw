@@ -1,7 +1,7 @@
-// electron/main/agents/acpArgSafety.ts —— 四个 CLI 型 ACP Agent 的启动参数安全规范化（唯一真源）
+// electron/main/agents/acpArgSafety.ts —— CLI 型 ACP Agent 的启动参数安全规范化（唯一真源）
 //
 // 为什么单独：harness 初始化、readAcpStatus 与 buildAcpConfigPatch 都要用同一套规则判断
-// 「启动参数是否会打开自动审批 / 串到国际版配置 / 用危险沙箱」。四个 CLI 的文档化参数形状不同，
+// 「启动参数是否会打开自动审批 / 串到国际版配置 / 用危险沙箱」。各 CLI 的文档化参数形状不同，
 // 统一收口在这里；任何危险值一律拒绝（ok:false），安全但缺少强制项时补上默认值。
 
 import { commandBasename, isWorkBuddyPrivatePath } from './harnesses/workBuddyPaths'
@@ -51,6 +51,8 @@ const CLINE_SAFE_REASON =
   'Cline 启动参数包含自动批准/配置根覆盖项（禁止 -y/--yolo、--auto-approve true、--auto-approve-all、--config、--data-dir）'
 const CODEBUDDY_SAFE_REASON =
   'CodeBuddy 启动参数包含跳过审批/设置覆盖项（只允许 --permission-mode default 与 --subagent-permission-mode default；禁止 -y、bypassPermissions、auto、--settings、--setting-sources）'
+const KIMI_SAFE_REASON =
+  'Kimi Code 启动参数只允许 kimi acp（禁止 -y/--yolo/--auto/--yes/--auto-approve 以及其它覆盖配置或指定会话的参数）'
 
 function normalizeQoderArgs(args: string[]): AcpArgNormalizeResult {
   const out = [...args]
@@ -309,11 +311,19 @@ function normalizeCodebuddyArgs(args: string[]): AcpArgNormalizeResult {
   return { ok: true, args: out }
 }
 
+function normalizeKimiArgs(args: string[]): AcpArgNormalizeResult {
+  // 默认内置别名本来就是 kimi acp；用户自定义项只接受同一形状，避免借参数开启自动放行或换配置根。
+  if (args.length === 0) return { ok: true, args: [] }
+  if (args.length === 1 && args[0] === 'acp') return { ok: true, args: [...args] }
+  return reject(KIMI_SAFE_REASON)
+}
+
 /** 未知 Agent 返回 null（保持既有 Claude/Codex 等自定义命令原样） */
 export function normalizeAcpAgentArgs(agentId: string, args: string[]): AcpArgNormalizeResult | null {
   if (agentId === 'qoder') return normalizeQoderArgs(args)
   if (agentId === 'trae') return normalizeTraeArgs(args)
   if (agentId === 'cline') return normalizeClineArgs(args)
   if (agentId === 'codebuddy') return normalizeCodebuddyArgs(args)
+  if (agentId === 'kimi') return normalizeKimiArgs(args)
   return null
 }
