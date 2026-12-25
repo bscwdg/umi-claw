@@ -104,6 +104,9 @@
             </template>
           </span>
           <button type="button" class="btn btn-sm" @click="selectAllStates">全选</button>
+          <button type="button" class="btn btn-sm" @click="selectOnlyActiveStates">
+            只看运行中
+          </button>
           <label class="workflow-owner-filter">
             <span class="text-muted text-sm">Owner</span>
             <select v-model="ownerFilter" class="form-select form-select-sm">
@@ -135,7 +138,9 @@
           </button>
         </div>
         <span v-if="snapshotHasMore" class="badge badge-yellow workflow-more-badge">
-          快照还有更多会话未展示
+          快照还有更多会话未展示（已加载 {{ sessions.length }} / 共 {{ snapshotTotal }}<template
+            v-if="snapshotLimit"
+          >，上限 {{ snapshotLimit }}</template>）
         </span>
         <div v-if="!sessions.length" class="workflow-empty">
           <p class="empty-title">暂无会话数据</p>
@@ -143,7 +148,7 @@
         </div>
         <div v-else-if="!filteredSessions.length" class="workflow-empty">
           <p class="empty-title">当前筛选没有会话</p>
-          <p class="empty-desc">默认只显示正在运行的会话；可勾选其他状态或等待会话状态变化。</p>
+          <p class="empty-desc">可勾选其他状态、点「全选」或等待会话状态变化。</p>
         </div>
         <div v-else class="workflow-canvas-scroll">
           <div
@@ -519,7 +524,9 @@ const historyLoaded = new Set<string>()
 const historyInFlight = new Map<string, Promise<void>>()
 const agentInfo = ref<Record<string, WorkflowAgentInfo>>({})
 const acpAgentLabels = ref<Record<string, string>>({})
-const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(['active'])
+const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(
+  FILTER_OPTIONS.map((option) => option.value)
+)
 const selectedKey = ref('')
 const logScope = ref<'all' | 'session'>('all')
 const hoveredKey = ref('')
@@ -529,6 +536,8 @@ let hoverHideTimer: ReturnType<typeof setTimeout> | null = null
 const error = ref('')
 const connection = ref<'connecting' | 'online' | 'offline'>('connecting')
 const snapshotHasMore = ref(false)
+const snapshotTotal = ref(0)
+const snapshotLimit = ref<number | null>(null)
 const routeStatus = ref<WorkflowRouteStatusView | null>(null)
 const expanded = ref(false)
 const logListRef = ref<HTMLOListElement | null>(null)
@@ -701,6 +710,8 @@ const roleLabelMap: Record<string, string> = {
   assistant: '助手',
   system: '系统',
   tool: '工具',
+  toolResult: '工具结果',
+  developer: '开发者',
   custom: '自定义',
   message: '消息'
 }
@@ -990,6 +1001,10 @@ function selectAllStates(): void {
   stateFilter.value = FILTER_OPTIONS.map((option) => option.value)
 }
 
+function selectOnlyActiveStates(): void {
+  stateFilter.value = ['active']
+}
+
 function selectNode(key: string): void {
   selectedKey.value = key
   logScope.value = 'session'
@@ -1089,6 +1104,8 @@ watch(selectedKey, (key) => {
 function applySnapshot(snapshot: WorkflowSnapshotView): void {
   sessions.value = snapshot.sessions
   snapshotHasMore.value = snapshot.hasMore
+  snapshotTotal.value = snapshot.totalCount
+  snapshotLimit.value = snapshot.limitApplied
   pruneHoverState()
   selectFirstIfNeeded()
 }
@@ -1223,6 +1240,8 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
     focusedKey.value = ''
     focusedElement = null
     snapshotHasMore.value = false
+    snapshotTotal.value = 0
+    snapshotLimit.value = null
     return
   }
   if (event.type === 'snapshot') {

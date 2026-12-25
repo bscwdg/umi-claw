@@ -6467,3 +6467,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - P2-1 实时 `messageSeq` 被字符串白名单丢弃、meta id/seq 未回退（属实→顶层数字 `messageSeq` 保留，`message.__openclaw.id/seq` 回退；WF1/WF3 补断言）；P2-2 `agentId` 未绑定快照行可跨 agent 绕过（属实→`knownSessions` 保存 key→agent/session/lifecycle，`agentId` 校验并缺省补齐；WF5 补错 agentId 拒绝/缺省补齐）；P2-3 历史响应真实 `sessionId/sessionInfo.lifecycleRevision` 被丢弃、在途 reset 身份错配（属实→子进程/主进程/页面透传响应身份，与当前快照/会话不一致时拒绝；WF5/U56 补冲突断言）。
 - P3 处置：B0 描述已改为「投影跳过 hidden/tool-only；compaction/reset 由本层过滤」；`fragmentIndex/fallbackIndex` 按响应顺序生成（非 OpenClaw 稳定字段，顺序变化可能重新错配）；`messages.slice(-200)` 可能从 sibling 组中间截断；大历史响应可能触达主进程 1MB stdout 行缓冲、子进程 `requestHistory` 只有静态锁定、缓存组件级/重试按钮可发现性弱、网关错误码统一映射等登记为残余（未修）。
 - 以上修复后再次送同一审查者复核；复核结论与逐条处置见本轮提交信息。
+
+## 2026-12-26 · 完整流程收口：默认全部状态 + 快照截断说明 + 历史角色标签
+
+**诉求**：看多 Agent 流程时默认应看到已完成/异常/待执行等整条链，而不是只剩「运行中」；快照有上限时要知道被截断；历史里的工具结果/开发者角色要可读。
+
+**实现**：
+
+- `src/views/agents/WorkflowPage.vue` 默认状态筛选改为全选 `FILTER_OPTIONS`；筛选栏新增「只看运行中」按钮（`selectOnlyActiveStates`），保留「全选」；空态文案同步。
+- 快照元数据：保存 `totalCount/limitApplied`；`hasMore` 时徽标显示「已加载 N / 共 M，上限 L」，`reset` 清空；`LIST_PARAMS.limit` 维持 100（随包 OpenClaw CLI 文档 `sessions --limit` 默认 100、可传更大值或 `all`，未发现硬上限；这里不放大以避免一次拉更多行、图渲染和 B 批次已登记的 1MB stdout 行缓冲风险，截断由徽标提示）。
+- 历史角色标签补齐 `toolResult`（工具结果）/`developer`（开发者）。
+- 登记 B 复核补充残余：fallback 与原消息同 timestamp 时，若实时原消息先入缓存、之后回补历史，commentary 可能排在 final 后且节点「最近活动」可能选到 commentary；内容完整与去重正确，顺序/摘要优先级留后续优化。
+- 测试 U56：新增已完成会话并断言默认可见；「只看运行中」隐藏、「全选」恢复；自洽截断快照（已加载 6 / 共 7 / 上限 6）断言徽标三段；重挂载后再次发 `reset` 断言徽标与会话清空；角色标签静态锁。测试数不变（agents 66、ui 55）。
+
+**验收**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`agents.accept` 66/66；`ui.accept` 55/55；`check:boundary` 全 0；`check:style-tokens` 通过；`npm run build` 通过。
+
+**未做/后续**：快照仍只取最近 100 条，不做 `sessions.list` 分页/加载更多；>100 个会话时流程图仍不完整，只有徽标提示。默认全选后 `contextSessions` 仍保留「当前筛选的父链上下文」，因此「只看运行中」在有运行中子节点时可能仍显示已完成的父节点（既有策略，按钮文案与可见节点存在差异）；快照 `totalCount/limitApplied` 只在 snapshot 时更新，`session-changed` 新增/删除后徽标总数可能短暂不一致（与既有 `hasMore` 语义一致）。全量 `npm run accept` 留到批次收口在冻结工作树运行后补记。
+
+**对抗审查（§12.1，`workflow-review-b`，base `675fe86`，scope 3 文件）**：
+
+- 首轮结论**可提交**，未发现 P0/P1/P2。P3 处置：PROGRESS 误写 `sessions.list`「响应最多 200」（属实→改为 CLI 文档默认 100、可传更大或 `all`，未发现硬上限；保留 100 的理由改为 payload/1MB stdout/图渲染成本）；U56 截断 fixture `totalCount 7 + limitApplied 100` 不自洽且未测 reset（属实→改为 limitApplied 6、已加载 6/共 7/上限 6，并在重挂载后发 reset 断言徽标与会话清空）；默认全选下「只看运行中」仍保留父链上下文、`totalCount/limitApplied` 只在 snapshot 更新（登记为残余）；C 条目原插在 B 之前（已移到 B 之后）。
+- 以上修订后再次送同一审查者确认；复核结论与逐条处置见本轮提交信息。
