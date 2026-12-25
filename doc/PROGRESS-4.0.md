@@ -6219,3 +6219,29 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 第三轮终审 `b3-review` 亲自复跑 agents 62/62、ui 52/52，确认 P0×2/P1×3/P2×5 与 F1/F2/F3/P3-1 全部真实闭环、无新增 P0/P1/P2，结论 **可提交**；残留仅：指纹为 32 位 djb2 短哈希（低概率碰撞，可后续换 sha1 截断）、F2 真机 `sessions.abort` 链路与 F1 真实点击仍只由 fake/正则覆盖（建议隔离环境真机点一次停止/入列）。
 
 **未做的真机端到端（如实登记）**：本轮 B3 验收全部基于注入 fake call/runner 与源码契约核对，未在真实网关上用真实登录的 ACP harness 跑「enroll→Full 新会话→Gateway `agent`→断言 `:acp:` 键 + `acp` meta→多轮/停止」。原因：需要用户已登录的外部 harness（Claude/Codex/DSH 等）与运行中的网关，且批次 1/2 已登记同类真实模型/权限端到端留待登录后补；生产 CLI 传输的 accepted/final 时序、`sessions.abort` 真停 harness 需在隔离 `dataDir` + 临时 state、不写用户真实 `openclaw.json` 的环境补一次真机验收。
+
+## 2026-12-25 · 修复 Kimi/Trae 一键安装在 Get-FileHash 缺失环境失败（PS5.1 引导加固）
+
+**用户报告**：应用内安装 Kimi Code 失败，官方 `install.ps1` catch 打印 `System.Management.Automation.CommandNotFoundException: 无法将“Get-FileHash”识别为 cmdlet…`（用户贴的是 PS5.1 GBK 错误被按 UTF-8 解码的乱码）。
+
+**根因核查（真实 PS5.1 + Node spawn 复现）**：
+
+- Kimi `install.ps1:76` 的 `Test-Sha256` 用 `(Get-FileHash $file -Algorithm SHA256).Hash.ToLower()` 校验下载二进制；TRAE `install_v2.ps1` 有 9 处 `Get-FileHash`，且**全部是 `-LiteralPath` 形态**（如 `:2476`）。
+- 健康机器上即使进程创建期把 `PSModulePath` 置空，核心 `Microsoft.PowerShell.Utility` 仍可用；但独立审查员在与生产同构的「Node `child_process.spawn` → `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` 重定向 stdio」环境实测发现：当 Windows 用户目录含非 ASCII（本机中文用户名 `遥远而清澈`）时，子进程环境块里的 `PSModulePath` 中文段被 PS5.1 按错误代码页解码成乱码（`C:\Users\ңԶ???峺\...`），导致用户模块目录与自动加载失效，该 Node-spawn PS5.1 里裸 `Get-FileHash` **真实 MISSING** 并抛与用户同源的 CommandNotFoundException（直接在 pwsh7 终端拉 PS5.1、Unicode 环境块正确时则健康）。这解释了为何开发终端无法简单复现。
+
+**修复（`electron/main/agents/acpInstaller.ts`，仅 Windows 脚本安装入口 Kimi/TRAE）**：新增并导出 `buildWindowsInstallCommand(scriptUrl)`，在官方 `irm|iex` 前注入固定常量引导（无外部输入）：
+
+1. UTF-8：`[Console]::OutputEncoding`/`$OutputEncoding` 钉成 UTF-8（try/catch），子进程 stderr 中文错误不再被 Node 按 UTF-8 误读成乱码。
+2. 根因缓解：引导开头把 `Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\Modules'` 幂等补回 `$env:PSModulePath`（`-split ';' -notcontains` 去重，健康机器无害）。
+3. 可调用性探测 + .NET 兜底：建 GUID 空探针文件，用全限定 `Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $probe -Algorithm SHA256 -ErrorAction Stop` **真实调用一次**；任何失败（命令缺失/模块损坏/调用抛错，EAP=Stop 下终止性错误被 catch）置 `$__umiHashOk=$false` 并在 finally 删探针；仅失败时定义 `function global:Get-FileHash`，用 `[System.Security.Cryptography.*]` 计算哈希，输出 `[pscustomobject]@{Algorithm;Hash;Path}`（`.Hash` 64 位小写，对齐原 cmdlet）。
+4. 兜底参数覆盖官方两种调用形态：双参数集 `Path`（Position=0、ValueFromPipeline、ValueFromPipelineByPropertyName）与 `LiteralPath`（`[Alias('PSPath')]`、ValueFromPipelineByPropertyName），`begin/process/end` 管理哈希算法，process 合并 `$LiteralPath + $Path` 逐个 `Resolve-Path -LiteralPath`；支持 SHA1/256/384/512 与管道 `Get-Item | Get-FileHash`。健康机器探测成功则**完全不覆盖**真 cmdlet。
+
+**验收（先断言后实现）**：
+
+- `test/agents.accept.mjs` H15 增补 `buildWindowsInstallCommand` 静态契约断言（System32 Modules 幂等补回、全限定真实探测、LiteralPath/PSPath/管道、.NET SHA、UTF-8、固定官方 URL、无外部输入拼接）；TRAE/Kimi 两个真实 spawn argv 均断言带兜底与 UTF-8。
+- 新增 **H15b**（仅 win32，否则 skip；无 PS5.1 也 skip）：用 `node:child_process.spawnSync` 调真实 `System32\...\powershell.exe`，对真实 `buildWindowsInstallCommand` 产物强制探测失败并把末尾 `irm|iex` 替换为同一临时文件的 位置 / `-LiteralPath` / `Get-Item|Get-FileHash` 管道 三种调用，断言三者哈希都等于 `node:crypto` SHA256 且退出码 0；临时目录 `finally rmSync` 清理。本机实测 H15b PASS（约 0.6s），**agents.accept 63/63**、`typecheck:node` 0、boundary/style-tokens 过。
+- 作者另做进程边界实测：Node `spawn` 传含真实换行/单引号/`$`/双引号的单个 `-Command` argv 给 PS5.1 EXIT 0、内容无损；强制兜底三形态输出与 Node `createHash('sha256')` 逐字节一致；引导整段 `Parser.ParseInput` = OK；健康 PS5.1 下探测成功不注入、真 cmdlet 仍返回 64 位。
+
+**对抗审查（§12.1，独立只读子代理 `kimi-fix-review` 两轮）**：第一轮判 **不可直接提交（P1）**——兜底初版只支持位置 `-Path`，而 TRAE 9 处全用 `-LiteralPath`，故障机上会从 CommandNotFoundException 换成 ParameterBindingException（属实→已修为双参数集 + 管道绑定）；P2-1 探测仅 `Get-Command` 命中不覆盖「命令存在但调用损坏」（属实→升级为全限定真实调用探测）；P2-2 测试仅弱字符串断言（属实→新增真实 PS5.1 spawn 的 H15b）。审查员另独立实测定位「非 ASCII 用户名 PSModulePath 乱码」根因与中文+空格 TEMP 下 H15b 稳定。第二轮复验（esbuild 打包当前源码 + 真 PS5.1 独立 R1–R6 实测）确认 P1/P2-1/P2-2 全部真实修复、多文件数组/无参/参数集互斥行为与真 cmdlet 一致，结论 **可提交**。
+
+**残留 P3（登记接受）**：① 兜底在「管道输入 + 显式 `-LiteralPath/-Path` 同时存在」时会合并哈希两个目标（真 cmdlet 显式参数优先），官方 Kimi/TRAE 脚本无此叠加用法，不触发；② `[Console]::OutputEncoding=UTF8` 只修输出解码，不修复环境变量块里 `PSModulePath` 的历史乱码解码——已用「补回 System32 内置 Modules + 可调用性探测/.NET 兜底」覆盖症状，彻底的 Unicode 环境块治理（Node spawn 前规范化 PSModulePath 或改用 `-EncodedCommand`）留作后续；③ 未真实执行官方安装下载二进制（仅校验链路用本地探针文件验证），真机完整安装仍建议在用户故障机点一次确认。

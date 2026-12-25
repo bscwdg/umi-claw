@@ -7689,8 +7689,26 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
 })
 
 await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单、前缀与不可写失败、服务层并发去重', async () => {
-  const { createAcpInstaller, ACP_INSTALLABLE_IDS } = mods.acpInstaller
+  const { createAcpInstaller, ACP_INSTALLABLE_IDS, buildWindowsInstallCommand } = mods.acpInstaller
   assertEq(typeof createAcpInstaller, 'function', '导出 createAcpInstaller')
+  assertEq(typeof buildWindowsInstallCommand, 'function', '导出 buildWindowsInstallCommand')
+
+  // Kimi/Trae 官方 install.ps1 强依赖 Get-FileHash 做 SHA256（Kimi 位置参数、TRAE -LiteralPath）；
+  // 精简/模块损坏/Node-spawn 非 ASCII PSModulePath 乱码环境会 CommandNotFoundException。
+  // 引导必须：真实调用探测失败才注入 .NET 兜底（支持 Path/LiteralPath/管道），并钉 UTF-8 修乱码。
+  const boot = buildWindowsInstallCommand('https://example.test/install.ps1')
+  assert(boot.includes("Join-Path $env:windir 'System32\\WindowsPowerShell\\v1.0\\Modules'"), '引导幂等补回 System32 内置 Modules（修非 ASCII PSModulePath 乱码导致 Utility 不加载）')
+  assert(boot.includes("($env:PSModulePath -split ';') -notcontains $__umiSysModules"), 'PSModulePath 追加去重，健康机器幂等无害')
+  assert(boot.includes('Microsoft.PowerShell.Utility\\Get-FileHash -LiteralPath $__umiHashProbe'), '用全限定真 cmdlet 做真实可调用性探测（不只 Get-Command）')
+  assert(boot.includes('$__umiHashOk = $false'), '探测失败置标记以注入兜底')
+  assert(boot.includes('function global:Get-FileHash'), '探测失败时注入同名兜底函数')
+  assert(boot.includes("[Parameter(ParameterSetName='LiteralPath'") && boot.includes('[Alias(\'PSPath\')]'), '兜底支持 -LiteralPath 与管道 PSPath（TRAE 全部用 -LiteralPath）')
+  assert(boot.includes("ValueFromPipeline=$true") && boot.includes('process {'), '兜底支持管道输入（begin/process/end）')
+  assert(boot.includes('[System.Security.Cryptography.SHA256]::Create()'), '兜底用 .NET SHA256')
+  assert(boot.includes('[System.BitConverter]::ToString($hash)'), '兜底输出 .Hash 十六进制（对齐 Get-FileHash 形状）')
+  assert(boot.includes("'SHA1'") && boot.includes("'SHA512'"), '兜底兼容 SHA1/384/512 算法参数')
+  assert(boot.includes('[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)'), '钉 UTF-8 输出修复中文错误乱码')
+  assert(boot.includes("irm 'https://example.test/install.ps1' | iex"), '引导末尾执行官方脚本')
   assertDeepEq(
     [...ACP_INSTALLABLE_IDS],
     ['qoder', 'trae', 'cline', 'codebuddy', 'kimi'],
@@ -7791,10 +7809,10 @@ await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单
     const traeResult = await traeWin.install('trae')
     assert(traeResult.ok && traeResult.installed, 'TRAE 安装成功')
     assert(/powershell/i.test(traeCalls[0].command), 'Windows 用 PowerShell 运行官方安装脚本')
-    assert(
-      traeCalls[0].args.some((arg) => arg.includes('https://trae.cn/trae-cli/install_v2.ps1')),
-      'TRAE 安装脚本 URL 固定官方 https'
-    )
+    const traeCommand = traeCalls[0].args.find((arg) => arg.includes('install_v2.ps1')) ?? ''
+    assert(traeCommand.includes('https://trae.cn/trae-cli/install_v2.ps1'), 'TRAE 安装脚本 URL 固定官方 https')
+    assert(traeCommand.includes('function global:Get-FileHash'), 'TRAE Windows 引导带 Get-FileHash 兜底')
+    assert(traeCommand.includes('UTF8Encoding'), 'TRAE Windows 引导钉 UTF-8 输出')
     assertEq(traeCalls[0].options.env.TRAECLI_INSTALL_ASSUME_YES, '1', '非交互安装设 ASSUME_YES')
     assert(
       !('TRAECLI_INSTALL_DIR' in traeCalls[0].options.env) &&
@@ -7852,12 +7870,12 @@ await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单
     const kimiWinResult = await kimiWin.install('kimi')
     assert(kimiWinResult.ok && kimiWinResult.installed, 'Kimi Code 安装成功')
     assert(/powershell/i.test(kimiWinCalls[0].command), 'Kimi Windows 用 PowerShell 跑官方脚本')
-    assert(
-      kimiWinCalls[0].args.some((arg) =>
-        arg.includes('https://code.kimi.com/kimi-code/install.ps1')
-      ),
-      'Kimi 安装脚本 URL 固定官方 code.kimi.com'
-    )
+    const kimiCommand =
+      kimiWinCalls[0].args.find((arg) => arg.includes('code.kimi.com/kimi-code/install.ps1')) ?? ''
+    assert(kimiCommand.includes('https://code.kimi.com/kimi-code/install.ps1'), 'Kimi 安装脚本 URL 固定官方 code.kimi.com')
+    assert(kimiCommand.includes('function global:Get-FileHash'), 'Kimi Windows 引导带 Get-FileHash .NET 兜底（修 CommandNotFoundException）')
+    assert(kimiCommand.includes('SHA256]::Create()'), 'Kimi 引导兜底用 .NET SHA256 完成 checksum 校验')
+    assert(kimiCommand.includes('UTF8Encoding'), 'Kimi 引导钉 UTF-8 输出，错误中文不再乱码')
     assert(
       !('KIMI_INSTALL_DIR' in kimiWinCalls[0].options.env) &&
         !('KIMI_NO_MODIFY_PATH' in kimiWinCalls[0].options.env) &&
@@ -8137,6 +8155,55 @@ await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单
     rmSync(sandbox, { recursive: true, force: true })
   }
   return '应用内一键安装 ✓'
+})
+
+await r.check('H15b', 'Kimi/TRAE 引导：真实 PS5.1 spawn 下 Get-FileHash 兜底支持位置/-LiteralPath/管道', async () => {
+  if (process.platform !== 'win32') return '非 Windows 跳过真实 PowerShell 行为验证'
+  const { spawnSync } = await import('node:child_process')
+  const { createHash } = await import('node:crypto')
+  const { buildWindowsInstallCommand } = mods.acpInstaller
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+  const ps51 = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  if (!existsSync(ps51)) return '未找到 Windows PowerShell 5.1，跳过'
+
+  const dir = mkdtempSync(join(tmpdir(), 'umi-hash-fallback-'))
+  const probe = join(dir, 'probe.bin')
+  writeFileSync(probe, 'literal-path-and-pipeline-check')
+  const expected = createHash('sha256').update(readFileSync(probe)).digest('hex')
+
+  // 生成真实引导命令；强制探测失败（模拟 Get-FileHash 缺失/模块损坏），并把末尾联网 irm|iex
+  // 换成对同一文件的三种调用形态，输出哈希与 Node 参考对比。
+  let command = buildWindowsInstallCommand('https://example.test/install.ps1')
+  command = command.replace(
+    'if (-not $__umiHashOk) {',
+    '$__umiHashOk = $false; if (-not $__umiHashOk) {'
+  )
+  command = command.replace(
+    /; irm '.*?' \| iex$/,
+    `; $a=(Get-FileHash '${probe}' -Algorithm SHA256).Hash.ToLower();` +
+      ` $b=(Get-FileHash -LiteralPath '${probe}' -Algorithm SHA256).Hash.ToLower();` +
+      ` $c=(Get-Item -LiteralPath '${probe}' | Get-FileHash -Algorithm SHA256).Hash.ToLower();` +
+      ` Write-Output ("POS=" + $a); Write-Output ("LIT=" + $b); Write-Output ("PIPE=" + $c);` +
+      ` if ($a -ne '${expected}' -or $b -ne '${expected}' -or $c -ne '${expected}') { exit 7 } else { Write-Output 'HASH_FALLBACK_ALL_FORMS_OK' }`
+  )
+
+  const run = spawnSync(
+    ps51,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+    { encoding: 'utf8', windowsHide: true, timeout: 60_000 }
+  )
+  const stdout = String(run.stdout ?? '')
+  const stderr = String(run.stderr ?? '')
+  try {
+    assertEq(run.status, 0, `PS5.1 spawn 退出码 0（stderr: ${stderr.slice(0, 400)}）`)
+    assert(stdout.includes(`POS=${expected}`), '位置参数形态兜底哈希与 Node sha256 一致')
+    assert(stdout.includes(`LIT=${expected}`), '-LiteralPath 形态（TRAE 用法）兜底哈希一致')
+    assert(stdout.includes(`PIPE=${expected}`), '管道 PSPath 形态兜底哈希一致')
+    assert(stdout.includes('HASH_FALLBACK_ALL_FORMS_OK'), '三种形态全部通过标记')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return '真实 PS5.1 兜底行为 ✓'
 })
 
 await r.check('H16', 'CodeBuddy 凭据路径解析 + 批次 2 网关 env 钉住（TRAECLI_HOME/CLINE_DIR/CODEBUDDY_*）', () => {

@@ -70,6 +70,76 @@ const TRAE_INSTALL_SH = 'https://trae.cn/trae-cli/install_v2.sh'
 const KIMI_INSTALL_PS1 = 'https://code.kimi.com/kimi-code/install.ps1'
 const KIMI_INSTALL_SH = 'https://code.kimi.com/kimi-code/install.sh'
 
+/**
+ * Windows 跑官方 install.ps1 的统一引导前缀（拼在 `-Command` 字符串最前）。
+ *
+ * 两个真机坑（Kimi/Trae 的 install.ps1 都用 Get-FileHash 做 SHA256 校验，调用形态不同：
+ * Kimi 用位置参数 `Get-FileHash $f -Algorithm`，TRAE 9 处全用 `Get-FileHash -LiteralPath $f`）：
+ *  1) Node/Electron spawn 出的 PS 5.1 在「非 ASCII 用户名 + 重定向环境块」时，PSModulePath
+ *     里的中文用户模块目录可能乱码、Microsoft.PowerShell.Utility 不自动加载，于是
+ *     Get-FileHash 抛 CommandNotFoundException（用户实测乱码同源）；精简系统/杀软篡改模块目录/
+ *     模块损坏也会让该命令缺失或「Get-Command 命中但调用失败」。这里先做一次真实可调用性探测，
+ *     失败才注入同名 .NET 兜底函数（同时支持 -Path 位置参数、-LiteralPath 与管道 PSPath），
+ *     输出形状与 Get-FileHash 一致（.Hash）；健康机器探测成功，完全不覆盖原 cmdlet。
+ *  2) PS 5.1 重定向输出默认按系统 ANSI(GBK) 编码，Node 按 UTF-8 解码导致中文错误乱码；
+ *     显式把 Output/[Console] 编码钉成 UTF-8，错误详情可被正确展示与脱敏。
+ *
+ * 全部是固定常量，不含用户输入；各片段用真实换行拼接（spawn 以单个 argv 传 -Command，
+ * 不经 shell，换行安全），保证 `[CmdletBinding()] param()` 是函数块首条语句。
+ */
+const WINDOWS_PS_BOOTSTRAP = [
+  "$ErrorActionPreference='Stop'",
+  '[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12',
+  "try { [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false) } catch {}",
+  // 根治一类真实环境问题：Node/Electron 重定向 spawn 时，PS5.1 可能把含非 ASCII（中文用户名）
+  // 的 PSModulePath 按错误代码页解码成乱码，导致 System32 内置模块目录丢失、Microsoft.PowerShell.Utility
+  // 不自动加载（Get-FileHash CommandNotFound 同源）。把系统内置 Modules 目录幂等补回（纯增量，健康机无害）。
+  "$__umiSysModules = Join-Path $env:windir 'System32\\WindowsPowerShell\\v1.0\\Modules'",
+  "if (($env:PSModulePath -split ';') -notcontains $__umiSysModules) { $env:PSModulePath = ($__umiSysModules + ';' + $env:PSModulePath) }",
+  // 真实可调用性探测：建一个空文件并用全限定内置 cmdlet 算哈希；任何失败（命令缺失/模块损坏）
+  // 都把标记置 false，从而注入 .NET 兜底。健康机器这一步成功，不覆盖原命令。
+  '$__umiHashProbe = Join-Path $env:TEMP ("umi-hash-probe-" + [guid]::NewGuid().ToString("N"))',
+  '$__umiHashOk = $false',
+  'try { [System.IO.File]::WriteAllText($__umiHashProbe, ""); [void](Microsoft.PowerShell.Utility\\Get-FileHash -LiteralPath $__umiHashProbe -Algorithm SHA256 -ErrorAction Stop); $__umiHashOk = $true } catch { $__umiHashOk = $false }',
+  'finally { try { Remove-Item -LiteralPath $__umiHashProbe -Force -ErrorAction SilentlyContinue } catch {} }',
+  'if (-not $__umiHashOk) {',
+  '  function global:Get-FileHash {',
+  '    [CmdletBinding(DefaultParameterSetName="Path")]',
+  "    param([Parameter(Position=0,ParameterSetName='Path',ValueFromPipeline=$true,ValueFromPipelineByPropertyName=$true)][string[]]$Path,",
+  "          [Parameter(ParameterSetName='LiteralPath',ValueFromPipelineByPropertyName=$true)][Alias('PSPath')][string[]]$LiteralPath,",
+  "          [string]$Algorithm='SHA256')",
+  '    begin {',
+  '      $algo = switch ($Algorithm.ToUpperInvariant()) {',
+  "        'SHA1' { [System.Security.Cryptography.SHA1]::Create() }",
+  "        'SHA256' { [System.Security.Cryptography.SHA256]::Create() }",
+  "        'SHA384' { [System.Security.Cryptography.SHA384]::Create() }",
+  "        'SHA512' { [System.Security.Cryptography.SHA512]::Create() }",
+  '        default { throw "unsupported hash algorithm: $Algorithm" }',
+  '      }',
+  '    }',
+  '    process {',
+  '      $targets = @()',
+  '      if ($LiteralPath) { $targets += $LiteralPath }',
+  // 管道绑定的 PSPath 可能带 `Microsoft.PowerShell.Core\FileSystem::` 前缀，Resolve-Path -LiteralPath 能处理。
+  '      if ($Path) { $targets += $Path }',
+  '      foreach ($p in $targets) {',
+  '        $resolved = (Resolve-Path -LiteralPath $p).ProviderPath',
+  '        $fs = [System.IO.File]::OpenRead($resolved)',
+  '        try { $hash = $algo.ComputeHash($fs) } finally { $fs.Dispose() }',
+  "        $hex = ([System.BitConverter]::ToString($hash) -replace '-','').ToLowerInvariant()",
+  '        [pscustomobject]@{ Algorithm=$Algorithm.ToUpperInvariant(); Hash=$hex; Path=$resolved }',
+  '      }',
+  '    }',
+  '    end { $algo.Dispose() }',
+  '  }',
+  '}'
+].join('\n')
+
+/** 构造 Windows PowerShell 5.1 执行官方安装脚本的 `-Command`（含引导 + irm|iex） */
+export function buildWindowsInstallCommand(scriptUrl: string): string {
+  return `${WINDOWS_PS_BOOTSTRAP}; irm '${scriptUrl}' | iex`
+}
+
 function appendTail(current: string, chunk: string): string {
   const next = current + chunk
   return next.length > MAX_CAPTURE_CHARS ? next.slice(next.length - MAX_CAPTURE_CHARS) : next
@@ -294,7 +364,7 @@ export function createAcpInstaller(options: AcpInstallerOptions): AcpInstaller {
             '-ExecutionPolicy',
             'Bypass',
             '-Command',
-            `$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm '${TRAE_INSTALL_PS1}' | iex`
+            buildWindowsInstallCommand(TRAE_INSTALL_PS1)
           ]
         } else {
           command = 'sh'
@@ -333,7 +403,7 @@ export function createAcpInstaller(options: AcpInstallerOptions): AcpInstaller {
             '-ExecutionPolicy',
             'Bypass',
             '-Command',
-            `$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm '${KIMI_INSTALL_PS1}' | iex`
+            buildWindowsInstallCommand(KIMI_INSTALL_PS1)
           ]
         } else {
           command = 'sh'
