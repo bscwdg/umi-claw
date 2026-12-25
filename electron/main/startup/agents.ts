@@ -84,6 +84,8 @@ export function registerAgentsStartup(
     gatewayUrl: () => `ws://127.0.0.1:${configManager.getConfig().port || 3213}`,
     gatewayToken: () => readGatewayToken(configManager.getDataDir()),
     openClawPackageJson: () => openClawPaths.openClawPackageJson(configManager.getDataDir()),
+    acpStateDbPath: () =>
+      join(openClawPaths.configDir(configManager.getDataDir()), 'state', 'openclaw.sqlite'),
     logger: (line) => console.log(line),
     onEvent: (event) => {
       const win = getMainWindow()

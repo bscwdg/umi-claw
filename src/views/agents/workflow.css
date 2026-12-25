@@ -112,6 +112,13 @@
   flex-wrap: wrap;
 }
 
+.workflow-card-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
 .workflow-card-head h2,
 .workflow-detail h2 {
   margin: 0;
@@ -222,7 +229,7 @@
 .workflow-node {
   position: absolute;
   width: 240px;
-  height: 96px;
+  height: 132px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -307,6 +314,56 @@
   white-space: nowrap;
 }
 
+.workflow-node-agent-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.workflow-node-agent-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-node-task,
+.workflow-node-activity {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+}
+
+.workflow-node-task {
+  color: var(--text-secondary);
+}
+
+.workflow-node-activity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-primary);
+}
+
+.workflow-node-activity-label {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.workflow-node-activity-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .workflow-fields {
   display: grid;
   grid-template-columns: 1fr;
@@ -368,6 +425,32 @@
 
 .workflow-log-empty {
   padding: var(--space-3) 0;
+}
+
+.workflow-log-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.workflow-log-scope-active {
+  border-color: var(--accent);
+  background: var(--accent-muted);
+  color: var(--accent-text, var(--accent));
+}
+
+.workflow-log-session {
+  flex: 0 0 auto;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
 }
 
 .workflow-log-list {
@@ -479,16 +562,60 @@
 }
 
 .workflow-node-owner {
-  margin-top: 2px;
+  flex: 0 0 auto;
+  max-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 撑满应用：固定在标题栏以下的应用内容区，避免盖住窗口控制按钮 */
+.workflow-main-grid.workflow-main-grid-expanded {
+  position: fixed;
+  top: var(--titlebar-h);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-banner);
+  margin: 0;
+  padding: var(--space-4);
+  background: var(--bg-base);
+  overflow: hidden;
+  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
+  align-items: stretch;
+}
+
+.workflow-main-grid.workflow-main-grid-expanded .workflow-graph-card,
+.workflow-main-grid.workflow-main-grid-expanded .workflow-logs {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workflow-main-grid.workflow-main-grid-expanded .workflow-graph-card {
+  min-width: 0;
+}
+
+.workflow-main-grid.workflow-main-grid-expanded .workflow-canvas-scroll {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+
+.workflow-main-grid.workflow-main-grid-expanded .workflow-log-list {
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 @media (max-width: 1100px) {
   .workflow-main-grid,
   .workflow-bottom-grid {
     grid-template-columns: 1fr;
+  }
+
+  .workflow-main-grid.workflow-main-grid-expanded {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1.6fr) minmax(0, 1fr);
   }
 
   .workflow-owner-filter {

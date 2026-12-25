@@ -48,18 +48,47 @@
       </div>
     </div>
 
-    <div class="workflow-main-grid">
+    <div class="workflow-main-grid" :class="{ 'workflow-main-grid-expanded': expanded }">
       <section class="card workflow-graph-card">
         <div class="workflow-card-head">
           <div>
             <h2>实时流程图</h2>
             <p class="text-muted text-sm">连线表示父子 / 子代理派生关系；点击节点查看详情</p>
           </div>
-          <div class="workflow-legend" aria-label="节点状态图例">
-            <span><i class="workflow-dot workflow-dot-active"></i>运行中</span>
-            <span><i class="workflow-dot workflow-dot-done"></i>已完成</span>
-            <span><i class="workflow-dot workflow-dot-idle"></i>待执行</span>
-            <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
+          <div class="workflow-card-tools">
+            <div class="workflow-legend" aria-label="节点状态图例">
+              <span><i class="workflow-dot workflow-dot-active"></i>运行中</span>
+              <span><i class="workflow-dot workflow-dot-done"></i>已完成</span>
+              <span><i class="workflow-dot workflow-dot-idle"></i>待执行</span>
+              <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm btn-icon"
+              :aria-label="expanded ? '还原流程图' : '撑满应用显示流程图'"
+              :aria-pressed="expanded"
+              :title="expanded ? '还原流程图（Esc）' : '撑满应用显示流程图'"
+              @click="toggleExpanded"
+            >
+              <svg v-if="expanded" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                <path
+                  d="M8 6h4V2M6 8H2v4M12 2 8.5 5.5M2 12l3.5-3.5"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <svg v-else width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                <path
+                  d="M8 2h4v4M6 12H2V8M12 2 8.5 5.5M2 12l3.5-3.5"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
           </div>
         </div>
         <div class="workflow-filter-row" role="group" aria-label="流程状态筛选">
@@ -154,18 +183,39 @@
               @mouseleave="scheduleHideHover"
               @focus="focusNode(item.node.session.key, $event)"
               @blur="blurNode"
-              @click="selectedKey = item.node.session.key"
-              @keydown.enter.prevent="selectedKey = item.node.session.key"
-              @keydown.space.prevent="selectedKey = item.node.session.key"
+              @click="selectNode(item.node.session.key)"
+              @keydown.enter.prevent="selectNode(item.node.session.key)"
+              @keydown.space.prevent="selectNode(item.node.session.key)"
             >
               <div class="workflow-node-head">
-                <strong class="workflow-node-agent">{{ item.node.session.agentId }}</strong>
+                <strong class="workflow-node-agent" :title="item.node.session.agentId">
+                  {{ agentDisplayName(item.node.session) }}
+                </strong>
                 <span class="workflow-node-status">{{ statusLabel(item.node.session) }}</span>
               </div>
-              <div v-if="item.node.session.ownerLabel" class="workflow-node-owner text-muted text-sm">
-                Owner：{{ item.node.session.ownerLabel }}
+              <div
+                v-if="agentDisplayMeta(item.node.session) || item.node.session.ownerLabel"
+                class="workflow-node-agent-meta"
+              >
+                <span
+                  v-if="agentDisplayMeta(item.node.session)"
+                  class="workflow-node-agent-meta-text"
+                >
+                  {{ agentDisplayMeta(item.node.session) }}
+                </span>
+                <span v-if="item.node.session.ownerLabel" class="workflow-node-owner">
+                  Owner：{{ item.node.session.ownerLabel }}
+                </span>
               </div>
-              <div class="workflow-node-meta">{{ sessionLabel(item.node.session) }}</div>
+              <div class="workflow-node-task" :title="item.node.session.key">
+                任务：{{ sessionTaskLabel(item.node.session) }}
+              </div>
+              <div class="workflow-node-activity" :title="latestActivityTitle(item.node.session)">
+                <span class="workflow-node-activity-label">最新</span>
+                <span class="workflow-node-activity-text">
+                  {{ latestActivityText(item.node.session) }}
+                </span>
+              </div>
               <div class="workflow-node-meta">
                 {{ formatTokens(item.node.session.totalTokens) }} Token · 深度 {{ item.node.depth }}
               </div>
@@ -181,17 +231,30 @@
           @mouseleave="scheduleHideHover"
         >
           <div class="workflow-hover-head">
-            <strong>{{ hoveredSession.agentId }}</strong>
+            <strong>{{ agentDisplayName(hoveredSession) }}</strong>
             <span class="workflow-node-status">{{ statusLabel(hoveredSession) }}</span>
           </div>
           <p class="workflow-hover-title workflow-break">
-            {{ hoveredSession.label || '未命名会话' }}
+            {{ sessionTaskLabel(hoveredSession) }}
           </p>
           <p class="workflow-hover-key workflow-break">{{ hoveredSession.key }}</p>
           <dl class="workflow-fields">
             <div>
+              <dt>Agent</dt>
+              <dd class="workflow-break">
+                {{ hoveredSession.agentId }}
+                <template v-if="agentDisplayMeta(hoveredSession)">
+                  · {{ agentDisplayMeta(hoveredSession) }}
+                </template>
+              </dd>
+            </div>
+            <div>
               <dt>模型</dt>
               <dd>{{ formatModel(hoveredSession) }}</dd>
+            </div>
+            <div>
+              <dt>最近活动</dt>
+              <dd class="workflow-break">{{ latestActivityText(hoveredSession) }}</dd>
             </div>
             <div>
               <dt>Token</dt>
@@ -224,18 +287,52 @@
         <div class="workflow-card-head">
           <div>
             <h2>实时日志</h2>
-            <p class="text-muted text-sm">来自 session.message 事件（最多保留 200 条）</p>
+            <p class="text-muted text-sm">
+              来自 session.message 事件（按会话保留最近 {{ WORKFLOW_LOG_LIMIT_PER_SESSION }} 条，全局最多
+              {{ WORKFLOW_LOG_LIMIT_TOTAL }} 条）
+            </p>
           </div>
-          <span class="badge">自动滚动</span>
+          <div class="workflow-log-tools" role="group" aria-label="日志范围">
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="{ 'workflow-log-scope-active': logScope === 'all' }"
+              :aria-pressed="logScope === 'all'"
+              @click="logScope = 'all'"
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="{ 'workflow-log-scope-active': logScope === 'session' }"
+              :aria-pressed="logScope === 'session'"
+              :disabled="!selected"
+              @click="logScope = 'session'"
+            >
+              当前会话
+            </button>
+          </div>
         </div>
-        <p v-if="!logs.length" class="text-muted text-sm workflow-log-empty">
-          暂无消息事件；会话产生新消息时会实时出现在这里。
+        <p v-if="!visibleLogs.length" class="text-muted text-sm workflow-log-empty">
+          {{ logEmptyText }}
         </p>
         <ol v-else ref="logListRef" class="workflow-log-list">
-          <li v-for="entry in logs" :key="entry.id" class="workflow-log-item">
+          <li
+            v-for="(entry, index) in visibleLogs"
+            :key="logEntryKey(entry, index)"
+            class="workflow-log-item"
+          >
             <span class="workflow-log-time">{{ formatTime(entry.at) }}</span>
             <span class="workflow-log-role">{{ roleLabel(entry.role) }}</span>
             <span class="workflow-log-agent">{{ entry.agentId || '未知 Agent' }}</span>
+            <span
+              v-if="logScope === 'all'"
+              class="workflow-log-session"
+              :title="entry.sessionKey"
+            >
+              {{ logSessionLabel(entry.sessionKey) }}
+            </span>
             <span class="workflow-log-text">{{ entry.text }}</span>
           </li>
         </ol>
@@ -284,7 +381,14 @@
           <dl class="workflow-fields">
             <div>
               <dt>Agent / Owner</dt>
-              <dd>{{ selected.agentId }}<template v-if="selected.ownerLabel"> · {{ selected.ownerLabel }}</template></dd>
+              <dd>
+                {{ agentDisplayName(selected) }}
+                <template v-if="agentDisplayName(selected) !== selected.agentId">
+                  （{{ selected.agentId }}）
+                </template>
+                <template v-if="agentDisplayMeta(selected)"> · {{ agentDisplayMeta(selected) }}</template>
+                <template v-if="selected.ownerLabel"> · {{ selected.ownerLabel }}</template>
+              </dd>
             </div>
             <div>
               <dt>Owner 类型</dt>
@@ -322,7 +426,7 @@
           <dl class="workflow-fields">
             <div>
               <dt>会话</dt>
-              <dd class="workflow-break">{{ selected.label || selected.key }}</dd>
+              <dd class="workflow-break">{{ sessionTaskLabel(selected) }}</dd>
             </div>
             <div>
               <dt>会话键</dt>
@@ -355,6 +459,17 @@ import {
   type WorkflowGraphNode,
   type WorkflowOwnerGroup
 } from '../../../electron/shared/agentsWorkflow'
+import {
+  clipWorkflowLogText,
+  filterWorkflowLogsBySession,
+  latestWorkflowActivity,
+  WORKFLOW_LOG_LIMIT_PER_SESSION,
+  WORKFLOW_LOG_LIMIT_TOTAL,
+  WORKFLOW_LOG_UNKNOWN_SESSION,
+  workflowLogPreview,
+  type WorkflowLogEntry
+} from '../../../electron/shared/agentsWorkflowLogs'
+import { appendWorkflowLogCache, getWorkflowLogCache } from './workflowLogCache'
 import type {
   WorkflowEventView,
   WorkflowMessageView,
@@ -363,22 +478,23 @@ import type {
   WorkflowRouteStatusView
 } from '../../../electron/main/agents/workflow'
 
-interface WorkflowLogEntry extends WorkflowMessageView {
-  id: string
-}
-
 interface PositionedNode {
   node: WorkflowGraphNode<WorkflowSessionView>
   x: number
   y: number
 }
 
+interface WorkflowAgentInfo {
+  name?: string
+  acpAgent?: string
+  isSystemAgent?: boolean
+}
+
 const NODE_WIDTH = 240
-const NODE_HEIGHT = 96
+const NODE_HEIGHT = 132
 const COLUMN_GAP = 56
 const ROW_GAP = 14
 const PADDING = 16
-const MAX_LOGS = 200
 const FILTER_OPTIONS: Array<{
   value: 'active' | 'done' | 'idle' | 'error'
   label: string
@@ -390,9 +506,12 @@ const FILTER_OPTIONS: Array<{
 ]
 
 const sessions = ref<WorkflowSessionView[]>([])
-const logs = ref<WorkflowLogEntry[]>([])
+const logs = ref<WorkflowLogEntry[]>(getWorkflowLogCache())
+const agentInfo = ref<Record<string, WorkflowAgentInfo>>({})
+const acpAgentLabels = ref<Record<string, string>>({})
 const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(['active'])
 const selectedKey = ref('')
+const logScope = ref<'all' | 'session'>('all')
 const hoveredKey = ref('')
 const focusedKey = ref('')
 const hoverCardStyle = ref<Record<string, string>>({})
@@ -401,10 +520,13 @@ const error = ref('')
 const connection = ref<'connecting' | 'online' | 'offline'>('connecting')
 const snapshotHasMore = ref(false)
 const routeStatus = ref<WorkflowRouteStatusView | null>(null)
+const expanded = ref(false)
 const logListRef = ref<HTMLOListElement | null>(null)
 let workflowCleanup: (() => void) | null = null
-let logSeq = 0
 let focusedElement: HTMLElement | null = null
+let previousBodyOverflow = ''
+let previousContentOverflow = ''
+let scrollLockElement: HTMLElement | null = null
 
 const ownerFilter = ref('')
 const filteredSessions = computed(() =>
@@ -452,6 +574,25 @@ const stats = computed(() => summarizeWorkflow(filteredSessions.value))
 const selected = computed(
   () => contextSessions.value.find((session) => session.key === selectedKey.value) ?? null
 )
+const visibleLogs = computed(() =>
+  logScope.value === 'session' && selected.value
+    ? filterWorkflowLogsBySession(logs.value, selected.value.key)
+    : logs.value
+)
+const latestActivityBySession = computed(() => {
+  const bySession = new Map<string, WorkflowLogEntry>()
+  const keys = new Set(logs.value.map((entry) => entry.sessionKey))
+  for (const key of keys) {
+    const latest = latestWorkflowActivity(logs.value, key)
+    if (latest) bySession.set(key, latest)
+  }
+  return bySession
+})
+const logEmptyText = computed(() =>
+  logScope.value === 'session' && selected.value
+    ? '当前会话还没有收到消息事件；该节点产生新消息时会实时出现在这里。'
+    : '暂无消息事件；会话产生新消息时会实时出现在这里。'
+)
 // hover 优先于 focus：点击节点会原生 focus，之后 hover 其它节点仍应显示被 hover 的内容
 const activeHoverKey = computed(() => hoveredKey.value || focusedKey.value)
 const hoveredSession = computed(
@@ -464,11 +605,13 @@ const currentSession = computed(
     filteredSessions.value[0] ??
     null
 )
-const currentAgentLabel = computed(() => currentSession.value?.agentId ?? '—')
+const currentAgentLabel = computed(() =>
+  currentSession.value ? agentDisplayName(currentSession.value) : '—'
+)
 const currentSessionLabel = computed(() => {
   const session = currentSession.value
   if (!session) return '暂无会话'
-  return session.label || session.key
+  return sessionTaskLabel(session)
 })
 
 const connectionText = computed(() => {
@@ -593,15 +736,113 @@ function statusLabel(session: WorkflowSessionView): string {
   return isActive(session) ? '运行中' : '空闲'
 }
 
-function sessionLabel(session: WorkflowSessionView): string {
-  return session.label || session.key
+function sessionTaskLabel(session: WorkflowSessionView): string {
+  return session.label || session.displayName || session.derivedTitle || '未命名会话'
+}
+
+function agentDisplayName(session: WorkflowSessionView | null): string {
+  if (!session) return '未知 Agent'
+  const harness = session.acp?.agent
+  if (harness) return acpAgentLabels.value[harness] || harness
+  if (!session.agentId) return '未知 Agent'
+  return agentInfo.value[session.agentId]?.name || session.agentId
+}
+
+function agentDisplayMeta(session: WorkflowSessionView): string {
+  const info = agentInfo.value[session.agentId]
+  const parts: string[] = []
+  if (session.acp?.agent) {
+    const harness = session.acp.agent
+    const label = acpAgentLabels.value[harness]
+    if (label && label !== harness) parts.push(harness)
+    parts.push('ACP')
+    if (session.acp.backend) parts.push(session.acp.backend)
+    return parts.join(' · ')
+  }
+  if (info?.name && info.name !== session.agentId) parts.push(session.agentId)
+  if (info?.acpAgent) {
+    parts.push(info.acpAgent === session.agentId ? 'ACP' : `ACP · ${info.acpAgent}`)
+  }
+  if (info?.isSystemAgent) parts.push('协调者')
+  return parts.join(' · ')
+}
+
+interface LatestActivityView {
+  text: string
+  full: string
+}
+
+function logActivityView(entry: WorkflowLogEntry): LatestActivityView {
+  const preview = workflowLogPreview(entry, 60)
+  return {
+    text: preview ? `${roleLabel(entry.role)}：${preview}` : `（${roleLabel(entry.role)}）`,
+    full: `${roleLabel(entry.role)}：${workflowLogPreview(entry, 200)}`
+  }
+}
+
+function assistantActivityView(text: string): LatestActivityView {
+  return {
+    text: `助手：${clipWorkflowLogText(text, 60)}`,
+    full: `最近助手消息：${clipWorkflowLogText(text, 200)}`
+  }
+}
+
+function previewActivityView(text: string): LatestActivityView {
+  return {
+    text: `消息：${clipWorkflowLogText(text, 60)}`,
+    full: `最近消息：${clipWorkflowLogText(text, 200)}`
+  }
+}
+
+function latestActivityView(session: WorkflowSessionView): LatestActivityView | null {
+  const entry = latestActivityBySession.value.get(session.key)
+  const assistant = session.lastAssistantMessage
+  const assistantText = assistant?.text
+  const preview = session.lastMessagePreview
+  type Candidate = { kind: 'entry' | 'assistant' | 'preview'; at?: number }
+  const candidates: Candidate[] = []
+  if (entry) candidates.push({ kind: 'entry', at: entry.at })
+  if (assistantText) candidates.push({ kind: 'assistant', at: assistant?.timestamp })
+  if (preview) candidates.push({ kind: 'preview', at: session.updatedAt })
+  const timed = candidates.filter(
+    (candidate): candidate is Candidate & { at: number } =>
+      typeof candidate.at === 'number' && Number.isFinite(candidate.at)
+  )
+  if (timed.length) {
+    const priority: Record<Candidate['kind'], number> = { entry: 2, assistant: 1, preview: 0 }
+    const chosen = [...timed].sort(
+      (left, right) => right.at - left.at || priority[right.kind] - priority[left.kind]
+    )[0]
+    if (chosen.kind === 'preview' && preview) return previewActivityView(preview)
+    if (chosen.kind === 'assistant' && assistantText) return assistantActivityView(assistantText)
+    if (chosen.kind === 'entry' && entry) return logActivityView(entry)
+  }
+  if (entry) return logActivityView(entry)
+  if (assistantText) return assistantActivityView(assistantText)
+  if (preview) return previewActivityView(preview)
+  return null
+}
+
+function latestActivityText(session: WorkflowSessionView): string {
+  return latestActivityView(session)?.text ?? '暂无活动'
+}
+
+function latestActivityTitle(session: WorkflowSessionView): string {
+  return latestActivityView(session)?.full ?? '暂无活动（等待该会话产生消息）'
 }
 
 function nodeTooltip(session: WorkflowSessionView): string {
   return [
-    `Agent/Owner：${session.ownerLabel ? `${session.agentId}（${session.ownerLabel}）` : session.agentId}`,
+    `Agent：${agentDisplayName(session)}${agentDisplayMeta(session) ? `（${agentDisplayMeta(session)}）` : ''}`,
+    `会话 Agent ID：${session.agentId}${session.ownerLabel ? ` · Owner：${session.ownerLabel}` : ''}`,
+    `ACP harness：${
+      session.acp?.agent
+        ? [session.acp.agent, session.acp.backend, session.acp.mode].filter(Boolean).join(' · ')
+        : '—'
+    }`,
     `状态：${statusLabel(session)}`,
-    `标题/会话：${sessionLabel(session)}`,
+    `任务：${sessionTaskLabel(session)}`,
+    `最近活动：${latestActivityText(session)}`,
     `会话键：${session.key}`,
     `模型：${formatModel(session)}`,
     `Token：${formatTokens(session.totalTokens)}（上下文 ${formatTokens(session.contextTokens)}）`,
@@ -648,6 +889,36 @@ function roleLabel(role: string): string {
 
 function errorMessage(value: unknown, fallback: string): string {
   return value instanceof Error && value.message ? value.message : fallback
+}
+
+async function loadAgentInfo(): Promise<void> {
+  try {
+    const roster = await window.api.agents.roster()
+    const map: Record<string, WorkflowAgentInfo> = {}
+    for (const agent of roster?.agents ?? []) {
+      if (!agent?.id) continue
+      map[agent.id] = {
+        ...(agent.name && agent.name !== agent.id ? { name: agent.name } : {}),
+        ...(agent.runtime?.kind === 'acp'
+          ? { acpAgent: agent.runtime.acpAgent || agent.id }
+          : {}),
+        ...(agent.isSystemAgent ? { isSystemAgent: true } : {})
+      }
+    }
+    agentInfo.value = map
+  } catch {
+    /* 名册不可用不影响实时流程图；节点退回显示 agentId */
+  }
+  try {
+    const acpStatus = await window.api.agents.acp.status()
+    const labels: Record<string, string> = {}
+    for (const agent of acpStatus?.agents ?? []) {
+      if (agent?.id && agent.label) labels[agent.id] = agent.label
+    }
+    acpAgentLabels.value = labels
+  } catch {
+    /* ACP 目录不可用时 ACP 节点退回显示 acp.agent */
+  }
 }
 
 function cancelHideHover(): void {
@@ -703,6 +974,33 @@ function selectAllStates(): void {
   stateFilter.value = FILTER_OPTIONS.map((option) => option.value)
 }
 
+function selectNode(key: string): void {
+  selectedKey.value = key
+  logScope.value = 'session'
+}
+
+function logEntryKey(entry: WorkflowLogEntry, index: number): string {
+  const identity =
+    entry.messageId ?? (entry.messageSeq !== undefined ? `seq:${entry.messageSeq}` : 'local')
+  return `${entry.sessionKey}|${identity}|${entry.at ?? 0}|${index}`
+}
+
+function logSessionLabel(key: string): string {
+  if (!key || key === WORKFLOW_LOG_UNKNOWN_SESSION) return '未知会话'
+  const session = sessions.value.find((item) => item.key === key)
+  return session ? sessionTaskLabel(session) : key
+}
+
+function toggleExpanded(): void {
+  expanded.value = !expanded.value
+}
+
+function handleExpandedKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !expanded.value) return
+  event.preventDefault()
+  expanded.value = false
+}
+
 function pruneHoverState(): void {
   const keys = new Set(contextSessions.value.map((session) => session.key))
   if (hoveredKey.value && !keys.has(hoveredKey.value)) hoveredKey.value = ''
@@ -727,7 +1025,7 @@ function selectFirstIfNeeded(): void {
 }
 
 watch(
-  stateFilter,
+  [stateFilter, ownerFilter],
   () => {
     cancelHideHover()
     hoveredKey.value = ''
@@ -736,6 +1034,33 @@ watch(
     selectFirstIfNeeded()
   }
 )
+
+/** 真实滚动容器是 App 的 .content（html/body/#app 本来就 overflow:hidden）；两处都锁并恢复 */
+function applyBackgroundScrollLock(locked: boolean): void {
+  if (typeof document === 'undefined') return
+  if (locked) {
+    const content = document.querySelector<HTMLElement>('.content')
+    if (content) {
+      scrollLockElement = content
+      previousContentOverflow = content.style.overflowY
+      content.style.overflowY = 'hidden'
+    }
+    if (document.body?.style) {
+      previousBodyOverflow = document.body.style.overflow
+      document.body.style.overflow = 'hidden'
+    }
+    return
+  }
+  if (scrollLockElement) {
+    scrollLockElement.style.overflowY = previousContentOverflow
+    scrollLockElement = null
+  }
+  if (document.body?.style) document.body.style.overflow = previousBodyOverflow
+}
+
+watch(expanded, (value) => {
+  applyBackgroundScrollLock(value)
+})
 
 function applySnapshot(snapshot: WorkflowSnapshotView): void {
   sessions.value = snapshot.sessions
@@ -769,12 +1094,22 @@ function handleSessionChanged(change: {
 }
 
 function pushLog(message: WorkflowMessageView): void {
-  const entry: WorkflowLogEntry = {
-    ...message,
-    text: message.text || `（${roleLabel(message.role)}）`,
-    id: `${message.messageId ?? 'msg'}-${(logSeq += 1)}`
-  }
-  logs.value = [...logs.value.slice(-(MAX_LOGS - 1)), entry]
+  const session = message.key
+    ? sessions.value.find((item) => item.key === message.key)
+    : undefined
+  logs.value = appendWorkflowLogCache(
+    [
+      {
+        ...message,
+        text: message.text || `（${roleLabel(message.role)}）`,
+        ...(session?.sessionId ? { sessionId: session.sessionId } : {}),
+        ...(session?.lifecycleRevision
+          ? { lifecycleRevision: session.lifecycleRevision }
+          : {})
+      }
+    ],
+    'live'
+  )
   void nextTick(() => {
     if (logListRef.value) logListRef.value.scrollTop = logListRef.value.scrollHeight
   })
@@ -794,6 +1129,7 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
     connection.value = 'connecting'
     sessions.value = []
     selectedKey.value = ''
+    logScope.value = 'all'
     cancelHideHover()
     hoveredKey.value = ''
     focusedKey.value = ''
@@ -852,15 +1188,19 @@ async function openWeb(): Promise<void> {
 
 onMounted(() => {
   workflowCleanup = window.api.agents.workflow.onEvent(handleWorkflowEvent)
+  window.addEventListener('keydown', handleExpandedKeydown)
   window.addEventListener('scroll', handleViewportChange, true)
   window.addEventListener('resize', handleViewportChange)
+  void loadAgentInfo()
   void refresh()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleExpandedKeydown)
   window.removeEventListener('scroll', handleViewportChange, true)
   window.removeEventListener('resize', handleViewportChange)
   cancelHideHover()
+  if (expanded.value) applyBackgroundScrollLock(false)
   workflowCleanup?.()
   workflowCleanup = null
   void window.api.agents.workflow.stop().catch(() => {

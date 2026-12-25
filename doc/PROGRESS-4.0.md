@@ -6411,3 +6411,26 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **验收**：`typecheck:node` 0 错；`agents.accept` 63/63；`npm run build` 通过（ui.accept 未受本次改动影响，上一轮 54/54）。
 
 **对抗审查（§12.1，`pending-review`，与上一节同一轮 scope）**：无 P0/P1 阻塞项；P2 项均按上一节处置。接受登记：同账号登出重登旧成功记录会恢复 ready；哈希字段多于身份判定字段（若 CLI 后续在 token 刷新时顺带补 account 形状字段仍可能使指纹变化，待后续收敛/加回归）。未在真机重新初始化（旧失败指纹随算法变化不再匹配，用户下次点「初始化 WorkBuddy」即可）。
+
+## 2026-12-26 · 实时工作流可读性：撑满应用 + 按会话日志缓存 + 节点显示 Agent/任务/最新活动
+
+**用户诉求**：实时流程图不能只有框线，要能看清哪个 Agent 在做什么、点节点看该任务日志、日志有缓存，并支持撑满应用。
+
+**实现（批次 A）**：
+
+- 撑满应用：`src/views/agents/WorkflowPage.vue` 标题栏新增 inline SVG 图标按钮（`aria-label` 撑满/还原、`aria-pressed`、`title`）；点击把 `.workflow-main-grid` 固定覆盖标题栏以下的应用内容区（`top: var(--titlebar-h)`），图与日志双栏保留；Esc 退出、锁 App 真实滚动容器 `.content` 与 `body`（`html/body/#app` 本来 overflow hidden）、卸载时恢复；样式在 `src/views/agents/workflow.css`。
+- 日志：新增 `electron/shared/agentsWorkflowLogs.ts` 纯函数（按 `sessionKey` 归桶、`sessionId`/`lifecycleRevision`/`messageId`/`messageSeq` 作用域去重、按时间稳定排序、每会话 200/全局 2000 上限、过滤/最近活动/预览截断；时间戳支持 ISO 字符串转毫秒）；新增 `src/views/agents/workflowLogCache.ts` 模块级内存缓存（不落盘、不用 `localStorage`，应用退出即清空）；页面实时消息与缓存共用（实时消息带当前会话 `sessionId/lifecycleRevision`），点节点后日志范围切到「当前会话」，提供「全部/当前会话」切换，全部模式日志显示会话归属；节点最近活动在日志缓存与快照 `lastAssistantMessage`/`lastMessagePreview`（按 `updatedAt` 时间）之间取新。
+- 节点 Agent 身份：本机网关 2026.12.18 的 `GatewaySessionRow`/`SessionRowSchema` **不暴露 `acp`**（首轮审查 P0）；实测 ACP 会话 key 为 `agent:main:acp:<uuid>`、agentId 全是 `main`，真正 harness 在 `<dataDir>/config/.openclaw/state/openclaw.sqlite` 的 `acp_sessions` 表（本机 11 行：claude/codex/dsh/qoder/workbuddy-desktop，`session_key` 为 `@acp:v1:<base64(JSON)>`）。新增 `resources/workflow-acp-meta.mjs` 只读该表（fail-open，node:sqlite）；`resources/workflow-route.mjs` 在快照与会话变更时刷新并用 `attachAcpMeta` 给会话行补 `acp.{agent,backend,mode,state}`；`workflow-route-lib.mjs` 仍保留行上 acp 白名单兼容未来版本；`electron/main/services/workflowRoute.ts` 把 state DB 路径经 `UMI_WORKFLOW_ACP_DB_PATH` 传给子进程，`startup/agents.ts` 注入真实路径；`workflow.ts` 归一化 `acp`。页面 `window.api.agents.acp.status()` 只负责 harness 展示标签，`window.api.agents.roster()` 负责普通 Agent 名册名/协调者标记；节点优先显示 harness 展示名，无 acp meta 时退回名册名/agentId。节点显示「Agent 展示名 + 状态」「Agent 元信息 + Owner」「任务：label→displayName→derivedTitle→未命名会话」「最新：日志缓存/快照最近消息」「Token·深度」，高度 96→132；hover/详情同步显示 Agent 展示名、harness 与最近活动，详情 Agent/Owner 显示展示名 + 原始 id。
+- 任务/最近消息：`resources/workflow-route.mjs` 的 `sessions.subscribe` 参数增加 `includeDerivedTitles` / `includeLastMessage`（转录派生字段是 opt-in）；`pickSessionRow` 保留 `displayName/derivedTitle/lastMessagePreview/lastAssistantMessage/lifecycleRevision`，`workflow.ts` 归一化；ACP 子会话 `label/displayName` 常为空时靠 derivedTitle 与最近助手消息补充可读性。
+- 测试：`test/agents.accept.mjs` 新增 WF8（日志纯函数归桶/去重/上限/最近活动/预览/生命周期作用域）、WF9（内存缓存跨调用保留/清空）、WF10（临时 SQLite 真测只读 acp_sessions → harness 映射）；WF1/WF2/WF3/B3W2/WF7 增 ISO 时间戳、`lifecycleRevision`、`acp`、标题/最近消息字段归一化与白名单、订阅开关、state DB 路径/env/读取器断言；`test/ui.accept.mjs` 新增 U56（真挂载 WorkflowPage：ACP harness 展示名/derivedTitle 任务/快照最近活动、点节点日志过滤、全部恢复、Owner 过滤后选中回落到 ops 且日志切换、较新快照/实时消息覆盖旧缓存、user-only `lastMessagePreview` 覆盖旧缓存、图标撑满/锁 `.content`/Esc 还原、组件卸载重挂载后内存缓存仍在；fixture 的 `acp.agent=claude/dsh` 与 SQLite 补齐结果同形，读取器本身由 WF10 覆盖，页面 fixture 不经过子进程）；`test/_ui.mjs` 给挂载宿主补 window 事件监听与 `document.body.style` 支持。
+
+**验收**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`agents.accept` 66/66；`ui.accept` 55/55；`check:boundary` 全 0；`check:style-tokens` 通过；`npm run build` 通过。
+
+**未做/后续**：网关历史回补（`chat.history`）为批次 B；默认状态筛选仍只勾「运行中」、快照上限 100 仍是现状（批次 C 再收口）；节点「任务」仍是 `label/displayName/derivedTitle` 或未命名会话，最近活动来自日志缓存或快照 `lastAssistantMessage`/`lastMessagePreview`，不是网关独立任务字段。
+
+**对抗审查（§12.1，`workflow-review-a`，base `bc3d401`）**：
+
+- 首轮判**不可提交**：P0 网关行无 acp 字段，ACP harness 分支在真实网关上不可达（属实→改为只读 `state/openclaw.sqlite` 的 `acp_sessions`，见上；补 WF10 临时库真测与真实编码键样本）；P1 只锁 body 未锁真实滚动容器 `.content`（属实→锁 `.content` + body，U56 增 `.content` overflow 断言并更正本节措辞）。
+- P2-1 旧日志缓存覆盖较新快照最近消息（属实→日志 `at`、`lastAssistantMessage.timestamp`、`lastMessagePreview` 的 `updatedAt` 三者统一比较取新，无缓存日志时同样比较；U56 增快照/实时双向、user-only 预览、无缓存时新预览覆盖旧 assistant 断言）；P2-2 去重身份缺会话生命周期（属实→日志作用域加 `sessionId/lifecycleRevision`，WF8 增同 seq 不同生命周期保留断言）；P2-3 Owner 筛选后 `selectedKey` 悬空（属实→`[stateFilter, ownerFilter]` 共同校准选中，`visibleLogs` 改用 `selected`，U56 增 ops Owner 过滤行为断言）。
+- 接受残差（P3）：旧生命周期日志按每会话 200 上限淘汰、不做显式清理；`workflow-acp-meta` 读取失败保留上一份 Map（stale-tolerant）；`acp_sessions` 同网关键重复时后写覆盖（当前表主键唯一、实测 11 键 0 重复）；U56 的 ACP 行不经子进程真实读取（由 WF10/B3W2 分层覆盖）；撑满时组件卸载恢复未单测（只测 Esc）；`lastMessagePreview` 用 `updatedAt` 近似时间，元数据更新可能让它比实际预览消息时间更晚；大日志量下 `latestActivityBySession`/merge 仍为全量遍历（2000 条上限内）；全屏 overlay 未做焦点陷阱/`aria-modal`；ACP 工具步骤历史（`chat.history` 跳过 tool-only 行）留待后续；`chat.history` 历史回补为批次 B，届时历史消息必须带同 `sessionId/lifecycleRevision` 以与实时缓存去重。
+- 以上修复后再次送同一审查者复核；复核结论与逐条处置见本轮提交信息。

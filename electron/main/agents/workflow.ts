@@ -14,6 +14,27 @@ export interface WorkflowSessionView extends AgentSessionView {
   hasActiveRun?: boolean
   activeRunIds?: string[]
   subagentRunState?: string
+  /** ACP harness 元数据（sessions_spawn 的 ACP 会话 agentId 全是 main，真正执行者是 acp.agent） */
+  acp?: WorkflowAcpMetaView
+  /** 会话行 opt-in 的展示标题/最近消息（sessions.subscribe includeDerivedTitles/includeLastMessage） */
+  displayName?: string
+  derivedTitle?: string
+  lastMessagePreview?: string
+  lastAssistantMessage?: WorkflowLastAssistantMessageView
+  /** 会话生命周期版本（/clear 可能保留 sessionId 但改变 lifecycleRevision，日志去重需要） */
+  lifecycleRevision?: string
+}
+
+export interface WorkflowAcpMetaView {
+  agent?: string
+  backend?: string
+  mode?: string
+  state?: string
+}
+
+export interface WorkflowLastAssistantMessageView {
+  text?: string
+  timestamp?: number
 }
 
 export interface WorkflowSnapshotView {
@@ -82,6 +103,38 @@ function readSessionExtras(raw: unknown, base: AgentSessionView): WorkflowSessio
   }
   const runState = asString(record.subagentRunState)
   if (runState) view.subagentRunState = runState
+  const acpRecord = asRecord(record.acp)
+  if (acpRecord) {
+    const acp: WorkflowAcpMetaView = {}
+    const agent = asString(acpRecord.agent)
+    const backend = asString(acpRecord.backend)
+    const mode = asString(acpRecord.mode)
+    const state = asString(acpRecord.state)
+    if (agent) acp.agent = agent.slice(0, 64)
+    if (backend) acp.backend = backend.slice(0, 32)
+    if (mode) acp.mode = mode.slice(0, 16)
+    if (state) acp.state = state.slice(0, 32)
+    if (Object.keys(acp).length) view.acp = acp
+  }
+  const displayName = asString(record.displayName)
+  if (displayName) view.displayName = displayName.slice(0, 500)
+  const derivedTitle = asString(record.derivedTitle)
+  if (derivedTitle) view.derivedTitle = derivedTitle.slice(0, 500)
+  const lastMessagePreview = asString(record.lastMessagePreview)
+  if (lastMessagePreview) view.lastMessagePreview = lastMessagePreview.slice(0, 2048)
+  const lastAssistant = asRecord(record.lastAssistantMessage)
+  if (lastAssistant) {
+    const lastAssistantText = asString(lastAssistant.text)
+    const lastAssistantTimestamp = asFiniteNumber(lastAssistant.timestamp)
+    if (lastAssistantText || lastAssistantTimestamp !== undefined) {
+      view.lastAssistantMessage = {
+        ...(lastAssistantText ? { text: lastAssistantText.slice(0, 2048) } : {}),
+        ...(lastAssistantTimestamp !== undefined ? { timestamp: lastAssistantTimestamp } : {})
+      }
+    }
+  }
+  const lifecycleRevision = asString(record.lifecycleRevision)
+  if (lifecycleRevision) view.lifecycleRevision = lifecycleRevision.slice(0, 128)
   return view
 }
 
@@ -160,10 +213,10 @@ export function mapWorkflowMessage(payload: unknown): WorkflowMessageView {
   const role = asString(message.role) ?? asString(root.reason) ?? 'message'
   const text = clipWorkflowText(readMessageText(message.content))
   const at =
-    asFiniteNumber(message.timestamp) ??
-    asFiniteNumber(message.createdAt) ??
-    asFiniteNumber(root.ts) ??
-    asFiniteNumber(root.at)
+    asTimestamp(message.timestamp) ??
+    asTimestamp(message.createdAt) ??
+    asTimestamp(root.ts) ??
+    asTimestamp(root.at)
   const messageId = asString(message.id) ?? asString(root.messageId)
   const messageSeq = asFiniteNumber(message.seq) ?? asFiniteNumber(root.messageSeq)
   return {
@@ -175,4 +228,14 @@ export function mapWorkflowMessage(payload: unknown): WorkflowMessageView {
     ...(messageId ? { messageId } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {})
   }
+}
+
+/** transcript 里的 timestamp 是 ISO 字符串，事件里可能是毫秒数；统一取毫秒 */
+function asTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value) {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return undefined
 }

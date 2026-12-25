@@ -11,16 +11,39 @@
 //   - 订阅响应前到达的 session 事件先入队，快照发出后再补发，避免丢事件/乱序覆盖。
 
 import {
+  attachAcpMeta,
   classifyWorkflowEvent,
   sanitizeWorkflowEvent,
   sanitizeWorkflowSnapshot
 } from './workflow-route-lib.mjs'
+import { createAcpMetaReader } from './workflow-acp-meta.mjs'
 import { resolveGatewayClientVersion } from './gateway-client-version.mjs'
 
 const url = process.env.UMI_WORKFLOW_GATEWAY_URL || 'ws://127.0.0.1:3213'
 const token = process.env.UMI_WORKFLOW_GATEWAY_TOKEN || ''
 const RECONNECT_STEPS = [1000, 2000, 5000, 10000, 30000]
-const LIST_PARAMS = { limit: 100, includeMessageBodies: true }
+// includeDerivedTitles / includeLastMessage：会话标题与最近消息是 opt-in 的转录派生字段；
+// 不开的话 ACP 子会话（label/displayName 都为空）在图上只剩会话键，看不出在做什么。
+const LIST_PARAMS = {
+  limit: 100,
+  includeMessageBodies: true,
+  includeDerivedTitles: true,
+  includeLastMessage: true
+}
+
+// 网关会话行（2026.12.18 的 GatewaySessionRow/SessionRowSchema）不暴露 ACP harness；
+// acp_sessions 在 OpenClaw state DB 里，session_key 是 @acp:v1:<base64(JSON 数组)>。
+// 只读该表，读不到/旧版本没有表时 fail-open，工作流照常显示（只是没有 harness 标签）。
+const acpMetaReader = createAcpMetaReader(process.env.UMI_WORKFLOW_ACP_DB_PATH || '')
+let acpMetaBySession = new Map()
+
+function refreshAcpMeta() {
+  acpMetaBySession = acpMetaReader.refresh()
+}
+
+function enrichRow(row) {
+  return attachAcpMeta(row, acpMetaBySession)
+}
 
 let ws = null
 let closed = false
@@ -43,7 +66,7 @@ function emit(message) {
   }
 }
 
-function send(method, params = {}) {
+function send(method, params = {}, timeoutMs = 15000) {
   if (!ws || ws.readyState !== 1) return Promise.reject(new Error('not connected'))
   const id = String(nextId++)
   ws.send(JSON.stringify({ type: 'req', id, method, params }))
@@ -51,7 +74,7 @@ function send(method, params = {}) {
     const timer = setTimeout(() => {
       responses.delete(id)
       reject(new Error('rpc timeout'))
-    }, 15000)
+    }, timeoutMs)
     responses.set(id, { resolve, reject, timer })
   })
 }
@@ -86,7 +109,19 @@ function handleEvent(data) {
     void subscribe()
     return
   }
-  forwardEvent(classified.type, sanitizeWorkflowEvent(classified.type, classified.payload))
+  const sanitized = sanitizeWorkflowEvent(classified.type, classified.payload)
+  if (classified.type === 'session-changed') {
+    const rows = [sanitized.session, ...(Array.isArray(sanitized.ancestorSessions) ? sanitized.ancestorSessions : [])]
+      .filter((row) => row && typeof row.key === 'string' && row.key.includes(':acp:'))
+    if (rows.length) {
+      refreshAcpMeta()
+      if (sanitized.session) sanitized.session = enrichRow(sanitized.session)
+      if (Array.isArray(sanitized.ancestorSessions)) {
+        sanitized.ancestorSessions = sanitized.ancestorSessions.map((row) => enrichRow(row))
+      }
+    }
+  }
+  forwardEvent(classified.type, sanitized)
 }
 
 async function subscribe() {
@@ -98,9 +133,12 @@ async function subscribe() {
     subscribeRetryTimer = null
   }
   try {
-    const result = await send('sessions.subscribe', LIST_PARAMS)
+    const result = await send('sessions.subscribe', LIST_PARAMS, 30000)
     if (seq !== subscribeSeq) return
-    emit({ type: 'snapshot', payload: sanitizeWorkflowSnapshot(result ?? {}) })
+    refreshAcpMeta()
+    const snapshot = sanitizeWorkflowSnapshot(result ?? {})
+    snapshot.list.sessions = snapshot.list.sessions.map((row) => enrichRow(row))
+    emit({ type: 'snapshot', payload: snapshot })
     snapshotReady = true
     reconnectIndex = 0
     const queued = eventQueue
@@ -258,6 +296,7 @@ function shutdown() {
   } catch {
     // ignore
   }
+  acpMetaReader.close()
   process.exit(0)
 }
 

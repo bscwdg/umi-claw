@@ -23,6 +23,8 @@ export interface WorkflowRouteDeps {
   gatewayToken: () => string
   /** 已安装 OpenClaw 的 package.json 路径；子进程每次握手读取版本，避免写死旧客户端版本 */
   openClawPackageJson: () => string
+  /** OpenClaw state DB（只读 acp_sessions；缺省时子进程不读 ACP 元数据，harness 标签退化） */
+  acpStateDbPath?: () => string
   spawn?: (command: string, args: string[], options: Record<string, unknown>) => ChildProcessWithoutNullStreams
   logger?: (line: string) => void
   restartDelayMs?: number
@@ -72,7 +74,8 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
             USERPROFILE: process.env.USERPROFILE,
             UMI_WORKFLOW_GATEWAY_URL: deps.gatewayUrl(),
             UMI_WORKFLOW_GATEWAY_TOKEN: deps.gatewayToken(),
-            UMI_OPENCLAW_PACKAGE_JSON: deps.openClawPackageJson()
+            UMI_OPENCLAW_PACKAGE_JSON: deps.openClawPackageJson(),
+            UMI_WORKFLOW_ACP_DB_PATH: deps.acpStateDbPath?.() ?? ''
           } as NodeJS.ProcessEnv,
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true
