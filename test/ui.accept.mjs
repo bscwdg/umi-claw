@@ -4102,6 +4102,10 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     '节点显示任务标题与最近活动'
   )
   assert(
+    wfSrc.includes("toolResult: '工具结果'") && wfSrc.includes("developer: '开发者'"),
+    '历史工具/开发者角色有中文标签'
+  )
+  assert(
     wfSrc.includes('[stateFilter, ownerFilter]') &&
       wfSrc.includes('logScope.value === \'session\' && selected.value'),
     'Owner 筛选变化同样校准选中节点；当前筛选丢失选中时日志回退'
@@ -4320,11 +4324,21 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
             lastMessagePreview: '新的用户指令',
             totalTokens: 100,
             updatedAt: 500
+          },
+          {
+            agentId: 'main',
+            key: 'agent:main:done',
+            sessionId: 'sid-done',
+            lifecycleRevision: 'lr-done',
+            label: '已完成任务',
+            status: 'done',
+            totalTokens: 50,
+            updatedAt: 400
           }
         ],
-        totalCount: 5,
-        limitApplied: 100,
-        hasMore: false
+        totalCount: 7,
+        limitApplied: 6,
+        hasMore: true
       }
     })
     await ticks()
@@ -4340,6 +4354,23 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       snapshotHtml.includes('新的用户指令') && !snapshotHtml.includes('旧的助手输出'),
       '无缓存日志时也按时间选最新：新 lastMessagePreview 覆盖旧 lastAssistantMessage'
     )
+    assert(snapshotHtml.includes('已完成任务'), '默认显示全部状态：已完成会话可见')
+    assert(
+      snapshotHtml.includes('已加载 6') &&
+        snapshotHtml.includes('共 7') &&
+        snapshotHtml.includes('上限 6'),
+      '快照截断说明显示已加载/总数/上限'
+    )
+    const onlyActiveBtn = buttons(res.root).find((node) => textOf(node).includes('只看运行中'))
+    assert(onlyActiveBtn, '存在「只看运行中」筛选按钮')
+    onlyActiveBtn.props.onClick()
+    await ticks()
+    assert(!serialize(res.root).includes('已完成任务'), '只看运行中隐藏已完成会话')
+    const allStatesBtn = buttons(res.root).find((node) => textOf(node).includes('全选'))
+    assert(allStatesBtn, '存在「全选」状态按钮')
+    allStatesBtn.props.onClick()
+    await ticks()
+    assert(serialize(res.root).includes('已完成任务'), '全选恢复已完成会话')
 
     emit({
       type: 'session-message',
@@ -4601,6 +4632,40 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       cachedHtml.includes('正在运行 npm test') && cachedHtml.includes('运维日志'),
       '应用内日志缓存跨页面重挂载保留'
     )
+    assertEq(emitted.length, 1, '重挂载后重新订阅工作流事件')
+    const emitRemount = (event) => emitted.forEach((cb) => cb(event))
+    emitRemount({
+      type: 'snapshot',
+      snapshot: {
+        sessions: [
+          {
+            agentId: 'main',
+            key: 'agent:main:root',
+            sessionId: 'sid-root',
+            lifecycleRevision: 'lr-root',
+            label: '调度多 Agent',
+            status: 'active',
+            updatedAt: 900
+          }
+        ],
+        totalCount: 2,
+        limitApplied: 1,
+        hasMore: true
+      }
+    })
+    await ticks()
+    const remountSnapshotHtml = serialize(remount.root)
+    assert(
+      remountSnapshotHtml.includes('已加载 1') && remountSnapshotHtml.includes('上限 1'),
+      '重挂载后快照截断徽标仍显示已加载/上限'
+    )
+    emitRemount({ type: 'reset' })
+    await ticks()
+    assert(
+      !serialize(remount.root).includes('快照还有更多会话未展示'),
+      'reset 清除快照截断徽标'
+    )
+    assert(!serialize(remount.root).includes('调度多 Agent'), 'reset 清空会话')
   } finally {
     activeApp.unmount()
     if (documentQueryPatched && globalThis.document) {
