@@ -3774,7 +3774,19 @@ await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP 
   assert(
     pageSrc.includes('class="agents-acp-title-row"') &&
       /class="agents-acp-help"[\s\S]{0,400}?agents-acp-help-trigger/.test(pageSrc),
-    'ACP 标题右侧有问号帮助入口（标题行 + 帮助容器 + 按钮）'
+    'ACP 标题右侧有帮助入口（标题行 + 帮助容器 + 按钮）'
+  )
+  assert(
+    /class="btn btn-icon btn-sm agents-acp-help-trigger"[\s\S]{0,400}?<svg[\s\S]{0,300}?<circle/.test(
+      pageSrc
+    ) && !/agents-acp-help-trigger[\s\S]{0,300}?>\s*\?\s*</.test(pageSrc),
+    '帮助按钮使用内联信息图标（非裸问号字符）'
+  )
+  assert(
+    /class="btn btn-icon btn-sm agents-acp-help-trigger"[^>]*aria-label="这些按钮分别做什么？"[\s\S]{0,400}?<svg[^>]*aria-hidden="true"[^>]*focusable="false"/.test(
+      pageSrc
+    ),
+    '帮助按钮保留可访问名称，装饰性 SVG 对读屏隐藏'
   )
   assert(pageSrc.includes('这些按钮分别做什么？'), '帮助内容标题说明两个动作')
   assert(pageSrc.includes('v-if="acpHelpVisible"'), '帮助浮层默认按需渲染，不常驻占位')
@@ -3828,7 +3840,28 @@ await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP 
     /\.agents-acp-help-popover::before\s*\{[^}]*height:\s*var\(--space-2\)/s.test(agentsCss),
     '按钮与浮层之间有悬停鼠标桥'
   )
-  assert(/\.agents-acp-help-trigger\s*\{[^}]*border-radius:\s*50%/s.test(agentsCss), '问号按钮为圆形图标')
+  assert(/\.agents-acp-help-trigger\s*\{[^}]*border-radius:\s*50%/s.test(agentsCss), '帮助按钮热区保持圆形')
+  assert(
+    /\.agents-acp-help-trigger\s*\{[^}]*border-color:\s*transparent[^}]*background:\s*transparent/s.test(
+      agentsCss
+    ),
+    '帮助按钮隐藏外层圆环（透明边框/背景），只显示信息图标'
+  )
+  assert(
+    /\.agents-acp-help-trigger\[aria-expanded='true'\]\s*\{[^}]*border-color:\s*transparent[^}]*background:\s*transparent/s.test(
+      agentsCss
+    ),
+    'hover/展开态也保持外层圆环透明'
+  )
+  assert(
+    /\.agents-acp-title-row\s*\{[^}]*gap:\s*var\(--space-1\)/s.test(agentsCss) &&
+      /\.agents-acp-help \.agents-acp-help-trigger\s*\{[^}]*justify-content:\s*flex-start/s.test(agentsCss),
+    '帮助图标贴近标题左侧（收紧标题行间距并在热区内左对齐）'
+  )
+  assert(
+    /\.agents-acp-help-trigger svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/s.test(agentsCss),
+    '帮助按钮内联 SVG 图标尺寸固定'
+  )
   assert(/\.agents-acp-help-trigger\s*\{[^}]*cursor:\s*pointer/s.test(agentsCss), '可点击帮助按钮使用 pointer 光标')
   // 对抗复审 F1：performCreateAgent 会 reset 清空 pending，必须在调用前保存局部变量再续跑
   assert(

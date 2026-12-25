@@ -840,6 +840,19 @@ try {
       appSrc.includes('v-if="runtimeProbeBanner.canReinstall"'),
       '重装按钮按 canReinstall 条件显示'
     )
+    assert(
+      appSrc.includes('function dismissRuntimeProbe(') &&
+        appSrc.includes('aria-label="关闭提示"') &&
+        appSrc.includes('runtimeProbeDismissedKey'),
+      '运行时探针失败横幅提供关闭按钮，关闭后同一失败不会在后续轮询重新弹出'
+    )
+    assert(
+      appSrc.includes('if (runtimeProbeDismissedKey.value === key) return') &&
+        appSrc.includes('runtimeProbeCurrentKey.value = key') &&
+        appSrc.includes('runtimeProbeDismissedKey.value = runtimeProbeCurrentKey.value') &&
+        appSrc.includes("runtimeProbeDismissedKey.value = ''"),
+      '关闭逻辑锁定：同 key 提前返回、dismiss 写入 key、探针恢复 ok 清空'
+    )
   })
 
   await r.check('N15', '旧网关复用完整性门槛仅限 Windows：非 Windows 不因 unknown/缺字段永久拒绝', async () => {

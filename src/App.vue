@@ -127,6 +127,15 @@
       >
         {{ runtimeReinstalling ? '重装中…' : '重装运行环境' }}
       </button>
+      <button
+        type="button"
+        class="btn btn-icon btn-sm"
+        title="关闭提示"
+        aria-label="关闭提示"
+        @click="dismissRuntimeProbe"
+      >
+        ✕
+      </button>
     </div>
 
     <!-- 冷启动向导（弹窗形态；走完或逐步跳过才关，只出现一次） -->
@@ -240,6 +249,8 @@ const importFailures = ref<ImportFailure[]>([])
 // 4.2 B2：便携 Node 写入探针失败时的横幅（低完整性 / 目录只读 → 数据库写不进去）
 const runtimeProbeBanner = ref<RuntimeProbeBannerView | null>(null)
 const runtimeReinstalling = ref(false)
+const runtimeProbeDismissedKey = ref('')
+const runtimeProbeCurrentKey = ref('')
 
 /** 读一次探针结果；失败才显示横幅（成功静默） */
 async function refreshRuntimeProbe(): Promise<void> {
@@ -247,12 +258,23 @@ async function refreshRuntimeProbe(): Promise<void> {
     const probe = await api.env.runtimeProbe()
     if (!probe || probe.ok) {
       runtimeProbeBanner.value = null
+      runtimeProbeDismissedKey.value = ''
+      runtimeProbeCurrentKey.value = ''
       return
     }
+    const key = `${probe.reason}|${probe.detail ?? ''}`
+    if (runtimeProbeDismissedKey.value === key) return
+    runtimeProbeCurrentKey.value = key
     runtimeProbeBanner.value = buildRuntimeProbeBanner(probe.reason, probe.detail)
   } catch {
     // 探测本身失败不打扰用户：横幅是增强提示，不是主流程
   }
+}
+
+function dismissRuntimeProbe(): void {
+  if (!runtimeProbeBanner.value) return
+  runtimeProbeDismissedKey.value = runtimeProbeCurrentKey.value
+  runtimeProbeBanner.value = null
 }
 
 /** 一键重装运行环境：复用既有的 env:update（会先停网关、装完恢复） */
@@ -778,6 +800,9 @@ async function onAgreementAgreed(): Promise<void> {
 .app-banner {
   border-radius: 0;
   justify-content: space-between;
+}
+.app-banner > .btn:not(.btn-icon) {
+  margin-left: auto;
 }
 .import-banner-text {
   overflow: hidden;

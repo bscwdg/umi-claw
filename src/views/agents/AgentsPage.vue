@@ -42,7 +42,17 @@
                 aria-label="这些按钮分别做什么？"
                 @click="toggleAcpHelpPin"
               >
-                ?
+                <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.4" />
+                  <circle cx="8" cy="5.2" r="0.9" fill="currentColor" stroke="none" />
+                  <path
+                    d="M8 7.7v3.4"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                  />
+                </svg>
               </button>
               <div
                 v-if="acpHelpVisible"

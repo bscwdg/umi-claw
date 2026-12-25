@@ -6353,3 +6353,16 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **审查元数据**：scope 为 B 的 5 个文件 / 10 个 hunk（`AgentsPage.vue` 帮助浮层、`agents.css`、`test/ui.accept.mjs` U53、`doc/PROGRESS-4.0.md` 本段、`docs/ui-style-guide.md` 例外登记）；base commit `d1dd690`；冻结方式为 patch 应用快照只读审查；A/B 在 `AgentsPage.vue`、`test/ui.accept.mjs`、`doc/PROGRESS-4.0.md`、`docs/ui-style-guide.md` 同文件不同 hunk（A 为向导按钮/安装编排/U51/U54/U55/向导文档，B 为帮助浮层/CSS/U53/帮助浮层文档/浮层登记），B 审查只覆盖 B hunk，审查期间未改 A hunk。
 
 **对抗审查（§12.1）**：首轮独立只读子代理 `review-acp-help-b` 判不可提交（P1 横向溢出 + P2×6 + P3×4，逐条属实→已修/已登记）；修复后重新冻结快照复核，结论 **可提交**；剩余 P3（悬停桥 1px 边缘/垂直定位硬编码、U53 仍为静态断言缺行为回归、测试假 document 缺 addEventListener 待后续补）已登记接受，逐条处置见对应提交信息。
+
+**后续 UI 打磨（2026-12-25）**：按用户反馈把帮助按钮的裸 `?` 字符换为内联 SVG 信息图标（16 viewBox、14px、`currentColor` 跟随主题，`aria-hidden`/`focusable="false"`），无障碍名称、浮层内容与交互行为不变；U53 同步改为断言内联图标存在、按钮不再含裸 `?`、以及 SVG 尺寸规则。
+
+## 2026-12-25 · ACP 帮助图标去双圆与运行时探针失败横幅可关闭
+
+**用户反馈**：ACP 标题右侧帮助图标出现「外面还有一个圆」；便携 Node 完整性失败横幅没有关闭 X，无法去掉。
+
+**实现**：
+
+- `agents.css`：`.agents-acp-help-trigger` 设为透明边框/背景（hover 与展开态也保持透明，只把图标颜色切到 `--info`），去掉 `btn-icon` 外层圆环；标题行 gap 收紧为 `--space-1` 且按钮内图标 `justify-content:flex-start`，让图标贴近标题左侧；保留 28px 热区与信息图标本身（14px inline SVG，i 圆点与竖线间隙调整更清晰）。U53 新增外层透明（含 hover/展开）、贴近左侧、SVG 可访问性断言。
+- `App.vue`：运行时探针失败横幅右侧新增 `✕` 关闭按钮（`aria-label="关闭提示"`）；`refreshRuntimeProbe` 用 `${reason}|${detail}` 作为当前失败 key，`dismissRuntimeProbe()` 写入 `runtimeProbeDismissedKey` 并清空横幅，同一失败在挂载时一次 + 3 秒后一次刷新中不再弹出；探针恢复 `ok` 时清空 dismissed/current key。长文案下重装按钮 `margin-left:auto` 与关闭按钮保持靠右成组。`node-runtime.accept.mjs` N14 新增关闭/判等/清空断言。
+
+**验收**：`typecheck:web`、`typecheck:vue` 45<52、`check:style-tokens`、`npm run build` 通过；`ui.accept` 54/54、`node-runtime.accept` 通过。
