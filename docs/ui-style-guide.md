@@ -279,6 +279,7 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 - **页面/插件不得再自建 `.toast-container` 或裸 `.toast` 节点/样式**（历史上 7 个文件调了 showToast 却没有渲染节点，49 次提示静默丢失；9 个插件页各自重写定位/配色）。`accept:ui` U46 扫全仓拦截；
 - Toast 实底上的文字色用主题派生的 `--text-on-success/danger/warning/info`（深色主题语义色偏亮→黑字，浅色主题偏暗→白字），**禁止写死 `#fff`**；
 - Toast 只表达「刚才那次动作的结果」，必须能自解释（`已保存`/`保存失败：<原因>`），不得只写「成功/失败」。
+- 展示时长：`success/info` 最短 3.5s、`warning` 5s、`error` 6.5s；文案较长时按「1.5s + 80ms/字」自动延长（上限 12s）。需要覆盖时给 `showToast` 传第 3 个参数 `duration`（毫秒，须为正数；否则按自动时长）——原来固定 2.5s 时长文案来不及读完。
 
 **已知例外（登记）**：CharacterPage 的内联成功/错误提示用 `.alert`（页内状态条，不是浮层），PluginPageHost 的 `ctx.toast` 也用 `.alert.alert-info` 承载——两者不渲染 `.toast-container`，属已登记例外。
 

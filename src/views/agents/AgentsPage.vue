@@ -1253,7 +1253,7 @@ async function runWithGatewayStopped<T>(action: () => Promise<T>): Promise<T> {
         await window.api.claw.start()
         showToast('网关已恢复启动，请稍候就绪', 'info')
       } catch (value) {
-        showToast(`网关重新启动失败：${errorMessage(value, '请手动启动网关')}`, 'error', 5000)
+        showToast(`网关重新启动失败：${errorMessage(value, '请手动启动网关')}`, 'error')
       }
     }
   }
