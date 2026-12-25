@@ -93,6 +93,8 @@ const {
   mapWorkflowSnapshot,
   mapWorkflowChanged,
   mapWorkflowMessage,
+  mapWorkflowHistory,
+  parseWorkflowHistoryRequest,
   clipWorkflowText
 } = mods.workflow
 const { createWorkflowRoute } = mods.workflowRoute
@@ -120,6 +122,7 @@ const {
   classifyWorkflowEvent,
   sanitizeWorkflowEvent,
   sanitizeWorkflowSnapshot,
+  sanitizeWorkflowHistory,
   decodeAcpSessionKey,
   buildAcpMetaMap,
   attachAcpMeta
@@ -1636,6 +1639,10 @@ await r.check('IPC5', 'IPC 工作流：start/stop/status 透传路由状态', as
     },
     status() {
       return { running: calls.includes('start') && !calls.includes('stop'), connected: true, connId: 'c1', lastError: '' }
+    },
+    async history(input) {
+      calls.push('history')
+      return { sessionKey: input.sessionKey, messages: [] }
     }
   }
   registerAgentsIpc(ipc, { client: {}, workflow })
@@ -1645,9 +1652,14 @@ await r.check('IPC5', 'IPC 工作流：start/stop/status 透传路由状态', as
   const status = await handlers.get(AGENTS_IPC.workflowStatus)(null)
   assertEq(status.ok, true, 'status 信封')
   assertEq(status.data.connId, 'c1', 'status 透传')
+  const history = await handlers.get(AGENTS_IPC.workflowHistory)(null, {
+    sessionKey: 'agent:main:main'
+  })
+  assertEq(history.ok, true, 'history 信封')
+  assertEq(history.data.sessionKey, 'agent:main:main', 'history 透传')
   const stopped = await handlers.get(AGENTS_IPC.workflowStop)(null)
   assertEq(stopped.ok, true, 'stop 信封')
-  assertDeepEq(calls, ['start', 'stop'], 'start/stop 调用顺序')
+  assertDeepEq(calls, ['start', 'history', 'stop'], 'start/history/stop 调用顺序')
   const missing = await (async () => {
     const empty = new Map()
     registerAgentsIpc(
@@ -1658,6 +1670,15 @@ await r.check('IPC5', 'IPC 工作流：start/stop/status 透传路由状态', as
   })()
   assertEq(missing.ok, false, '未接线返回失败信封')
   assertEq(missing.error.code, 'OPENCLAW_NOT_READY', '未接线错误码')
+  const missingHistory = await (async () => {
+    const empty = new Map()
+    registerAgentsIpc(
+      { handle: (channel, listener) => empty.set(channel, listener) },
+      { client: {} }
+    )
+    return empty.get(AGENTS_IPC.workflowHistory)(null, { sessionKey: 'k' })
+  })()
+  assertEq(missingHistory.ok, false, '未接线 history 返回失败信封')
   return '工作流通道 ✓'
 })
 
@@ -3812,6 +3833,129 @@ await r.check('WF1', 'workflow-route-lib：只分类 sessions.changed / session.
   assertEq(sanitizedSnapshot.list.sessions[0].key, 'k', '快照保留 key')
   assertEq(sanitizedSnapshot.list.sessions[0].huge, undefined, '快照丢弃未知大字段')
   assertEq(sanitizedSnapshot.list.totalCount, 1, '快照保留 totalCount')
+  const sanitizedHistory = sanitizeWorkflowHistory(
+    {
+      messages: [
+        {
+          role: 'assistant',
+          content: '旧消息',
+          timestamp: '2026-12-25T17:29:43.063Z',
+          __openclaw: { id: 'h1', seq: 1, kind: 'message' }
+        },
+        {
+          role: 'assistant',
+          content: '同一记录的片段二',
+          timestamp: '2026-12-25T17:29:43.063Z',
+          __openclaw: { id: 'h1', seq: 1, kind: 'message' }
+        },
+        {
+          role: 'tool',
+          content: [{ type: 'text', text: '工具内容' }],
+          timestamp: 1700000000000,
+          __openclaw: { id: 'h2', seq: 2 }
+        },
+        {
+          role: 'assistant',
+          text: 'text 字段兼容',
+          timestamp: '2026-12-25T17:29:44.000Z',
+          __openclaw: { id: 'h3', seq: 3 }
+        },
+        {
+          role: 'assistant',
+          content: 'commentary',
+          timestamp: '2026-12-25T17:29:45.000Z',
+          __openclaw: { id: 'h4', seq: 4 },
+          openclawStreamFallback: { source: 'segment', itemId: 'item-1' }
+        },
+        {
+          role: 'assistant',
+          content: 'final',
+          timestamp: '2026-12-25T17:29:45.000Z',
+          __openclaw: { id: 'h4', seq: 4 }
+        },
+        {
+          role: 'assistant',
+          content: 'meta 隐藏',
+          __openclaw: { id: 'hx', seq: 9, display: false }
+        },
+        { role: 'user', content: '隐藏', display: false },
+        { role: 'system', content: '' },
+        { role: 'system', content: '压缩边界', __openclaw: { kind: 'compaction' } }
+      ],
+      sessionId: 'sess-1',
+      sessionInfo: { lifecycleRevision: 'lr-1' },
+      hasMore: true,
+      nextOffset: 5,
+      secret: 'drop'
+    },
+    { sessionKey: 'agent:main:acp:1', agentId: 'main' }
+  )
+  assertEq(sanitizedHistory.sessionKey, 'agent:main:acp:1', '历史结果带请求会话键')
+  assertEq(sanitizedHistory.agentId, 'main', '历史结果带请求 agentId')
+  assertEq(sanitizedHistory.sessionId, 'sess-1', '历史结果带响应 sessionId')
+  assertEq(sanitizedHistory.lifecycleRevision, 'lr-1', '历史结果带响应生命周期')
+  assertEq(
+    sanitizedHistory.messages.length,
+    6,
+    '历史结果跳过隐藏/空/合成消息并保留 sibling'
+  )
+  assertEq(
+    sanitizedHistory.messages[0].at,
+    Date.parse('2026-12-25T17:29:43.063Z'),
+    '历史 ISO 时间戳转毫秒'
+  )
+  assertEq(sanitizedHistory.messages[0].messageId, 'h1', '历史保留 __openclaw.id')
+  assertEq(sanitizedHistory.messages[0].messageSeq, 1, '历史保留 __openclaw.seq')
+  assertEq(sanitizedHistory.messages[0].fragmentIndex, 0, 'sibling 首片段序号 0')
+  assertEq(sanitizedHistory.messages[0].content, undefined, '历史不透传 content')
+  assertEq(
+    sanitizedHistory.messages[1].text,
+    '同一记录的片段二',
+    '同一 id/seq 的 sibling display row 全部保留'
+  )
+  assertEq(sanitizedHistory.messages[1].fragmentIndex, 1, 'sibling 次片段序号 1')
+  assertEq(sanitizedHistory.messages[2].role, 'tool', '历史保留工具角色')
+  assertEq(sanitizedHistory.messages[2].messageSeq, 2, '历史保留 seq')
+  assertEq(sanitizedHistory.messages[2].fragmentIndex, 0, '独立记录片段序号从 0 起')
+  assertEq(sanitizedHistory.messages[3].text, 'text 字段兼容', '历史兼容 message.text')
+  assertEq(sanitizedHistory.messages[4].text, 'commentary', 'commentary fallback 保留')
+  assertEq(sanitizedHistory.messages[4].streamFallback, true, 'commentary fallback 标记')
+  assertEq(sanitizedHistory.messages[4].fallbackId, 'item-1', 'commentary fallback itemId')
+  assertEq(sanitizedHistory.messages[4].fallbackIndex, 0, 'commentary fallback 组内序号')
+  assertEq(sanitizedHistory.messages[4].fragmentIndex, undefined, 'fallback 不占原消息片段序号')
+  assertEq(sanitizedHistory.messages[5].text, 'final', '同一记录原消息保留')
+  assertEq(sanitizedHistory.messages[5].fragmentIndex, 0, '原消息片段序号从 0 起（不受 fallback 影响）')
+  assertEq(sanitizedHistory.hasMore, true, '历史保留 hasMore')
+  assertEq(sanitizedHistory.nextOffset, 5, '历史保留 nextOffset')
+  assertEq(sanitizedHistory.secret, undefined, '历史丢弃未知大字段')
+  const bulkHistory = sanitizeWorkflowHistory(
+    {
+      messages: Array.from({ length: 205 }, (_, index) => ({
+        role: 'assistant',
+        text: `bulk-${index}`,
+        __openclaw: { id: `bulk-${index}`, seq: index + 1 }
+      }))
+    },
+    { sessionKey: 'agent:main:acp:1' }
+  )
+  assertEq(bulkHistory.messages.length, 200, '历史最多保留 200 条')
+  assertEq(bulkHistory.messages[0].text, 'bulk-5', '历史截断保留最近 200 条')
+  assertEq(bulkHistory.messages[200 - 1].text, 'bulk-204', '历史截断末条')
+
+  const liveWithSeq = sanitizeWorkflowEvent('session-message', {
+    sessionKey: 'agent:main:acp:1',
+    messageId: 'live-top',
+    messageSeq: 7,
+    message: {
+      role: 'assistant',
+      content: 'live',
+      __openclaw: { id: 'meta-id', seq: 8 }
+    }
+  })
+  assertEq(liveWithSeq.messageSeq, 7, '保留顶层数字 messageSeq')
+  assertEq(liveWithSeq.messageId, 'live-top', '保留顶层 messageId')
+  assertEq(liveWithSeq.message.id, 'meta-id', '从 message.__openclaw.id 回退')
+  assertEq(liveWithSeq.message.seq, 8, '从 message.__openclaw.seq 回退')
   return '事件分类 ✓'
 })
 
@@ -3965,6 +4109,95 @@ await r.check('WF3', 'workflow.ts：sessions.changed（祖先行/删除）与 se
     'ISO 时间戳转为毫秒（transcript 实测格式）'
   )
   assertEq(clipWorkflowText('a\nb', 1), 'a…', '裁剪保留省略')
+  assertDeepEq(
+    parseWorkflowHistoryRequest({ sessionKey: 'agent:main:acp:1', agentId: 'main' }),
+    { sessionKey: 'agent:main:acp:1', agentId: 'main' },
+    '历史请求参数解析'
+  )
+  assertEq(parseWorkflowHistoryRequest({ sessionKey: '' }), null, '空会话键拒绝')
+  assertEq(parseWorkflowHistoryRequest({ sessionKey: 'x'.repeat(513) }), null, '超长会话键拒绝')
+  assertEq(
+    parseWorkflowHistoryRequest({ sessionKey: 'agent:main:acp:1', agentId: 'bad id' }),
+    null,
+    '非法 agentId 拒绝'
+  )
+  const history = mapWorkflowHistory({
+    sessionKey: 'agent:main:acp:1',
+    agentId: 'main',
+    messages: [
+      {
+        role: 'assistant',
+        text: '历史回复',
+        at: 123,
+        messageId: 'h1',
+        messageSeq: 2,
+        fragmentIndex: 0
+      },
+      {
+        role: 'assistant',
+        text: '历史片段二',
+        at: 123,
+        messageId: 'h1',
+        messageSeq: 2,
+        fragmentIndex: 1
+      },
+      {
+        role: 'assistant',
+        text: 'commentary',
+        at: 124,
+        messageId: 'h2',
+        messageSeq: 3,
+        streamFallback: true,
+        fallbackId: 'item-2',
+        fallbackIndex: 0
+      },
+      {
+        role: 'assistant',
+        text: 'final',
+        at: 124,
+        messageId: 'h2',
+        messageSeq: 3,
+        fragmentIndex: 0
+      },
+      { role: 'user', text: '' }
+    ],
+    sessionId: 'sess-1',
+    lifecycleRevision: 'lr-1',
+    hasMore: true,
+    nextOffset: 7
+  })
+  assertEq(history.sessionKey, 'agent:main:acp:1', '历史会话键')
+  assertEq(history.agentId, 'main', '历史 agentId')
+  assertEq(history.sessionId, 'sess-1', '历史响应 sessionId')
+  assertEq(history.lifecycleRevision, 'lr-1', '历史响应生命周期')
+  assertEq(history.messages.length, 4, '空文本历史消息跳过、sibling/fallback 保留')
+  assertEq(history.messages[0].key, 'agent:main:acp:1', '历史消息补会话键')
+  assertEq(history.messages[0].agentId, 'main', '历史消息补 agentId')
+  assertEq(history.messages[0].text, '历史回复', '历史消息文本')
+  assertEq(history.messages[0].at, 123, '历史消息时间')
+  assertEq(history.messages[0].messageId, 'h1', '历史消息 id')
+  assertEq(history.messages[0].messageSeq, 2, '历史消息 seq')
+  assertEq(history.messages[0].fragmentIndex, 0, '历史消息片段序号')
+  assertEq(history.messages[1].text, '历史片段二', '历史 sibling 片段保留')
+  assertEq(history.messages[1].fragmentIndex, 1, '历史 sibling 序号')
+  assertEq(history.messages[2].streamFallback, true, '历史映射保留 fallback 标记')
+  assertEq(history.messages[2].fallbackId, 'item-2', '历史映射保留 fallbackId')
+  assertEq(history.messages[2].fallbackIndex, 0, '历史映射保留 fallbackIndex')
+  assertEq(history.messages[3].text, 'final', '历史映射保留同记录原消息')
+  assertEq(history.hasMore, true, '历史 hasMore')
+  assertEq(history.nextOffset, 7, '历史 nextOffset')
+  assertEq(mapWorkflowHistory({ sessionKey: 'agent:main:acp:1' }), null, '缺 messages 返回 null')
+  const metaLiveMessage = mapWorkflowMessage({
+    sessionKey: 'agent:main:acp:1',
+    message: {
+      role: 'assistant',
+      content: 'meta live',
+      id: 'meta-id',
+      seq: 8
+    }
+  })
+  assertEq(metaLiveMessage.messageId, 'meta-id', '实时消息从 message.id 取 id')
+  assertEq(metaLiveMessage.messageSeq, 8, '实时消息从 message.seq 取数字 seq')
   return '事件与消息归一化 ✓'
 })
 
@@ -4029,7 +4262,7 @@ function fakeChild() {
   return child
 }
 
-await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offline/stop/refresh', () => {
+await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offline/stop/refresh', async () => {
   const children = []
   const events = []
   const spawnOptions = []
@@ -4051,6 +4284,7 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
       return child
     },
     restartDelayMs: 5,
+    historyTimeoutMs: 20,
     onEvent: (event) => events.push(event)
   })
   assertEq(route.status().running, false, '初始未运行')
@@ -4079,7 +4313,19 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
     'data',
     `${JSON.stringify({
       type: 'snapshot',
-      payload: { subscribed: true, list: { sessions: [{ agentId: 'main', key: 'agent:main:main' }] } }
+      payload: {
+        subscribed: true,
+        list: {
+          sessions: [
+            {
+              agentId: 'main',
+              key: 'agent:main:main',
+              sessionId: 'sess-1',
+              lifecycleRevision: 'lr-1'
+            }
+          ]
+        }
+      }
     })}\n`
   )
   child.stdout.emit(
@@ -4108,6 +4354,109 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
   const messageEvent = events.find((event) => event.type === 'session-message')
   assertEq(messageEvent.message.text, 'hello', 'message 已归一化')
 
+  const badHistory = await route
+    .history({ sessionKey: '' })
+    .catch((error) => error)
+  assertEq(badHistory.code, 'VALIDATION_ERROR', '历史请求空会话键拒绝')
+  const unknownHistory = await route
+    .history({ sessionKey: 'agent:unknown:root' })
+    .catch((error) => error)
+  assertEq(unknownHistory.code, 'NOT_FOUND', '历史请求会话不在当前快照时拒绝')
+  const wrongAgentHistory = await route
+    .history({ sessionKey: 'agent:main:main', agentId: 'other' })
+    .catch((error) => error)
+  assertEq(wrongAgentHistory.code, 'VALIDATION_ERROR', 'agentId 与快照不一致拒绝')
+  assertEq(
+    child.writes.filter((line) => line.includes('"history"')).length,
+    0,
+    '被拒绝的历史请求不写子进程'
+  )
+
+  const pendingHistory = route.history({ sessionKey: 'agent:main:main' })
+  const historyLine = JSON.parse(
+    child.writes.filter((line) => line.includes('"history"')).at(-1)
+  )
+  assertEq(historyLine.type, 'history', '写 history 控制行')
+  assertEq(historyLine.sessionKey, 'agent:main:main', '控制行带会话键')
+  assertEq(historyLine.agentId, 'main', '控制行用快照 agentId 补齐')
+  assert(
+    typeof historyLine.requestId === 'string' && historyLine.requestId.length > 0,
+    '控制行带 requestId'
+  )
+  child.stdout.emit(
+    'data',
+    `${JSON.stringify({
+      type: 'history',
+      requestId: historyLine.requestId,
+      ok: true,
+      payload: {
+        sessionKey: 'agent:main:main',
+        agentId: 'main',
+        sessionId: 'sess-1',
+        lifecycleRevision: 'lr-1',
+        messages: [
+          {
+            role: 'assistant',
+            text: '历史回复',
+            at: 123,
+            messageId: 'm-history-1',
+            messageSeq: 2
+          }
+        ]
+      }
+    })}\n`
+  )
+  const history = await pendingHistory
+  assertEq(history.messages[0].text, '历史回复', '历史消息归一化')
+  assertEq(history.messages[0].key, 'agent:main:main', '历史消息带会话键')
+  assertEq(history.messages[0].agentId, 'main', '历史消息带 agentId')
+  assertEq(history.messages[0].messageId, 'm-history-1', '历史消息保留 id')
+  assertEq(history.sessionId, 'sess-1', '历史响应 sessionId 透出')
+  assertEq(history.lifecycleRevision, 'lr-1', '历史响应生命周期透出')
+
+  const pendingHistoryMismatch = route.history({ sessionKey: 'agent:main:main' })
+  const mismatchLine = JSON.parse(
+    child.writes.filter((line) => line.includes('"history"')).at(-1)
+  )
+  child.stdout.emit(
+    'data',
+    `${JSON.stringify({
+      type: 'history',
+      requestId: mismatchLine.requestId,
+      ok: true,
+      payload: {
+        sessionKey: 'agent:main:main',
+        sessionId: 'sess-1',
+        lifecycleRevision: 'lr-2',
+        messages: []
+      }
+    })}\n`
+  )
+  const mismatchError = await pendingHistoryMismatch.catch((error) => error)
+  assertEq(mismatchError.code, 'CONFLICT', '在途会话生命周期变化拒绝历史结果')
+
+  const pendingHistoryError = route.history({ sessionKey: 'agent:main:main' })
+  const errorLine = JSON.parse(
+    child.writes.filter((line) => line.includes('"history"')).at(-1)
+  )
+  child.stdout.emit(
+    'data',
+    `${JSON.stringify({
+      type: 'history',
+      requestId: errorLine.requestId,
+      ok: false,
+      message: 'history denied'
+    })}\n`
+  )
+  const historyError = await pendingHistoryError.catch((error) => error)
+  assertEq(historyError.code, 'OPENCLAW_NOT_READY', '历史读取错误映射')
+  assertEq(historyError.message, 'history denied', '历史读取错误保留原因')
+
+  const pendingHistoryTimeout = route.history({ sessionKey: 'agent:main:main' })
+  const timeoutError = await pendingHistoryTimeout.catch((error) => error)
+  assertEq(timeoutError.code, 'OPENCLAW_TIMEOUT', '历史请求超时')
+
+  const pendingHistoryStop = route.history({ sessionKey: 'agent:main:main' })
   route.start()
   assertEq(spawnCount, 1, '重复 start 不 spawn')
   assert(child.writes.some((line) => line.includes('"refresh"')), '重复 start 发 refresh')
@@ -4115,6 +4464,8 @@ await r.check('WF5', 'workflowRoute：start/ready/snapshot/changed/message/offli
   assertEq(route.status().running, false, 'stop 后不再运行')
   assertEq(child.killed, true, 'stop 杀子进程')
   assert(events.some((event) => event.type === 'offline'), 'stop/关闭发 offline')
+  const stopHistoryError = await pendingHistoryStop.catch((error) => error)
+  assertEq(stopHistoryError.code, 'OPENCLAW_NOT_READY', 'stop 时拒绝 pending 历史请求')
   return '路由事件 ✓'
 })
 
@@ -4139,9 +4490,19 @@ await r.check('WF6', 'workflowRoute：子进程异常/断线重连与错误状�
   })
   route.start()
   children[0].stdout.emit('data', `${JSON.stringify({ type: 'ready', connId: 'c1' })}\n`)
+  children[0].stdout.emit(
+    'data',
+    `${JSON.stringify({
+      type: 'snapshot',
+      payload: { list: { sessions: [{ agentId: 'main', key: 'agent:main:main' }] } }
+    })}\n`
+  )
+  const pendingHistory = route.history({ sessionKey: 'agent:main:main' })
   children[0].stdout.emit('data', `${JSON.stringify({ type: 'error', message: 'boom' })}\n`)
   assertEq(route.status().lastError, 'boom', '记录 lastError')
   children[0].emit('close', 1)
+  const closedHistoryError = await pendingHistory.catch((error) => error)
+  assertEq(closedHistoryError.code, 'OPENCLAW_NOT_READY', '子进程关闭时拒绝 pending 历史请求')
   assertEq(route.status().connected, false, 'close 后断开')
   assert(events.some((event) => event.type === 'offline'), '断线发 offline')
   await waitFor(() => spawnCount >= 2, { timeout: 1000 })
@@ -4176,6 +4537,7 @@ await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workb
   const stripComments = (text) =>
     text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
   assert(!/workboard/i.test(stripComments(routeScript)), '路由脚本不碰 Workboard')
+  assert(routeScript.includes('chat.history'), '路由脚本只读调用 chat.history')
   const routeService = readFileSync(
     join(repoRoot, 'electron', 'main', 'services', 'workflowRoute.ts'),
     'utf8'
@@ -4206,6 +4568,8 @@ await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workb
   assert(router.includes("path: '/agents/workflow'"), '路由注册工作流页面')
   const preload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
   assert(preload.includes('workflow:') && preload.includes('AGENTS_WORKFLOW_EVENTS'), 'preload 暴露 workflow')
+  assert(preload.includes('workflowHistory'), 'preload 暴露 workflow.history 通道')
+  assertEq(AGENTS_IPC.workflowHistory, 'agents:workflow:history', 'IPC 常量登记 workflowHistory')
   const startup = readFileSync(join(repoRoot, 'electron', 'main', 'startup', 'agents.ts'), 'utf8')
   assert(startup.includes('createWorkflowRoute') && startup.includes('workflow-route.mjs'), 'startup 创建工作流路由')
   assert(startup.includes('openClawPackageJson'), 'startup 注入 OpenClaw 版本路径')
@@ -4292,6 +4656,169 @@ await r.check('WF8', '工作流日志 shared：按会话归桶、实时/历史�
     }
   ])
   assertEq(scopedB.length, 2, 'lifecycleRevision 变化后同 seq 新消息不被误判重复')
+  const siblingHistory = mergeWorkflowLogs(
+    [],
+    [
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: '片段一',
+        at: 1,
+        messageId: 'sibling-1',
+        messageSeq: 9,
+        fragmentIndex: 0
+      },
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: '片段二',
+        at: 1,
+        messageId: 'sibling-1',
+        messageSeq: 9,
+        fragmentIndex: 1
+      },
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: '片段三',
+        at: 1,
+        messageId: 'sibling-1',
+        messageSeq: 9,
+        fragmentIndex: 2
+      }
+    ],
+    { origin: 'history' }
+  )
+  assertEq(siblingHistory.length, 3, '同一 id/seq 的 sibling display row 全部保留')
+  assertEq(siblingHistory[1].text, '片段二', 'sibling 片段顺序保留')
+  const siblingRefetch = mergeWorkflowLogs(
+    siblingHistory,
+    [
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: '片段一',
+        at: 1,
+        messageId: 'sibling-1',
+        messageSeq: 9,
+        fragmentIndex: 0
+      },
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: '片段二',
+        at: 1,
+        messageId: 'sibling-1',
+        messageSeq: 9,
+        fragmentIndex: 1
+      }
+    ],
+    { origin: 'history' }
+  )
+  assertEq(siblingRefetch.length, 3, '重复拉取 sibling 不重复')
+  const liveThenSibling = mergeWorkflowLogs(
+    mergeWorkflowLogs(
+      [],
+      [
+        {
+          key: 'agent:main:acp:1',
+          role: 'assistant',
+          text: '片段一',
+          at: 1,
+          messageId: 'sibling-1',
+          messageSeq: 9
+        }
+      ],
+      { origin: 'live' }
+    ),
+    [
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: '片段一',
+        at: 1,
+        messageId: 'sibling-1',
+        messageSeq: 9,
+        fragmentIndex: 0
+      },
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: '片段二',
+        at: 1,
+        messageId: 'sibling-1',
+        messageSeq: 9,
+        fragmentIndex: 1
+      }
+    ],
+    { origin: 'history' }
+  )
+  assertEq(liveThenSibling.length, 2, '实时首片段与历史首片段去重、sibling 保留')
+  const liveFinal = mergeWorkflowLogs(
+    [],
+    [
+      {
+        key: 'agent:main:acp:1',
+        role: 'assistant',
+        text: 'final',
+        at: 2,
+        messageId: 'commentary-1',
+        messageSeq: 5
+      }
+    ],
+    { origin: 'live' }
+  )
+  const commentaryHistory = [
+    {
+      key: 'agent:main:acp:1',
+      role: 'assistant',
+      text: 'commentary',
+      at: 1,
+      messageId: 'commentary-1',
+      messageSeq: 5,
+      streamFallback: true,
+      fallbackId: 'item-1',
+      fallbackIndex: 0
+    },
+    {
+      key: 'agent:main:acp:1',
+      role: 'assistant',
+      text: 'final',
+      at: 2,
+      messageId: 'commentary-1',
+      messageSeq: 5,
+      fragmentIndex: 0
+    }
+  ]
+  const livePlusCommentary = mergeWorkflowLogs(liveFinal, commentaryHistory, {
+    origin: 'history'
+  })
+  assertEq(
+    livePlusCommentary.length,
+    2,
+    '实时原消息已缓存时 history commentary fallback 仍保留且原消息不重复'
+  )
+  assert(
+    livePlusCommentary.some(
+      (entry) => entry.text === 'commentary' && entry.streamFallback === true
+    ),
+    'commentary fallback 身份与实时原消息分开'
+  )
+  assertEq(
+    livePlusCommentary.filter((entry) => entry.text === 'final').length,
+    1,
+    '历史原消息与实时原消息去重'
+  )
+  const historyCommentaryOnly = mergeWorkflowLogs([], commentaryHistory, {
+    origin: 'history'
+  })
+  assertEq(historyCommentaryOnly.length, 2, '无实时时 commentary fallback 与原消息都保留')
+  const historyCommentaryRefetch = mergeWorkflowLogs(
+    historyCommentaryOnly,
+    commentaryHistory,
+    { origin: 'history' }
+  )
+  assertEq(historyCommentaryRefetch.length, 2, '重复拉取 commentary fallback 不重复')
   const unknown = mergeWorkflowLogs([], [{ role: 'system', text: '无主日志', at: 50 }])
   assertEq(unknown[0].sessionKey, WORKFLOW_LOG_UNKNOWN_SESSION, '空 key 归 unknown')
   const previewEntry = {

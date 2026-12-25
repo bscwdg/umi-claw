@@ -4073,6 +4073,13 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     '日志走应用内按会话缓存'
   )
   assert(
+    wfSrc.includes('window.api.agents.workflow.history') &&
+      wfSrc.includes('loadSessionHistory') &&
+      wfSrc.includes('historyLoadingSelected') &&
+      wfSrc.includes('historyErrorSelected'),
+    '页面按会话调用 chat.history 回补历史并显示加载/失败状态'
+  )
+  assert(
     wfSrc.includes('filterWorkflowLogsBySession') &&
       wfSrc.includes('visibleLogs') &&
       wfSrc.includes('function selectNode') &&
@@ -4123,6 +4130,7 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       { id: 'codex', label: 'Codex' }
     ]
   }
+  const historyCalls = []
   const workflowApi = {
     ...api,
     agents: {
@@ -4137,6 +4145,80 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
         start: async () => ({ running: true, connected: true, connId: 'wf-test', lastError: '' }),
         stop: async () => ({ running: false, connected: false, connId: '', lastError: '' }),
         status: async () => ({ running: true, connected: true, connId: 'wf-test', lastError: '' }),
+        history: async (input) => {
+          historyCalls.push(input)
+          if (input.sessionKey === 'agent:main:acp:1') {
+            return {
+              sessionKey: input.sessionKey,
+              agentId: input.agentId,
+              sessionId: 'sid-claude',
+              lifecycleRevision: 'lr-claude',
+              messages: [
+                {
+                  key: input.sessionKey,
+                  agentId: input.agentId,
+                  role: 'user',
+                  text: '历史用户任务',
+                  at: 50,
+                  messageId: 'h1',
+                  messageSeq: 1
+                },
+                {
+                  key: input.sessionKey,
+                  agentId: input.agentId,
+                  role: 'assistant',
+                  text: '历史 commentary 片段',
+                  at: 199,
+                  messageId: 'm1',
+                  messageSeq: 2,
+                  streamFallback: true,
+                  fallbackId: 'item-m1',
+                  fallbackIndex: 0
+                },
+                {
+                  key: input.sessionKey,
+                  agentId: input.agentId,
+                  role: 'assistant',
+                  text: '正在运行 npm test',
+                  at: 200,
+                  messageId: 'm1',
+                  messageSeq: 2,
+                  fragmentIndex: 0
+                },
+                {
+                  key: input.sessionKey,
+                  agentId: input.agentId,
+                  role: 'assistant',
+                  text: '历史片段一',
+                  at: 120,
+                  messageId: 'h2',
+                  messageSeq: 3,
+                  fragmentIndex: 0
+                },
+                {
+                  key: input.sessionKey,
+                  agentId: input.agentId,
+                  role: 'assistant',
+                  text: '历史片段二',
+                  at: 121,
+                  messageId: 'h2',
+                  messageSeq: 3,
+                  fragmentIndex: 1
+                }
+              ]
+            }
+          }
+          if (input.sessionKey === 'agent:ops:main') {
+            return {
+              sessionKey: input.sessionKey,
+              agentId: input.agentId,
+              sessionId: 'sid-ops',
+              lifecycleRevision: 'lr-other',
+              messages: []
+            }
+          }
+          return { sessionKey: input.sessionKey, agentId: input.agentId, messages: [] }
+        },
         onEvent: (cb) => {
           emitted.push(cb)
           return () => {}
@@ -4345,6 +4427,27 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       !serialize(logsPanel).includes('运维日志'),
       '点节点后其它 Owner 的会话日志也被过滤掉'
     )
+    const claudeLogsHtml = serialize(logsPanel)
+    assert(claudeLogsHtml.includes('历史用户任务'), '点节点后加载并展示该会话历史')
+    assert(
+      claudeLogsHtml.includes('历史片段一') && claudeLogsHtml.includes('历史片段二'),
+      '同一 id/seq 的 sibling 历史片段全部保留'
+    )
+    assert(
+      claudeLogsHtml.includes('历史 commentary 片段'),
+      '实时原消息已缓存时 history commentary fallback 仍保留'
+    )
+    assertEq(
+      claudeLogsHtml.split('正在运行 npm test').length - 1,
+      1,
+      '历史与实时同 messageId 去重'
+    )
+    assert(
+      historyCalls.some(
+        (call) => call.sessionKey === 'agent:main:acp:1' && call.agentId === 'main'
+      ),
+      '按会话请求历史日志'
+    )
     const allLogsBtn = buttons(logsPanel).find((node) => textOf(node).includes('全部'))
     assert(allLogsBtn, '日志面板存在「全部」按钮')
     allLogsBtn.props.onClick()
@@ -4371,6 +4474,10 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     assert(
       !serialize(logsPanel).includes('正在运行 npm test'),
       'Owner 过滤后不再显示旧会话日志'
+    )
+    assert(
+      serialize(logsPanel).includes('会话已变化'),
+      '历史响应身份与当前会话不一致时丢弃并提示重试'
     )
     const opsChipAgain = buttons(res.root).find(
       (node) => classTokens(node).includes('workflow-owner-chip') && textOf(node).includes('ops')
