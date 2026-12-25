@@ -496,6 +496,8 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 .badge-red, .badge-danger   { background: var(--danger-muted);  color: var(--danger); }
 .badge-yellow, .badge-warning { background: var(--warning-muted); color: var(--warning); }
 .badge-blue, .badge-info    { background: var(--info-muted);    color: var(--info); }
+/* ACP 外部 harness 名册徽标：用紫色与内置/协调者(蓝)区分 */
+.badge-acp { background: color-mix(in srgb, var(--purple) 16%, transparent); color: var(--purple); }
 
 /* ── 10. Alert（页面内提示条，非浮层） ────────────────────── */
 .alert {

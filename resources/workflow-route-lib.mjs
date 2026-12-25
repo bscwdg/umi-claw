@@ -70,6 +70,19 @@ export function pickSessionRow(raw) {
     const value = pickNumber(row, key)
     if (value !== undefined) out[key] = value
   }
+  // owner 是对象（{type,id,label} 或 {actor:{...}}）；只挑白名单标量字段，避免透传整行/未知嵌套
+  const ownerSource = asRecord(row.owner)
+  const ownerActor = asRecord(ownerSource.actor)
+  const ownerType = pickString(ownerActor, 'type', 32) ?? pickString(ownerSource, 'type', 32)
+  const ownerId = pickString(ownerActor, 'id', 128) ?? pickString(ownerSource, 'id', 128)
+  const ownerLabel = pickString(ownerActor, 'label', 128) ?? pickString(ownerSource, 'label', 128)
+  if (ownerType || ownerId || ownerLabel) {
+    out.owner = {
+      ...(ownerType ? { type: ownerType } : {}),
+      ...(ownerId ? { id: ownerId } : {}),
+      ...(ownerLabel ? { label: ownerLabel } : {})
+    }
+  }
   if (typeof row.totalTokensFresh === 'boolean') out.totalTokensFresh = row.totalTokensFresh
   if (typeof row.hasActiveRun === 'boolean') out.hasActiveRun = row.hasActiveRun
   if (Array.isArray(row.activeRunIds)) {

@@ -97,6 +97,14 @@ export function registerAgentsIpc(ipc: HostIpcRegistrar, deps: AgentsIpcDeps): v
     }
   })
 
+  ipc.handle(AGENTS_IPC.acpEnroll, async (_event, payload: unknown) => {
+    try {
+      return ok(await deps.client.enrollAcpAgent(payload))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
   ipc.handle(AGENTS_IPC.defaultSet, async (_event, agentId: unknown) => {
     try {
       return ok(await deps.client.setDefaultAgent(agentId))

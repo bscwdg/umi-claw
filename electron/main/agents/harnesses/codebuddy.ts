@@ -39,7 +39,11 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function readProfile(ctx: ExternalCliContext, target?: AcpHarnessTarget): ExternalCliProfile {
+/** 供独立 WorkBuddy 适配器复用同一份 ~/.codebuddy 配置/CodeBuddy 登录凭据解析。 */
+export function readCodeBuddyProfile(
+  ctx: ExternalCliContext,
+  target?: AcpHarnessTarget
+): ExternalCliProfile {
   const configDir = resolveUserConfigPath(ctx.env('CODEBUDDY_CONFIG_DIR'), {
     dataDir: ctx.dataDir,
     homeDir: ctx.homeDir,
@@ -180,7 +184,7 @@ export function createCodeBuddyAcpHarnessAdapter(
       verifyPrompt: VERIFY_PROMPT_TEXT,
       installHint:
         '未检测到官方 codebuddy / cbc；可用应用内一键安装（npm 包 @tencent-ai/codebuddy-code）',
-      readProfile,
+      readProfile: readCodeBuddyProfile,
       successMessage: () =>
         '主会话已强制 default，子代理 CLI 默认参数为 default（Agent 工具显式 mode 仍可覆盖，属已知边界；用户 permissions.allow 仍可能自动放行）'
     },

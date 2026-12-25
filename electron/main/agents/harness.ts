@@ -12,6 +12,7 @@ import { createQoderAcpHarnessAdapter } from './harnesses/qoder'
 import { createTraeAcpHarnessAdapter } from './harnesses/trae'
 import { createClineAcpHarnessAdapter } from './harnesses/cline'
 import { createCodeBuddyAcpHarnessAdapter } from './harnesses/codebuddy'
+import { createWorkBuddyAcpHarnessAdapter } from './harnesses/workbuddy'
 import type { AcpHarnessClient, AcpHarnessClientOptions } from './harnesses/types'
 
 export type { AcpHarnessClient, AcpHarnessTarget } from './harnesses/types'
@@ -25,7 +26,8 @@ export function createAcpHarnessClient(options: AcpHarnessClientOptions = {}): A
     ['qoder', createQoderAcpHarnessAdapter(options)],
     ['trae', createTraeAcpHarnessAdapter(options)],
     ['cline', createClineAcpHarnessAdapter(options)],
-    ['codebuddy', createCodeBuddyAcpHarnessAdapter(options)]
+    ['codebuddy', createCodeBuddyAcpHarnessAdapter(options)],
+    ['workbuddy-desktop', createWorkBuddyAcpHarnessAdapter(options)]
   ])
   return {
     async detect(target) {

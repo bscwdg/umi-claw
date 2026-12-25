@@ -8,7 +8,12 @@ import type { GatewayApi, GatewayStreamHandle } from '../services/gateway/types'
 import { normalizeAgentId } from '../services/agentIds'
 import { AppError, ERROR_CODES } from '../services/errors'
 import { asRecord } from './parse'
-import type { AgentsChatEvent, AgentsChatSendResultView } from './types'
+import {
+  acpRuntimeFingerprint,
+  buildDirectAcpSessionKey,
+  type AcpChatRunner
+} from './acpChat'
+import type { AgentRuntimeView, AgentsChatEvent, AgentsChatSendResultView } from './types'
 
 const DEFAULT_MAX_INPUT_LENGTH = 8000
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000
@@ -21,6 +26,15 @@ export interface AgentsChatServiceOptions {
   maxInputLength?: number
   /** 由专属页面托管的 Agent（如大肥鱼）：通用直接对话入口不允许绕过 */
   blockedAgents?: string[]
+  /**
+   * 解析目标 Agent 的配置 runtime（来自 roster 的 agents.entries.<id>.runtime）。
+   * 返回 kind:'acp' 时该 Agent 走 acpRunner（Gateway `agent` 方法），不走 OpenAI 流。
+   */
+  resolveRuntime?: (agentId: string) => AgentRuntimeView | undefined | Promise<AgentRuntimeView | undefined>
+  /** ACP 名册 Agent 的 Gateway `agent` 直连运行器（含 ACP runtime 防冒充校验） */
+  acpRunner?: Pick<AcpChatRunner, 'runTurn'>
+  /** 停止 ACP run 时的网关侧兜底：sessions.abort 终止已受理的 harness run（best-effort） */
+  abortAcpSession?: (sessionKey: string) => Promise<boolean>
 }
 
 export interface AgentsChatService {
@@ -28,8 +42,14 @@ export interface AgentsChatService {
   cancel(runId: string): boolean
 }
 
+interface ActiveAcpRun {
+  abort: AbortController
+  sessionKey: string
+}
+
 export function createAgentsChatService(options: AgentsChatServiceOptions): AgentsChatService {
   const active = new Map<string, GatewayStreamHandle>()
+  const activeAcp = new Map<string, ActiveAcpRun>()
   const cancelled = new Set<string>()
   const blockedAgents = new Set<string>(
     (options.blockedAgents ?? [])
@@ -109,6 +129,62 @@ export function createAgentsChatService(options: AgentsChatServiceOptions): Agen
         throw new AppError(ERROR_CODES.VALIDATION_ERROR, `消息过长（上限 ${maxLength} 字）`)
       }
 
+      // ACP 名册 Agent：走 Gateway `agent` 方法（acpRunner 建 full 会话、不传 model、
+      // 回查 acp meta 防内置模型冒充）。与普通流一致：后台执行、立即返回 runId，终态走
+      // done/error 事件；ACP 一次性返回终态文本，不伪造逐字 chunk。
+      const runtime = await options.resolveRuntime?.(agentId)
+      if (runtime?.kind === 'acp') {
+        if (!options.acpRunner) {
+          throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, 'ACP 直连能力尚未接线')
+        }
+        const runId = `agents-chat-acp-${options.now?.() ?? Date.now()}-${(seq += 1)}`
+        // 键随 harness/cwd/mode 指纹变化：ACP 配置变更后不复用 pin 旧 runtime 的会话。
+        const conversationKey = buildDirectAcpSessionKey(
+          agentId,
+          acpRuntimeFingerprint({
+            acpAgent: runtime.acpAgent ?? agentId,
+            mode: runtime.mode,
+            cwd: runtime.cwd
+          })
+        )
+        const abort = new AbortController()
+        activeAcp.set(runId, { abort, sessionKey: conversationKey })
+        cancelled.delete(runId)
+        void (async () => {
+          try {
+            const turn = await options.acpRunner!.runTurn({
+              agentId,
+              harnessAgent: runtime.acpAgent ?? agentId,
+              text,
+              sessionKey: conversationKey,
+              ...(runtime.cwd ? { cwd: runtime.cwd } : {}),
+              signal: abort.signal
+            })
+            if (cancelled.has(runId) || abort.signal.aborted) {
+              safeEmit(emit, { runId, agentId, kind: 'done', text: turn.text, aborted: true })
+            } else {
+              safeEmit(emit, { runId, agentId, kind: 'done', text: turn.text })
+            }
+          } catch (error) {
+            if (cancelled.has(runId) || abort.signal.aborted) {
+              safeEmit(emit, { runId, agentId, kind: 'done', text: '', aborted: true })
+            } else {
+              // 与普通流分支一致：错误只经事件下发，send 的 request/response 已 resolve。
+              safeEmit(emit, {
+                runId,
+                agentId,
+                kind: 'error',
+                error: (error as Error)?.message ?? String(error)
+              })
+            }
+          } finally {
+            activeAcp.delete(runId)
+            cancelled.delete(runId)
+          }
+        })()
+        return { runId, agentId, conversationKey }
+      }
+
       const conversationKey = `conv:agents:${agentId}:main`
       const runId = `agents-chat-${options.now?.() ?? Date.now()}-${(seq += 1)}`
       const handle = options.gateway.createChatStream({
@@ -125,6 +201,22 @@ export function createAgentsChatService(options: AgentsChatServiceOptions): Agen
     },
 
     cancel(runId: string): boolean {
+      const acpRun = activeAcp.get(runId)
+      if (acpRun) {
+        cancelled.add(runId)
+        try {
+          acpRun.abort.abort()
+        } catch {
+          /* ignore */
+        }
+        // 杀等待进程不会停网关已受理的 run；best-effort 另发 sessions.abort（不 await，取消要立即返回）
+        if (options.abortAcpSession) {
+          void options.abortAcpSession(acpRun.sessionKey).catch(() => {
+            /* 网关侧 abort 失败不阻断本地停止 */
+          })
+        }
+        return true
+      }
       const handle = active.get(runId)
       if (!handle) return false
       cancelled.add(runId)

@@ -7,6 +7,29 @@ import type { AgentSessionView, AgentSessionsView } from './types'
 import { asFiniteNumber, asRecord, asString } from './parse'
 export { buildSessionChain } from '../../shared/agentsSessionChain'
 
+/**
+ * 投影会话 owner。OpenClaw 行上可能是：
+ *   owner: { type:'agent'|'human'|'system', id, label? }
+ * 或 owner: { actor:{ type, id, label? } }（SessionOwnerAssignment 包装）。
+ * 读不到时不返回字段，由渲染/分组回退 agentId。
+ */
+function readOwner(
+  raw: unknown
+): Pick<AgentSessionView, 'ownerId' | 'ownerType' | 'ownerLabel'> {
+  const owner = asRecord(raw)
+  if (!owner) return {}
+  const actor = asRecord(owner.actor) ?? owner
+  const type = asString(actor.type)
+  const id = asString(actor.id) ?? asString(owner.id)
+  const label = asString(actor.label) ?? asString(owner.label)
+  if (!id && !type) return {}
+  return {
+    ...(id ? { ownerId: id } : {}),
+    ...(type === 'agent' || type === 'human' || type === 'system' ? { ownerType: type } : {}),
+    ...(label ? { ownerLabel: label } : {})
+  }
+}
+
 function readSession(raw: unknown): AgentSessionView | null {
   const session = asRecord(raw)
   const agentId = asString(session?.agentId)
@@ -44,6 +67,8 @@ function readSession(raw: unknown): AgentSessionView | null {
   if (subagentRole) view.subagentRole = subagentRole
   const runtimeLabel = asString(session.runtimeLabel)
   if (runtimeLabel) view.runtimeLabel = runtimeLabel
+  // owner 缺省时回退 agentId：工作流「按 owner 展示」至少能按归属 Agent 分组
+  Object.assign(view, { ownerId: agentId }, readOwner(session.owner))
   return view
 }
 

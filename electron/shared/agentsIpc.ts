@@ -12,6 +12,7 @@ export const AGENTS_IPC = {
   sessionsList: 'agents:sessions:list',
   sessionsAbort: 'agents:sessions:abort',
   collaborationSet: 'agents:collaboration:set',
+  acpEnroll: 'agents:acp:enroll',
   defaultSet: 'agents:default:set',
   agentCreate: 'agents:agent:create',
   agentUpdate: 'agents:agent:update',

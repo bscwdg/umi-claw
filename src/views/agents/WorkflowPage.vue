@@ -75,6 +75,35 @@
             </template>
           </span>
           <button type="button" class="btn btn-sm" @click="selectAllStates">全选</button>
+          <label class="workflow-owner-filter">
+            <span class="text-muted text-sm">Owner</span>
+            <select v-model="ownerFilter" class="form-select form-select-sm">
+              <option value="">全部 Owner</option>
+              <option v-for="option in ownerOptions" :key="option.id" :value="option.id">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+        </div>
+        <div v-if="ownerGroups.length" class="workflow-owner-groups" aria-label="按 Owner 分组">
+          <button
+            v-for="group in ownerGroups"
+            :key="group.ownerId"
+            type="button"
+            class="btn btn-sm workflow-owner-chip"
+            :class="{
+              'workflow-owner-chip-active': ownerFilter === group.ownerId,
+              'workflow-owner-chip-busy': ownerGroupActive(group) > 0
+            }"
+            :title="`按 Owner ${group.ownerLabel || group.ownerId} 过滤（${group.sessions.length} 个会话）`"
+            @click="selectOwner(group.ownerId)"
+          >
+            <span class="workflow-owner-chip-name">{{ group.ownerLabel || group.ownerId }}</span>
+            <span class="workflow-owner-chip-count">{{ group.sessions.length }}</span>
+            <span v-if="ownerGroupActive(group) > 0" class="workflow-owner-chip-live">
+              {{ ownerGroupActive(group) }} 活跃
+            </span>
+          </button>
         </div>
         <span v-if="snapshotHasMore" class="badge badge-yellow workflow-more-badge">
           快照还有更多会话未展示
@@ -132,6 +161,9 @@
               <div class="workflow-node-head">
                 <strong class="workflow-node-agent">{{ item.node.session.agentId }}</strong>
                 <span class="workflow-node-status">{{ statusLabel(item.node.session) }}</span>
+              </div>
+              <div v-if="item.node.session.ownerLabel" class="workflow-node-owner text-muted text-sm">
+                Owner：{{ item.node.session.ownerLabel }}
               </div>
               <div class="workflow-node-meta">{{ sessionLabel(item.node.session) }}</div>
               <div class="workflow-node-meta">
@@ -251,8 +283,12 @@
         <template v-if="selected">
           <dl class="workflow-fields">
             <div>
-              <dt>Agent</dt>
-              <dd>{{ selected.agentId }}</dd>
+              <dt>Agent / Owner</dt>
+              <dd>{{ selected.agentId }}<template v-if="selected.ownerLabel"> · {{ selected.ownerLabel }}</template></dd>
+            </div>
+            <div>
+              <dt>Owner 类型</dt>
+              <dd>{{ selected.ownerType || 'agent（会话归属 Agent）' }}</dd>
             </div>
             <div>
               <dt>模型</dt>
@@ -314,8 +350,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   buildWorkflowForest,
+  groupSessionsByOwner,
   summarizeWorkflow,
-  type WorkflowGraphNode
+  type WorkflowGraphNode,
+  type WorkflowOwnerGroup
 } from '../../../electron/shared/agentsWorkflow'
 import type {
   WorkflowEventView,
@@ -368,9 +406,30 @@ let workflowCleanup: (() => void) | null = null
 let logSeq = 0
 let focusedElement: HTMLElement | null = null
 
+const ownerFilter = ref('')
 const filteredSessions = computed(() =>
-  sessions.value.filter((session) => stateFilter.value.includes(nodeState(session)))
+  sessions.value.filter(
+    (session) =>
+      stateFilter.value.includes(nodeState(session)) &&
+      (!ownerFilter.value || (session.agentId || session.ownerId || 'unknown') === ownerFilter.value)
+  )
 )
+/** Owner 分组概览（按当前状态筛选后的会话）；点击分组可按归属 Agent 过滤 */
+const ownerGroups = computed<WorkflowOwnerGroup<WorkflowSessionView>[]>(() =>
+  groupSessionsByOwner(filteredSessions.value)
+)
+const ownerOptions = computed(() =>
+  groupSessionsByOwner(sessions.value).map((group) => ({
+    id: group.ownerId,
+    label: group.ownerLabel || group.ownerId
+  }))
+)
+function ownerGroupActive(group: WorkflowOwnerGroup<WorkflowSessionView>): number {
+  return group.sessions.filter((session) => isActive(session)).length
+}
+function selectOwner(id: string): void {
+  ownerFilter.value = ownerFilter.value === id ? '' : id
+}
 // 过滤只筛“展示的节点”，但把被过滤父链作为上下文节点保留，避免子代理被画成根、连线丢失
 const contextSessions = computed(() => {
   const included = new Map(filteredSessions.value.map((session) => [session.key, session]))
@@ -540,7 +599,7 @@ function sessionLabel(session: WorkflowSessionView): string {
 
 function nodeTooltip(session: WorkflowSessionView): string {
   return [
-    `Agent：${session.agentId}`,
+    `Agent/Owner：${session.ownerLabel ? `${session.agentId}（${session.ownerLabel}）` : session.agentId}`,
     `状态：${statusLabel(session)}`,
     `标题/会话：${sessionLabel(session)}`,
     `会话键：${session.key}`,

@@ -17,6 +17,8 @@ import type {
   AgentsChatEvent,
   AgentsChatSendInput,
   AgentsChatSendResultView,
+  AgentAcpEnrollInput,
+  AgentAcpEnrollResultView,
   AgentCollaborationInput,
   AgentCollaborationResultView,
   AgentCreateInput,
@@ -376,7 +378,9 @@ const api = {
       initHarness: (agentId: string) =>
         call<AcpHarnessInitResultView>(AGENTS_IPC.acpHarnessInit, agentId),
       install: (agentId: string) =>
-        call<AcpInstallResultView>(AGENTS_IPC.acpInstall, agentId)
+        call<AcpInstallResultView>(AGENTS_IPC.acpInstall, agentId),
+      enroll: (input: AgentAcpEnrollInput) =>
+        call<AgentAcpEnrollResultView>(AGENTS_IPC.acpEnroll, input)
     },
     workflow: {
       start: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStart),

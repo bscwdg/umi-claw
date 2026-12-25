@@ -5,6 +5,7 @@
 
 export interface WorkflowSessionLike {
   key: string
+  agentId?: string
   parentSessionKey?: string
   spawnedBy?: string
   status?: string
@@ -15,6 +16,53 @@ export interface WorkflowSessionLike {
   spawnDepth?: number
   totalTokens?: number
   totalTokensFresh?: boolean
+  /** 会话 owner 投影（批次 3 工作流按 owner 分组）；缺省回退 agentId */
+  ownerId?: string
+  ownerType?: 'agent' | 'human' | 'system'
+  ownerLabel?: string
+}
+
+export interface WorkflowOwnerGroup<T extends WorkflowSessionLike = WorkflowSessionLike> {
+  /** 分组键：会话归属 Agent（agentId，缺省回退 ownerId，再缺省 'unknown'） */
+  ownerId: string
+  ownerType?: 'agent' | 'human' | 'system'
+  ownerLabel?: string
+  sessions: T[]
+}
+
+/**
+ * 按 owner 把会话分组（工作流页「按 owner 展示」）。
+ *
+ * 这里的 owner 是「拥有该会话的 OpenClaw Agent」（与 ACP harness 名分离，见
+ * docs/tools/acp-agents/controls.md「Session owner and harness」），因此分组键恒为
+ * agentId；ownerId/ownerType/ownerLabel 是更细的会话 owner 投影（可能是人类负责人），
+ * 只用于组内展示，不用来拆组——否则同一 Agent 的 main 与 subagent 会被人类 owner id 拆散。
+ * - 分组顺序按各组首个会话在输入中出现的顺序稳定排列。
+ * - 组标签：优先该组出现的人类 owner label（负责人），否则用 ownerId/agentId。
+ */
+export function groupSessionsByOwner<T extends WorkflowSessionLike>(
+  sessions: T[]
+): WorkflowOwnerGroup<T>[] {
+  const groups = new Map<string, WorkflowOwnerGroup<T>>()
+  const order: string[] = []
+  for (const session of sessions) {
+    const ownerKey = session.agentId || session.ownerId || 'unknown'
+    let group = groups.get(ownerKey)
+    if (!group) {
+      group = { ownerId: ownerKey, sessions: [] }
+      groups.set(ownerKey, group)
+      order.push(ownerKey)
+    }
+    group.sessions.push(session)
+    if (!group.ownerType && session.ownerType) group.ownerType = session.ownerType
+    // 人类负责人标签作为组展示名（同一 Agent 下取首个非空人类 label）
+    if (session.ownerType === 'human' && session.ownerLabel && !group.ownerLabel) {
+      group.ownerLabel = session.ownerLabel
+    } else if (!group.ownerLabel && session.ownerLabel && session.ownerType !== 'human') {
+      group.ownerLabel = session.ownerLabel
+    }
+  }
+  return order.map((id) => groups.get(id)!)
 }
 
 export interface WorkflowGraphNode<T extends WorkflowSessionLike = WorkflowSessionLike> {

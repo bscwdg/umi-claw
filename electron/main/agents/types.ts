@@ -7,6 +7,20 @@
 export type AgentManagedBy = 'character'
 export type AgentRosterSource = 'cli' | 'config'
 
+/**
+ * agents.entries.<id>.runtime 的名册视图（批次 3）。
+ * 只投影界面徽标/对话路由需要的字段，不把整个 runtime 原始对象透给前端。
+ */
+export interface AgentRuntimeView {
+  /** acp = 外部 ACP harness；embedded = OpenClaw 内置 runtime */
+  kind: 'acp' | 'embedded'
+  /** runtime.acp.agent：ACP harness id（如 claude/codex/dsh） */
+  acpAgent?: string
+  backend?: string
+  mode?: 'oneshot' | 'persistent'
+  cwd?: string
+}
+
 export interface AgentBindingView {
   channel: string
   accountId?: string
@@ -28,6 +42,8 @@ export interface AgentRosterItem {
   model?: string
   skills?: string[]
   managedBy?: AgentManagedBy
+  /** 配置的 agent runtime（ACP 名册 Agent 带 kind:'acp'，界面显示徽标并改走 Gateway agent） */
+  runtime?: AgentRuntimeView
   degraded?: boolean
   createdAt?: number
 }
@@ -104,6 +120,10 @@ export interface AgentSessionView {
   spawnDepth?: number
   subagentRole?: string
   runtimeLabel?: string
+  /** 会话 owner 投影（工作流按 owner 分组；缺省时渲染回退 agentId） */
+  ownerId?: string
+  ownerType?: 'agent' | 'human' | 'system'
+  ownerLabel?: string
 }
 
 export interface AgentSessionsView {
@@ -126,6 +146,33 @@ export interface AgentCollaborationResultView {
   agentId: string
   allowAgents: string[]
   delegationMode?: string
+}
+
+/** 批次 3：把一个已存在的名册 Agent 标记为 ACP runtime 并（可选）纳入协调者 allowAgents */
+export interface AgentAcpEnrollInput {
+  agentId: string
+  /** runtime.acp.agent（ACP harness id）；缺省用 agentId */
+  harnessAgent?: string
+  backend?: string
+  mode?: 'oneshot' | 'persistent'
+  cwd?: string
+  /** 把该 ACP Agent 追加进这些协调者 Agent 的 subagents.allowAgents */
+  allowDelegationFrom?: string[]
+}
+
+export interface AgentAcpEnrollResultView {
+  agentId: string
+  runtime: {
+    type: 'acp'
+    acp: {
+      agent: string
+      backend: string
+      mode: 'oneshot' | 'persistent'
+      cwd?: string
+    }
+  }
+  /** 实际写入了 allowAgents 变更的协调者 id（已含目标、无需写的不出现） */
+  collaborationUpdated: string[]
 }
 
 export interface AgentUpdateInput {

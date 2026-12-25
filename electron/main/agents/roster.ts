@@ -8,9 +8,32 @@ import type {
   AgentBindingView,
   AgentManagedBy,
   AgentRosterItem,
-  AgentRosterView
+  AgentRosterView,
+  AgentRuntimeView
 } from './types'
 import { asFiniteNumber, asRecord, asString, asStringArray } from './parse'
+
+/**
+ * 解析 agents.entries.<id>.runtime：
+ * 仅识别 { type:'acp', acp?:{agent,backend,mode,cwd} } 与 { type:'embedded' }；
+ * 其它/损坏形状返回 undefined（不猜测、不把未知 type 误标成 ACP）。
+ */
+export function readAgentRuntime(entry: Record<string, unknown>): AgentRuntimeView | undefined {
+  const runtime = asRecord(entry.runtime)
+  const type = asString(runtime?.type)
+  if (type === 'embedded') return { kind: 'embedded' }
+  if (type !== 'acp') return undefined
+  const acp = asRecord(runtime?.acp)
+  const modeRaw = asString(acp?.mode)
+  const mode = modeRaw === 'oneshot' || modeRaw === 'persistent' ? modeRaw : undefined
+  return {
+    kind: 'acp',
+    ...(asString(acp?.agent) ? { acpAgent: asString(acp?.agent) } : {}),
+    ...(asString(acp?.backend) ? { backend: asString(acp?.backend) } : {}),
+    ...(mode ? { mode } : {}),
+    ...(asString(acp?.cwd) ? { cwd: asString(acp?.cwd) } : {})
+  }
+}
 
 export interface AgentRosterBuildInput {
   config: unknown
@@ -142,6 +165,7 @@ export function buildAgentRoster(input: AgentRosterBuildInput): AgentRosterView 
         : {}),
       ...(readModel(entry.model) ? { model: readModel(entry.model) } : {}),
       ...(Array.isArray(entry.skills) ? { skills: asStringArray(entry.skills) } : {}),
+      ...(readAgentRuntime(entry) ? { runtime: readAgentRuntime(entry) } : {}),
       ...(managedAgents[id] ? { managedBy: managedAgents[id] } : {}),
       ...(cliItem?.degraded === true || asString(cliItem?.status) === 'degraded'
         ? { degraded: true }

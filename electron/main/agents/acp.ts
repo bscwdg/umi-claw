@@ -10,9 +10,11 @@ import { defaultAcpExtraSearchDirs } from '../openClawPaths'
 import {
   ACP_ARG_SAFE_COMMANDS,
   acpCommandIssue,
+  isWorkBuddyLauncherArgument,
   normalizeAcpAgentArgs
 } from './acpArgSafety'
 import { asRecord, asString } from './parse'
+import { workBuddyAcpArgs } from './harnesses/workbuddyDesktop'
 import type { AcpAgentView, AcpStatusView } from './types'
 
 export { isWorkBuddyPrivateCommandPath } from './harnesses/workBuddyPaths'
@@ -33,7 +35,8 @@ export interface AcpAgentDefinition {
 }
 
 // 声明式目录：数组顺序就是 Agent 管理页展示顺序（DeepSeek Harness → Kimi → 智谱 GLM，其余保持原序）；
-// 移除 workbuddy（改用独立 codebuddy）；qoder 直接定位国内版 Qoder CN（不回退国际版 qodercli 别名）；
+// 旧 workbuddy 假映射已移除；当前独立 workbuddy-desktop 使用 WorkBuddy 桌面版自带私有 CLI（与官方
+// codebuddy 分开）；qoder 直接定位国内版 Qoder CN（不回退国际版 qodercli 别名）；
 // 第二梯队候选（gemini/opencode/qwen/iflow/copilot）用 acpx 内置别名，未安装只展示安装指引绝不写入 config.agents。
 // zhipu 在 acpx 0.26/0.27 没有内置别名、智谱官方 ZCode 也无 ACP 入口，因此走 ACP Registry 的 glm-acp-agent 自定义桥。
 export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
@@ -143,6 +146,19 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     note: '官方独立 CodeBuddy Code CLI（codebuddy 或 cbc），主会话强制 default、子代理 CLI 默认参数为 default（Agent 工具显式 mode 属已知边界；用户 permissions.allow 仍按原生规则生效）；不使用 WorkBuddy 桌面应用内置的私有精简 CLI'
   },
   {
+    id: 'workbuddy-desktop',
+    label: 'WorkBuddy',
+    mode: 'custom',
+    command: 'umi-workbuddy',
+    args: workBuddyAcpArgs(),
+    detect: [],
+    supportsHarness: true,
+    installable: false,
+    installHint:
+      '需先安装 WorkBuddy 桌面版 5.x（Umi 不提供 WorkBuddy 一键安装）；检测到后使用桌面版自带私有 CLI，登录需单独使用 CodeBuddy 账号；Umi 只注入 CodeBuddy 登录凭据，不桥接 WorkBuddy 桌面版登录',
+    note: '独立于官方 CodeBuddy：使用 WorkBuddy 桌面版自带私有精简 CLI，由 Umi 生成 launcher（Umi 便携 Node）并以 --acp --serve --port 0 启动，会同时开一个仅本机随机端口 HTTP 服务；Umi 只注入 ~/.codebuddy/CodeBuddy 登录凭据，不桥接 WorkBuddy 桌面版登录；也不加载 ~/.workbuddy 下的 WorkBuddy 专属代理等设置'
+  },
+  {
     id: 'gemini',
     label: 'Gemini CLI',
     mode: 'builtin',
@@ -206,6 +222,14 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
 
 /** 命令路径拒绝回调：命中时继续向后查找（用于排除 WorkBuddy 私有目录里的 codebuddy/cbc） */
 export type AcpCommandPathReject = (command: string, path: string) => boolean
+
+/** 动态 Agent（如 WorkBuddy 桌面版自带、随安装版本变化的 CLI）由宿主注入的运行时目标 */
+export interface AcpDynamicAgent {
+  command: string
+  args: string[]
+  detected: boolean
+  detectedCommand?: string
+}
 
 /** 在 PATH 中查找可执行命令（Windows 兼容 .exe/.cmd/.bat/.ps1） */
 export function findExecutableOnPath(
@@ -304,7 +328,8 @@ export function acpxPluginBlockReason(config: unknown): string | null {
 export function readAcpStatus(
   config: unknown,
   commandExists: (command: string) => boolean,
-  findCommand?: (command: string) => string | null
+  findCommand?: (command: string) => string | null,
+  dynamicAgents: Record<string, AcpDynamicAgent> = {}
 ): AcpStatusView {
   const flags = readPluginFlags(config)
   const acp = asRecord(flags.root.acp) ?? {}
@@ -315,7 +340,11 @@ export function readAcpStatus(
     : []
   const configuredAgents = asRecord(flags.acpxConfig.agents) ?? {}
   const agents: AcpAgentView[] = ACP_EXTERNAL_AGENTS.map((definition) => {
-    const detectedCommand = definition.detect.find((command) => commandExists(command))
+    const dynamic = dynamicAgents[definition.id]
+    const detectedByName = definition.detect.find((command) => commandExists(command))
+    const detectedCommand =
+      detectedByName ?? (dynamic?.detected ? dynamic.detectedCommand : undefined)
+    const detected = Boolean(detectedCommand) || Boolean(dynamic?.detected)
     const allowed =
       allowedAgents.length === 0 || allowedAgents.includes(definition.id.toLowerCase())
     const current = asRecord(configuredAgents[definition.id])
@@ -333,7 +362,7 @@ export function readAcpStatus(
           mode: 'custom',
           command: overrideCommand,
           args: overrideArgs,
-          detected: Boolean(detectedCommand),
+          detected,
           ...(detectedCommand ? { detectedCommand } : {}),
           configured: true,
           allowed,
@@ -349,7 +378,7 @@ export function readAcpStatus(
         mode: 'builtin',
         command: null,
         args: [...definition.args],
-        detected: Boolean(detectedCommand),
+        detected,
         ...(detectedCommand ? { detectedCommand } : {}),
         configured: true,
         allowed,
@@ -360,17 +389,20 @@ export function readAcpStatus(
       }
     }
     const configuredCommand = asString(current?.command)
-    const command = configuredCommand ?? detectedCommand ?? definition.command
+    const command =
+      configuredCommand ?? (dynamic?.command || detectedCommand) ?? definition.command
     const args = Array.isArray(current?.args)
       ? current.args.filter((item): item is string => typeof item === 'string')
-      : definition.args
+      : dynamic
+        ? [...dynamic.args]
+        : definition.args
     return {
       id: definition.id,
       label: definition.label,
       mode: 'custom',
       command,
       args,
-      detected: Boolean(detectedCommand),
+      detected,
       ...(detectedCommand ? { detectedCommand } : {}),
       configured: Boolean(configuredCommand),
       allowed,
@@ -385,6 +417,10 @@ export function readAcpStatus(
     const baseArgs = agent.args.length > 0 ? agent.args : (definition?.args ?? agent.args)
     const normalized = normalizeAcpAgentArgs(agent.id, baseArgs)
     const commandIssue = agent.command ? acpCommandIssue(agent.id, agent.command) : null
+    const workBuddyMissingLauncher =
+      agent.id === 'workbuddy-desktop' &&
+      agent.configured &&
+      !isWorkBuddyLauncherArgument(agent.args[0] ?? '')
     const commandUnresolved =
       !commandIssue &&
       agent.mode === 'custom' &&
@@ -424,16 +460,27 @@ export function readAcpStatus(
     if (
       normalized.ok &&
       JSON.stringify(normalized.args) === JSON.stringify(agent.args) &&
-      !commandWarning
+      !commandWarning &&
+      !workBuddyMissingLauncher
     ) {
       return agentWithAllowed
     }
     const argsWarning = normalized.ok
-      ? `启动参数未强制 ${agent.id === 'codebuddy' ? 'default 权限模式/子代理模式' : 'default 权限模式'}，应用 ACP 配置会补齐（${normalized.args.join(' ')}）`
+      ? workBuddyMissingLauncher
+        ? 'WorkBuddy 已配置参数缺少 Umi 生成的 workbuddy-launcher.mjs，应用 ACP 配置会移除该项'
+        : `启动参数未强制 ${
+            agent.id === 'codebuddy'
+              ? 'default 权限模式/子代理模式'
+              : agent.id === 'workbuddy-desktop'
+                ? 'WorkBuddy 安全默认（--acp --serve --port 0 --host 127.0.0.1 --acp-transport stdio 与 default 模式）'
+                : 'default 权限模式'
+          }，应用 ACP 配置会补齐（${normalized.args.join(' ')}）`
       : normalized.reason ?? '启动参数包含跳过审批/配置根覆盖项，应用 ACP 配置会改为安全默认参数'
     return {
       ...agentWithAllowed,
-      ...(normalized.ok && JSON.stringify(normalized.args) === JSON.stringify(agent.args)
+      ...(normalized.ok &&
+      JSON.stringify(normalized.args) === JSON.stringify(agent.args) &&
+      !workBuddyMissingLauncher
         ? {}
         : { argsWarning }),
       ...(commandWarning ? { commandWarning } : {}),
@@ -461,10 +508,13 @@ export function readAcpStatus(
     backend === 'acpx' &&
     qoderExclusionPersisted &&
     !qoderProbeUnsafe &&
-    // qoder 在无 CN 配置/检测时会被显式排除；zhipu 是本版新增的可选社区桥，
-    // 旧显式 allowedAgents 不含它时不应把既有 ACP 拖成未就绪，也不静默把 zhipu 加进白名单。
+    // qoder 在无 CN 配置/检测时会被显式排除；zhipu / workbuddy-desktop 是新增可选 Agent，
+    // 旧显式 allowedAgents 不含它们时不应把既有 ACP 拖成未就绪。
     agentsWithSafety
-      .filter((agent) => agent.id !== 'qoder' && agent.id !== 'zhipu')
+      .filter(
+        (agent) =>
+          agent.id !== 'qoder' && agent.id !== 'zhipu' && agent.id !== 'workbuddy-desktop'
+      )
       .every((agent) => agent.allowed) &&
     agentsWithSafety.every((agent) => !agent.argsWarning && !agent.commandWarning)
   return {
@@ -503,6 +553,20 @@ export function buildAcpConfigPatch(
         ? normalized.args
         : (definition?.args ?? [])
       : agent.args
+    const workBuddyMissingLauncher =
+      agent.id === 'workbuddy-desktop' &&
+      agent.configured &&
+      !isWorkBuddyLauncherArgument(agent.args[0] ?? '')
+    if (
+      agent.id === 'workbuddy-desktop' &&
+      ((normalized && !normalized.ok) || workBuddyMissingLauncher)
+    ) {
+      // WorkBuddy 的 command 是 Umi 便携 Node，args[0] 必须是对应 launcher；normalize 失败时
+      // 不能用不含 launcher 的静态默认参数修复，否则会写出一份看似安全但无法启动的配置。
+      agents[agent.id] = null
+      excludedUnsafe.add(agent.id.toLowerCase())
+      continue
+    }
     const replacement = agent.resolvedCommand?.trim() || agent.detectedCommand?.trim()
     if (acpCommandIssue(agent.id, agent.command)) {
       // 国际版/WorkBuddy 私有命令或非官方命令：有已检测/已解析的官方命令时改写为它，
@@ -580,7 +644,11 @@ export function buildAcpConfigPatch(
     if (!firstAllowedDetected) {
       const lowerSet = new Set(effectiveAllowed.map((item) => item.trim().toLowerCase()))
       const candidate = status.agents.find(
-        (agent) => agent.detected && !agent.commandWarning && lowerSet.has(agent.id.toLowerCase())
+        (agent) =>
+          agent.detected &&
+          !agent.commandWarning &&
+          agent.id !== 'workbuddy-desktop' &&
+          lowerSet.has(agent.id.toLowerCase())
       )
       if (candidate) acpxConfig.probeAgent = candidate.id
     }
@@ -602,7 +670,10 @@ export function buildAcpConfigPatch(
     const missing = status.agents
       .filter(
         (agent) =>
-          agent.detected && !agent.commandWarning && !lower.has(agent.id.toLowerCase())
+          agent.detected &&
+          !agent.commandWarning &&
+          agent.id !== 'workbuddy-desktop' &&
+          !lower.has(agent.id.toLowerCase())
       )
       .map((agent) => agent.id)
     if (missing.length) acpPatch.allowedAgents = [...effectiveAllowed, ...missing]

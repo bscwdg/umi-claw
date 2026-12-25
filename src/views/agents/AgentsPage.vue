@@ -81,6 +81,17 @@
               >
                 {{ acpInstallButtonText(Boolean(installBusy[agent.id])) }}
               </button>
+              <span v-if="enrolledAcpHarness.has(agent.id)" class="badge badge-green">已入名册</span>
+              <button
+                v-else
+                type="button"
+                class="btn btn-sm btn-primary"
+                :disabled="Boolean(enrollBusy[agent.id]) || acpBusy"
+                :title="rosterAgentForHarness(agent.id) ? '把该 Agent 标记为 ACP runtime 并可纳入协作' : '名册中暂无同名 Agent，点击后可先新建'"
+                @click="enrollHarness(agent.id)"
+              >
+                {{ enrollBusy[agent.id] ? '加入中…' : '加入名册' }}
+              </button>
             </div>
             <div class="agents-acp-meta text-muted text-sm">
               适配器：
@@ -258,6 +269,9 @@
                 <span class="text-muted text-sm">{{ agent.id }}</span>
               </span>
               <span v-if="agent.isDefault" class="badge badge-green">默认</span>
+              <span v-if="agent.runtime?.kind === 'acp'" class="badge badge-acp">
+                ACP · {{ agent.runtime.acpAgent || agent.id }}
+              </span>
               <span v-if="agent.allowAgents.length" class="badge badge-blue">协调者</span>
               <span v-if="agent.managedBy === 'character'" class="badge">角色托管</span>
               <span v-if="agent.degraded" class="badge badge-yellow">降级</span>
@@ -324,7 +338,12 @@
             <div class="agents-detail-head">
               <div>
                 <h3 class="agents-section-title">直接对话 · {{ selectedAgent.name }}</h3>
-                <p class="text-muted text-sm">
+                <p v-if="selectedAgent.runtime?.kind === 'acp'" class="text-muted text-sm">
+                  该 Agent 为 ACP runtime：消息经 Gateway <code>agent</code> 方法交给
+                  {{ selectedAgent.runtime.acpAgent || selectedAgent.id }} harness（Full access、非沙箱、不覆盖 model），
+                  并校验会话确为 ACP runtime。
+                </p>
+                <p v-else class="text-muted text-sm">
                   向 {{ selectedAgent.id }} 发消息；团队/子代理从 Coordinator 对话启动，长任务会持续等待，可随时停止。
                 </p>
               </div>
@@ -375,6 +394,9 @@
                 清空对话
               </button>
             </div>
+            <p v-if="selectedAgent.runtime?.kind === 'acp'" class="text-muted text-sm">
+              「清空对话」只清除本地面板显示；ACP 持久会话与 harness 上下文仍保留，修改 ACP 配置（harness/目录/模式）后会自动使用新会话。
+            </p>
           </section>
 
           <section class="agents-section">
@@ -403,8 +425,22 @@
             </template>
             <dl v-else class="agents-fields">
               <div>
+                <dt>运行时</dt>
+                <dd>
+                  <span v-if="selectedAgent.runtime?.kind === 'acp'" class="badge badge-acp">
+                    ACP harness · {{ selectedAgent.runtime.acpAgent || selectedAgent.id }}
+                    · {{ selectedAgent.runtime.backend || 'acpx' }}
+                    · {{ selectedAgent.runtime.mode || 'persistent' }}
+                  </span>
+                  <span v-else>内置 OpenClaw runtime</span>
+                  <span v-if="selectedAgent.runtime?.cwd" class="text-muted text-sm agents-break">
+                    工作目录 {{ selectedAgent.runtime.cwd }}
+                  </span>
+                </dd>
+              </div>
+              <div>
                 <dt>模型</dt>
-                <dd>{{ selectedAgent.model || '继承默认模型' }}</dd>
+                <dd>{{ selectedAgent.model || (selectedAgent.runtime?.kind === 'acp' ? '由 ACP harness 自身决定（不覆盖 model）' : '继承默认模型') }}</dd>
               </div>
               <div>
                 <dt>Workspace</dt>
@@ -558,7 +594,25 @@ const acpBusy = ref(false)
 const acpError = ref('')
 const harnessBusy = ref<Record<string, boolean>>({})
 const installBusy = ref<Record<string, boolean>>({})
+const enrollBusy = ref<Record<string, boolean>>({})
+/** 无名册同名 Agent 时，先打开新建框并记下待入列的 harness id，创建成功后自动续跑 */
+const pendingEnrollHarness = ref('')
 const anyInstallBusy = computed(() => Object.values(installBusy.value).some(Boolean))
+/** 已在名册中且已是 ACP runtime 的 harness id，用于把「加入名册」变为已入列态 */
+const enrolledAcpHarness = computed<Set<string>>(() => {
+  const set = new Set<string>()
+  for (const agent of roster.value?.agents ?? []) {
+    if (agent.runtime?.kind === 'acp' && agent.runtime.acpAgent) set.add(agent.runtime.acpAgent)
+  }
+  return set
+})
+/** 该 ACP harness 是否已有同名名册 Agent（可直接标记 runtime）；否则提示先新建 Agent */
+function rosterAgentForHarness(harnessId: string): AgentRosterItem | undefined {
+  return (
+    roster.value?.agents.find((agent) => agent.id === harnessId) ??
+    roster.value?.agents.find((agent) => agent.runtime?.acpAgent === harnessId)
+  )
+}
 let acpStatusRequest = 0
 
 const showCreate = ref(false)
@@ -805,6 +859,47 @@ async function installAgent(agentId: string): Promise<void> {
   })
 }
 
+async function enrollHarness(harnessId: string): Promise<void> {
+  const target = rosterAgentForHarness(harnessId)
+  if (!target) {
+    // 没有同名名册 Agent：打开新建框并预填 id，创建成功后由 createAgent 自动续跑入列。
+    pendingEnrollHarness.value = harnessId
+    showToast('名册中还没有同名 Agent，请先创建；创建后将自动加入 ACP 名册', 'info')
+    showCreate.value = true
+    newId.value = harnessId
+    return
+  }
+  if (enrollBusy.value[harnessId]) return
+  enrollBusy.value = { ...enrollBusy.value, [harnessId]: true }
+  try {
+    // 把该 ACP Agent 追加进现有协调者（allowAgents 非空）的委派白名单，形成编排闭环；
+    // 后端只增不删，没有协调者时传空数组。
+    const coordinators = (roster.value?.agents ?? [])
+      .filter((agent) => agent.allowAgents.length > 0 && agent.id !== target.id)
+      .map((agent) => agent.id)
+    const result = await window.api.agents.acp.enroll({
+      agentId: target.id,
+      harnessAgent: harnessId,
+      mode: 'persistent',
+      ...(target.workspace ? { cwd: target.workspace } : {}),
+      allowDelegationFrom: coordinators
+    })
+    await load()
+    selectedId.value = result.agentId
+    showToast(
+      `已把 ${result.agentId} 标记为 ACP 名册 Agent（${result.runtime.acp.agent} / ${result.runtime.acp.backend}）` +
+        (result.collaborationUpdated.length
+          ? `；已纳入 ${result.collaborationUpdated.join('、')} 的协作授权`
+          : ''),
+      'success'
+    )
+  } catch (value) {
+    showToast(errorMessage(value, '加入 ACP 名册失败'), 'error')
+  } finally {
+    enrollBusy.value = { ...enrollBusy.value, [harnessId]: false }
+  }
+}
+
 function scrollChatToBottom(): void {
   void nextTick(() => {
     if (chatLogRef.value) chatLogRef.value.scrollTop = chatLogRef.value.scrollHeight
@@ -978,15 +1073,21 @@ async function createAgent(): Promise<void> {
     askCreateWithRole()
     return
   }
+  // performCreateAgent 内部会 resetCreateForm() 清空 pendingEnrollHarness，
+  // 必须在调用前把待入列 harness 保存到局部变量，否则创建后续跑是死代码（对抗复审 F1）。
+  const pendingHarness = pendingEnrollHarness.value
   busy.value = true
   try {
     const created = await performCreateAgent('')
     showToast('Agent 已创建；如名册未更新请重启网关', 'success')
     selectedId.value = created.agentId
     await load()
+    // 来自「加入名册」的新建流程：创建成功后自动续跑 ACP runtime 入列。
+    if (pendingHarness) await enrollHarness(pendingHarness)
   } catch (value) {
     showToast(errorMessage(value, '创建 Agent 失败'), 'error')
   } finally {
+    pendingEnrollHarness.value = ''
     busy.value = false
   }
 }
@@ -997,6 +1098,7 @@ function resetCreateForm(): void {
   newWorkspace.value = ''
   newModel.value = ''
   newRole.value = ''
+  pendingEnrollHarness.value = ''
   showCreate.value = false
 }
 

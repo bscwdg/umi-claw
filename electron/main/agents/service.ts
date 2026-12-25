@@ -17,7 +17,7 @@ import { applyOpenClawConfigPatch } from '../openClawConfigWriter'
 import { normalizeAgentId } from '../services/agentIds'
 import { AppError, ERROR_CODES, type ErrorCode } from '../services/errors'
 import { createOpenClawCliRunner, type CliRunResult, type CliRunner } from '../services/openClawCli'
-import { buildAgentRoster } from './roster'
+import { buildAgentRoster, readAgentRuntime } from './roster'
 import { mapSessionsPayload } from './sessions'
 import {
   WORKBOARD_PRIORITIES,
@@ -27,13 +27,14 @@ import {
   mapWorkboardShowPayload,
   readWorkboardPluginStatus
 } from './workboard'
-import { asRecord, asString, stripBom } from './parse'
+import { asRecord, asString, asStringArray, stripBom } from './parse'
 import {
   buildAcpConfigPatch,
   createCommandExists,
   createFindCommand,
   isWorkBuddyPrivateCommandPath,
-  readAcpStatus
+  readAcpStatus,
+  type AcpDynamicAgent
 } from './acp'
 import { createAcpInstaller, type AcpInstaller } from './acpInstaller'
 import { createAcpHarnessClient, type AcpHarnessClient, type AcpHarnessTarget } from './harness'
@@ -46,10 +47,12 @@ import type {
   AgentChannelView,
   AgentChannelsSetView,
   AgentCollaborationResultView,
+  AgentAcpEnrollResultView,
   AgentCreateResultView,
   AgentDeleteResultView,
   AgentManagedBy,
   AgentRosterView,
+  AgentRuntimeView,
   AgentSessionsView,
   AgentTeamCreateResultView,
   AgentUpdateResultView,
@@ -80,12 +83,16 @@ export interface AgentsClientOptions {
   findCommand?: (command: string) => string | null
   /** 验收注入；缺省检测本机 DSH harness（只读 DSH 自己的配置/凭据） */
   acpHarness?: AcpHarnessClient
+  /** 可选：动态 ACP Agent 的宿主解析（WorkBuddy 桌面版自带 CLI 的版本化路径/launcher）；测试可注入 */
+  resolveDynamicAcpAgents?: () => Record<string, AcpDynamicAgent>
   /** 验收注入；缺省执行官方 npm/安装脚本（仅用户显式点击时） */
   acpInstaller?: AcpInstaller
 }
 
 export interface AgentsClient {
   listRoster(): Promise<AgentRosterView>
+  /** 读单个 Agent 的 runtime（聊天分流用；配置缺失/损坏返回 undefined，不抛错） */
+  getAgentRuntime(agentId: unknown): AgentRuntimeView | undefined
   getWorkboardStatus(): Promise<WorkboardStatusView>
   listWorkboardCards(): Promise<WorkboardListView>
   getWorkboardCard(id: string): Promise<WorkboardCardResultView>
@@ -94,6 +101,7 @@ export interface AgentsClient {
   listSessions(): Promise<AgentSessionsView>
   abortSession(sessionKey: unknown): Promise<AgentAbortSessionResultView>
   updateCollaboration(input: unknown): Promise<AgentCollaborationResultView>
+  enrollAcpAgent(input: unknown): Promise<AgentAcpEnrollResultView>
   setDefaultAgent(agentId: unknown): Promise<AgentUpdateResultView>
   updateAgent(input: unknown): Promise<AgentUpdateResultView>
   createAgent(input: unknown): Promise<AgentCreateResultView>
@@ -115,6 +123,15 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   const findCommand =
     options.findCommand ??
     createFindCommand({ rejectPath: isWorkBuddyPrivateCommandPath })
+  const readStatus = (config: unknown): AcpStatusView => {
+    let dynamicAgents: Record<string, AcpDynamicAgent> = {}
+    try {
+      dynamicAgents = options.resolveDynamicAcpAgents?.() ?? {}
+    } catch {
+      dynamicAgents = {}
+    }
+    return readAcpStatus(config, commandExists, findCommand, dynamicAgents)
+  }
   let acpxPluginCheck: (() => Promise<{ checked: boolean; installed: boolean }>) | undefined
   const acpHarness =
     options.acpHarness ??
@@ -546,7 +563,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     if (!before.config) {
       throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '未找到可用的 openclaw.json')
     }
-    const statusBefore = readAcpStatus(before.config, commandExists, findCommand)
+    const statusBefore = readStatus(before.config)
     if (!statusBefore.pluginSystemEnabled) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'OpenClaw 插件系统已被全局关闭')
     }
@@ -632,13 +649,13 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     }
     const current = readConfig()
     const config = current.config ?? before.config
-    const status = readAcpStatus(config, commandExists, findCommand)
+    const status = readStatus(config)
     if (status.pluginDenied) {
       throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'acpx 在 plugins.deny 中，请先从黑名单移除')
     }
     await patchConfig(buildAcpConfigPatch(config, status))
     return {
-      status: readAcpStatus(readConfig().config, commandExists, findCommand),
+      status: readStatus(readConfig().config),
       installedPlugin,
       ...(setupWarning ? { warning: setupWarning } : {})
     }
@@ -729,6 +746,23 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
   }
 
   return {
+    getAgentRuntime(agentId: unknown): AgentRuntimeView | undefined {
+      if (typeof agentId !== 'string') return undefined
+      const id = normalizeAgentId(agentId)
+      if (!id) return undefined
+      const { config } = readConfig()
+      const root = asRecord(config)
+      const agents = asRecord(root?.agents)
+      const entries = asRecord(agents?.entries)
+      if (!entries) return undefined
+      for (const [rawKey, rawEntry] of Object.entries(entries)) {
+        if (normalizeAgentId(rawKey) !== id) continue
+        const entry = asRecord(rawEntry)
+        return entry ? readAgentRuntime(entry) : undefined
+      }
+      return undefined
+    },
+
     async listRoster(): Promise<AgentRosterView> {
       const warnings: string[] = []
       let cliItems: unknown[] | null = null
@@ -901,6 +935,104 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
         allowAgents,
         ...(typeof mode === 'string' && mode ? { delegationMode: mode } : {})
       }
+    },
+
+    async enrollAcpAgent(input: unknown): Promise<AgentAcpEnrollResultView> {
+      const payload = asRecord(input)
+      if (!payload) throw new AppError(ERROR_CODES.VALIDATION_ERROR, '参数不合法')
+      const rawId = typeof payload.agentId === 'string' ? payload.agentId.trim() : ''
+      const id = normalizeAgentId(rawId)
+      if (!id || id !== rawId) {
+        throw new AppError(
+          ERROR_CODES.VALIDATION_ERROR,
+          'Agent ID 仅支持小写字母、数字、连字符和下划线'
+        )
+      }
+      if (id === 'openclaw' || id === 'crestodian') {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 为系统保留字')
+      }
+      const { entries } = readEntriesOrThrow()
+      const resolved = requireAgent(entries, id)
+      assertEditableAgent(id, '加入 ACP 名册')
+
+      // runtime.acp.agent：ACP harness id，只允许安全标识（acpx 别名/命令 key），不接收任意命令行
+      const rawHarness =
+        typeof payload.harnessAgent === 'string' && payload.harnessAgent.trim()
+          ? payload.harnessAgent.trim()
+          : id
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(rawHarness)) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'ACP harness Agent 标识不合法')
+      }
+      const harnessAgent = normalizeAgentId(rawHarness) || rawHarness.toLowerCase()
+
+      const modeRaw = payload.mode === undefined || payload.mode === null || payload.mode === ''
+        ? 'persistent'
+        : payload.mode
+      if (modeRaw !== 'persistent' && modeRaw !== 'oneshot') {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'ACP mode 仅支持 persistent / oneshot')
+      }
+      const backend =
+        typeof payload.backend === 'string' && payload.backend.trim()
+          ? payload.backend.trim()
+          : 'acpx'
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(backend)) {
+        throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'ACP backend 标识不合法')
+      }
+
+      let cwd: string | undefined
+      if (payload.cwd !== undefined && payload.cwd !== null && payload.cwd !== '') {
+        if (typeof payload.cwd !== 'string' || !payload.cwd.trim() || !isAbsolute(payload.cwd.trim())) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'ACP cwd 必须是绝对路径')
+        }
+        const trimmedCwd = payload.cwd.trim()
+        // 拒绝文件系统根、盘根与 Windows 尾点/尾空格路径（这类路径会让 harness 启动即失败或语义歧义）。
+        const resolvedCwd = resolve(trimmedCwd)
+        if (parse(resolvedCwd).root === resolvedCwd) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'ACP cwd 不能是文件系统根目录')
+        }
+        if (process.platform === 'win32' && /[ .]$/.test(trimmedCwd)) {
+          throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'ACP cwd 路径段不能以点或空格结尾')
+        }
+        cwd = trimmedCwd
+      }
+
+      const acp: AgentAcpEnrollResultView['runtime']['acp'] = {
+        agent: harnessAgent,
+        backend,
+        mode: modeRaw
+      }
+      if (cwd) acp.cwd = cwd
+      const runtime = { type: 'acp' as const, acp }
+
+      // 先写 runtime（RFC7396 深合并，只动该 agent 的 runtime 键，不碰其它配置）
+      await patchConfig({ agents: { entries: { [resolved.key]: { runtime } } } })
+
+      // 可选：把该 ACP Agent 纳入协调者的 subagents.allowAgents（编排闭环）。
+      // 只在目标协调者现有 allowAgents 未含它时追加并整组写回；不删除任何既有授权。
+      const collaborationUpdated: string[] = []
+      if (Array.isArray(payload.allowDelegationFrom)) {
+        for (const rawOwner of payload.allowDelegationFrom) {
+          if (typeof rawOwner !== 'string') continue
+          const ownerId = normalizeAgentId(rawOwner)
+          if (!ownerId || ownerId === id || collaborationUpdated.includes(ownerId)) continue
+          // 每个协调者写入前重读最新 entries：并发 enroll/协作保存经同一串行 patch 队列，
+          // 用旧快照整组覆盖会 lost update 丢掉其它请求刚追加的授权（对抗审查 P2-2）。
+          const latest = readEntriesOrThrow()
+          const ownerResolved = resolveAgent(latest.entries, ownerId)
+          if (!ownerResolved) continue
+          const ownerEntry = asRecord(latest.entries[ownerResolved.key]) ?? {}
+          const subagents = asRecord(ownerEntry.subagents) ?? {}
+          const current = asStringArray(subagents.allowAgents)
+          if (current.includes(id)) continue
+          const nextAllow = [...current, id]
+          await patchConfig({
+            agents: { entries: { [ownerResolved.key]: { subagents: { allowAgents: nextAllow } } } }
+          })
+          collaborationUpdated.push(ownerId)
+        }
+      }
+
+      return { agentId: id, runtime, collaborationUpdated }
     },
 
     async setDefaultAgent(agentId: unknown): Promise<AgentUpdateResultView> {
@@ -1096,7 +1228,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
     async getAcpStatus(): Promise<AcpStatusView> {
       if (!acpStatusInFlight) {
         const task = enrichAcpHarnessStatus(
-          readAcpStatus(readConfig().config, commandExists, findCommand)
+          readStatus(readConfig().config)
         ).finally(() => {
           if (acpStatusInFlight === task) acpStatusInFlight = null
         })
@@ -1122,7 +1254,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       if (!id) {
         throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Agent ID 不合法')
       }
-      const status = readAcpStatus(readConfig().config, commandExists, findCommand)
+      const status = readStatus(readConfig().config)
       const agent = status.agents.find((item) => item.id === id)
       if (!agent) {
         throw new AppError(ERROR_CODES.NOT_FOUND, '未知的 ACP Agent')
@@ -1160,7 +1292,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
       }
       const existing = acpInstallInFlight.get(id)
       if (existing) return existing
-    const status = readAcpStatus(readConfig().config, commandExists, findCommand)
+    const status = readStatus(readConfig().config)
       const agent = status.agents.find((item) => item.id === id)
       if (!agent) {
         throw new AppError(ERROR_CODES.NOT_FOUND, '未知的 ACP Agent')
@@ -1174,9 +1306,7 @@ export function createAgentsClient(options: AgentsClientOptions): AgentsClient {
         .then(async (result) => {
           acpStatusInFlight = null
           try {
-            const next = await enrichAcpHarnessStatus(
-              readAcpStatus(readConfig().config, commandExists, findCommand)
-            )
+            const next = await enrichAcpHarnessStatus(readStatus(readConfig().config))
             return { ...result, status: next }
           } catch {
             return result
