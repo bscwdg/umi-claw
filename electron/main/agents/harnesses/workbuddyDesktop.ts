@@ -6,6 +6,7 @@
 // 仅显式启用 WorkBuddy 独立 Agent 时使用；CodeBuddy 官方包排除 WorkBuddy 私有路径的规则不变。
 
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -15,7 +16,9 @@ import {
   writeFileSync
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { defaultWorkBuddyAuthFilePath, resolveWorkBuddyAuthTargetPath } from './codebuddyAuthPath'
 
 export interface WorkBuddyDesktopInstall {
   root: string
@@ -56,8 +59,10 @@ const WORKBUDDY_ACP_ARGS = [
   'default'
 ] as const
 
-export const WORKBUDDY_LAUNCHER_TEMPLATE_VERSION = 'v1'
+const WORKBUDDY_LAUNCHER_TEMPLATE_VERSION = 'v2'
 const WORKBUDDY_LAUNCHER_MARKER = `// umi-workbuddy-launcher ${WORKBUDDY_LAUNCHER_TEMPLATE_VERSION}`
+const WORKBUDDY_LOGIN_TEMPLATE_VERSION = 'v2'
+const WORKBUDDY_LOGIN_MARKER = `// umi-workbuddy-login ${WORKBUDDY_LOGIN_TEMPLATE_VERSION}`
 const WORKBUDDY_INSTALL_CACHE_TTL_MS = 30_000
 let workBuddyInstallCache: {
   key: string
@@ -248,17 +253,63 @@ export function workBuddyAcpArgs(): string[] {
 }
 
 /**
+ * 生成 WorkBuddy 启动前的 settings.json 凭据旁路检查。
+ * WorkBuddy 只用私有 CLI 自己的 workbuddy-desktop.info；共享的 ~/.codebuddy/settings.json
+ * 里如果配置了 CodeBuddy 的 env token，CLI 会把它当认证凭据（与 CodeBuddy 串用），这里 fail-closed。
+ */
+function workBuddySettingsTokenGuardLines(configDir: string): string[] {
+  return [
+    "import { readFileSync } from 'node:fs'",
+    "import { join } from 'node:path'",
+    `const WORKBUDDY_CONFIG_DIR = ${JSON.stringify(configDir)}`,
+    "const WORKBUDDY_CONFIG_ROOT = process.env.CODEBUDDY_CONFIG_DIR?.trim() || WORKBUDDY_CONFIG_DIR",
+    'const WORKBUDDY_SETTINGS_FILES = [',
+    "  join(WORKBUDDY_CONFIG_ROOT, 'settings.json'),",
+    "  join(WORKBUDDY_CONFIG_ROOT, 'settings.local.json'),",
+    "  join(process.cwd(), '.codebuddy', 'settings.json'),",
+    "  join(process.cwd(), '.codebuddy', 'settings.local.json')",
+    ']',
+    'for (const settingsFile of WORKBUDDY_SETTINGS_FILES) {',
+    "  let settingsText = ''",
+    '  try {',
+    "    settingsText = readFileSync(settingsFile, 'utf8')",
+    '  } catch (error) {',
+    "    if (error && error.code === 'ENOENT') continue",
+    "    process.stderr.write(`WorkBuddy 读取 ${settingsFile} 失败：${error.message || String(error)}\\n`)",
+    '    process.exit(1)',
+    '  }',
+    '  if (/"(?:CODEBUDDY_AUTH_TOKEN|CODEBUDDY_API_KEY|apiKeyHelper)"\\s*:/.test(settingsText)) {',
+    "    process.stderr.write(`WorkBuddy 拒绝使用 ${settingsFile}：其中含 CodeBuddy 凭据（env.CODEBUDDY_AUTH_TOKEN / env.CODEBUDDY_API_KEY / apiKeyHelper），WorkBuddy 不使用；请移除后重试\\n`)",
+    '    process.exit(1)',
+    '  }',
+    '}'
+  ]
+}
+
+/**
  * 生成 launcher 文本。WorkBuddy lite 包的 `--acp --serve` 会往 stdout 打 HTTP 服务横幅
  * （含随机口令）；ACP 客户端需要干净的 NDJSON，因此这里只转发可解析的 JSON 行。
  */
-export function buildWorkBuddyLauncherScript(nodePath: string, cliPath: string): string {
+export function buildWorkBuddyLauncherScript(
+  nodePath: string,
+  cliPath: string,
+  authFilePath: string = defaultWorkBuddyAuthFilePath(homedir(), process.platform),
+  configDir: string = join(homedir(), '.codebuddy')
+): string {
   return [
     WORKBUDDY_LAUNCHER_MARKER,
     "import { spawn } from 'node:child_process'",
+    ...workBuddySettingsTokenGuardLines(configDir),
     `const WORKBUDDY_NODE = ${JSON.stringify(nodePath)}`,
     `const WORKBUDDY_CLI = ${JSON.stringify(cliPath)}`,
+    `const WORKBUDDY_AUTH_FILE = ${JSON.stringify(authFilePath)}`,
+    "const WORKBUDDY_ENV = { ...process.env, CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1', CODEBUDDY_AUTH_FILE_PATH: WORKBUDDY_AUTH_FILE }",
+    "for (const key of Object.keys(WORKBUDDY_ENV)) {",
+    "  const upper = key.toUpperCase()",
+    "  if (upper === 'CODEBUDDY_API_KEY' || upper === 'CODEBUDDY_AUTH_TOKEN' || upper === 'CODEBUDDY_PROJECT_CONFIG_DIR' || upper.startsWith('ACC_PRODUCT_CONFIG')) delete WORKBUDDY_ENV[key]",
+    "}",
     "const child = spawn(WORKBUDDY_NODE, [WORKBUDDY_CLI, ...process.argv.slice(2)], {",
-    "  env: { ...process.env, CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' },",
+    "  env: WORKBUDDY_ENV,",
     "  stdio: ['inherit', 'pipe', 'inherit'],",
     "  windowsHide: true",
     "})",
@@ -295,6 +346,230 @@ export function buildWorkBuddyLauncherScript(nodePath: string, cliPath: string):
   ].join('\n') + '\n'
 }
 
+/**
+ * 生成 WorkBuddy 私有 CLI 的 ACP 登录助手脚本。
+ *
+ * 为什么不是普通 CLI 登录命令：WorkBuddy 私有 CLI 没有 login 子命令，也没有 TUI bundle；
+ * 登录入口是 ACP 的 authenticate（iOA/外部浏览器/微信/企业域），由 CLI 自己打开浏览器授权。
+ * 桌面版登录态在 ~/.workbuddy/auth 下加密且只能由桌面进程解密，不能直接复用；这里让 CLI
+ * 用 WorkBuddy 自己的账号重新登录，并把凭据写回它自己读取的 workbuddy-desktop.info。
+ */
+export function buildWorkBuddyLoginHelperScript(
+  cliPath: string,
+  authFilePath: string = defaultWorkBuddyAuthFilePath(homedir(), process.platform),
+  configDir: string = join(homedir(), '.codebuddy')
+): string {
+  return [
+    WORKBUDDY_LOGIN_MARKER,
+    "import { spawn } from 'node:child_process'",
+    "import { createInterface } from 'node:readline'",
+    ...workBuddySettingsTokenGuardLines(configDir),
+    `const WORKBUDDY_CLI = ${JSON.stringify(cliPath)}`,
+    `const WORKBUDDY_AUTH_FILE = ${JSON.stringify(authFilePath)}`,
+    "const WORKBUDDY_ACP_ARGS = ['--acp', '--serve', '--port', '0', '--host', '127.0.0.1', '--acp-transport', 'stdio', '--permission-mode', 'default', '--subagent-permission-mode', 'default']",
+    "const WORKBUDDY_ENV = { ...process.env, CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1', CODEBUDDY_AUTH_FILE_PATH: WORKBUDDY_AUTH_FILE }",
+    "for (const key of Object.keys(WORKBUDDY_ENV)) {",
+    "  const upper = key.toUpperCase()",
+    "  if (upper === 'CODEBUDDY_API_KEY' || upper === 'CODEBUDDY_AUTH_TOKEN' || upper === 'CODEBUDDY_PROJECT_CONFIG_DIR' || upper.startsWith('ACC_PRODUCT_CONFIG')) delete WORKBUDDY_ENV[key]",
+    "}",
+    'const METHODS = [',
+    "  { id: 'internal', label: '微信登录（国内站）' },",
+    "  { id: 'external', label: '浏览器账号登录（Google/GitHub）' },",
+    "  { id: 'iOA', label: '企业 SSO（iOA）' },",
+    "  { id: 'selfhosted', label: '企业域登录' }",
+    ']',
+    'const rl = createInterface({ input: process.stdin, output: process.stdout })',
+    'function ask(question) {',
+    '  return new Promise((resolveAnswer) => rl.question(question, (value) => resolveAnswer(value)))',
+    '}',
+    "const child = spawn(process.execPath, [WORKBUDDY_CLI, ...WORKBUDDY_ACP_ARGS], {",
+    '  cwd: process.cwd(),',
+    '  env: WORKBUDDY_ENV,',
+    "  stdio: ['pipe', 'pipe', 'inherit'],",
+    '  windowsHide: true',
+    '})',
+    "let buffer = ''",
+    'let nextId = 1',
+    'let finished = false',
+    'const pending = new Map()',
+    'function cleanup() {',
+    "  for (const entry of pending.values()) entry.reject(new Error('WorkBuddy 登录进程已退出'))",
+    '  pending.clear()',
+    '  rl.close()',
+    '}',
+    'child.on(\'error\', (error) => {',
+    "  console.error(`启动 WorkBuddy 私有 CLI 失败：${error instanceof Error ? error.message : String(error)}`)",
+    '  process.exitCode = 1',
+    '  finished = true',
+    '})',
+    "child.on('close', (code) => {",
+    '  if (!finished) {',
+    "    console.error(`WorkBuddy 私有 CLI 提前退出（退出码 ${code ?? '未知'}）`)",
+    '    process.exitCode = 1',
+    '  }',
+    '  cleanup()',
+    '})',
+    'function handleLine(line) {',
+    '  const text = line.trim()',
+    '  if (!text) return',
+    '  let message',
+    '  try { message = JSON.parse(text) } catch { return }',
+    "  if (!message || typeof message !== 'object') return",
+    '  if (message.id && pending.has(message.id)) {',
+    '    const entry = pending.get(message.id)',
+    '    pending.delete(message.id)',
+    "    if (message.error) entry.reject(new Error(message.error.message || '请求失败'))",
+    '    else entry.resolve(message.result)',
+    '    return',
+    '  }',
+    "  if (message.method === '_codebuddy.ai/authUrl' && message.params && typeof message.params.authUrl === 'string') {",
+    "    console.log('')",
+    "    console.log('请在浏览器中完成 WorkBuddy 账号登录；如果浏览器没有自动打开，请手动访问：')",
+    '    console.log(message.params.authUrl)',
+    '  }',
+    '}',
+    "child.stdout.setEncoding('utf8')",
+    "child.stdout.on('data', (chunk) => {",
+    '  buffer += chunk',
+    "  let index = buffer.indexOf('\\n')",
+    '  while (index >= 0) {',
+    '    handleLine(buffer.slice(0, index))',
+    '    buffer = buffer.slice(index + 1)',
+    "    index = buffer.indexOf('\\n')",
+    '  }',
+    '})',
+    'function request(method, params) {',
+    '  const id = nextId++',
+    '  return new Promise((resolveRequest, rejectRequest) => {',
+    '    pending.set(id, { resolve: resolveRequest, reject: rejectRequest })',
+    "    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\\n`)",
+    '  })',
+    '}',
+    'async function main() {',
+    "  const answer = (await ask('请选择 WorkBuddy 登录方式：\\n' + METHODS.map((item, index) => `  ${index + 1}. ${item.label}`).join('\\n') + '\\n输入序号后回车（默认 1）：')).trim()",
+    '  const method = METHODS[Number(answer) - 1] || METHODS[0]',
+    '  rl.close()',
+    '  console.log(`正在启动 WorkBuddy 登录（${method.label}）…`)',
+    "  await request('initialize', {",
+    '    protocolVersion: 1,',
+    '    clientCapabilities: {},',
+    "    clientInfo: { name: 'umi-workbuddy-login', version: '1.0.0' }",
+    '  })',
+    "  const result = await request('authenticate', { methodId: method.id })",
+    "  const user = result && result._meta && result._meta['codebuddy.ai/userinfo']",
+    "  console.log(`WorkBuddy 登录成功${user && user.userName ? `：${user.userName}` : ''}`)",
+    '}',
+    "main().catch((error) => {",
+    "  console.error(`WorkBuddy 登录失败：${error instanceof Error ? error.message : String(error)}`)",
+    '  process.exitCode = 1',
+    '}).finally(() => {',
+    '  finished = true',
+    "  try { child.stdin.end(); child.kill() } catch {}",
+    '})',
+    "process.on('SIGINT', () => { try { child.kill() } catch {} process.exit(0) })"
+  ].join('\n') + '\n'
+}
+
+function quoteCmdPath(value: string): string {
+  return `"${value.replace(/%/g, '%%').replace(/"/g, '""')}"`
+}
+
+function quotePosixArg(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+export function buildWorkBuddyLoginTerminalScript(input: {
+  platform: 'win32' | 'darwin' | 'linux'
+  homeDir: string
+  nodePath: string
+  helperPath: string
+  /** 与 harness/launcher 使用的 WorkBuddy auth 文件路径一致；缺省按 homeDir 推导 */
+  authFilePath?: string
+}): string {
+  const authFilePath = input.authFilePath ?? defaultWorkBuddyAuthFilePath(input.homeDir, input.platform)
+  if (input.platform === 'win32') {
+    const authValue = authFilePath.replace(/%/g, '%%').replace(/"/g, '""')
+    return (
+      [
+        '@echo off',
+        'chcp 65001 >nul',
+        'setlocal',
+        `cd /d ${quoteCmdPath(input.homeDir)}`,
+        'set "CODEBUDDY_API_KEY="',
+        'set "CODEBUDDY_AUTH_TOKEN="',
+        `set "CODEBUDDY_AUTH_FILE_PATH=${authValue}"`,
+        `${quoteCmdPath(input.nodePath)} ${quoteCmdPath(input.helperPath)}`,
+        'set "UMI_WB_LOGIN_EXIT=%ERRORLEVEL%"',
+        'echo.',
+        'if not "%UMI_WB_LOGIN_EXIT%"=="0" echo WorkBuddy 登录未完成（退出码 %UMI_WB_LOGIN_EXIT%）。',
+        'echo 完成后请回到 Umi 点击「我已完成，重新检测」。',
+        'pause',
+        'exit /b %UMI_WB_LOGIN_EXIT%'
+      ].join('\r\n') + '\r\n'
+    )
+  }
+  return (
+    [
+      '#!/usr/bin/env bash',
+      'set -u',
+      `cd ${quotePosixArg(input.homeDir)}`,
+      'unset CODEBUDDY_API_KEY CODEBUDDY_AUTH_TOKEN',
+      `export CODEBUDDY_AUTH_FILE_PATH=${quotePosixArg(authFilePath)}`,
+      `${quotePosixArg(input.nodePath)} ${quotePosixArg(input.helperPath)}`,
+      'echo',
+      'echo "完成后请回到 Umi 点击「我已完成，重新检测」。"',
+      input.platform === 'darwin'
+        ? 'echo ""; echo "登录流程已退出，可关闭本窗口。"; read -n 1 -s -r -p "按任意键关闭..."'
+        : 'echo ""; echo "登录流程已退出。"; exec "${SHELL:-/bin/bash}"'
+    ].join('\n') + '\n'
+  )
+}
+
+/** 写出 WorkBuddy 登录助手与终端启动脚本，返回两个绝对路径 */
+export function writeWorkBuddyLoginScripts(options: {
+  outputDir: string
+  platform: 'win32' | 'darwin' | 'linux'
+  homeDir: string
+  nodePath: string
+  cliPath: string
+  env?: NodeJS.ProcessEnv
+}): { helperPath: string; scriptPath: string } {
+  mkdirSync(options.outputDir, { recursive: true })
+  const authFilePath = resolveWorkBuddyAuthTargetPath({
+    env: options.env ?? process.env,
+    homeDir: options.homeDir,
+    platform: options.platform
+  })
+  const configDir = join(options.homeDir, '.codebuddy')
+  const helperPath = join(options.outputDir, 'workbuddy-login.mjs')
+  writeIfChanged(helperPath, buildWorkBuddyLoginHelperScript(options.cliPath, authFilePath, configDir))
+  const scriptName =
+    options.platform === 'win32'
+      ? 'login-workbuddy-desktop.cmd'
+      : options.platform === 'darwin'
+        ? 'login-workbuddy-desktop.command'
+        : 'login-workbuddy-desktop.sh'
+  const scriptPath = join(options.outputDir, scriptName)
+  writeIfChanged(
+    scriptPath,
+    buildWorkBuddyLoginTerminalScript({
+      platform: options.platform,
+      homeDir: options.homeDir,
+      nodePath: options.nodePath,
+      helperPath,
+      authFilePath
+    })
+  )
+  if (options.platform !== 'win32') {
+    try {
+      chmodSync(scriptPath, 0o755)
+    } catch {
+      /* 受限文件系统不支持可执行位时仍可用 bash 显式执行 */
+    }
+  }
+  return { helperPath, scriptPath }
+}
+
 function writeIfChanged(path: string, content: string): void {
   try {
     if (readFileSync(path, 'utf8') === content) return
@@ -323,9 +598,19 @@ export function ensureWorkBuddyAcpTarget(
   })
   if (!install) return null
   const launcherPath = workBuddyLauncherPath(options.dataDir)
+  const authFilePath = resolveWorkBuddyAuthTargetPath({
+    env: options.env ?? process.env,
+    homeDir: options.homeDir ?? homedir(),
+    platform: options.platform ?? process.platform
+  })
   writeIfChanged(
     launcherPath,
-    buildWorkBuddyLauncherScript(install.nodePath, install.cliPath)
+    buildWorkBuddyLauncherScript(
+      install.nodePath,
+      install.cliPath,
+      authFilePath,
+      join(options.homeDir ?? homedir(), '.codebuddy')
+    )
   )
   return {
     command: options.nodePath,

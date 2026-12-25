@@ -3,7 +3,7 @@
 // 为什么单独：index.ts 有行数门禁（当前基线 1,946，仍低于 2,000 行目标）。Agent 管理/工作台
 // 的客户端构造与后续直接对话/工作流路由都在这里装配，避免继续挤占 index。
 
-import { app, type BrowserWindow } from 'electron'
+import { app, shell, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { AGENTS_WORKFLOW_EVENTS } from '../../shared/agentsIpc'
 import type { HostIpcRegistrar } from '../ipc/host/types'
@@ -18,6 +18,7 @@ import { createWorkflowRoute } from '../services/workflowRoute'
 import { readGatewayToken } from '../services/approvalClient'
 import { CHARACTER_AGENT_ID } from '../character/agentConfig'
 import { openClawPaths } from '../openClawPaths'
+import { loadManagedAgentEnv, managedEnvStorePath } from '../agents/agentManagedEnv'
 
 export interface AgentsStartupConfig {
   getDataDir(): string
@@ -35,6 +36,11 @@ export function registerAgentsStartup(
   getMainWindow: () => BrowserWindow | null,
   resourcesRoot: () => string
 ): void {
+  // 向导托管的环境变量型 Agent 密钥（TRAE/CodeBuddy/智谱等）在创建 harness 客户端前注入，
+  // 保证宿主探针、buildOpenClawEnv 网关环境与 ACP 子进程读到同一份。
+  const managedEnvPath = managedEnvStorePath(configManager.getDataDir())
+  Object.assign(process.env, loadManagedAgentEnv(managedEnvPath))
+
   const agentsClient = createAgentsClient({
     dataDir: configManager.getDataDir(),
     nodePath: configManager.getNodePath(),
@@ -90,6 +96,14 @@ export function registerAgentsStartup(
   registerAgentsIpc(ipc, {
     client: agentsClient,
     chat,
-    workflow
+    workflow,
+    dataDir: configManager.getDataDir(),
+    loginScriptDir: join(configManager.getDataDir(), 'config', 'agent-login'),
+    managedEnvPath,
+    connect: {
+      // shell.openPath：文件用系统默认程序打开（.cmd 会在独立终端窗口执行）；目录用资源管理器打开
+      openPath: (target) => shell.openPath(target),
+      openTerminalScript: (scriptPath) => shell.openPath(scriptPath)
+    }
   })
 }

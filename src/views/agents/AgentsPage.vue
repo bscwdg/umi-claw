@@ -113,8 +113,17 @@
                 </span>
                 <button
                   type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="acpBusy || anyHarnessInitBusy(harnessBusy) || anyInstallBusy"
+                  @click="openConnectWizard(agent.id)"
+                >
+                  {{ agent.harness?.ready ? '重新配置 / 登录' : '接入向导' }}
+                </button>
+                <button
+                  type="button"
                   class="btn btn-sm"
                   :disabled="acpBusy || anyHarnessInitBusy(harnessBusy) || anyInstallBusy"
+                  title="直接运行 Harness 初始化与真实对话验证（高级）"
                   @click="initHarness(agent.id)"
                 >
                   {{ acpHarnessButtonText(agent, Boolean(harnessBusy[agent.id])) }}
@@ -566,12 +575,23 @@
       @confirm="runConfirmedAction"
       @cancel="cancelConfirmedAction"
     />
+
+    <AgentConnectWizard
+      v-model:visible="connectWizardVisible"
+      :agent-id="connectAgentId"
+      :acp-status="acpStatus"
+      :run-init="initHarness"
+      :run-install="installAgent"
+      :refresh-status="fetchAcpStatus"
+      @completed="loadAcpStatus"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import AgentConnectWizard from './AgentConnectWizard.vue'
 import { showToast } from '@/composables/useToast'
 import { executeAcpHarnessInit, executeAcpInstall } from './acpHarnessInit'
 import {
@@ -672,6 +692,14 @@ const confirmMessage = ref('')
 const confirmDanger = ref(false)
 const confirmText = ref('确定')
 const confirmAction = ref<'delete' | 'create-role' | 'create-team' | null>(null)
+
+/** 统一接入向导：当前 Agent 与显隐；向导内部完成登录/Key/验证，完成后刷新本页状态 */
+const connectWizardVisible = ref(false)
+const connectAgentId = ref('')
+function openConnectWizard(agentId: string) {
+  connectAgentId.value = agentId
+  connectWizardVisible.value = true
+}
 
 const selectedAgent = computed<AgentRosterItem | null>(
   () => roster.value?.agents.find((agent) => agent.id === selectedId.value) ?? null
@@ -783,20 +811,27 @@ async function openWeb(): Promise<void> {
   }
 }
 
-async function loadAcpStatus(): Promise<void> {
+async function fetchAcpStatus(): Promise<AcpStatusView | null> {
   const request = ++acpStatusRequest
   acpLoading.value = true
   acpError.value = ''
   try {
     const next = await window.api.agents.acp.status()
-    if (request !== acpStatusRequest) return
+    if (request !== acpStatusRequest) return acpStatus.value
     acpStatus.value = next
+    return next
   } catch (value) {
-    if (request !== acpStatusRequest) return
+    if (request !== acpStatusRequest) return acpStatus.value
     acpError.value = errorMessage(value, '检测外部 ACP Agent 失败')
+    return null
   } finally {
     if (request === acpStatusRequest) acpLoading.value = false
   }
+}
+
+/** 既有初始化/安装流程使用 void 刷新；向导需要拿到最新状态时用 fetchAcpStatus */
+async function loadAcpStatus(): Promise<void> {
+  await fetchAcpStatus()
 }
 
 async function setupAcp(): Promise<void> {
@@ -825,12 +860,12 @@ async function setupAcp(): Promise<void> {
   }
 }
 
-async function initHarness(agentId: string): Promise<void> {
-  if (harnessBusy.value[agentId]) return
+async function initHarness(agentId: string): Promise<{ ok: boolean; message: string }> {
+  if (harnessBusy.value[agentId]) return { ok: false, message: '该 Agent 正在初始化，请稍候' }
   const label = acpStatus.value?.agents.find((agent) => agent.id === agentId)?.label ?? agentId
   const needsGatewayRestart =
     acpStatus.value?.agents.find((agent) => agent.id === agentId)?.harness?.requiresGatewayRestart === true
-  await executeAcpHarnessInit({
+  return executeAcpHarnessInit({
     runInit: () => window.api.agents.acp.initHarness(agentId),
     ...(needsGatewayRestart
       ? {
@@ -852,10 +887,10 @@ async function initHarness(agentId: string): Promise<void> {
   })
 }
 
-async function installAgent(agentId: string): Promise<void> {
-  if (anyInstallBusy.value) return
+async function installAgent(agentId: string): Promise<{ ok: boolean; message: string }> {
+  if (anyInstallBusy.value) return { ok: false, message: '已有 Agent 正在安装，请稍候' }
   const label = acpStatus.value?.agents.find((agent) => agent.id === agentId)?.label ?? agentId
-  await executeAcpInstall<AcpStatusView, AcpInstallResultView>({
+  return executeAcpInstall<AcpStatusView, AcpInstallResultView>({
     runInstall: () => window.api.agents.acp.install(agentId),
     applyStatus: (status) => {
       if (status) acpStatus.value = status

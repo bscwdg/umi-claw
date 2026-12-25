@@ -58,10 +58,22 @@ export function formatHarnessModelText(h: {
   return provider ? `${provider}/${model}` : model
 }
 
+/** 向导内展示初始化失败的具体原因：优先本次初始化返回的失败消息，其次读刷新后的 harness.error */
+export function formatHarnessInitFailure(
+  initResult: { ok: boolean; message: string } | null | undefined,
+  harnessError?: string | null
+): string {
+  const initMessage = initResult && !initResult.ok ? (initResult.message ?? '').trim() : ''
+  const detail = initMessage || (typeof harnessError === 'string' ? harnessError.trim() : '')
+  return detail
+    ? `初始化未通过：${detail}`
+    : '初始化未通过：请查看页面顶部的具体原因，或重试登录/修正配置。'
+}
+
 export async function executeAcpHarnessInit<
   TStatus,
   TResult extends { ok: boolean; message: string; status: TStatus }
->(deps: AcpHarnessInitFlowDeps<TStatus, TResult>): Promise<void> {
+>(deps: AcpHarnessInitFlowDeps<TStatus, TResult>): Promise<{ ok: boolean; message: string }> {
   deps.onBusyChange?.(true)
   deps.setBannerError('')
   if (deps.pendingHint) deps.toast(deps.pendingHint, 'info')
@@ -76,14 +88,17 @@ export async function executeAcpHarnessInit<
       } catch {
         /* 成功后的状态刷新失败不改写初始化已成功的结论与提示 */
       }
+      return { ok: true, message: result.message }
     } else {
       deps.setBannerError(result.message)
       deps.toast(result.message, 'warning')
+      return { ok: false, message: result.message }
     }
   } catch (value) {
     const message = deps.formatError(value)
     deps.setBannerError(message)
     deps.toast(message, 'error')
+    return { ok: false, message }
   } finally {
     deps.onBusyChange?.(false)
   }
@@ -107,7 +122,7 @@ export interface AcpInstallFlowDeps<
 export async function executeAcpInstall<
   TStatus,
   TResult extends { ok: boolean; message: string; status?: TStatus }
->(deps: AcpInstallFlowDeps<TStatus, TResult>): Promise<void> {
+>(deps: AcpInstallFlowDeps<TStatus, TResult>): Promise<{ ok: boolean; message: string }> {
   deps.onBusyChange?.(true)
   deps.setBannerError('')
   if (deps.pendingHint) deps.toast(deps.pendingHint, 'info')
@@ -127,10 +142,12 @@ export async function executeAcpInstall<
       deps.setBannerError(result.message)
       deps.toast(result.message, 'warning')
     }
+    return { ok: result.ok, message: result.message }
   } catch (value) {
     const message = deps.formatError(value)
     deps.setBannerError(message)
     deps.toast(message, 'error')
+    return { ok: false, message }
   } finally {
     deps.onBusyChange?.(false)
   }

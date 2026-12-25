@@ -17,10 +17,11 @@ import {
   type ExternalCliContext,
   type ExternalCliProfile
 } from './externalCliHarness'
-import { resolveCodeBuddyAuthFilePath } from './codebuddyAuthPath'
+import { resolveCodeBuddyAuthFilePath, resolveWorkBuddyAuthFilePath } from './codebuddyAuthPath'
 import { scanAgentDefinitionDirs } from './agentDefinitions'
 import { collectSecretStrings } from './secretScan'
 import { isWorkBuddyPrivatePath } from './workBuddyPaths'
+import { workBuddySettingsHasSharedCredential } from './workBuddySettingsGuard'
 import type { AcpHarnessTarget } from './types'
 
 const CODEBUDDY_ARGS = [
@@ -39,11 +40,18 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-/** 供独立 WorkBuddy 适配器复用同一份 ~/.codebuddy 配置/CodeBuddy 登录凭据解析。 */
+/**
+ * 供独立 WorkBuddy 适配器复用 CodeBuddy 系 CLI 的配置/安全扫描；
+ * options.workBuddy=true 时登录凭据只取 WorkBuddy 私有 CLI 自己的 workbuddy-desktop.info，
+ * 不再复用官方 CodeBuddy 账号。
+ */
 export function readCodeBuddyProfile(
   ctx: ExternalCliContext,
-  target?: AcpHarnessTarget
+  target?: AcpHarnessTarget,
+  options: { workBuddy?: boolean } = {}
 ): ExternalCliProfile {
+  const isWorkBuddy = options.workBuddy === true
+  const productName = isWorkBuddy ? 'WorkBuddy' : 'CodeBuddy'
   const configDir = resolveUserConfigPath(ctx.env('CODEBUDDY_CONFIG_DIR'), {
     dataDir: ctx.dataDir,
     homeDir: ctx.homeDir,
@@ -53,11 +61,17 @@ export function readCodeBuddyProfile(
   const settingsText = workBuddyPath ? null : ctx.readText(join(configDir, 'settings.json'))
   const modelsText = workBuddyPath ? null : ctx.readText(join(configDir, 'models.json'))
   const settings = parseJsonObject(settingsText)
-  const authFile = resolveCodeBuddyAuthFilePath({
-    env: { CODEBUDDY_AUTH_FILE_PATH: ctx.env('CODEBUDDY_AUTH_FILE_PATH') } as NodeJS.ProcessEnv,
-    homeDir: ctx.homeDir,
-    platform: ctx.platform
-  })
+  const authEnv = {
+    CODEBUDDY_AUTH_FILE_PATH: ctx.env('CODEBUDDY_AUTH_FILE_PATH')
+  } as NodeJS.ProcessEnv
+  const authFile = isWorkBuddy
+    ? resolveWorkBuddyAuthFilePath({
+        env: authEnv,
+        homeDir: ctx.homeDir,
+        platform: ctx.platform,
+        deps: { fileExists: (filePath) => ctx.fileExists(filePath) }
+      })
+    : resolveCodeBuddyAuthFilePath({ env: authEnv, homeDir: ctx.homeDir, platform: ctx.platform })
   const authFilePresent =
     Boolean(authFile) &&
     ctx.fileExists(authFile as string) &&
@@ -69,11 +83,33 @@ export function readCodeBuddyProfile(
       ? join(target.workspace.trim(), '.codebuddy', 'agents')
       : undefined
   ])
-  const envToken =
+  const rawEnvToken =
     ctx.env('CODEBUDDY_AUTH_TOKEN')?.trim() || ctx.env('CODEBUDDY_API_KEY')?.trim() || ''
+  // WorkBuddy 只用私有 CLI 自己的 workbuddy-desktop.info 登录；CodeBuddy 的环境变量凭据
+  // （包括 Umi 托管 env.json 注入的 CODEBUDDY_AUTH_TOKEN）不能当作 WorkBuddy 登录凭据。
+  const envToken = isWorkBuddy ? '' : rawEnvToken
+  const workBuddySharedToken =
+    isWorkBuddy &&
+    (() => {
+      const settingsPaths = [
+        join(configDir, 'settings.json'),
+        join(configDir, 'settings.local.json')
+      ]
+      const workspace = target?.workspace?.trim()
+      if (workspace) {
+        settingsPaths.push(
+          join(workspace, '.codebuddy', 'settings.json'),
+          join(workspace, '.codebuddy', 'settings.local.json')
+        )
+      }
+      return settingsPaths.some((file) => {
+        const text = ctx.readText(file)
+        return Boolean(text && workBuddySettingsHasSharedCredential(text))
+      })
+    })()
   const parsedAuth = parseJsonObject(authText)
   const secretLiterals = [
-    ...(envToken.length >= 4 ? [envToken] : []),
+    ...(rawEnvToken.length >= 4 ? [rawEnvToken] : []),
     ...(parsedAuth
       ? collectSecretStrings(parsedAuth, { allStrings: true })
       : authText && authText.trim().length >= 4 && authText.length <= 20_000
@@ -100,28 +136,43 @@ export function readCodeBuddyProfile(
   let authDetail: string
   if (workBuddyPath) {
     authState = 'missing'
-    authDetail = 'CodeBuddy 配置目录指向了 WorkBuddy 私有目录；Umi 只接受官方独立包 ~/.codebuddy'
+    authDetail = isWorkBuddy
+      ? 'WorkBuddy 私有 CLI 的配置目录指向了 WorkBuddy 桌面版私有目录；请恢复默认配置目录'
+      : 'CodeBuddy 配置目录指向了 WorkBuddy 私有目录；Umi 只接受官方独立包 ~/.codebuddy'
   } else if (envToken) {
     authState = 'ready'
     apiKeyConfigured = true
-    authDetail = '已配置 CODEBUDDY_AUTH_TOKEN / CODEBUDDY_API_KEY（环境变量，不落盘）'
+    authDetail = '已配置环境变量凭据（CODEBUDDY_AUTH_TOKEN / CODEBUDDY_API_KEY）'
   } else if (authFilePresent) {
     authState = 'unknown'
     accountLoggedIn = true
-    authDetail = '检测到 CodeBuddy 本地登录凭据（CodeBuddyExtension auth/*.info，未真跑前不代表可用）'
+    authDetail = isWorkBuddy
+      ? '检测到 WorkBuddy 本地登录凭据（workbuddy-desktop.info，未真跑前不代表可用）'
+      : '检测到 CodeBuddy 本地登录凭据（CodeBuddyExtension auth/*.info，未真跑前不代表可用）'
   } else {
     authState = 'missing'
-    authDetail =
-      '未检测到 CodeBuddy 登录凭据；请在终端运行 codebuddy 并在登录界面选择中国站/国际站/企业域'
+    authDetail = isWorkBuddy
+      ? '未检测到 WorkBuddy 登录凭据；请在接入向导中登录 WorkBuddy（由私有 CLI 打开浏览器完成账号授权）'
+      : '未检测到 CodeBuddy 登录凭据；请在终端运行 codebuddy 并在登录界面选择中国站/国际站/企业域'
   }
 
   const hints: string[] = []
-  if (workBuddyPath) hints.push('配置根被指向 WorkBuddy 私有目录，请恢复 ~/.codebuddy')
-  if (!model) hints.push('未在 settings.json 读到 model，CodeBuddy 将使用自身默认模型')
-  if (!authFile && !envToken && !workBuddyPath) {
-    hints.push('登录凭据文件由 CodeBuddyExtension auth/*.info 提供；首次登录后重启网关即可识别')
+  if (workBuddyPath) {
+    hints.push(
+      isWorkBuddy
+        ? '配置根被指向 WorkBuddy 桌面版私有目录，请恢复私有 CLI 默认配置根'
+        : '配置根被指向 WorkBuddy 私有目录，请恢复 ~/.codebuddy'
+    )
   }
-  hints.push('用户 permissions.allow 规则仍按 CodeBuddy 原生规则生效')
+  if (!model) hints.push(`未在 settings.json 读到 model，${productName} 将使用自身默认模型`)
+  if (!authFile && !envToken && !workBuddyPath) {
+    hints.push(
+      isWorkBuddy
+        ? '登录凭据由 WorkBuddy 私有 CLI 的 ACP 登录写入 workbuddy-desktop.info；首次登录后重启网关即可识别'
+        : '登录凭据文件由 CodeBuddyExtension auth/*.info 提供；首次登录后重启网关即可识别'
+    )
+  }
+  hints.push(`用户 permissions.allow 规则仍按 ${isWorkBuddy ? 'WorkBuddy 私有 CLI' : 'CodeBuddy'} 原生规则生效`)
   hints.push('Agent 工具调用中显式传入的 mode 高于 CLI 级 default，属无法静态拦截的已知边界')
   if (agentScan.unsafeReason) {
     hints.push(`检测到 subagent 定义使用非 default 权限模式，Umi 拒绝初始化：${agentScan.unsafeReason}`)
@@ -134,12 +185,19 @@ export function readCodeBuddyProfile(
     authDetail,
     accountLoggedIn,
     apiKeyConfigured,
-    valid: !workBuddyPath && !agentScan.unsafeReason,
+    valid: !workBuddyPath && !workBuddySharedToken && !agentScan.unsafeReason,
     ...(workBuddyPath
       ? {
           invalidReason:
-            'CodeBuddy 仅接受官方独立包 @tencent-ai/codebuddy-code；配置目录不能指向 WorkBuddy 私有目录'
+            isWorkBuddy
+              ? 'WorkBuddy 私有 CLI 仅接受其默认配置目录；配置目录不能指向 WorkBuddy 桌面版私有目录'
+              : 'CodeBuddy 仅接受官方独立包 @tencent-ai/codebuddy-code；配置目录不能指向 WorkBuddy 私有目录'
         }
+      : workBuddySharedToken
+        ? {
+            invalidReason:
+              'WorkBuddy 不使用 ~/.codebuddy/settings*.json 或项目 .codebuddy/settings*.json 里的 CodeBuddy 凭据（env.CODEBUDDY_AUTH_TOKEN / env.CODEBUDDY_API_KEY / apiKeyHelper）；请移除这些字段后重试'
+          }
       : agentScan.unsafeReason
         ? {
             invalidReason: `CodeBuddy subagent 定义使用非 default 权限模式（${agentScan.unsafeReason}），Umi 拒绝初始化`
@@ -158,6 +216,7 @@ export function readCodeBuddyProfile(
       authFile: authFile ?? '',
       auth: hashFingerprintValue(authText),
       envToken: hashFingerprintValue(envToken),
+      workBuddySharedToken: workBuddySharedToken ? 'present' : '',
       agents: hashFingerprintValue(agentScan.permissionSignature),
       model: model ?? ''
     }),

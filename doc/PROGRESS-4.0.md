@@ -6245,3 +6245,87 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（§12.1，独立只读子代理 `kimi-fix-review` 两轮）**：第一轮判 **不可直接提交（P1）**——兜底初版只支持位置 `-Path`，而 TRAE 9 处全用 `-LiteralPath`，故障机上会从 CommandNotFoundException 换成 ParameterBindingException（属实→已修为双参数集 + 管道绑定）；P2-1 探测仅 `Get-Command` 命中不覆盖「命令存在但调用损坏」（属实→升级为全限定真实调用探测）；P2-2 测试仅弱字符串断言（属实→新增真实 PS5.1 spawn 的 H15b）。审查员另独立实测定位「非 ASCII 用户名 PSModulePath 乱码」根因与中文+空格 TEMP 下 H15b 稳定。第二轮复验（esbuild 打包当前源码 + 真 PS5.1 独立 R1–R6 实测）确认 P1/P2-1/P2-2 全部真实修复、多文件数组/无参/参数集互斥行为与真 cmdlet 一致，结论 **可提交**。
 
 **残留 P3（登记接受）**：① 兜底在「管道输入 + 显式 `-LiteralPath/-Path` 同时存在」时会合并哈希两个目标（真 cmdlet 显式参数优先），官方 Kimi/TRAE 脚本无此叠加用法，不触发；② `[Console]::OutputEncoding=UTF8` 只修输出解码，不修复环境变量块里 `PSModulePath` 的历史乱码解码——已用「补回 System32 内置 Modules + 可调用性探测/.NET 兜底」覆盖症状，彻底的 Unicode 环境块治理（Node spawn 前规范化 PSModulePath 或改用 `-EncodedCommand`）留作后续；③ 未真实执行官方安装下载二进制（仅校验链路用本地探针文件验证），真机完整安装仍建议在用户故障机点一次确认。
+
+## 2026-12-25 · 统一 Agent 接入向导（安装 / 登录 / 第三方配置 / 托管环境变量）
+
+**目标**：Agent 管理页需要把「安装 → 登录或填第三方 Key → 初始化验证」收口成统一向导，同时保持主进程边界：命令只来自内置白名单、配置目录只允许主目录下相对路径、表单字段只接受各 Agent 白名单、密钥不进日志/返回值/诊断包。
+
+**实现**：
+
+- `agentConnectPresets.ts`/`agentConnectState.ts`：15 个 Agent 的主/渲染两份元数据（认证方式、配置目录、字段标签/占位符/必填/密钥、provider 预设）对齐；C3 新增字段级一致性断言，修掉 codex/gemini/codebuddy/qoder 的标签与必填漂移。
+- `agentLoginLauncher.ts`：Windows `.cmd` / macOS `.command` / Linux `.sh` 登录脚本；命令与参数走白名单字符校验，PATH 追加目录拒绝 `..` 段；POSIX 用单引号字面量转义路径/环境变量值，修掉原 `require('node:fs')` 在 ESM 验收打包下不可用的问题；Windows 真实 cmd 中文路径验收 L4 锁 `chcp 65001`/`cd`/命令执行。
+- `agentConfigWriters.ts`：Claude `settings.json` 合并写（保留无关字段/hooks/env、Token 优先清 API Key、备份原文件、JSONC 注释丢失 warning）；Codex `config.toml` 行级保守 upsert（多行字符串/引号表头/数组表 fail-closed）；**Codex `experimental_bearer_token` 与 `env_key` 改为互斥**（IPC 与写入器都拒绝同时填写；切换时删除另一项旧凭据）；Kimi `config.toml` 原写死的 `type = "openai-compatible"` 不是 Kimi 2.x 支持的类型，改为表单选择 `providerType`（默认 `anthropic`，白名单 `kimi/anthropic/openai/openai_responses/google-genai/bedrock`）；JSON/TOML 原子写与备份文件 POSIX 权限 0600。
+- `agentManagedEnv.ts`：环境变量型 Agent 密钥存 `<dataDir>/config/agent-connect/env.json`（POSIX 0600，明文，不进 openclaw.json、不进诊断包）；空值删除变量；保存后当前进程立即同步 `process.env`（删除时 `delete process.env[k]`，不再留空串）；宿主启动时注入，供 harness 探针与网关子进程读取。
+- **Qoder**：本机 `qoderclicn` bundle 与 `harnesses/qoder.ts` 均只从 `process.env.QODERCN_PERSONAL_ACCESS_TOKEN`（及 `QODERCN_SERVICE_ACCOUNT_KEY`/OAuth 文件）取 PAT，且 `externalCliHarness.initialize` 在 `authState === 'missing'` 时直接拒绝；原 writer 把 PAT 写进 `~/.qoder-cn/settings.json` 的 `env` 在 Umi 里必然无效。改为 `configKind: 'managed-env'`：`token → QODERCN_PERSONAL_ACCESS_TOKEN`；`qoder.ts` 同步移除不被 CLI 识别的 `QODERCN_MODEL` 读取（模型只从 Qoder settings.json 读）；删除 `writeQoderAuthConfig` 与 `qoder-settings-json`。
+- **CodeBuddy**：私有/官方 `codebuddy-lite-wb.mjs` 的 `CUSTOM_TOKEN` 认证 `resolveToken()` 优先读 `process.env.CODEBUDDY_AUTH_TOKEN`（其次 settings.env 的 `CODEBUDDY_AUTH_TOKEN`、apiKeyHelper），`CODEBUDDY_API_KEY` 用于自定义模型 provider；向导 `apiKey` 方式改为写托管 `CODEBUDDY_AUTH_TOKEN`。
+- **WorkBuddy 凭据隔离**：`codebuddy.ts` 在 `workBuddy: true` 时忽略 `CODEBUDDY_AUTH_TOKEN/CODEBUDDY_API_KEY`（不再被 CodeBuddy 环境变量 token 判为已登录）；共享 settings 旁路检查覆盖 `~/.codebuddy/settings.json`、`~/.codebuddy/settings.local.json`、项目 `.codebuddy/settings.json`、项目 `.codebuddy/settings.local.json` 的 `env.CODEBUDDY_AUTH_TOKEN/CODEBUDDY_API_KEY` 与 `apiKeyHelper`（`workBuddySettingsGuard.ts` 保守文本匹配，命中即 `valid=false` 并提示移除）；launcher v2 固定 `CODEBUDDY_AUTH_FILE_PATH` 为真实 home 下 `workbuddy-desktop.info`，并按 `key.toUpperCase()` 大小写无关剥离 `CODEBUDDY_API_KEY`/`CODEBUDDY_AUTH_TOKEN`/`CODEBUDDY_PROJECT_CONFIG_DIR` 与所有 `ACC_PRODUCT_CONFIG*`（覆盖 Windows 环境变量大小写变体）；登录助手/终端脚本同样剥离并按同样 settings 文件集合 fail-closed；配置根统一为私有 CLI 默认的 `~/.codebuddy`（不是 `~/.workbuddy`）。
+- IPC `agents:connect:launchLogin`/`saveAuthConfig`/`openConfigDir`：未知 agent/越界目录/缺字段返回统一信封；`launchLogin` 对 `workbuddy-acp` 走 WorkBuddy 私有 CLI 登录助手；`startup/agents.ts` 接线 `loginScriptDir`、`managedEnvPath`、`shell.openPath`。
+- 前端 `AgentConnectWizard.vue`：步骤条 + 安装/认证方式/登录轮询/API Key 表单/验证完成；修复：弹窗头右上角 ✕、登录与 API Key 面板可返回认证选择、**API Key 保存后验证失败回到 API Key 表单**（不再跳去外部登录页）、安装页检测到命令自动前进、配置目录按钮仅在 `configSubdir` 存在时显示、`runInit` 返回具体失败原因、无效的 `.agent-wizard :deep(.modal-card)` 选择器改为 `.agent-wizard`；Codex 前端拦截 apiKey/envKey 同时填写并校验至少一项。
+- AgentsPage：ACP 目录卡片新增「接入向导 / 重新配置 / 登录」入口，`fetchAcpStatus` 返回最新状态供向导使用，`initHarness` 返回 `{ok,message}`；`docs/ui-style-guide.md` 登记 `.agent-wizard-option` 为等价 radio 的整卡选项。
+
+**验收实测**：
+
+- `npm run typecheck:node`、`npm run typecheck:web` 0 错；`npm run typecheck:vue` 45 < 52（修复了 `AgentConnectWizard.vue:489` 的 `runInit` 返回类型错误；工作树初始状态该门禁实际为红，PROGRESS 旧记录「45<52 通过」不准确，以本次实测为准）。
+- `npm run check:boundary` 全 0；`npm run check:style-tokens` 通过；`npm run build` 通过。
+- `agent-connect` **28/28**（含 L4 真实 cmd 中文路径、W17 多行数组）、`agent-connect-ipc` **10/10**、`agents` **63/63**、`ui` **54/54**。未跑全量 `npm run accept`（串行 40–50 分钟且用户机器运行中，按 §10.0 分档以相关套件 + 门禁替代）。
+- 未做真实 OAuth/真机验证：审查时发现本机 `~/.kimi-code/bin/kimi.exe` 为 2.11.0（不在 PATH；此前“本机无 kimi”的记录不准确），但未在 Umi 中真实跑 Kimi/智谱/WorkBuddy 登录授权与 ACP live；本机无 `glm-acp-agent`；WorkBuddy 私有 CLI 的 `initialize/authMethods` 仅按已有现场核实，登录助手用假 CLI 验收。
+
+**已知边界**：
+
+- 托管 env.json 是明文本机存储（POSIX 0600；Windows 依赖用户目录 ACL），且启动时注入主进程 `process.env`，因此宿主探针与网关拉起的全部子进程都能看到所有托管变量（不是按 Agent 隔离的 env）；WorkBuddy launcher/登录脚本已显式剥离 CodeBuddy 变量，避免两个产品串用凭据；其它跨 Agent 环境变量可见性登记为后续可收紧项。
+- **WorkBuddy + 共享 settings 旁路**：`~/.codebuddy/settings*.json` 或项目 `.codebuddy/settings*.json` 若配置了 CodeBuddy 的 `env.CODEBUDDY_AUTH_TOKEN` / `env.CODEBUDDY_API_KEY` 或 `apiKeyHelper`，WorkBuddy 私有 CLI 会优先当认证凭据；Umi 在 harness 快检（`valid=false` + 明确 invalidReason）、launcher 与登录助手启动前都 fail-closed 拒绝并提示移除，不会自动改写用户 settings；`CODEBUDDY_AUTH_FILE_PATH` 指向 `.workbuddy/auth/workbuddy-desktop.info`（桌面版加密文件）时忽略，不回退桌面版登录态。settings 检查使用保守文本匹配（不做完整 JSONC 解析），注释中出现这些键名也可能被拒绝，属有意的 fail-closed 边界。
+- 托管凭据清除：向导对 managed-env Agent 提供「清除已保存凭据」（`clearSaved` 走同一保存 IPC），清空 env.json 并在宿主立即 `delete process.env[name]`；登录脚本也会 `unset` 该 Agent 的托管变量，避免切回登录时继承旧 token。运行中的网关仍持有旧 env，需重启后才停止继承。
+- 向导配置目录尊重用户在宿主环境里的覆盖（`CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`KIMI_CODE_HOME`/`QODERCN_CONFIG_DIR`/`TRAE_HOME`/`CODEBUDDY_CONFIG_DIR`/`CLINE_DIR`/`DSH_HOME` 等），写入与打开目录同源；登录脚本额外 PATH 复用 `defaultAcpExtraSearchDirs(process.env)`（npm 全局/TraeCLI 等），并清除该 Agent 的托管 env 变量。
+- 托管环境变量保存后，已运行的网关需重启才读取新值：有 harness 的 Agent 由 `initHarness` 的停启网关流程生效；无 harness 的 zhipu/gemini/qwen 在预设说明里提示「重启网关后生效」。
+- Codex 的 `experimental_bearer_token` 会明文写入用户源 `~/.codex/config.toml`（写前备份）；或改用 `env_key` 交给系统环境；不写进 Umi 隔离配置。Kimi 自定义配置只写 provider/model/type/base_url/api_key 等必要字段；未知协议类型直接拒绝；目标 provider/model 已有 `api_key_env`/`oauth`/`registry` 等互斥凭据时 fail-closed 拒绝覆盖（保留原文件）。
+- Qoder PAT 不再写入 `~/.qoder-cn/settings.json`（模型由 Qoder 自身 settings.json 管理；CLI 不识别的 `QODERCN_MODEL` 字段已从向导移除）；保存后进程立即有 env，网关重启后生效。
+- 配置文件读取只把 ENOENT 视为不存在；权限/磁盘读错误、备份失败与损坏的 env.json 均拒绝写入，避免把空对象写回覆盖原配置；JSON 解析失败只返回通用错误（不回传可能含密钥尾部的解析片段）。TOML 扫描已处理基本多行字符串中的转义三引号（`\"""`）与多行数组（`[...]` 内行不再被当表头/键，W17）。
+- `agentConnectPresets.ts` 中 `interactive-only` 的 Agent 只做登录/打开配置目录引导，不伪称已保存配置。
+- **断言变更说明**：W3 原断言锁「Qoder PAT 写 settings.json env」——该路径与本机 CLI/harness 契约不符（harness 只读进程 env，`authState=missing` 会拒绝初始化），已改为断言 Qoder 走托管 env 并删除旧 writer；H14B 原 WorkBuddy 用 CodeBuddy 凭据的断言随本轮自有登录改为 `workbuddy-desktop.info` 并新增环境变量 token/settings*.json/apiKeyHelper/项目级旁路隔离断言；U51 `crossBusyGuardCount` 3→4 因新增「接入向导」按钮也参与互斥；C3 新增字段级与 provider 预设对齐断言；U55 覆盖向导流程修复；新增 W14-W17（TOML 转义三引号/Kimi 冲突凭据/JSON 错误脱敏/TOML 多行数组）、I9-I10（配置目录环境覆盖/登录脚本 PATH 与清理）、L4（真实 cmd 中文路径）。
+
+**审查元数据**：scope 为提交 A 的 26 个文件（原 24 个 + 审查修复新增 `workBuddySettingsGuard.ts` 与 `qoder.ts` 文案，及后续修复涉及的测试/PROGRESS 等；逐次以冻结 patch 快照送审）；base commit `d1dd690`；冻结方式为 patch 应用快照只读审查（审查期间不改快照）；并行工作：B 提交的帮助浮层/CSS/U53/登记在 A 快照范围外（主工作区后续合入，A 审查只针对 A 快照）。
+
+**审查后修复（首轮不可提交 → 修复后待复核）**：
+
+- P1 WorkBuddy 共享 settings 旁路：harness 对 `~/.codebuddy/settings.json`、`settings.local.json`、项目 `.codebuddy/settings*.json` 的 `env.CODEBUDDY_AUTH_TOKEN/API_KEY` 与 `apiKeyHelper` 判 `valid=false` 并提示移除；launcher 与登录助手启动前扫描同样四类文件并 fail-closed；launcher/helper 删除继承的 `ACC_PRODUCT_CONFIG*`；H14B 新增 settings.env/settings.local/apiKeyHelper/项目级与真实 launcher 拒绝用例。
+- P1 TOML 多行基本字符串转义 `\"""` 误判：`scanTomlLines` 改用考虑反斜杠转义的结束分隔符查找，W14 锁住原字符串内容与真实顶层写入；**P1 TOML 多行数组**：`scanTomlLines` 增加字符串外方括号深度跟踪，数组内 `["a","b"]` 行不再被当表头/键，W17 覆盖。
+- P2 Claude 凭据切换不对称：token-only 清 API_KEY、apiKey-only 清 AUTH_TOKEN；W2 覆盖双向。
+- P2 Kimi 已有 provider/model 冲突凭据：写入 `api_key` 前检测 `api_key_env`/`oauth`/`registry`/model 级 `api_key` 等并拒绝覆盖（原文件不变）；W15 覆盖。
+- P2 读取/备份失败与损坏 env.json：仅 ENOENT 视为不存在，其它读错/备份失败/损坏 env.json 拒绝写入；JSON 解析错误通用文案不出内容片段；W16/W13 覆盖。
+- P2 Qoder `QODERCN_MODEL` 不被 CLI 识别：移除向导字段并删除 `qoder.ts` 对 QODERCN_MODEL 的读取（模型由 Qoder settings.json 管理）；C3/C5/W3 更新。
+- P2 托管凭据无法清除/必填校验弱：新增「清除已保存凭据」按钮与 `clearSaved` IPC 语义、登录脚本 `unset` 托管变量、IPC 对 managed-env/Kimi 必填字段严格校验；I7/I10、U55 覆盖。
+- P2 登录脚本 PATH 缺安装器目录：复用 `defaultAcpExtraSearchDirs` 的绝对目录并支持 `extraPathDirs`/`unsetEnv`；`extraPathDirs` 校验必须为绝对路径且不含引号/换行；L1/L2/I10 覆盖。
+- P2 配置目录不尊重 env 覆盖：IPC 用 `CLAUDE_CONFIG_DIR`/`CODEX_HOME` 等解析写入/打开目录；I9 覆盖。
+- P2 向导异步竞态/安装绕过父 busy：安装改走父 `installAgent`（共享 anyInstallBusy 与 executeAcpInstall 返回结果，避免重复成功 toast），所有异步操作按 `wizardEpoch`/`agentId` 失效，reset 完整复位 busy/saving/installBusy/loginStarting/checking；安装/重检测按钮同时按 installBusy 防双击，清除凭据后清空表单，runVerify 入口检查 visible/epoch 并停止轮询，ready watcher 清除旧 fatalError，checkLoginNow 在 nextTick 后再查 epoch；U55 覆盖。
+- **已登记接受（P3）**：WorkBuddy settings 检查为保守文本匹配（注释里的键名也可能 fail-closed，不做完整 JSONC 解析）；`resolvePresetConfigDir` 未镜像 Qoder 冲突回退与 WorkBuddy 私有目录拒绝（仅 I9 覆盖 Claude/Codex）；U55 仍是源码子串断言（无真实组件时序测试）；writers 仍用 temp+rename（会替换用户 dotfiles 软链）及 Claude JSONC 尾逗号不支持为既有行为；`extraPathDirs` 的 &/| 等字符未额外拒绝（路径经引号包裹）；WorkBuddy 未剥离 CLI handover env（`CODEBUDDY_AUTH_SNAPSHOT_PATH`/`CODEBUDDY_AUTH_*_FILE_DESCRIPTOR`，冷门来源）；C3 未比较 managed-env 的 `envName`（C5 锁 Qoder/CodeBuddy 关键映射）；WorkBuddy launcher/助手剥离 `CODEBUDDY_PROJECT_CONFIG_DIR` 与全部 `ACC_PRODUCT_CONFIG*` 的范围比“仅挡 CodeBuddy 凭据”更宽，依赖这些 env 的 WorkBuddy 企业版/自定义产品配置可能受影响，属隔离优先的 fail-closed 取舍。
+- P3：`resolveWorkBuddyAuthTargetPath` 忽略 `.workbuddy` 桌面版加密路径；I3 平台判断修正；W3 加 settings.json 原样保留断言；C3 加 installable/supportsClearSaved/providerPresets 对齐；`qoder.ts` 文案去掉“不落盘”；PROGRESS 修正“本机无 kimi”说法。
+
+**对抗审查（§12.1）**：首轮独立只读子代理 `review-agent-connect-a` 对冻结快照判不可提交（2 P1 + 多项 P2/P3，逐条属实→已修或登记接受）；修复后重新冻结快照复核，最终结论与逐条处置见对应提交信息。
+
+## 2026-12-25 · WorkBuddy 改用自有账号登录（停止复用 CodeBuddy 凭据）
+
+**用户反馈**：WorkBuddy 卡片仍显示“未检测到 CodeBuddy 登录凭据；请在终端运行 codebuddy…”，要求 WorkBuddy 不再混用 CodeBuddy。
+
+**根因核查**：
+
+- 上一版 WorkBuddy harness 主动复用 `readCodeBuddyProfile`，登录凭据只查官方 CodeBuddy `*.info`，并明确排除 `workbuddy-desktop.info`；该设计是早期用户接受的折中，但 UI 文案和实际登录入口都落在 CodeBuddy 上。
+- WorkBuddy 桌面版登录态在 `~/.workbuddy/auth/workbuddy-desktop.info`，字段是 `$wbEncrypted` 密文，只能由 WorkBuddy 桌面进程/守护进程通过 credential-protection-bootstrap 解密；Umi 直接读/交给私有 CLI 都过不了认证。
+- 私有 CLI 自身的 ACP `initialize` 声明了 `iOA`/`external`/`internal`/`selfhosted` 登录方式；ACP `authenticate` 会调用其 `AuthenticationManager.login`，由 CLI 自己打开浏览器并轮询授权。结论：**改用 WorkBuddy 自己的 ACP 登录**，不再复用 CodeBuddy 账号。
+
+**实现**：
+
+- `codebuddyAuthPath.ts`：新增 `resolveWorkBuddyAuthFilePath`/`defaultWorkBuddyAuthFilePath`，只认产品 auth id `workbuddy-desktop` 对应的 `workbuddy-desktop.info`（`CODEBUDDY_AUTH_FILE_PATH` 仅在文件名匹配时接受，绝不回退 CodeBuddy 官方登录）。
+- `codebuddy.ts`：`readCodeBuddyProfile(ctx, target, { workBuddy: true })` 只替换登录来源与文案，保留原有 settings/agents 安全扫描；`workBuddy: true` 时不再读取 `CODEBUDDY_AUTH_TOKEN/CODEBUDDY_API_KEY`，避免 CodeBuddy 环境变量 token 把 WorkBuddy 判成已登录。
+- `workbuddy.ts`：WorkBuddy harness 改用自有凭据；卡片文案不再出现 CodeBuddy 登录指引。
+- `workbuddyDesktop.ts`：新增 `buildWorkBuddyLoginHelperScript`/`buildWorkBuddyLoginTerminalScript`/`writeWorkBuddyLoginScripts`，生成 ACP 登录助手（终端选择 iOA/外部浏览器/微信/企业域）与终端保活脚本；脚本固定 `CODEBUDDY_AUTH_FILE_PATH` 到 `workbuddy-desktop.info`，监听 `_codebuddy.ai/authUrl` 并打印登录 URL。launcher/登录助手/终端脚本都会删除继承的 `CODEBUDDY_API_KEY` 与 `CODEBUDDY_AUTH_TOKEN`，launcher v2 还把 `CODEBUDDY_AUTH_FILE_PATH` 固定为真实 home 下的 `workbuddy-desktop.info`，防止网关里官方 CodeBuddy 凭据路径/环境变量 token 串给 WorkBuddy；launcher/登录助手启动前读取 `~/.codebuddy/settings.json`，发现 `env.CODEBUDDY_AUTH_TOKEN`/`CODEBUDDY_API_KEY` 旁路时 fail-closed 并提示移除。
+- `codebuddyAuthPath.ts`：新增 `resolveWorkBuddyAuthTargetPath`（登录脚本/launcher/harness 共用同一目标路径；`CODEBUDDY_AUTH_FILE_PATH` 只在文件名是 `workbuddy-desktop.info` 且不在 `.workbuddy` 桌面版私有目录时采用，绝不采用官方 CodeBuddy 的 `.info` 或桌面版加密凭据）。
+- `ipc/host/agents.ts`：`connectLaunchLogin` 对 `workbuddy-acp` 入口走 WorkBuddy 登录脚本（需要已安装 WorkBuddy 桌面版，找不到给出明确错误）；普通 Agent 仍走原白名单登录脚本。
+- `agentConnectPresets.ts`/`agentConnectState.ts`：WorkBuddy 登录入口、说明、配置目录改为私有 CLI 默认配置根 `~/.codebuddy`（不是 `~/.workbuddy`），不再显示 CodeBuddy 登录命令。
+
+**验收**：
+
+- `test/agents.accept.mjs` H14B：WorkBuddy auth 文件改为 `workbuddy-desktop.info`；补“只有官方 CodeBuddy 凭据不算 WorkBuddy 登录”“只有 CodeBuddy 环境变量 token/key 不算 WorkBuddy 登录”“launcher/登录脚本固定自己的 auth 文件并剥离 CodeBuddy 环境变量”；补登录助手真实执行（假 CLI 返回 initialize/authenticate，验证交互选择与 JSON-RPC）；H16 补 WorkBuddy auth 目标路径/官方 CodeBuddy 路径不覆盖/logged-out 拒绝断言。
+- `test/agent-connect.accept.mjs` 新增 C4/C5；`test/agent-connect-ipc.accept.mjs` 新增 I6（WorkBuddy 登录脚本生成/打开/缺失安装失败信封）、I7（Qoder 托管 env）、I8（Codex 互斥）。
+- 实测：`typecheck:node`/`typecheck:web` 0 错；`typecheck:vue` 45<52；`check:boundary` 全 0；`agent-connect` 28/28、`agent-connect-ipc` 10/10、`agents` 63/63、`ui` 54/54；`npm run build` 通过。
+
+**未做的真机端到端（如实登记）**：未在真实 WorkBuddy 账号上走完浏览器授权（避免替用户触发登录/打开外部浏览器）；helper 的 ACP 交互由假 CLI 验收，真实 `initialize` 已实测返回四种 authMethods。首次使用需在 Umi 中点击「接入向导 → 打开登录终端/浏览器」完成一次 WorkBuddy 账号授权；WorkBuddy 桌面版已登录的加密 session 仍不会被复用。

@@ -133,7 +133,6 @@ function readProfile(ctx: ExternalCliContext, target?: AcpHarnessTarget): Extern
 
   const modelRecord = asRecord(settings?.model)
   const rawModel =
-    ctx.env('QODERCN_MODEL')?.trim() ||
     (typeof modelRecord?.name === 'string' && modelRecord.name.trim()
       ? modelRecord.name.trim()
       : typeof settings?.model === 'string' && settings.model.trim()
@@ -163,7 +162,7 @@ function readProfile(ctx: ExternalCliContext, target?: AcpHarnessTarget): Extern
   if (envToken) {
     authState = 'ready'
     apiKeyConfigured = true
-    authDetail = '已配置 QODERCN_PERSONAL_ACCESS_TOKEN（环境变量 PAT，不落盘）'
+    authDetail = '已配置 QODERCN_PERSONAL_ACCESS_TOKEN（环境变量 PAT）'
   } else if (envServiceKey) {
     authState = 'ready'
     apiKeyConfigured = true

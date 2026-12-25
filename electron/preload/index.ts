@@ -7,6 +7,9 @@ import type { TerminalRuntime } from '../../src/types/terminal'
 import type { ChannelPluginKey, ChannelPluginPresence, ChannelStatus } from '../../src/types/channels'
 import type { PluginStatus } from '../main/kernel'
 import type {
+  AgentConnectSaveResultView,
+  AgentConnectLaunchResultView,
+  AgentConnectOpenDirResultView,
   AcpHarnessInitResultView,
   AcpInstallResultView,
   AcpSetupResultView,
@@ -380,7 +383,19 @@ const api = {
       install: (agentId: string) =>
         call<AcpInstallResultView>(AGENTS_IPC.acpInstall, agentId),
       enroll: (input: AgentAcpEnrollInput) =>
-        call<AgentAcpEnrollResultView>(AGENTS_IPC.acpEnroll, input)
+        call<AgentAcpEnrollResultView>(AGENTS_IPC.acpEnroll, input),
+      connect: {
+        launchLogin: (agentId: string) =>
+          call<AgentConnectLaunchResultView>(AGENTS_IPC.connectLaunchLogin, agentId),
+        saveAuthConfig: (agentId: string, values: Record<string, string>, clearSaved?: boolean) =>
+          call<AgentConnectSaveResultView>(AGENTS_IPC.connectSaveAuthConfig, {
+            agentId,
+            values,
+            ...(clearSaved === true ? { clearSaved: true } : {})
+          }),
+        openConfigDir: (agentId: string) =>
+          call<AgentConnectOpenDirResultView>(AGENTS_IPC.connectOpenConfigDir, agentId)
+      }
     },
     workflow: {
       start: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStart),

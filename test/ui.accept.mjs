@@ -2739,7 +2739,9 @@ const BUTTON_LIGHT_CONTROLS = new Set([
   'theme-card', 'title-btn', 'close-btn', 'mini', 'branch', 'ps-item', 'ps-current',
   'hint-link', 'link-btn', 'btn-link', 'prompt-sec-head', 'completeness-nudge', 'round-head',
   // 缩略图右上角的移除角标（16/18px，浮在图片上，不是并排动作按钮）：§3.9 已登记
-  'image-ref-remove', 'cover-ref-remove'
+  'image-ref-remove', 'cover-ref-remove',
+  // 接入向导的认证方式选项卡（整卡可点，等价 radio）：§3.9 已登记
+  'agent-wizard-option'
 ])
 const BUTTON_ROW_TOKEN = /^(?:flex|row|actions?|action-row|footer|modal-footer|modal-foot|page-head|section-head|card-head|toolbar|buttons?|btns|controls|status-actions|batch-btns|head-actions|input-with-action|search-row|rec-actions|model-actions|docs-row|quick-bar|agreement-actions|olddb-actions|push-actions|ps-actions|ps-form-actions|gen-actions|edit-actions|suggest-actions|clone-actions|detail-actions|copy-row|next-step-bar|workflow-bar|matter-add|quick-actions)$/
 
@@ -3667,7 +3669,7 @@ await r.check('U51', 'Agent 管理 ACP harness 按钮与模型展示按 label/�
   assert(tplSection.includes('formatHarnessModelText('), '模型展示走 formatHarnessModelText 兼容无 provider 场景')
   assert(tplSection.includes('anyHarnessInitBusy('), 'F5：任一 harness 初始化进行中时互斥禁用其它 harness 初始化按钮（防并发停启网关竞争）')
   const crossBusyGuardCount = (pageSrc.match(/acpBusy \|\| anyHarnessInitBusy\(harnessBusy\)/g) || []).length
-  assertEq(crossBusyGuardCount, 3, '「初始化 ACP」、harness 初始化与一键安装三个入口按钮在对方 busy 时互相禁用（防跨入口并发停启网关/安装竞争）')
+  assertEq(crossBusyGuardCount, 4, '「初始化 ACP」、接入向导、harness 初始化与一键安装四个入口按钮在对方 busy 时互相禁用（防跨入口并发停启网关/安装竞争）')
 
   const pure = await import(
     pathToFileURL(bundleEntry('src/views/agents/acpHarnessInit.ts', 'ui-acp-harness-init.mjs')).href
@@ -3823,6 +3825,108 @@ await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP 
   assertDeepEq(groups.map((g) => g.ownerId), ['claude', 'main'], '分组键为归属 Agent')
   assertEq(groups.find((g) => g.ownerId === 'main').ownerLabel, '小明', '人类 owner 标签进入组')
   return '批次3 名册/入列/对话/owner 工作流 UI 接线 ✓'
+})
+
+await r.check('U54', '接入向导初始化失败展示具体根因（不再只给「查看页面顶部」的通用提示）', async () => {
+  const wizardSrc = readFileSync(
+    join(repoRoot, 'src', 'views', 'agents', 'AgentConnectWizard.vue'),
+    'utf8'
+  )
+  assert(
+    wizardSrc.includes("import { formatHarnessInitFailure } from './acpHarnessInit'"),
+    '向导引入失败文案格式化纯函数'
+  )
+  assert(
+    wizardSrc.includes('formatHarnessInitFailure(initResult, harnessState.value.error)'),
+    '向导用本次初始化结果与 harness.error 生成具体失败原因'
+  )
+  assert(
+    wizardSrc.includes("const initResult = await props.runInit(props.agentId)"),
+    '父页面初始化编排把失败消息返回给向导'
+  )
+  const pure = await import(
+    pathToFileURL(bundleEntry('src/views/agents/acpHarnessInit.ts', 'ui-acp-harness-init-failure.mjs')).href
+  )
+  assertEq(
+    pure.formatHarnessInitFailure({ ok: false, message: 'Kimi ACP 握手超时' }, 'stale'),
+    '初始化未通过：Kimi ACP 握手超时',
+    '优先展示本次初始化返回的失败消息'
+  )
+  assertEq(
+    pure.formatHarnessInitFailure({ ok: true, message: '已就绪' }, '写后校验失败'),
+    '初始化未通过：写后校验失败',
+    '本次返回 ok 时改用刷新后的 harness.error，避免把成功消息当失败原因'
+  )
+  assert(
+    pure.formatHarnessInitFailure(undefined, '').includes('请查看页面顶部的具体原因'),
+    '两者都没有时回退兜底提示'
+  )
+  return '向导初始化失败原因 ✓'
+})
+
+await r.check('U55', '接入向导流程修复：关闭/返回、API Key 失败回到表单、安装检测自动前进、目录按钮按需显示', async () => {
+  const wizardSrc = readFileSync(
+    join(repoRoot, 'src', 'views', 'agents', 'AgentConnectWizard.vue'),
+    'utf8'
+  )
+  const agentsPageSrc = readFileSync(
+    join(repoRoot, 'src', 'views', 'agents', 'AgentsPage.vue'),
+    'utf8'
+  )
+  assert(/class="modal-header agent-wizard-head"[\s\S]{0,400}aria-label="关闭"/.test(wizardSrc), '弹窗头有右上角 ✕ 关闭按钮')
+  assert(wizardSrc.includes('返回选择认证方式') && wizardSrc.includes('function backToChoose('), '登录/API Key 步骤可返回选择认证方式')
+  assert(
+    wizardSrc.includes('function returnStepAfterFailure(') &&
+      wizardSrc.includes("verifyReturnStep === 'apikey'") &&
+      wizardSrc.includes("verifyReturnStep === 'login'"),
+    '验证失败回到发起验证的面板（API Key 失败回 API Key 表单，保留已填内容）'
+  )
+  assert(
+    wizardSrc.includes('watch(detected') && wizardSrc.includes("step.value === 'install'"),
+    '检测到已安装后自动从安装页进入认证选择'
+  )
+  assert(wizardSrc.includes('async function redetect(') && wizardSrc.includes('@click="redetect"'), '重新检测按钮走 redetect 流程')
+  assert(
+    (wizardSrc.match(/v-if="meta\?\.configSubdir"/g) || []).length === 2,
+    '登录/API Key 面板仅在存在配置目录时显示「打开配置目录」'
+  )
+  assert(
+    wizardSrc.includes("meta.value.id === 'codex'") &&
+      wizardSrc.includes('与密钥环境变量名（env_key）只能填写一项'),
+    'Codex 密钥值与 envKey 互斥在前端拦截'
+  )
+  assert(wizardSrc.includes('.agent-wizard-head') && !wizardSrc.includes(':deep(.modal-card)'), '弹窗头布局/宽度选择器生效（不再用无效的后代选择器）')
+  assert(
+    agentsPageSrc.includes(':run-install="installAgent"') &&
+      wizardSrc.includes('await props.runInstall(agentId)'),
+    '向导安装复用父页面 installAgent（共享 anyInstallBusy 防跨入口并发）'
+  )
+  assert(
+    wizardSrc.includes('let wizardEpoch = 0') &&
+      wizardSrc.includes('function isCurrentWizard(') &&
+      wizardSrc.includes('if (!isCurrentWizard(epoch, agentId)) return'),
+    '向导异步操作按 epoch/agentId 失效，切换 Agent 或关闭后不回写新状态'
+  )
+  assert(
+    /function resetForAgent\(\)[\s\S]{0,500}?busy\.value = false[\s\S]{0,120}?installBusy\.value = false[\s\S]{0,120}?loginStarting\.value = false[\s\S]{0,120}?checking\.value = false[\s\S]{0,120}?saving\.value = false/.test(
+      wizardSrc
+    ),
+    'resetForAgent 完整复位 busy/saving/installBusy/loginStarting/checking'
+  )
+  assert(
+    wizardSrc.includes('supportsClearSaved') &&
+      wizardSrc.includes('async function clearSavedCredentials(') &&
+      wizardSrc.includes('saveAuthConfig(agentId, {}, true)'),
+    'managed-env Agent 支持显式清除已保存凭据'
+  )
+  const state = await import(
+    pathToFileURL(bundleEntry('src/views/agents/agentConnectState.ts', 'ui-agent-connect-state.mjs')).href
+  )
+  const codexMeta = state.getAgentConnectMeta('codex')
+  assert(!state.validateApiForm(codexMeta, { providerId: 'ark', baseUrl: 'https://x', model: 'm' }).ok, 'Codex 密钥值与 envKey 至少一项')
+  assert(state.validateApiForm(codexMeta, { providerId: 'ark', baseUrl: 'https://x', model: 'm', apiKey: 'k' }).ok, '只填密钥值通过')
+  assert(state.validateApiForm(codexMeta, { providerId: 'ark', baseUrl: 'https://x', model: 'm', envKey: 'ARK_API_KEY' }).ok, '只填 envKey 通过')
+  return '向导流程修复 ✓'
 })
 
 function buttonsInFooter(node, inside = false, out = []) {

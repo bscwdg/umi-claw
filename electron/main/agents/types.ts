@@ -341,6 +341,33 @@ export interface AcpInstallResultView {
   status?: AcpStatusView
 }
 
+/** 接入向导：拉起外部终端登录的结果 */
+export interface AgentConnectLaunchResultView {
+  agentId: string
+  scriptPath: string
+  command: string
+  args: string[]
+  followUpHint: string
+  opened: boolean
+}
+
+/** 接入向导：保存第三方配置的结果（不含任何密钥值） */
+export interface AgentConnectSaveResultView {
+  ok: boolean
+  agentId: string
+  configPath: string
+  backupPath?: string
+  changedFields: string[]
+  /** 非阻断告警（如 JSONC 注释丢失） */
+  warnings?: string[]
+}
+
+/** 接入向导：打开配置目录的结果 */
+export interface AgentConnectOpenDirResultView {
+  agentId: string
+  dir: string
+}
+
 export interface AcpStatusView {
   acpEnabled: boolean
   backend: string

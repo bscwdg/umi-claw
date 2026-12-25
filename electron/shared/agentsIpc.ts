@@ -26,6 +26,9 @@ export const AGENTS_IPC = {
   acpSetup: 'agents:acp:setup',
   acpHarnessInit: 'agents:acp:harnessInit',
   acpInstall: 'agents:acp:install',
+  connectLaunchLogin: 'agents:connect:launchLogin',
+  connectSaveAuthConfig: 'agents:connect:saveAuthConfig',
+  connectOpenConfigDir: 'agents:connect:openConfigDir',
   workflowStart: 'agents:workflow:start',
   workflowStop: 'agents:workflow:stop',
   workflowStatus: 'agents:workflow:status'

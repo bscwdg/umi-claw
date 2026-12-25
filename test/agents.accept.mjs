@@ -6,7 +6,7 @@
 //   3) IPC 用 fake registrar 验证通道/信封/参数校验。
 
 import { EventEmitter } from 'node:events'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
@@ -3182,7 +3182,7 @@ await r.check('H5', 'DSH 探针加固：60s 预算、超时/早退带脱敏 stde
       busyHistory: [],
       toasts: []
     }
-    await executeAcpHarnessInit({
+    const result = await executeAcpHarnessInit({
       runInit: impl.runInit,
       findTarget: () => state.target,
       reloadStatus: async () => {
@@ -3201,7 +3201,7 @@ await r.check('H5', 'DSH 探针加固：60s 预算、超时/早退带脱敏 stde
       onBusyChange: (busy) => state.busyHistory.push(busy),
       pendingHint: '正在初始化测试'
     })
-    return state
+    return { ...state, result }
   }
 
   const failStatus = { ready: false, error: 'ACP 握手超时（60s）根因码 TIMEOUT_504' }
@@ -3211,6 +3211,8 @@ await r.check('H5', 'DSH 探针加固：60s 预算、超时/早退带脱敏 stde
   assertEq(failFlow.reloadCalls, 0, '失败分支绝不调用 reloadStatus（防覆盖横幅与 result.status）')
   assertEq(failFlow.target.harness, failStatus, '失败分支 target.harness 保留 result.status')
   assertEq(failFlow.banner, 'DSH ACP 握手失败：TIMEOUT_504', '失败原因写入常驻横幅')
+  assertEq(failFlow.result.ok, false, '失败分支把 ok=false 返回给调用方')
+  assertEq(failFlow.result.message, 'DSH ACP 握手失败：TIMEOUT_504', '失败分支把具体原因返回给向导展示')
   assertEq(failFlow.busyHistory.join(','), 'true,false', '失败后 busy 先置 true 后复位 false')
   assertEq(failFlow.toasts[0].kind, 'info', '进入初始化先给等待提示')
   assertEq(failFlow.toasts[failFlow.toasts.length - 1].kind, 'warning', '失败 toast 为 warning')
@@ -3221,6 +3223,8 @@ await r.check('H5', 'DSH 探针加固：60s 预算、超时/早退带脱敏 stde
   })
   assertEq(okFlow.reloadCalls, 1, '成功分支只调用一次 reloadStatus')
   assertEq(okFlow.banner, '', '成功分支横幅保持清空')
+  assertEq(okFlow.result.ok, true, '成功分支返回 ok=true')
+  assertEq(okFlow.result.message, 'DSH ACP 已就绪', '成功分支返回结果消息')
   assertEq(okFlow.busyHistory.join(','), 'true,false', '成功后 busy 复位 false')
   assertEq(okFlow.toasts[okFlow.toasts.length - 1].kind, 'success', '成功 toast 为 success')
 
@@ -3231,6 +3235,8 @@ await r.check('H5', 'DSH 探针加固：60s 预算、超时/早退带脱敏 stde
   })
   assertEq(throwFlow.reloadCalls, 0, 'IPC 抛错时不调用 reloadStatus')
   assertEq(throwFlow.banner, 'formatted:IPC boom', 'IPC 异常写入格式化错误横幅')
+  assertEq(throwFlow.result.ok, false, 'IPC 异常返回 ok=false')
+  assertEq(throwFlow.result.message, 'formatted:IPC boom', 'IPC 异常把格式化原因返回给向导')
   assertEq(throwFlow.busyHistory.join(','), 'true,false', 'IPC 异常后 busy 仍复位 false')
   assertEq(throwFlow.toasts[throwFlow.toasts.length - 1].kind, 'error', 'IPC 异常 toast 为 error')
   let throwFlowBanner = ''
@@ -7311,7 +7317,7 @@ await r.check('H14', 'CodeBuddy harness：仅官方独立包命令、auth 文件
   return 'CodeBuddy harness ✓'
 })
 
-await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横幅过滤、动态状态与 CodeBuddy 登录隔离', async () => {
+await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher、动态状态与自有账号登录隔离', async () => {
   const wb = mods.workbuddyDesktop
   const { createWorkBuddyAcpHarnessAdapter } = mods.workbuddyHarness
   assertEq(typeof wb.ensureWorkBuddyAcpTarget, 'function', '导出 ensureWorkBuddyAcpTarget')
@@ -7405,6 +7411,31 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
     assert(launcherText.includes('CODEBUDDY_FORCE_LITE_WB_BUNDLE'), 'launcher 设置 lite-wb bundle 开关')
     assert(launcherText.includes(JSON.stringify(wbCliPath)), 'launcher 写入私有 CLI 绝对路径')
     assert(launcherText.includes(JSON.stringify(wbNodePath)), 'launcher 写入 WorkBuddy Node 路径')
+    assert(
+      launcherText.includes(
+        JSON.stringify(
+          mods.codebuddyAuthPath.defaultWorkBuddyAuthFilePath(wbHome, 'win32')
+        )
+      ),
+      'launcher 固定真实 home 下的 workbuddy-desktop.info'
+    )
+    assert(
+      launcherText.includes('CODEBUDDY_AUTH_FILE_PATH: WORKBUDDY_AUTH_FILE') &&
+        launcherText.includes("upper === 'CODEBUDDY_API_KEY'") &&
+        launcherText.includes("upper === 'CODEBUDDY_AUTH_TOKEN'") &&
+        launcherText.includes("upper === 'CODEBUDDY_PROJECT_CONFIG_DIR'"),
+      'launcher 覆盖官方 CodeBuddy 凭据路径并按大小写无关剥离 CodeBuddy 环境变量/项目配置根'
+    )
+    assert(
+      launcherText.includes('WORKBUDDY_SETTINGS_FILES') &&
+        launcherText.includes('settings.local.json') &&
+        launcherText.includes('CODEBUDDY_AUTH_TOKEN|CODEBUDDY_API_KEY|apiKeyHelper'),
+      'launcher 检测 settings*.json 的 CodeBuddy token/apiKeyHelper 旁路并 fail-closed'
+    )
+    assert(
+      launcherText.includes('ACC_PRODUCT_CONFIG'),
+      'launcher 剥离继承的 ACC_PRODUCT_CONFIG 产品配置环境变量'
+    )
 
     const missingUmiNode = join(rootParent, 'missing-node.exe')
     assertEq(
@@ -7445,9 +7476,10 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
       'utf8'
     )
     const filterLauncher = join(rootParent, 'filter-launcher.mjs')
+    const filterConfigDir = join(rootParent, 'filter-config')
     writeFileSync(
       filterLauncher,
-      wb.buildWorkBuddyLauncherScript(process.execPath, fakeCli),
+      wb.buildWorkBuddyLauncherScript(process.execPath, fakeCli, undefined, filterConfigDir),
       'utf8'
     )
     const filteredOut = execFileSync(process.execPath, [filterLauncher, '--acp'], {
@@ -7459,6 +7491,87 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
       '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}',
       'launcher 丢弃非 JSON 横幅/非 JSON-RPC JSON 并保留 JSON-RPC 行'
     )
+    const guardConfigDir = join(rootParent, 'guard-config')
+    mkdirSync(guardConfigDir, { recursive: true })
+    writeFileSync(
+      join(guardConfigDir, 'settings.json'),
+      JSON.stringify({ env: { CODEBUDDY_AUTH_TOKEN: 'codebuddy-settings-token' } }),
+      'utf8'
+    )
+    const guardLauncher = join(rootParent, 'guard-launcher.mjs')
+    writeFileSync(
+      guardLauncher,
+      wb.buildWorkBuddyLauncherScript(process.execPath, fakeCli, undefined, guardConfigDir),
+      'utf8'
+    )
+    const guarded = spawnSync(process.execPath, [guardLauncher, '--acp'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, CODEBUDDY_CONFIG_DIR: guardConfigDir }
+    })
+    assertEq(guarded.status, 1, 'settings.json 含 CodeBuddy env token 时 WorkBuddy launcher fail-closed')
+    assert(
+      String(guarded.stderr).includes('CODEBUDDY_AUTH_TOKEN'),
+      'launcher 错误说明 settings.json 的 CodeBuddy token 旁路'
+    )
+    const guardLocalConfigDir = join(rootParent, 'guard-local-config')
+    mkdirSync(guardLocalConfigDir, { recursive: true })
+    writeFileSync(
+      join(guardLocalConfigDir, 'settings.local.json'),
+      JSON.stringify({ env: { CODEBUDDY_API_KEY: 'codebuddy-local-token' } }),
+      'utf8'
+    )
+    const guardLocalLauncher = join(rootParent, 'guard-local-launcher.mjs')
+    writeFileSync(
+      guardLocalLauncher,
+      wb.buildWorkBuddyLauncherScript(process.execPath, fakeCli, undefined, guardLocalConfigDir),
+      'utf8'
+    )
+    const guardedLocal = spawnSync(process.execPath, [guardLocalLauncher, '--acp'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: { ...process.env, CODEBUDDY_CONFIG_DIR: guardLocalConfigDir }
+    })
+    assertEq(
+      guardedLocal.status,
+      1,
+      'settings.local.json 含 CodeBuddy env token 时 WorkBuddy launcher fail-closed'
+    )
+    const envProbeCli = join(rootParent, 'fake-env-probe-cli.mjs')
+    writeFileSync(
+      envProbeCli,
+      [
+        'process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "env", params: {',
+        '  auth: process.env.codebuddy_auth_token ?? process.env.CODEBUDDY_AUTH_TOKEN ?? "ABSENT",',
+        '  api: process.env.codebuddy_api_key ?? process.env.CODEBUDDY_API_KEY ?? "ABSENT",',
+        '  project: process.env.codebuddy_project_config_dir ?? process.env.CODEBUDDY_PROJECT_CONFIG_DIR ?? "ABSENT",',
+        '  acc: process.env.acc_product_config_v2 ?? process.env.ACC_PRODUCT_CONFIG_V2 ?? "ABSENT"',
+        '} }) + "\\n")'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    const envProbeLauncher = join(rootParent, 'env-probe-launcher.mjs')
+    writeFileSync(
+      envProbeLauncher,
+      wb.buildWorkBuddyLauncherScript(process.execPath, envProbeCli, undefined, filterConfigDir),
+      'utf8'
+    )
+    const envProbeOut = execFileSync(process.execPath, [envProbeLauncher, '--acp'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        codebuddy_auth_token: 'lower-secret',
+        CODEBUDDY_API_KEY: 'upper-secret',
+        codebuddy_project_config_dir: 'C:/fake-project-config',
+        ACC_PRODUCT_CONFIG_V2: 'product-config'
+      }
+    })
+    const envProbe = JSON.parse(envProbeOut.trim())
+    assertEq(envProbe.params.auth, 'ABSENT', 'launcher 剥离小写 codebuddy_auth_token')
+    assertEq(envProbe.params.api, 'ABSENT', 'launcher 剥离大写 CODEBUDDY_API_KEY')
+    assertEq(envProbe.params.project, 'ABSENT', 'launcher 剥离小写 codebuddy_project_config_dir')
+    assertEq(envProbe.params.acc, 'ABSENT', 'launcher 剥离大写 ACC_PRODUCT_CONFIG_V2')
 
     const normalizeWb = mods.acpArgSafety.normalizeAcpAgentArgs
     assertEq(
@@ -7594,7 +7707,7 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
       'service 注入动态解析后 WorkBuddy 出现在状态中'
     )
 
-    // Harness：使用同一 CodeBuddy 配置根，但启动命令走 WorkBuddy launcher
+    // Harness：使用 WorkBuddy 私有 CLI 自己的登录凭据，启动命令走 WorkBuddy launcher
     const hData = join(rootParent, 'harness-data')
     const hHome = join(rootParent, 'harness-home')
     const hLauncher = join(hData, 'config', 'acp-harnesses', 'workbuddy-launcher.mjs')
@@ -7607,11 +7720,13 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
       'Data',
       'Public',
       'auth',
-      'Tencent-Cloud.coding-copilot.info'
+      'workbuddy-desktop.info'
     )
     const hLauncherText = wb.buildWorkBuddyLauncherScript(
       join(wbHome, '.workbuddy', 'binaries', 'node', 'versions', wbNodeVersion, 'node.exe'),
-      wbCliPath
+      wbCliPath,
+      undefined,
+      join(hHome, '.codebuddy')
     )
     const hTarget = {
       id: 'workbuddy-desktop',
@@ -7638,7 +7753,7 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
     const wbStatus = await hWb.client.detect(hTarget)
     assertEq(wbStatus.installed, true, 'WorkBuddy harness 识别动态启动目标')
     assertEq(wbStatus.ready, false, '未验证前 WorkBuddy 不报 ready')
-    assertEq(wbStatus.authState, 'unknown', '仅有 CodeBuddy auth 文件时为 unknown')
+    assertEq(wbStatus.authState, 'unknown', '有 WorkBuddy 自己 auth 文件时为 unknown')
     assert(wbStatus.hint && wbStatus.hint.includes('WorkBuddy'), 'WorkBuddy hint 标明独立私有 CLI')
     const wbInit = await hWb.client.initialize(hTarget)
     assert(wbInit.ok, 'WorkBuddy harness 初始化成功：' + (wbInit?.message ?? ''))
@@ -7656,7 +7771,7 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
     assertEq(
       hWb.probeCalls[0]?.[4]?.env?.CODEBUDDY_AUTH_FILE_PATH,
       hAuth,
-      'WorkBuddy 探针 env 指向 CodeBuddy auth 文件'
+      'WorkBuddy 探针 env 指向 WorkBuddy 自己的 auth 文件'
     )
     hWb.files.set(hLauncher, hLauncherText + '\n// changed')
     assertEq((await hWb.client.detect(hTarget)).ready, false, 'launcher 变化使旧验证失效')
@@ -7676,16 +7791,220 @@ await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横�
     assertEq(
       (await hNoAuthWb.client.detect(hTarget)).authState,
       'missing',
-      '没有 CodeBuddy 登录凭据判 missing'
+      '没有 WorkBuddy 登录凭据判 missing'
     )
     const wbNoAuthInit = await hNoAuthWb.client.initialize(hTarget)
-    assert(!wbNoAuthInit.ok, 'WorkBuddy 无 CodeBuddy 登录时初始化失败')
+    assert(!wbNoAuthInit.ok, 'WorkBuddy 无登录时初始化失败')
     assertEq(hNoAuthWb.probeCalls.length, 0, 'WorkBuddy 未登录不跑探针')
+
+    // 官方 CodeBuddy 登录文件不能冒充 WorkBuddy 账号
+    const hCodeBuddyAuth = join(
+      hHome,
+      'AppData',
+      'Local',
+      'CodeBuddyExtension',
+      'Data',
+      'Public',
+      'auth',
+      'Tencent-Cloud.coding-copilot.info'
+    )
+    const hCodeBuddyOnly = makeWbHarness({
+      envMap: {},
+      fileMap: {
+        [hSettings]: JSON.stringify({ model: 'wb-model' }),
+        [hCodeBuddyAuth]: 'codebuddy-auth-secret',
+        [hLauncher]: hLauncherText
+      }
+    })
+    assertEq(
+      (await hCodeBuddyOnly.client.detect(hTarget)).authState,
+      'missing',
+      '只有官方 CodeBuddy 凭据时不算 WorkBuddy 登录'
+    )
+    const hCodeBuddyEnvOnly = makeWbHarness({
+      envMap: { CODEBUDDY_AUTH_TOKEN: 'codebuddy-env-token', CODEBUDDY_API_KEY: 'codebuddy-env-key' },
+      fileMap: {
+        [hSettings]: JSON.stringify({ model: 'wb-model' }),
+        [hLauncher]: hLauncherText
+      }
+    })
+    assertEq(
+      (await hCodeBuddyEnvOnly.client.detect(hTarget)).authState,
+      'missing',
+      'CodeBuddy 环境变量 token/key 不算 WorkBuddy 登录'
+    )
+    const hCodeBuddyFileAndEnv = makeWbHarness({
+      envMap: { CODEBUDDY_AUTH_FILE_PATH: hAuth, CODEBUDDY_AUTH_TOKEN: 'codebuddy-env-token' },
+      fileMap: {
+        [hSettings]: JSON.stringify({ model: 'wb-model' }),
+        [hAuth]: 'workbuddy-auth-secret',
+        [hLauncher]: hLauncherText
+      }
+    })
+    assertEq(
+      (await hCodeBuddyFileAndEnv.client.detect(hTarget)).authState,
+      'unknown',
+      'WorkBuddy 只按自己的 auth 文件判定登录'
+    )
+    const hSharedSettings = makeWbHarness({
+      envMap: { CODEBUDDY_AUTH_FILE_PATH: hAuth },
+      fileMap: {
+        [hSettings]: JSON.stringify({
+          model: 'wb-model',
+          env: { CODEBUDDY_AUTH_TOKEN: 'codebuddy-settings-token' }
+        }),
+        [hAuth]: 'workbuddy-auth-secret',
+        [hLauncher]: hLauncherText
+      }
+    })
+    const sharedStatus = await hSharedSettings.client.detect(hTarget)
+    assertEq(sharedStatus.ready, false, 'settings.json 含 CodeBuddy env token 时不报 ready')
+    assert(
+      sharedStatus.error && sharedStatus.error.includes('env.CODEBUDDY_AUTH_TOKEN'),
+      'WorkBuddy 提示 settings.json 的 CodeBuddy 凭据旁路需移除'
+    )
+    const sharedInit = await hSharedSettings.client.initialize(hTarget)
+    assert(!sharedInit.ok, 'settings.json 含 CodeBuddy env token 时 WorkBuddy 初始化失败')
+    assertEq(hSharedSettings.probeCalls.length, 0, '旁路存在时不跑 WorkBuddy 探针')
+    const hLocalSettings = join(hHome, '.codebuddy', 'settings.local.json')
+    const hLocalShared = makeWbHarness({
+      envMap: { CODEBUDDY_AUTH_FILE_PATH: hAuth },
+      fileMap: {
+        [hSettings]: JSON.stringify({ model: 'wb-model' }),
+        [hLocalSettings]: JSON.stringify({
+          env: { CODEBUDDY_API_KEY: 'codebuddy-local-token' }
+        }),
+        [hAuth]: 'workbuddy-auth-secret',
+        [hLauncher]: hLauncherText
+      }
+    })
+    const localSharedStatus = await hLocalShared.client.detect(hTarget)
+    assertEq(localSharedStatus.ready, false, 'settings.local.json 含 CodeBuddy env token 时不报 ready')
+    assert(
+      localSharedStatus.error && localSharedStatus.error.includes('settings*.json'),
+      'WorkBuddy 提示 settings*.json 的 CodeBuddy 凭据旁路'
+    )
+    const hHelperShared = makeWbHarness({
+      envMap: { CODEBUDDY_AUTH_FILE_PATH: hAuth },
+      fileMap: {
+        [hSettings]: JSON.stringify({ model: 'wb-model', apiKeyHelper: 'echo codebuddy-token' }),
+        [hAuth]: 'workbuddy-auth-secret',
+        [hLauncher]: hLauncherText
+      }
+    })
+    const helperSharedStatus = await hHelperShared.client.detect(hTarget)
+    assertEq(helperSharedStatus.ready, false, 'settings.json 配置 apiKeyHelper 时不报 ready')
+    assert(
+      helperSharedStatus.error && helperSharedStatus.error.includes('apiKeyHelper'),
+      'WorkBuddy 提示 apiKeyHelper 旁路'
+    )
+    const projectWorkspace = join(rootParent, 'wb-project')
+    const projectSettings = join(projectWorkspace, '.codebuddy', 'settings.json')
+    const hProjectShared = makeWbHarness({
+      envMap: { CODEBUDDY_AUTH_FILE_PATH: hAuth },
+      fileMap: {
+        [hSettings]: JSON.stringify({ model: 'wb-model' }),
+        [hAuth]: 'workbuddy-auth-secret',
+        [hLauncher]: hLauncherText,
+        [projectSettings]: JSON.stringify({
+          env: { CODEBUDDY_AUTH_TOKEN: 'project-codebuddy-token' }
+        })
+      }
+    })
+    const projectSharedStatus = await hProjectShared.client.detect({
+      ...hTarget,
+      workspace: projectWorkspace
+    })
+    assertEq(projectSharedStatus.ready, false, '项目 .codebuddy/settings.json 含 CodeBuddy token 时不报 ready')
+
+    // 登录助手：走私有 CLI 自己的 ACP authenticate，不调用 CodeBuddy 登录命令
+    const loginHelper = wb.buildWorkBuddyLoginHelperScript(
+      wbCliPath,
+      undefined,
+      join(wbHome, '.codebuddy')
+    )
+    assert(loginHelper.includes('umi-workbuddy-login'), '生成 WorkBuddy 登录助手脚本')
+    assert(loginHelper.includes("request('authenticate'"), '登录走 ACP authenticate')
+    assert(loginHelper.includes('_codebuddy.ai/authUrl'), '监听并打印登录 URL')
+    assert(loginHelper.includes("id: 'internal'") && loginHelper.includes("id: 'selfhosted'"), '登录方式覆盖微信/企业域')
+    assert(
+      loginHelper.includes('CODEBUDDY_AUTH_FILE_PATH: WORKBUDDY_AUTH_FILE') &&
+        loginHelper.includes("upper === 'CODEBUDDY_API_KEY'") &&
+        loginHelper.includes("upper === 'CODEBUDDY_AUTH_TOKEN'") &&
+        loginHelper.includes("upper === 'CODEBUDDY_PROJECT_CONFIG_DIR'"),
+      '登录助手固定 WorkBuddy auth 文件并按大小写无关剥离 CodeBuddy 环境变量/项目配置根'
+    )
+    assert(
+      loginHelper.includes('WORKBUDDY_SETTINGS_FILES') &&
+        loginHelper.includes('settings.local.json') &&
+        loginHelper.includes('CODEBUDDY_AUTH_TOKEN|CODEBUDDY_API_KEY|apiKeyHelper'),
+      '登录助手检测 settings*.json 的 CodeBuddy token/apiKeyHelper 旁路'
+    )
+    const loginScripts = wb.writeWorkBuddyLoginScripts({
+      outputDir: join(rootParent, 'login-scripts'),
+      platform: 'win32',
+      homeDir: wbHome,
+      nodePath: join(wbHome, '.workbuddy', 'binaries', 'node', 'versions', wbNodeVersion, 'node.exe'),
+      cliPath: wbCliPath
+    })
+    const loginWrapper = readFileSync(loginScripts.scriptPath, 'utf8')
+    assert(loginWrapper.includes('chcp 65001') && loginWrapper.includes('pause'), 'Windows 登录终端保活并输出 UTF-8')
+    assert(loginWrapper.includes('workbuddy-login.mjs'), '登录终端执行生成的助手脚本')
+    assert(
+      loginWrapper.includes('set "CODEBUDDY_API_KEY="') &&
+        loginWrapper.includes('set "CODEBUDDY_AUTH_TOKEN="') &&
+        loginWrapper.includes('workbuddy-desktop.info'),
+      '登录终端清除 CodeBuddy 环境变量并固定 workbuddy-desktop.info'
+    )
+
+    // 登录助手真实执行：假 CLI 只回 initialize/authenticate，验证 JSON-RPC 与交互选择链路
+    const fakeLoginCli = join(rootParent, 'fake-workbuddy-login-cli.mjs')
+    writeFileSync(
+      fakeLoginCli,
+      [
+        "process.stdin.setEncoding('utf8')",
+        "let buffer = ''",
+        "process.stdin.on('data', (chunk) => {",
+        '  buffer += chunk',
+        '  while (buffer.includes("\\n")) {',
+        '    const index = buffer.indexOf("\\n")',
+        '    const line = buffer.slice(0, index).trim()',
+        '    buffer = buffer.slice(index + 1)',
+        '    if (!line) continue',
+        '    const message = JSON.parse(line)',
+        '    if (message.method === "initialize") {',
+        '      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { authMethods: [{ id: "internal" }] } }) + "\\n")',
+        '    } else if (message.method === "authenticate") {',
+        '      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { _meta: { "codebuddy.ai/userinfo": { userName: "Tester" } } } }) + "\\n")',
+        '    }',
+        '  }',
+        '})'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    const fakeLoginHelper = join(rootParent, 'fake-workbuddy-login-helper.mjs')
+    writeFileSync(
+      fakeLoginHelper,
+      wb.buildWorkBuddyLoginHelperScript(
+        fakeLoginCli,
+        undefined,
+        join(rootParent, 'fake-login-config')
+      ),
+      'utf8'
+    )
+    const helperStdout = execFileSync(process.execPath, [fakeLoginHelper], {
+      input: '1\n',
+      timeout: 20000,
+      encoding: 'utf8',
+      env: { ...process.env, CODEBUDDY_CONFIG_DIR: join(rootParent, 'fake-login-config') }
+    })
+    assert(helperStdout.includes('WorkBuddy 登录成功：Tester'), '助手完成 ACP 登录并打印成功')
+    assert(helperStdout.includes('正在启动 WorkBuddy 登录（微信登录（国内站））'), '助手按用户选择微信登录')
   } finally {
     rmSync(rootParent, { recursive: true, force: true })
   }
 
-  return 'WorkBuddy 独立 Agent / harness ✓'
+  return 'WorkBuddy 独立 Agent / harness / 自有登录 ✓'
 })
 
 await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单、前缀与不可写失败、服务层并发去重', async () => {
@@ -8207,7 +8526,13 @@ await r.check('H15b', 'Kimi/TRAE 引导：真实 PS5.1 spawn 下 Get-FileHash �
 })
 
 await r.check('H16', 'CodeBuddy 凭据路径解析 + 批次 2 网关 env 钉住（TRAECLI_HOME/CLINE_DIR/CODEBUDDY_*）', () => {
-  const { resolveCodeBuddyAuthFilePath, defaultCodeBuddyAuthDir } = mods.codebuddyAuthPath
+  const {
+    resolveCodeBuddyAuthFilePath,
+    defaultCodeBuddyAuthDir,
+    defaultWorkBuddyAuthFilePath,
+    resolveWorkBuddyAuthFilePath,
+    resolveWorkBuddyAuthTargetPath
+  } = mods.codebuddyAuthPath
   const { resolveAcpHarnessHomeEnv,
     buildOpenClawEnv,
     defaultAcpExtraSearchDirs } = mods.openClawPaths
@@ -8280,6 +8605,70 @@ await r.check('H16', 'CodeBuddy 凭据路径解析 + 批次 2 网关 env 钉住�
     deps: { listDir: () => [], mtimeMs: () => 0, fileExists: () => false }
   })
   assertEq(explicitWorkBuddy, null, '显式 WorkBuddy 凭据路径也被拒绝')
+  const wbDefaultAuth = defaultWorkBuddyAuthFilePath(homeDir, 'win32')
+  assertEq(
+    wbDefaultAuth,
+    join(defaultCodeBuddyAuthDir(homeDir, 'win32'), 'workbuddy-desktop.info'),
+    'WorkBuddy 默认凭据文件是平台 auth 目录下的 workbuddy-desktop.info'
+  )
+  assertEq(
+    resolveWorkBuddyAuthTargetPath({ env: {}, homeDir, platform: 'win32' }),
+    wbDefaultAuth,
+    'WorkBuddy auth 目标默认路径'
+  )
+  assertEq(
+    resolveWorkBuddyAuthTargetPath({
+      env: { CODEBUDDY_AUTH_FILE_PATH: join(homeDir, 'x', 'Tencent-Cloud.coding-copilot.info') },
+      homeDir,
+      platform: 'win32'
+    }),
+    wbDefaultAuth,
+    '官方 CodeBuddy 的 CODEBUDDY_AUTH_FILE_PATH 不覆盖 WorkBuddy 目标'
+  )
+  assertEq(
+    resolveWorkBuddyAuthTargetPath({
+      env: {
+        CODEBUDDY_AUTH_FILE_PATH: join(homeDir, '.workbuddy', 'auth', 'workbuddy-desktop.info')
+      },
+      homeDir,
+      platform: 'win32'
+    }),
+    wbDefaultAuth,
+    'WorkBuddy 桌面版加密 auth 路径（.workbuddy）不作为 CLI 凭据目标'
+  )
+  const wbCustomAuth = join(homeDir, 'custom-wb', 'workbuddy-desktop.info')
+  assertEq(
+    resolveWorkBuddyAuthTargetPath({
+      env: { CODEBUDDY_AUTH_FILE_PATH: wbCustomAuth },
+      homeDir,
+      platform: 'win32'
+    }),
+    wbCustomAuth,
+    '显式同名 workbuddy-desktop.info 路径可用'
+  )
+  assertEq(
+    resolveWorkBuddyAuthFilePath({
+      env: {},
+      homeDir,
+      platform: 'win32',
+      deps: { fileExists: (filePath) => filePath === wbDefaultAuth }
+    }),
+    wbDefaultAuth,
+    'WorkBuddy 登录文件存在时被采用'
+  )
+  assertEq(
+    resolveWorkBuddyAuthFilePath({
+      env: {},
+      homeDir,
+      platform: 'win32',
+      deps: {
+        fileExists: (filePath) =>
+          filePath === wbDefaultAuth || filePath === `${wbDefaultAuth}.logged-out`
+      }
+    }),
+    null,
+    '带 .logged-out 标记的 WorkBuddy 凭据被拒绝'
+  )
   const workBuddyConfig = resolveAcpHarnessHomeEnv({
     dataDir,
     homeDir,

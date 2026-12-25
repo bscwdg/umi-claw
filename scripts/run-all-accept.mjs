@@ -47,6 +47,8 @@ const ACCEPT = [
   // P45：宿主 IPC 行为级验收（env / claw / config / terminal 四组通道，fake registrar + 注入 deps）
   ['host-ipc', 'test/host-ipc.accept.mjs'],
   ['agents', 'test/agents.accept.mjs'],
+  ['agent-connect', 'test/agent-connect.accept.mjs'],
+  ['agent-connect-ipc', 'test/agent-connect-ipc.accept.mjs'],
   ['model-presets', 'test/model-presets.accept.mjs'],
   // H1（增量 2）：traceId 贯通 + 诊断包/复制诊断（信封向后兼容）
   ['trace-id', 'test/trace-id.accept.mjs'],

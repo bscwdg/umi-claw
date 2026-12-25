@@ -5,7 +5,7 @@
 // CODEBUDDY_AUTH_FILE_PATH 指给子进程。这里只做路径解析/文件枚举，不读取不解析凭据内容。
 
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { isWorkBuddyPrivatePath } from './workBuddyPaths'
 
 export interface CodeBuddyAuthPathDeps {
@@ -114,4 +114,64 @@ export function resolveCodeBuddyAuthFilePath(options: {
   if (!candidates.length) return null
   candidates.sort((a, b) => deps.mtimeMs(b) - deps.mtimeMs(a))
   return candidates[0]
+}
+
+/** WorkBuddy 私有 CLI 的产品 auth id（与 WorkBuddy 自带 product.json 的 authentication.id 一致） */
+export const WORKBUDDY_PRODUCT_AUTH_ID = 'workbuddy-desktop'
+
+/** WorkBuddy 私有 CLI 读取/写入的 auth 文件绝对路径（固定产品文件名，不扫描其它账号文件） */
+export function defaultWorkBuddyAuthFilePath(
+  homeDir: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  return join(defaultCodeBuddyAuthDir(homeDir, platform), `${WORKBUDDY_PRODUCT_AUTH_ID}.info`)
+}
+
+/**
+ * WorkBuddy 私有 CLI 应读写的 auth 文件路径（不要求文件已存在）。
+ * 显式 CODEBUDDY_AUTH_FILE_PATH 只在文件名就是 workbuddy-desktop.info 时采用；
+ * 官方 CodeBuddy 的 *.info 路径一律忽略，绝不回退到 CodeBuddy 官方登录凭据。
+ */
+export function resolveWorkBuddyAuthTargetPath(options: {
+  env?: NodeJS.ProcessEnv
+  homeDir: string
+  platform?: NodeJS.Platform
+}): string {
+  const env = options.env ?? process.env
+  const homeDir = options.homeDir
+  const platform = options.platform ?? process.platform
+  const fileName = `${WORKBUDDY_PRODUCT_AUTH_ID}.info`
+  const fromEnv = absoluteAuthOverride(env.CODEBUDDY_AUTH_FILE_PATH, homeDir)
+  if (
+    fromEnv &&
+    basename(fromEnv).toLowerCase() === fileName &&
+    !isWorkBuddyPrivatePath(dirname(fromEnv))
+  ) {
+    return fromEnv
+  }
+  return defaultWorkBuddyAuthFilePath(homeDir, platform)
+}
+
+/**
+ * 解析 WorkBuddy 私有 CLI 自己的登录凭据（不是 CodeBuddy 官方登录）。
+ *
+ * 私有 CLI 的 FileAuthenticationStorage 把 auth 写到
+ * <平台数据根>/CodeBuddyExtension/Data/Public/auth/<product authentication.id>.info，
+ * WorkBuddy 的产品 id 为 workbuddy-desktop；它不读 ~/.workbuddy/auth 下的桌面加密副本。
+ * 只接受这个产品文件，绝不回退到 CodeBuddy 官方登录凭据。
+ */
+export function resolveWorkBuddyAuthFilePath(options: {
+  env?: NodeJS.ProcessEnv
+  homeDir: string
+  platform?: NodeJS.Platform
+  deps?: CodeBuddyAuthPathDeps
+}): string | null {
+  const deps: Required<CodeBuddyAuthPathDeps> = {
+    listDir: options.deps?.listDir ?? defaultListDir,
+    mtimeMs: options.deps?.mtimeMs ?? defaultMtimeMs,
+    fileExists: options.deps?.fileExists ?? defaultFileExists
+  }
+  const target = resolveWorkBuddyAuthTargetPath(options)
+  if (!deps.fileExists(target)) return null
+  return deps.fileExists(`${target}.logged-out`) ? null : target
 }
