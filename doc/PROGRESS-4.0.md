@@ -6502,3 +6502,13 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - **P2-1（跨 harness 残余）**：`openclawStreamFallback` 也被 OpenClaw CLI runner 普通持久化消息使用（`dist/cli-runner-BYVeIo1c.mjs`）；实时侧不保留该标记时，历史会以独立 fallback 身份重复。**属实（CLI runner 路径）**；但在本次用户流程/本构建中前提不成立：本地 `session_nodes`（`data/config/.openclaw/agents/main/agent/openclaw-agent.sqlite`）19 行中 `agentHarnessId` 仅见 `openclaw` 6 行或空 13 行（11 ACP、1 dashboard、1 cron），无 CLI runner 会话；`transcript_events` 与 `session_transcript_active_events` 联合查询 `openclawStreamFallback` 0 命中；ACP/agentsapi 路径的 fallback 是 commentary 合成行且不实时广播。登记为跨 harness 已知残余：若后续接入 CLI runner 会话，需收窄 fallback 判定或让实时透传该标记。
 - **P2-2（收口记录）**：PROGRESS 缺 §12.2 两次检查记录（属实→已补入本节与上一节；C3 关闭）。
 - **P3 登记**：未命名会话的节点任务/日志标签丢原始 key（仅 title/详情保留）；截断徽标分子用实时 `sessions.length` 而 `totalCount/limitApplied` 只在 snapshot 更新，`session-changed` 后可能不自洽；会话删除后在途历史响应因 `knownSessions` 无当前行而不做身份冲突校验，仍可能合并。均不影响本次可提交结论。
+
+## 2026-12-26 · 工作流真实网关冒烟（重启后 live 验收）
+
+**说明**：A/B/C 提交（HEAD `1ee2ef4`）及两次独立检查记录（`7c49224`）后，用户授权重启并测试真实服务；本条为 live 验收补记，不改变前述代码与审查结论。
+
+- 重启 Umi Claw dev（`npm run dev -- --remoteDebuggingPort 9222`，用于自动化验收），新 main/preload 生效；通过 renderer IPC `window.api.claw.start()` 启动 OpenClaw gateway，端口 3213 监听，`waitReady` 返回 ready（执行者观测约 424s；该机冷启动较慢，与本次改动无关）。
+- 打开 `#/agents/workflow`：live 验收当时 19 个会话节点（独立复核时 16，随网关会话集合变化）；默认全部状态可见（完成/历史/超时/失败/空闲），当时 ACP harness 展示 Qoder（国内版）/Codex/DeepSeek Harness (DSH)/workbuddy-desktop，来源为 `state/openclaw.sqlite` 的 `acp_sessions`；复核时 Qoder/workbuddy 节点已不在当前集合，Qoder 历史缓存仍在；筛选栏、日志副标题正常。
+- 真实历史回补：live 验收当时首次自动选中的是 Agent `main` 的 dashboard 会话 `agent:main:dashboard:8b66…`，显示 56 条历史消息；点击 Qoder ACP 节点显示 2 条历史，点击 DeepSeek Harness (DSH) ACP 节点显示 2 条历史；均无「正在读取历史日志」或错误提示。独立复核（`workflow-fact-check`，只读）：页面内存缓存 logs 60 条且 origin 全为 `history`（main dashboard 56、当前 DSH 2、Qoder 2），`historyLoaded` 3 个键、`historyErrors` 0，当前 DSH 节点 2 条。证明 route → IPC → preload → UI 的 `chat.history` 链路在真实 Gateway 上工作，ACP 外部 transcript 可读，且回补/去重结果正确。
+- 本次 live 验收关闭了 B0 登记的「真实网关 `chat.history` RPC 冒烟未做」缺口；测试覆盖的是已有历史会话的回补，不涉及真实新建会话/长历史分页；展示的会话数量与 ACP 列表随实时网关会话变化。
+- **live 记录核对**：`workflow-fact-check` 只读复核确认端口 3213/5173/9222 监听、页面 `#/agents/workflow`、当前选中的 DSH 节点 2 条历史且无 loading/error、页面内存 60 条 `origin=history` 缓存（56/2/2）；并指出当前节点已由 19 变为 16、Qoder/workbuddy 不在当前节点集合，已按复核意见给会话数量与当时 ACP 展示加时点限定。
