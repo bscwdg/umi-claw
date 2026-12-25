@@ -6047,3 +6047,32 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - **scanner 保守拒绝**：任何含 YAML anchor/tag/显式键/alias 的合法 subagent 定义也会被拒绝（fail-closed 取舍）；README/说明中的 `permissionMode` 示例可能误报；文件数/层级/读取错误分支实现 fail-closed 但无专门测试；扫描范围为用户/项目级 `agents` 目录，不解析任意 CLI 插件来源的自定义 agent。
 - **真实环境**：四家均无本机登录账号，未验证任何真实模型 `end_turn`/权限弹窗；一键安装未在运行中的 Umi 客户端实际点击验证（H15 mock + 四家隔离包环境/官方包名脚本源码核对）；需用户在重启/更新 Umi 后补测登录与真实模型，以及安装按钮端到端。全量 `npm run accept` 未跑；`D:\t-b2-research`、审查 worktree/临时目录与 `cline` 2.15.0 全局恢复状态见上。
 - **批次 3 待办**：按既定路线做 ACP Agent 名册入列与编排闭环（`agents.entries.<id>.runtime`、`roster.ts` 徽标、Gateway `agent` 直连 ACP、协作 `subagents.allowAgents`、工作流 owner），并补真实登录后的模型/权限端到端验证。
+
+## 2026-12-25 · 批次 2 后续修复：OpenClaw 聊天 ACP Claude 读取用户 Claude settings
+
+**触发**：用户在 OpenClaw 聊天界面让 main agent 执行 `sessions_spawn(runtime="acp", agentId="claude")` 测试 Claude，子代理报 `Authentication required` / Claude Code `Not logged in`；同时确认本机 `~/.claude/.credentials.json` 不存在、进程环境没有 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`。但本机 Claude token 实际配置在 `~/.claude/settings.json` 的 `env.ANTHROPIC_AUTH_TOKEN`（另有 `ANTHROPIC_BASE_URL`/`ANTHROPIC_MODEL`），直接 `claude -p`、Umi 自己的 Claude harness 初始化、以及用 gateway 同款 env 直接跑 Umi Claude launcher 都成功。
+
+**根因（已实测）**：OpenClaw acpx 的 Claude ACP runtime 在 `claudeAcp` 时把 `claudeCodeOptions.settingSources` 设为 `["project","local"]`，默认不加载用户 `~/.claude/settings.json`；只有 `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` 才返回 `["user","project","local"]`（acpx `queue-owner-runtime-e450ac6f.js:575/708-720`）。adapter 自身默认其实含 `user`，但 acpx 的 `userProvidedOptions` 覆盖了它。因此用户放在 settings user env 的 token 不生效。用 gateway 同款 env 跑 acpx CLI 验证：不设该 env `claude exec` 报 `RUNTIME: Authentication required`；设 `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` 返回 `ACP-OK` / `end_turn`。这不是缺少 `.credentials.json`，而是 acpx 默认排除 user settings。
+
+**提交**：
+
+| commit | 内容 | 文件边界 |
+| --- | --- | --- |
+| `49c463d` | `fix(agents)`：`buildOpenClawEnv` 仅在 `agents.claude` 指向 Umi 守卫 launcher 且 launcher 文件带 Umi 守卫标记时固定 `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1`；ambient 与 extra 一律先剥离；读取 openclaw.json 使用 `stripBom`；路径要求绝对路径、args 严格要求单元素 string；`extra` 不能绕过门禁 | 仅 `electron/main/openClawPaths.ts` |
+| `fa2c196` | `test(agents)`：H6 锁住门禁正反例（无配置/文件缺失/缺标记/缺首行标记/command 非 nodePath/args 多一项/extra 绕过）、ambient 1 剥离、BOM 仍生效；dataDir 用 mkdtemp 并在成功路径清理 | 仅 `test/agents.accept.mjs` 的 H6 段 |
+
+**安全设计**：不无条件启用用户 settings。门禁要求：`plugins.entries.acpx.config.agents.claude.command` 解析后等于本次传入的便携 nodePath；`args` 恰好是 `data/config/acp-harnesses/claude-agent-acp-umi-launcher.mjs`；launcher 文件存在、首行 `// umi-claude-launcher-`，且包含 `session/set_mode` 与 `modeId: 'default'`。只有全部满足才注入 `'1'`；未初始化/内置 Claude、自定义命令、自定义/多余 args、缺文件/缺标记均不开用户 settings，且 agent 进程 env 中不复制 token。
+
+**验证**：
+- acpx 0.26.0 同款 env 实测：无 `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` → `RUNTIME: Authentication required`；有 → `ACP-OK` / `[done] end_turn`。
+- 本机 live `data/config/.openclaw/openclaw.json` 与 Umi launcher 门禁实测返回 `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1`；`CLAUDE_CONFIG_DIR` 仍钉真实用户 `~/.claude`。
+- `typecheck:node`、`typecheck:web` 0 错；`accept:agents` 51/51（短 TEMP `C:\Temp`）；`npm run build` 通过。**全量 accept 未跑**。
+- 当前运行中的 gateway/OpenClaw 聊天未重启验证（未杀用户进程）；修复需重启 Umi 以重新构建 gateway env 后才对 OpenClaw 聊天的 ACP Claude 生效。用户重启后可在 OpenClaw 聊天再发同样测试。
+
+**对抗审查（§12.1）**：独立只读子代理 `b2-acpx-fix-review` 三轮冻结快照审查（base `261e3e0`，worktree `D:\t-acpx-fix-review`/`-2`/`-3`，patch `D:\t-acpx-fix*.patch`）。首轮判不可提交：P1-1「全局 env 会让未初始化/内置 Claude 也加载用户 settings 并可达 adapter 既有 defaultMode 绕过」判「属实→已修」（改为守卫 launcher 门禁）；另指出 P2 BOM 误判、门禁负例缺失，均「属实→已修」；P3 注释/extra 绕过/相对路径/非字符串 args/测试清理均已修。最终第三轮判「可提交」。提交信息均含 `对抗审查:`。
+
+**仍登记接受/边界**：
+- **adapter 既有 defaultMode 继承不由本门禁改变**：`claude-agent-acp` 的 SettingsManager 对 user `permissions.defaultMode` 的解析是既有行为；本修复只关闭“因本 env 加载 user settings 的认证路径”，不能声称阻止 adapter 对 defaultMode 的继承。守卫 launcher 会把 Acp 会话锁定为 default；用户 settings 的 `permissions.allow`（及 hooks）现在会作用于已初始化的 OpenClaw ACP Claude 会话，与 Umi 自己 Claude harness 的既有边界一致，已登记。
+- **仅支持 Umi 声明式 `claude` 目录**：门禁只检查 `agents.claude`；若用户自行配置其它 acpx agent id 复用 Claude adapter，它们会共享同一 gateway env，属于超出 Umi 声明式目录的用户配置，不在支持范围；未来开放自定义 agent 需把门禁扩到所有 Claude adapter 条目或改按 agent 控 env。
+- **env 为进程级**：门禁在 gateway 启动时读取配置；初始化 Claude 或修改 `agents.claude`/launcher 后需重启 Umi/Gateway 才重新计算；模板首行/标记不锁版本，模板升级若改格式会 fail-closed（不注入），需同步测试。
+- **真实聊天验证待用户重启**：本轮未重启用户运行中的 Umi/Gateway；当前只以 acpx CLI 同 env 和 live 门禁计算验证根因/修复，不宣称已在运行中的 OpenClaw 聊天完成端到端。
