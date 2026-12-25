@@ -6480,11 +6480,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 登记 B 复核补充残余：fallback 与原消息同 timestamp 时，若实时原消息先入缓存、之后回补历史，commentary 可能排在 final 后且节点「最近活动」可能选到 commentary；内容完整与去重正确，顺序/摘要优先级留后续优化。
 - 测试 U56：新增已完成会话并断言默认可见；「只看运行中」隐藏、「全选」恢复；自洽截断快照（已加载 6 / 共 7 / 上限 6）断言徽标三段；重挂载后再次发 `reset` 断言徽标与会话清空；角色标签静态锁。测试数不变（agents 66、ui 55）。
 
-**验收**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`agents.accept` 66/66；`ui.accept` 55/55；`check:boundary` 全 0；`check:style-tokens` 通过；`npm run build` 通过。
+**验收**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`agents.accept` 66/66；`ui.accept` 55/55；`check:boundary` 全 0；`check:style-tokens` 通过；`npm run build` 通过；批次收口（A/B/C 提交后）全量 `npm run accept`（`TEMP/TMP=C:\Temp`、`UMI_ALLOW_PACKAGE_SKIP=1`）**146 套全部通过（accept×140 + e2e×5 + smoke）**（执行者直接运行输出确认；141 份 accept-result JSON failed=0）。
 
-**未做/后续**：快照仍只取最近 100 条，不做 `sessions.list` 分页/加载更多；>100 个会话时流程图仍不完整，只有徽标提示。默认全选后 `contextSessions` 仍保留「当前筛选的父链上下文」，因此「只看运行中」在有运行中子节点时可能仍显示已完成的父节点（既有策略，按钮文案与可见节点存在差异）；快照 `totalCount/limitApplied` 只在 snapshot 时更新，`session-changed` 新增/删除后徽标总数可能短暂不一致（与既有 `hasMore` 语义一致）。全量 `npm run accept` 留到批次收口在冻结工作树运行后补记。
+**未做/后续**：快照仍只取最近 100 条，不做 `sessions.list` 分页/加载更多；>100 个会话时流程图仍不完整，只有徽标提示。默认全选后 `contextSessions` 仍保留「当前筛选的父链上下文」，因此「只看运行中」在有运行中子节点时可能仍显示已完成的父节点（既有策略，按钮文案与可见节点存在差异）；快照 `totalCount/limitApplied` 只在 snapshot 时更新，`session-changed` 新增/删除后徽标总数可能短暂不一致（与既有 `hasMore` 语义一致）。
 
 **对抗审查（§12.1，`workflow-review-b`，base `675fe86`，scope 3 文件）**：
 
 - 首轮结论**可提交**，未发现 P0/P1/P2。P3 处置：PROGRESS 误写 `sessions.list`「响应最多 200」（属实→改为 CLI 文档默认 100、可传更大或 `all`，未发现硬上限；保留 100 的理由改为 payload/1MB stdout/图渲染成本）；U56 截断 fixture `totalCount 7 + limitApplied 100` 不自洽且未测 reset（属实→改为 limitApplied 6、已加载 6/共 7/上限 6，并在重挂载后发 reset 断言徽标与会话清空）；默认全选下「只看运行中」仍保留父链上下文、`totalCount/limitApplied` 只在 snapshot 更新（登记为残余）；C 条目原插在 B 之前（已移到 B 之后）。
 - 以上修订后再次送同一审查者确认；复核结论与逐条处置见本轮提交信息。
+
+**事实核对（§12.2 第一次检查，独立只读子代理 `workflow-fact-check`，base `bc3d401`，HEAD `1ee2ef4`，审查时工作树干净、无并行改动）**：
+
+- A/B/C 用户诉求在真实代码链路均 PASS：撑满/`.content` 滚动锁、按会话内存缓存/点节点过滤、节点 Agent/任务/最近活动、ACP state DB 只读、`chat.history` route→IPC→preload→UI、默认全状态/截断徽标/角色标签；ACP 真实 DB 实测 11 行且 11/11 解码成功；B0 真实网关离线已如实声明。
+- 验收数字：`agents.accept` 66/66、`ui.accept` 55/55（结果 JSON failed=0）；`scripts/run-all-accept.mjs` 注册 ACCEPT 140 + E2E 5 + SMOKE 1 = 146，141 份 accept-result JSON failed=0。**独立复核缺口**：子代理读取的 spill 输出被截断，无法凭该文件看到「146 套通过」最终汇总行；执行者直接运行输出已确认最终汇总行与退出码 0。typecheck/build 的具体输出也不在结果 JSON 中，子代理无法独立复核，执行者命令输出为 0 错/成功。
+- PROGRESS scope/base/commit 与 git 一致（A 14 文件、B 13 文件、C 3 文件）；测试名存在、残余登记与代码一致；提交 A→B→C、审查记录齐全、无范围外/临时文件；未发现范围外改动。补入本节与下节后 §12.4 C3 的工作包两检记录关闭。
+- 工作树/提交状态：审查时 HEAD `1ee2ef4`、工作树干净；本节与下节是审查后的纯文档补记，待收口提交后进入 HEAD。
+
+**对抗复核（§12.2 第二次检查，独立只读子代理 `workflow-final-review`，base `bc3d401`，HEAD `1ee2ef4`，审查时工作树干净、无并行改动；未运行测试/build）**：
+
+- 未发现 P0/P1；整体判**可提交**。复核确认 OpenClaw 2026.12.18、`SessionRowSchema` 无 `acp`、`acp_sessions` 11 行、`chat.history` 参数/响应契约、网关离线、旧断言未放松、6 个提交的审查记录与 scope。
+- **P2-1（跨 harness 残余）**：`openclawStreamFallback` 也被 OpenClaw CLI runner 普通持久化消息使用（`dist/cli-runner-BYVeIo1c.mjs`）；实时侧不保留该标记时，历史会以独立 fallback 身份重复。**属实（CLI runner 路径）**；但在本次用户流程/本构建中前提不成立：本地 `session_nodes`（`data/config/.openclaw/agents/main/agent/openclaw-agent.sqlite`）19 行中 `agentHarnessId` 仅见 `openclaw` 6 行或空 13 行（11 ACP、1 dashboard、1 cron），无 CLI runner 会话；`transcript_events` 与 `session_transcript_active_events` 联合查询 `openclawStreamFallback` 0 命中；ACP/agentsapi 路径的 fallback 是 commentary 合成行且不实时广播。登记为跨 harness 已知残余：若后续接入 CLI runner 会话，需收窄 fallback 判定或让实时透传该标记。
+- **P2-2（收口记录）**：PROGRESS 缺 §12.2 两次检查记录（属实→已补入本节与上一节；C3 关闭）。
+- **P3 登记**：未命名会话的节点任务/日志标签丢原始 key（仅 title/详情保留）；截断徽标分子用实时 `sessions.length` 而 `totalCount/limitApplied` 只在 snapshot 更新，`session-changed` 后可能不自洽；会话删除后在途历史响应因 `knownSessions` 无当前行而不做身份冲突校验，仍可能合并。均不影响本次可提交结论。
