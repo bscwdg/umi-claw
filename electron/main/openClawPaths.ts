@@ -1,13 +1,14 @@
 // electron/main/openClawPaths.ts —— OpenClaw 网关/便携运行时路径与外部 ACP harness home 环境解析
 //
-// 为什么集中：宿主、网关子进程与外部 CLI（DSH/Claude/Codex/Qoder CN/TRAE/Cline/CodeBuddy）
+// 为什么集中：宿主、网关子进程与外部 CLI（DSH/Kimi/Claude/Codex/Qoder CN/TRAE/Cline/CodeBuddy）
 // 必须对「真实用户配置目录」保持同一口径；网关 HOME 被隔离到便携目录后，由这里统一钉住各 CLI
 // 的 home 环境变量，只解析目录/文件路径，绝不包含任何密钥值。
-import { existsSync, realpathSync } from 'fs'
-import { delimiter, join, dirname, resolve } from 'path'
+import { existsSync, readFileSync, realpathSync } from 'fs'
+import { delimiter, join, dirname, isAbsolute, resolve } from 'path'
 import { homedir } from 'os'
 import { resolveCodeBuddyAuthFilePath } from './agents/harnesses/codebuddyAuthPath'
 import { isWorkBuddyPrivatePath } from './agents/harnesses/workBuddyPaths'
+import { asRecord, stripBom } from './agents/parse'
 
 /**
  * OpenClaw 网关鉴权 token。
@@ -84,6 +85,58 @@ export const openClawPaths = {
 /** 把 Windows 反斜杠统一成正斜杠，兼容 OpenClaw / Node 内部处理 */
 export const toPosix = (p: string) => p.replace(/\\/g, '/')
 
+function sameFsPath(left: string, right: string): boolean {
+  try {
+    if (!isAbsolute(left) || !isAbsolute(right)) return false
+    const a = resolve(left)
+    const b = resolve(right)
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+  } catch {
+    return false
+  }
+}
+
+/**
+ * acpx 加载用户 Claude settings 的门禁：必须同时满足
+ * 1) agents.claude 指向 Umi 生成的守卫 launcher（而不是内置/自定义命令）；
+ * 2) launcher 文件仍带 Umi 守卫标记（含 session/set_mode 与 default 模式锁定）。
+ * 这样 ACPX_CLAUDE_INCLUDE_USER_SETTINGS 只作用于 Umi 已接管审批模式的 Claude 会话，
+ * 未初始化或用户自定义 Claude 不会因本 env 注入用户 settings 的 env/allow/hooks 等。
+ * adapter 自身对 user permissions.defaultMode 的继承是既有行为，不由本门禁改变。
+ */
+function isUmiClaudeGuardLauncherConfigured(dataDir: string, nodePath: string): boolean {
+  try {
+    const root = asRecord(
+      JSON.parse(stripBom(readFileSync(openClawPaths.openClawConfig(dataDir), 'utf8')))
+    )
+    const entries = asRecord(asRecord(root?.plugins)?.entries)
+    const acpx = asRecord(entries?.acpx)
+    const config = asRecord(acpx?.config)
+    const agents = asRecord(config?.agents)
+    const claude = asRecord(agents?.claude)
+    const command = typeof claude?.command === 'string' ? claude.command : ''
+    const rawArgs = claude?.args
+    const launcherPath = join(
+      dataDir,
+      'config',
+      'acp-harnesses',
+      'claude-agent-acp-umi-launcher.mjs'
+    )
+    if (!command || !Array.isArray(rawArgs) || rawArgs.length !== 1 || typeof rawArgs[0] !== 'string') {
+      return false
+    }
+    if (!sameFsPath(command, nodePath) || !sameFsPath(rawArgs[0], launcherPath)) return false
+    const launcherText = readFileSync(launcherPath, 'utf8')
+    return (
+      launcherText.startsWith('// umi-claude-launcher-') &&
+      launcherText.includes('session/set_mode') &&
+      launcherText.includes("modeId: 'default'")
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * 构建 OpenClaw 子进程共享的基础环境变量。
  *
@@ -146,21 +199,23 @@ export function buildOpenClawEnv(
     // 宿主 ambient 的 CODEBUDDY_AUTH_FILE_PATH 可能指向 WorkBuddy 私有凭据；绝不原样带进网关，
     // 只允许下面 acpHomeEnv 解析出的合法凭据路径（找不到就不注入）。
     if (key.toLowerCase() === 'codebuddy_auth_file_path') continue
-    // 权限/配置选择类 ambient 环境变量不进入网关 env，避免绕过 harness 的 default 审批约束
+    // 权限/配置选择类 ambient 环境变量不进入网关 env，避免绕过 harness 的 default 审批约束；
+    // ACPX_CLAUDE_INCLUDE_USER_SETTINGS 只能由下方“已配置 Umi Claude 守卫 launcher”的条件重新开启。
     const lowerKey = key.toLowerCase()
     if (
       lowerKey === 'qodercn_permission_mode' ||
       lowerKey === 'qoder_permission_mode' ||
       lowerKey === 'trae_profile' ||
       lowerKey === 'traecli_profile' ||
-      lowerKey === 'traex_profile'
+      lowerKey === 'traex_profile' ||
+      lowerKey === 'acpx_claude_include_user_settings'
     ) {
       continue
     }
     if (value !== undefined) baseEnv[key] = value
   }
 
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...baseEnv,
     PATH: isolatedPath,
     HOME: portableHome,
@@ -171,12 +226,25 @@ export function buildOpenClawEnv(
     // CODEX_HOME/CLAUDE_CONFIG_DIR/QODER*/TRAE_HOME 同理：由 resolveAcpHarnessHomeEnv 钉到用户真实目录，
     // 其中 CODEX_HOME 指向源配置根供 OpenClaw prepareIsolatedCodexHome 复制配置，Codex wrapper 子进程会自行覆盖隔离。
     ...acpHomeEnv,
+    // acpx 的 Claude ACP 运行时默认只加载 project/local 设置，不加载用户 ~/.claude/settings.json；
+    // Umi 的 Claude 登录和模型配置就在用户 settings 的 env 里。不开启时，OpenClaw 聊天的
+    // sessions_spawn(runtime=acp, agentId=claude) 会报 Authentication required。
+    // 只在 acpx.claude 已指向 Umi 守卫 launcher 且 launcher 文件确实是 Umi 生成时才开启，
+    // 避免未初始化/自定义 Claude 路径（没有 launcher 的 default 审批锁定）继承用户 settings。
     OPENCLAW_CONFIG_DIR: configDir,
     OPENCLAW_DATA_DIR: openClawData,
     npm_config_cache: toPosix(join(dataDir, 'config', '.npm-cache')),
     NODE_ENV: 'production',
     ...extra
   }
+  // extra 也不能绕过门禁：先统一清掉（含大小写变体），再只在守卫通过时写入。
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'acpx_claude_include_user_settings') delete env[key]
+  }
+  if (isUmiClaudeGuardLauncherConfigured(dataDir, nodePath)) {
+    env.ACPX_CLAUDE_INCLUDE_USER_SETTINGS = '1'
+  }
+  return env
 }
 
 /**
@@ -298,7 +366,11 @@ export function resolveAcpHarnessHomeEnv(options: {
     CLAUDE_CONFIG_DIR: resolveHomeDirValue(env.CLAUDE_CONFIG_DIR, options.dataDir, homeDir, '.claude'),
     QODER_CONFIG_DIR: resolveHomeDirValue(env.QODER_CONFIG_DIR, options.dataDir, homeDir, '.qoder'),
     QODERCN_CONFIG_DIR: resolveHomeDirValue(env.QODERCN_CONFIG_DIR, options.dataDir, homeDir, '.qoder-cn'),
-    TRAE_HOME: resolveHomeDirValue(env.TRAE_HOME, options.dataDir, homeDir, '.trae')
+    TRAE_HOME: resolveHomeDirValue(env.TRAE_HOME, options.dataDir, homeDir, '.trae'),
+    // Kimi Code 2.x 读 KIMI_CODE_HOME（默认 ~/.kimi-code）；旧 kimi-cli 读 KIMI_SHARE_DIR（默认 ~/.kimi）。
+    // 网关 HOME 被隔离，两套都钉到真实用户目录，避免 acpx 拉起的 kimi 与宿主 harness 各看一份配置/凭据。
+    KIMI_CODE_HOME: resolveHomeDirValue(env.KIMI_CODE_HOME, options.dataDir, homeDir, '.kimi-code'),
+    KIMI_SHARE_DIR: resolveHomeDirValue(env.KIMI_SHARE_DIR, options.dataDir, homeDir, '.kimi')
   }
   if (findQoderConflictText(result, homeDir, platform)) {
     result.QODER_CONFIG_DIR = resolve(homeDir, '.qoder')
