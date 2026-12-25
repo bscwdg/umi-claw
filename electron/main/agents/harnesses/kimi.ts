@@ -736,7 +736,8 @@ export function createKimiAcpHarnessAdapter(
       args: KIMI_ARGS,
       timeoutMs: KIMI_VERIFY_TIMEOUT_MS,
       verifyPrompt: VERIFY_PROMPT_TEXT,
-      installHint: '未检测到 kimi；请安装官方 Kimi Code CLI（npm i -g @moonshot-ai/kimi-code）并运行 kimi login',
+      installHint:
+        '未检测到 kimi；请在上方一键安装官方 Kimi Code CLI（或运行官方 install.ps1/install.sh）并运行 kimi login',
       readProfile,
       successMessage: () =>
         'default_permission_mode 为缺省或 manual（Always Ask）；用户 permission allow 规则/hooks 仍按 Kimi 原生规则生效'

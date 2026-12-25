@@ -1,8 +1,8 @@
 // electron/main/agents/acpInstaller.ts —— 外部 ACP CLI 应用内一键安装（固定官方包/官方脚本）
 //
-// 为什么单独：Qoder CN / Cline / CodeBuddy 用官方 npm 包、TRAE 用官方安装脚本，安装动作只在
-// 这里执行；agentId 必须命中固定白名单，命令/包名/脚本 URL 全部是常量，绝不把用户输入拼进
-// shell。安装只发生在用户显式点击后，detect 永不触发网络或安装。
+// 为什么单独：Qoder CN / Cline / CodeBuddy 用官方 npm 包、TRAE 与 Kimi Code 用官方安装脚本，
+// 安装动作只在这里执行；agentId 必须命中固定白名单，命令/包名/脚本 URL 全部是常量，绝不把用户
+// 输入拼进 shell。安装只发生在用户显式点击后，detect 永不触发网络或安装。
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -13,7 +13,7 @@ import { defaultAcpExtraSearchDirs } from '../openClawPaths'
 import { redactedMessage } from './harnesses/harnessIo'
 import type { AcpInstallResultView } from './types'
 
-export const ACP_INSTALLABLE_IDS = ['qoder', 'trae', 'cline', 'codebuddy'] as const
+export const ACP_INSTALLABLE_IDS = ['qoder', 'trae', 'cline', 'codebuddy', 'kimi'] as const
 
 export interface AcpInstallCommandResult {
   code: number | null
@@ -61,11 +61,14 @@ const LOGIN_GUIDANCE: Record<string, string> = {
   qoder: '请在终端运行 qoderclicn login 完成登录（若命令未找到请重开终端或把安装目录加入 PATH）',
   trae: '请在终端运行 traecli 进入 TUI 后输入 /login 完成登录（traecli login status 查状态；若命令未找到请重开终端或把安装目录加入 PATH）',
   cline: '请在终端运行 cline auth 完成模型配置（若命令未找到请重开终端或把安装目录加入 PATH）',
-  codebuddy: '请在终端运行 codebuddy 并在登录界面选择中国站/国际站/企业域（若命令未找到请重开终端或把安装目录加入 PATH）'
+  codebuddy: '请在终端运行 codebuddy 并在登录界面选择中国站/国际站/企业域（若命令未找到请重开终端或把安装目录加入 PATH）',
+  kimi: '请在终端运行 kimi login 完成登录（首次运行 kimi 后也可用 /login；Windows 需先安装 Git for Windows；若命令未找到请重开终端或把 ~/.kimi-code/bin 加入 PATH）'
 }
 
 const TRAE_INSTALL_PS1 = 'https://trae.cn/trae-cli/install_v2.ps1'
 const TRAE_INSTALL_SH = 'https://trae.cn/trae-cli/install_v2.sh'
+const KIMI_INSTALL_PS1 = 'https://code.kimi.com/kimi-code/install.ps1'
+const KIMI_INSTALL_SH = 'https://code.kimi.com/kimi-code/install.sh'
 
 function appendTail(current: string, chunk: string): string {
   const next = current + chunk
@@ -313,6 +316,45 @@ export function createAcpInstaller(options: AcpInstallerOptions): AcpInstaller {
         }
         traeEnv.TRAECLI_INSTALL_ASSUME_YES = '1'
         envForInstall = traeEnv
+      } else if (agentId === 'kimi') {
+        if (platform === 'win32') {
+          const systemRoot = env.SystemRoot?.trim() || 'C:\\Windows'
+          const candidate = join(
+            systemRoot,
+            'System32',
+            'WindowsPowerShell',
+            'v1.0',
+            'powershell.exe'
+          )
+          command = existsSync(candidate) ? candidate : 'powershell.exe'
+          args = [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            `$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm '${KIMI_INSTALL_PS1}' | iex`
+          ]
+        } else {
+          command = 'sh'
+          args = ['-c', `curl -fsSL '${KIMI_INSTALL_SH}' | bash`]
+        }
+        // 官方脚本默认把独立二进制装到 ~/.kimi-code/bin 并写用户 PATH；清掉 ambient 安装目录/跳过 PATH/
+        // 旧版本 pin，固定装默认目录的最新版（目录已加入 defaultAcpExtraSearchDirs）；KIMI_CODE_HOME 保留，
+        // 供登录/配置沿用。
+        const kimiEnv: NodeJS.ProcessEnv = {}
+        for (const [key, value] of Object.entries(env)) {
+          const lower = key.toLowerCase()
+          if (
+            lower === 'kimi_install_dir' ||
+            lower === 'kimi_no_modify_path' ||
+            lower === 'kimi_version'
+          ) {
+            continue
+          }
+          if (value !== undefined) kimiEnv[key] = value
+        }
+        envForInstall = kimiEnv
       } else {
         const packageName = NPM_PACKAGES[agentId]
         const npmCli = npmCliPath(nodePath)
@@ -368,11 +410,19 @@ export function createAcpInstaller(options: AcpInstallerOptions): AcpInstaller {
         }
       }
       if (result.code === 0) {
+        const installDirHint =
+          agentId === 'kimi'
+            ? '默认安装目录 ~/.kimi-code/bin'
+            : agentId === 'trae'
+              ? platform === 'win32'
+                ? '默认安装目录 %LOCALAPPDATA%/Programs/TraeCLI/bin'
+                : '默认安装目录 ~/.local/bin'
+              : `npm 安装前缀 ${npmPrefix}`
         return {
           agentId,
           ok: false,
           installed: false,
-      message: `安装 ${label} 未检测到命令：安装进程退出码 0，但 Umi 未在 PATH/安装前缀中找到 ${detectionCommands(agentId).join(' / ')}（请检查 npm 安装前缀、安装日志或终端 PATH）`
+          message: `安装 ${label} 未检测到命令：安装进程退出码 0，但 Umi 未在 PATH/安装目录中找到 ${detectionCommands(agentId).join(' / ')}（请检查${installDirHint}、安装日志或终端 PATH）`
         }
       }
       const detail = redactedMessage(`${result.stderr ?? ''} ${result.stdout ?? ''}`.trim())

@@ -1706,7 +1706,7 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
     )
     assertEq(
       agent.installable,
-      ['qoder', 'trae', 'cline', 'codebuddy'].includes(agent.id),
+      ['qoder', 'trae', 'cline', 'codebuddy', 'kimi'].includes(agent.id),
       `installable 标记 ${agent.id}`
     )
   }
@@ -7309,7 +7309,11 @@ await r.check('H14', 'CodeBuddy harness：仅官方独立包命令、auth 文件
 await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单、前缀与不可写失败、服务层并发去重', async () => {
   const { createAcpInstaller, ACP_INSTALLABLE_IDS } = mods.acpInstaller
   assertEq(typeof createAcpInstaller, 'function', '导出 createAcpInstaller')
-  assertDeepEq([...ACP_INSTALLABLE_IDS], ['qoder', 'trae', 'cline', 'codebuddy'], '安装白名单固定四个')
+  assertDeepEq(
+    [...ACP_INSTALLABLE_IDS],
+    ['qoder', 'trae', 'cline', 'codebuddy', 'kimi'],
+    '安装白名单固定五个（Kimi 走官方独立二进制安装脚本）'
+  )
 
   const sandbox = mkdtempSync(join(tmpdir(), 'umi-b2-install-'))
   try {
@@ -7441,6 +7445,76 @@ await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单
       '非 Windows 使用官方 install_v2.sh'
     )
 
+    // Kimi Code：官方独立二进制安装脚本（不依赖便携 Node / npm）
+    let kimiWinInstalled = false
+    const kimiWinCalls = []
+    const kimiWin = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env: {
+        ...env,
+        KIMI_INSTALL_DIR: 'C:/custom-kimi-install',
+        KIMI_NO_MODIFY_PATH: '1',
+        KIMI_VERSION: '0.1.0',
+        KIMI_CODE_HOME: 'C:/custom-kimi-home'
+      },
+      platform: 'win32',
+      homeDir: home,
+      spawn: async (command, args, options) => {
+        kimiWinCalls.push({ command, args, options })
+        kimiWinInstalled = true
+        return { code: 0, stdout: 'installed', stderr: '' }
+      },
+      commandExists: (command) => kimiWinInstalled && command === 'kimi'
+    })
+    const kimiWinResult = await kimiWin.install('kimi')
+    assert(kimiWinResult.ok && kimiWinResult.installed, 'Kimi Code 安装成功')
+    assert(/powershell/i.test(kimiWinCalls[0].command), 'Kimi Windows 用 PowerShell 跑官方脚本')
+    assert(
+      kimiWinCalls[0].args.some((arg) =>
+        arg.includes('https://code.kimi.com/kimi-code/install.ps1')
+      ),
+      'Kimi 安装脚本 URL 固定官方 code.kimi.com'
+    )
+    assert(
+      !('KIMI_INSTALL_DIR' in kimiWinCalls[0].options.env) &&
+        !('KIMI_NO_MODIFY_PATH' in kimiWinCalls[0].options.env) &&
+        !('KIMI_VERSION' in kimiWinCalls[0].options.env),
+      '清掉 ambient KIMI_INSTALL_DIR/KIMI_NO_MODIFY_PATH/KIMI_VERSION，固定默认安装目录与最新版'
+    )
+    assertEq(
+      kimiWinCalls[0].options.env.KIMI_CODE_HOME,
+      'C:/custom-kimi-home',
+      '保留 KIMI_CODE_HOME 供登录/配置沿用'
+    )
+    assert(kimiWinResult.message.includes('kimi login'), '安装成功给出 Kimi CLI 登录指引')
+
+    let kimiShInstalled = false
+    const kimiShCalls = []
+    const kimiNix = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env: { HOME: home, PATH: '/usr/bin' },
+      platform: 'linux',
+      homeDir: home,
+      spawn: async (command, args, options) => {
+        kimiShCalls.push({ command, args, options })
+        kimiShInstalled = true
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      commandExists: (command) => kimiShInstalled && command === 'kimi'
+    })
+    const kimiNixResult = await kimiNix.install('kimi')
+    assert(kimiNixResult.ok && kimiNixResult.installed, 'Kimi 非 Windows 安装成功')
+    assertEq(kimiShCalls[0].command, 'sh', 'Kimi 非 Windows 用 sh')
+    assert(
+      kimiShCalls[0].args.some(
+        (arg) =>
+          arg.includes('https://code.kimi.com/kimi-code/install.sh') && arg.includes('| bash')
+      ),
+      'Kimi 非 Windows 使用官方 install.sh | bash'
+    )
+
     // 已安装不重复执行
     const alreadyCalls = []
     const already = createAcpInstaller({
@@ -7490,6 +7564,21 @@ await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单
       falseGreenResult.message.includes('未检测到命令') ||
         falseGreenResult.message.includes('退出码 0'),
       '退出码 0 假成功给出明确失败原因'
+    )
+    const kimiFalseGreen = createAcpInstaller({
+      dataDir,
+      nodePath,
+      env,
+      platform: 'win32',
+      homeDir: home,
+      spawn: async () => ({ code: 0, stdout: 'done', stderr: '' }),
+      commandExists: () => false
+    })
+    const kimiFalseGreenResult = await kimiFalseGreen.install('kimi')
+    assert(!kimiFalseGreenResult.ok && !kimiFalseGreenResult.installed, 'Kimi 退出码 0 但无命令不报成功')
+    assert(
+      kimiFalseGreenResult.message.includes('~/.kimi-code/bin'),
+      'Kimi 脚本安装假成功提示默认安装目录而不是 npm 前缀'
     )
 
     // 非 Windows npm 前缀 ~/.local/bin
@@ -8229,6 +8318,24 @@ api_key = "${modelKeySecret}"
   assertEq(hMissing.probeCalls.length, 0, '未配置不跑探针')
   assertEq(hMissing.patches.length, 0, '未配置不写网关配置')
 
+  // 没有 kimi 命令（builtin configured=true 场景）：错误文案不再说“配置/检测到”或“重新一键安装”
+  const hNoCommand = make({ findMap: {} })
+  const noCommandTarget = { ...target, detected: false, configured: true }
+  const noCommandStatus = await hNoCommand.client.detect(noCommandTarget)
+  assert(
+    noCommandStatus.hint && noCommandStatus.hint.includes('当前命令 kimi 不存在'),
+    '缺少 kimi 命令时给出明确命令缺失原因'
+  )
+  assert(
+    noCommandStatus.hint.includes('请安装该 CLI') ||
+      noCommandStatus.hint.includes('修复命令 PATH'),
+    '缺少 kimi 命令时提示安装 CLI 或修复 PATH'
+  )
+  const noCommandInit = await hNoCommand.client.initialize(noCommandTarget)
+  assert(!noCommandInit.ok, '缺少 kimi 命令时初始化失败')
+  assert(noCommandInit.message.includes('请安装该 CLI'), '初始化失败消息给出安装 CLI 指引')
+  assertEq(hNoCommand.probeCalls.length, 0, '缺少 kimi 命令不跑探针')
+
   // api_key_env：只从环境读密钥；探针错误/失败记录不得泄露
   const apiConfig = `default_model = "volc/ark"
 [providers.volc]
@@ -8467,6 +8574,17 @@ max_context_size = 262144
   const defaults = resolveAcpHarnessHomeEnv({ dataDir, homeDir, env: {} })
   assertEq(defaults.KIMI_CODE_HOME, kimiCodeHome, 'KIMI_CODE_HOME 默认真实 ~/.kimi-code')
   assertEq(defaults.KIMI_SHARE_DIR, kimiShareDir, 'KIMI_SHARE_DIR 默认真实 ~/.kimi（旧 CLI/迁移）')
+  const expectedExtraHome = process.platform === 'win32' ? 'C:/Users/kimi' : '/home/kimi'
+  const extraDirs = mods.openClawPaths.defaultAcpExtraSearchDirs({
+    APPDATA: 'C:\\Roaming',
+    LOCALAPPDATA: 'C:\\Local',
+    HOME: '/home/kimi',
+    USERPROFILE: 'C:/Users/kimi'
+  })
+  assert(
+    extraDirs.includes(join(expectedExtraHome, '.kimi-code', 'bin')),
+    'ACP 额外搜索目录包含 Kimi Code 官方安装默认 ~/.kimi-code/bin'
+  )
   const customHomes = resolveAcpHarnessHomeEnv({
     dataDir,
     homeDir,

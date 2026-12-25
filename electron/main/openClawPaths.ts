@@ -273,6 +273,13 @@ export function defaultAcpExtraSearchDirs(env: NodeJS.ProcessEnv = process.env):
   if (appData) dirs.push(join(appData, 'npm'))
   const localAppData = env.LOCALAPPDATA?.trim()
   if (localAppData) dirs.push(join(localAppData, 'Programs', 'TraeCLI', 'bin'))
+  // Kimi Code CLI 官方安装脚本（install.ps1/install.sh）默认安装到 ~/.kimi-code/bin 并写用户 PATH；
+  // 已运行的 Umi 进程 PATH 不会刷新，这里补进搜索目录，安装后无需重启即可检测并运行 kimi。
+  const userHome =
+    process.platform === 'win32'
+      ? env.USERPROFILE?.trim() || env.HOME?.trim()
+      : env.HOME?.trim() || env.USERPROFILE?.trim()
+  if (userHome) dirs.push(join(userHome, '.kimi-code', 'bin'))
   // 非 Windows：应用内一键安装的 npm 前缀是 ~/.local，TRAE 官方脚本也装到 ~/.local/bin
   if (process.platform !== 'win32') {
     const home = env.HOME?.trim() || env.USERPROFILE?.trim()

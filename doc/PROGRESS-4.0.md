@@ -6113,3 +6113,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 首轮判 **不可提交**：P1-1 新增 zhipu 使显式 allowedAgents 用户永久 ready=false（属实→已修：ready 对 zhipu/qoder 豁免 + 不自动授权 + 旧白名单回归）；P1-2 测试把 zhipu 补进旧夹具掩盖回归（属实→已修：恢复 H3/H11 旧夹具，新增旧 12 项与 qoder 可用旧 13 项断言）；P2-1 Kimi/智谱命令白名单会删除用户 wrapper（属实→已修：移除两者命令白名单，仅保留 Kimi 参数规范化 + wrapper 保留断言）；P2-2 智谱 `--setup` 凭据在隔离 HOME 不可见（属实→已在 hint/note 明确并限定 Z_AI_API_KEY 路径；未改全局 XDG_CONFIG_HOME，避免影响网关其它进程）；P2-3 Kimi 认证解析（属实→已修：scoped oauth key 优先、model 级凭据、provider 端点 env 映射、keyring/bedrock 放行真跑、token 脱敏）；P2-4 旧 `~/.kimi` 当 active config（属实→已修：harness 只支持 2.x，旧目录只做迁移提示；保留 KIMI_SHARE_DIR 网关钉住供旧 CLI/迁移）。
 - 第二轮复核确认 **P1 全闭合**；新提 P2-1 端点映射（属实→已修：删 `vertexai`、补 `google-genai` 顺序/`bedrock`/`model.protocol` 回退与测试）、P2-2 `KIMI_SHARE_DIR` 兼容（属实→已恢复钉住+迁移提示+ambient 保留测试）、P2-3 无 oauth 时默认文件误判（属实→已修：无 oauth 声明不作认证来源，补负例）、P2-4 命令白名单/已检测 zhipu 自动入白名单（登记录入上述边界并补已检测断言）。P3 中可修的：权限模式改为精确 `manual`、AUTO 初始化负例、头部注释/successMessage、内部接口取消导出、model 级 oauth 用例均已处理；重复 TOML 解析、跨行三引号过严、Node 版本/无 live 环境按登记处理。
 - 第三轮最终确认：独立只读复核 `review-kimi-zhipu` 结论 **可提交**；P1/P2 全部闭合，无新增阻断项；剩余 P3/文档项已登记/接受。该结论与第三轮建议的 PROGRESS 措辞同步后提交。
+
+## 2026-12-25 · Kimi Code CLI 一键安装与桌面版登录边界
+
+**用户报告**：Kimi 初始化报「无法解析 Kimi Code 的可执行命令（配置/检测到的命令 kimi 不存在）；请重新一键安装或修复命令 PATH」，并询问已安装 Kimi 桌面版并登录后能否直接导入 Umi。
+
+**现场核查**：本机 `Get-Command kimi` 为空，`~/.kimi-code` 与 `~/.kimi` 均不存在；`data/config/.openclaw/openclaw.json` 无 `agents.kimi` 配置；`data/config/acp-harnesses/verified.json` 的 `failures.kimi` 在 14:08:13 记录了该失败原因。用户已安装 Kimi 桌面版 3.2.35（`D:\Programs\Kimi`，AppData 在 `%APPDATA%\kimi-desktop`），桌面版登录态在 `bridge-store/token-store.json`（`safeStorage.v1` 加密）；桌面安装目录没有 `kimi` 可执行命令，也不是 Umi 调用的 Kimi Code CLI。根因是 Kimi CLI 未安装；此前 Kimi `installable: false`，错误文案又把 builtin 的 `configured: true` 误表述为「配置/检测到的命令」，且提示「重新一键安装」但界面没有安装按钮。
+
+**修复**
+
+- `electron/main/agents/acp.ts`：Kimi `installable: true`；`installHint` 改为官方 `install.ps1`/`install.sh`（独立二进制，无需 Node.js）；`note` 明确 Umi 只使用 Kimi Code CLI，不读取 Kimi 桌面版登录态，桌面版登录后仍需终端 `kimi login`。
+- `electron/main/agents/acpInstaller.ts`：安装白名单加 `kimi`；Windows 用 PowerShell 执行 `irm https://code.kimi.com/kimi-code/install.ps1 | iex`，非 Windows 用 `sh -c "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"`；清 ambient `KIMI_INSTALL_DIR`/`KIMI_NO_MODIFY_PATH`/`KIMI_VERSION`（固定默认目录与最新版），保留 `KIMI_CODE_HOME` 让登录/配置沿用；成功/失败文案给出 Kimi CLI 登录指引与默认 `~/.kimi-code/bin` 目录提示。
+- `electron/main/openClawPaths.ts`：`defaultAcpExtraSearchDirs` 增加 `~/.kimi-code/bin`（Windows 取 USERPROFILE、非 Windows 取 HOME）；安装后已运行的 Umi 无需重启即可检测/解析 `kimi`，网关 env 也通过同一搜索目录追加 PATH。
+- `electron/main/agents/harnesses/externalCliHarness.ts`：缺失命令文案改为「当前命令 X 不存在；请安装该 CLI 或修复命令 PATH」，不再说「配置/检测到的命令」或「重新一键安装」；缩进对齐。
+- `test/agents.accept.mjs`：AC1 可安装白名单与 H15 五个 Agent 断言；新增 Kimi Windows/Linux 官方脚本、脚本 URL、KIMI_INSTALL_DIR/NO_MODIFY_PATH/VERSION 清理、KIMI_CODE_HOME 保留、登录指引、脚本退出码 0 假成功文案；H17 新增 `~/.kimi-code/bin` 搜索目录与缺命令文案断言。
+
+**验收实测**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`accept:agents` **52/52**、`accept:ui` **51/51**；`check:boundary` 0/0/0/0、`check:style-tokens` 通过；`npm run build` 通过。**未真实下载安装 Kimi CLI、未做真实 `kimi login`/ACP 初始化**（本机无 kimi，测试用假 spawn/假探针）；全量 `npm run accept` 未跑。
+
+**桌面版登录边界**：Kimi Code CLI 数据根为 `KIMI_CODE_HOME ?? ~/.kimi-code`，OAuth 在 `~/.kimi-code/credentials/*.json`；桌面版使用 Electron `safeStorage` 加密的 `token-store.json`，CLI 代码不读取 `kimi-desktop`/`bridge-store`/`token-store`（已 grep 其 2.11.0 bundle 与 docs）。因此桌面版登录**不能**直接导入 Umi；安装 CLI 后需在终端运行一次 `kimi login`（或 `kimi` 内 `/login`），Umi 随后可直接读取 `~/.kimi-code` 配置与凭据。桌面版的对话历史也不在 Umi ACP 会话列表中；Umi 只列 OpenClaw 发起的 ACP 会话。
+
+**已知边界**：一键安装会执行官方远程脚本（供应链信任与 TRAE 同口径）；Windows 需 Git for Windows（CLI 的 shell 工具依赖，脚本本身不安装 Git；提示已给出，未自动检测/安装）；已运行 gateway 若不重启且不走初始化（初始化会写绝对路径），内置 acpx `kimi` 别名可能仍看不到新 PATH；已有旧 `kimi` 命令在 PATH 时卡片会判 detected，不会显示 Kimi 安装按钮（升级入口待后续按版本识别）；Alpine/musl 或缺少 curl/网络时脚本会报错，未实现 npm 回退。`KIMI_VERSION` 被一键安装清掉以确保装最新版；如需固定版本需手动运行官方脚本。
+
+**对抗审查（§12.1）**：独立只读子代理 `review-kimi-zhipu`（base `9df81dd`）复核前一轮代码与官方脚本，结论 **代码可提交**，无 P1/P2；它独立核对 `install.ps1/.sh` 的 URL/默认目录/env 语义、`~/.kimi-code/bin` 搜索路径、桌面 token-store 加密与 CLI 不读取的证据、缺失命令文案无既有契约依赖；要求提交前补本轮 PROGRESS（即本段）。其 P3 建议已处理：脚本安装假成功文案按 Kimi/TRAE/npm 分支、`externalCliHarness` 缩进与新文案断言、清 `KIMI_VERSION` 并补测试；其余边界（旧 CLI 升级入口、已运行 gateway PATH、非 Windows 目录测试平台、Git 检测、Alpine 回退）已登记。P3 微调后复核：独立只读复核（`review-kimi-zhipu`）结论 **可提交**，未发现新增问题。

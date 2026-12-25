@@ -56,9 +56,9 @@ export const ACP_EXTERNAL_AGENTS: AcpAgentDefinition[] = [
     args: ['acp'],
     detect: ['kimi'],
     supportsHarness: true,
-    installable: false,
-    installHint: 'npm i -g @moonshot-ai/kimi-code；装后运行 kimi login 完成登录（Kimi Code 2.x 需要 Node.js ≥ 24.15）',
-    note: 'acpx 内置 kimi 别名（kimi acp）；初始化会写入显式 kimi acp 启动项并真跑验证，default_permission_mode 缺省或 manual（Always Ask）才允许，auto/yolo 会被拒绝'
+    installable: true,
+    installHint: '一键安装官方 Kimi Code CLI（code.kimi.com 官方 install.ps1/install.sh，独立二进制，无需 Node.js）；装后运行 kimi login 登录（Windows 需 Git for Windows）',
+    note: 'acpx 内置 kimi 别名（kimi acp）；初始化会写入显式 kimi acp 启动项并真跑验证，default_permission_mode 缺省或 manual（Always Ask）才允许，auto/yolo 会被拒绝。Umi 使用的是 Kimi Code CLI，不读取 Kimi 桌面版登录态；桌面版登录后仍需在终端运行一次 kimi login'
   },
   {
     id: 'zhipu',

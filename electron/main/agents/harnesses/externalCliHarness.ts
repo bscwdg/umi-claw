@@ -326,7 +326,7 @@ export function createExternalCliHarnessAdapter(
           gatewayCommand: logical,
           probeCommand: logical,
           args: [],
-          invalidReason: `无法解析 ${spec.label} 的可执行命令（配置/检测到的命令 ${logical} 不存在）；请重新一键安装或修复命令 PATH`
+          invalidReason: `无法解析 ${spec.label} 的可执行命令（当前命令 ${logical} 不存在）；请安装该 CLI 或修复命令 PATH`
         }
       }
       return {
