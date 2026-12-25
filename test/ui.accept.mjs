@@ -3771,8 +3771,37 @@ await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP 
   assert(pageSrc.includes('window.api.agents.acp.enroll('), '加入名册走 preload acp.enroll')
   assert(pageSrc.includes('已入名册'), '已入列 harness 显示已入名册态')
   // 页面提示：让用户看懂「加入名册」与安装/初始化的区别（用户反馈不知道这个按钮干嘛）
-  assert(pageSrc.includes('agents-acp-guide'), 'ACP 区有加入名册引导提示块')
-  assert(pageSrc.includes('这些按钮分别做什么？'), '引导标题说明两个动作')
+  assert(
+    pageSrc.includes('class="agents-acp-title-row"') &&
+      /class="agents-acp-help"[\s\S]{0,400}?agents-acp-help-trigger/.test(pageSrc),
+    'ACP 标题右侧有问号帮助入口（标题行 + 帮助容器 + 按钮）'
+  )
+  assert(pageSrc.includes('这些按钮分别做什么？'), '帮助内容标题说明两个动作')
+  assert(pageSrc.includes('v-if="acpHelpVisible"'), '帮助浮层默认按需渲染，不常驻占位')
+  assert(
+    pageSrc.includes('@mouseenter="onAcpHelpEnter"') && pageSrc.includes('@mouseleave="onAcpHelpLeave"'),
+    '帮助入口悬停显示/离开隐藏'
+  )
+  assert(pageSrc.includes('@click="toggleAcpHelpPin"'), '帮助入口点击可固定/收起（悬停时再次点击也能收起）')
+  assert(
+    pageSrc.includes('acpHelpPinned.value || (acpHelpHover.value && !acpHelpSuppressed.value)'),
+    '可见性 = 固定 或 悬停且未被关闭抑制'
+  )
+  assert(
+    pageSrc.includes("window.addEventListener('keydown', handleAcpHelpKeydown)") &&
+      pageSrc.includes("document.addEventListener('pointerdown', handleAcpHelpOutside)") &&
+      pageSrc.includes("window.removeEventListener('keydown', handleAcpHelpKeydown)") &&
+      pageSrc.includes("document.removeEventListener('pointerdown', handleAcpHelpOutside)"),
+    '固定帮助可 Esc / 点击外部关闭，并清理监听'
+  )
+  assert(
+    pageSrc.includes(':aria-expanded="acpHelpVisible"') &&
+      pageSrc.includes('aria-controls="agents-acp-help-tooltip"') &&
+      pageSrc.includes('role="region"'),
+    '帮助浮层采用 disclosure 语义（aria-expanded/aria-controls/region）'
+  )
+  assert(!pageSrc.includes('agents-acp-guide'), '旧常驻引导块已从模板移除')
+  assert(!agentsCss.includes('agents-acp-guide'), '旧常驻引导样式已从 CSS 移除')
   assert(pageSrc.includes('把该引擎任命给下方名册里的一个 Agent'), '解释加入名册的含义')
   assert(pageSrc.includes('消息会真正交给这个外部引擎回答，而不是内置模型'), '说明加入名册后的对话效果')
   assert(pageSrc.includes('若名册中已有协调者，还会自动把它加入这些协调者的委派白名单'), '协作授权限定为已有协调者（不夸大）')
@@ -3781,7 +3810,26 @@ await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP 
   assert(pageSrc.includes('网关侧的协调者委派或在途会话若未生效，重启网关'), '网关侧重启建议限定范围')
   assert(pageSrc.includes('agents-roster-hint'), '名册区有 ACP 徽标说明行')
   assert(pageSrc.includes('紫色'), '名册提示点明紫色 ACP 徽标')
-  assert(/\.agents-acp-guide\s*\{[^}]*display:\s*block/s.test(agentsCss), '引导块覆盖全局 .alert 横向 flex，显式纵排（审查 P1）')
+  assert(
+    /\.agents-acp\s*\{[^}]*position:\s*relative/s.test(agentsCss),
+    '帮助浮层以 ACP 卡片为定位锚点'
+  )
+  assert(
+    /\.agents-acp-help-popover\s*\{[^}]*position:\s*absolute[^}]*left:\s*var\(--space-4\)[^}]*width:\s*min\(560px,\s*calc\(100% - var\(--space-8\)\)\)/s.test(
+      agentsCss
+    ),
+    '浮层绝对定位并约束在卡片内宽（900×600 不横向溢出）'
+  )
+  assert(
+    /\.agents-acp-help-popover\s*\{[^}]*z-index:\s*var\(--z-popover\)/s.test(agentsCss),
+    '帮助浮层层级走 token'
+  )
+  assert(
+    /\.agents-acp-help-popover::before\s*\{[^}]*height:\s*var\(--space-2\)/s.test(agentsCss),
+    '按钮与浮层之间有悬停鼠标桥'
+  )
+  assert(/\.agents-acp-help-trigger\s*\{[^}]*border-radius:\s*50%/s.test(agentsCss), '问号按钮为圆形图标')
+  assert(/\.agents-acp-help-trigger\s*\{[^}]*cursor:\s*pointer/s.test(agentsCss), '可点击帮助按钮使用 pointer 光标')
   // 对抗复审 F1：performCreateAgent 会 reset 清空 pending，必须在调用前保存局部变量再续跑
   assert(
     /const pendingHarness = pendingEnrollHarness\.value[\s\S]{0,400}?performCreateAgent/.test(pageSrc),

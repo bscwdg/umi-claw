@@ -26,7 +26,46 @@
     <section class="card agents-acp">
       <div class="agents-detail-head">
         <div>
-          <h2>外部 ACP Agent（acpx）</h2>
+          <div class="agents-acp-title-row">
+            <h2>外部 ACP Agent（acpx）</h2>
+            <div
+              ref="acpHelpRoot"
+              class="agents-acp-help"
+              @mouseenter="onAcpHelpEnter"
+              @mouseleave="onAcpHelpLeave"
+            >
+              <button
+                type="button"
+                class="btn btn-icon btn-sm agents-acp-help-trigger"
+                :aria-expanded="acpHelpVisible"
+                aria-controls="agents-acp-help-tooltip"
+                aria-label="这些按钮分别做什么？"
+                @click="toggleAcpHelpPin"
+              >
+                ?
+              </button>
+              <div
+                v-if="acpHelpVisible"
+                id="agents-acp-help-tooltip"
+                class="agents-acp-help-popover"
+                role="region"
+                aria-label="ACP 按钮说明"
+              >
+                <p class="agents-acp-help-title">这些按钮分别做什么？</p>
+                <ul>
+                  <li>
+                    <strong>安装与初始化</strong>（两个入口）：「安装」把外部命令（如 kimi）装到本机；「初始化」引导完成登录并确认 acpx 能拉起它，解决「引擎在不在、能不能用」。
+                  </li>
+                  <li>
+                    <strong>加入名册</strong>：把该引擎任命给下方名册里的一个 Agent（写入它的 ACP 运行时）。之后在名册卡片点「直接对话」，消息会真正交给这个外部引擎回答，而不是内置模型；若名册中已有协调者，还会自动把它加入这些协调者的委派白名单。若还没有同名 Agent，会先引导新建。
+                  </li>
+                </ul>
+                <p class="text-muted text-sm">
+                  建议顺序：先安装并在终端完成登录 → 初始化确认就绪 → 再「加入名册」。本页直接对话会按新配置自动使用新会话；网关侧的协调者委派或在途会话若未生效，重启网关后加载新配置。名册卡片上的紫色「ACP · 名称」徽标表示它已接入外部引擎。
+                </p>
+              </div>
+            </div>
+          </div>
           <p class="text-muted text-sm">
             通过 OpenClaw 的 acpx 运行时接入本机 DeepSeek Harness、Kimi、智谱 GLM、Claude、Codex、Qoder CN、TRAE、Cline、CodeBuddy；未安装的官方 CLI 可应用内一键安装；应用配置时若网关正在运行会自动重启，未运行则需手动启动；已就绪时无需重复操作
           </p>
@@ -59,14 +98,6 @@
         <p class="text-muted text-sm agents-acp-status">
           健康探针目标：{{ acpStatus.probeAgent || 'acpx 默认' }}（仅测 ACP 握手，不代表模型已认证可用）
         </p>
-        <div class="alert alert-info agents-acp-guide">
-          <p class="agents-acp-guide-title">这些按钮分别做什么？</p>
-          <ul>
-            <li><strong>安装与初始化</strong>（两个入口）：「安装」把外部命令（如 kimi）装到本机；「初始化」引导完成登录并确认 acpx 能拉起它，解决「引擎在不在、能不能用」。</li>
-            <li><strong>加入名册</strong>：把该引擎任命给下方名册里的一个 Agent（写入它的 ACP 运行时）。之后在名册卡片点「直接对话」，消息会真正交给这个外部引擎回答，而不是内置模型；若名册中已有协调者，还会自动把它加入这些协调者的委派白名单。若还没有同名 Agent，会先引导新建。</li>
-          </ul>
-          <p class="text-muted text-sm">建议顺序：先安装并在终端完成登录 → 初始化确认就绪 → 再「加入名册」。本页直接对话会按新配置自动使用新会话；网关侧的协调者委派或在途会话若未生效，重启网关后加载新配置。名册卡片上的紫色「ACP · 名称」徽标表示它已接入外部引擎。</p>
-        </div>
         <div class="agents-acp-list">
           <div v-for="agent in acpStatus.agents" :key="agent.id" class="agents-acp-item">
             <div class="agents-acp-head">
@@ -626,6 +657,43 @@ const acpReady = computed(() => Boolean(acpStatus.value?.ready))
 const acpLoading = ref(false)
 const acpBusy = ref(false)
 const acpError = ref('')
+const acpHelpRoot = ref<HTMLDivElement | null>(null)
+const acpHelpHover = ref(false)
+const acpHelpPinned = ref(false)
+const acpHelpSuppressed = ref(false)
+const acpHelpVisible = computed(
+  () => acpHelpPinned.value || (acpHelpHover.value && !acpHelpSuppressed.value)
+)
+function onAcpHelpEnter() {
+  acpHelpHover.value = true
+  acpHelpSuppressed.value = false
+}
+function onAcpHelpLeave() {
+  acpHelpHover.value = false
+  acpHelpSuppressed.value = false
+}
+function closeAcpHelp() {
+  acpHelpPinned.value = false
+  acpHelpHover.value = false
+  acpHelpSuppressed.value = true
+}
+function toggleAcpHelpPin() {
+  if (acpHelpPinned.value) {
+    closeAcpHelp()
+    return
+  }
+  acpHelpPinned.value = true
+  acpHelpSuppressed.value = false
+}
+function handleAcpHelpKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && acpHelpVisible.value) closeAcpHelp()
+}
+function handleAcpHelpOutside(event: PointerEvent) {
+  if (!acpHelpVisible.value) return
+  const target = event.target as Node | null
+  if (target && acpHelpRoot.value?.contains(target)) return
+  closeAcpHelp()
+}
 const harnessBusy = ref<Record<string, boolean>>({})
 const installBusy = ref<Record<string, boolean>>({})
 const enrollBusy = ref<Record<string, boolean>>({})
@@ -1373,11 +1441,15 @@ function cancelConfirmedAction(): void {
 
 onMounted(() => {
   chatCleanup = window.api.agents.chat.onStream(handleChatEvent)
+  window.addEventListener('keydown', handleAcpHelpKeydown)
+  document.addEventListener('pointerdown', handleAcpHelpOutside)
   void load()
   void loadAcpStatus()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', handleAcpHelpKeydown)
+  document.removeEventListener('pointerdown', handleAcpHelpOutside)
   chatDisposed = true
   chatGeneration += 1
   pendingChatEvents = []

@@ -349,6 +349,7 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 - 固定/绝对定位的浮层菜单（表格行「更多」、下拉动作、上下文菜单）统一 `.popover`（`position:fixed`、`--bg-elevated`、`1px --border`、`--radius-sm`、`--shadow`、padding `--space-1`、层级 `--z-popover`）；
 - 菜单项统一 `.menu-item`（block、全宽、左对齐、hover `--surface-1`），危险项挂 `.danger`（`--danger`），不可用挂 `.disabled`；
 - **禁止**自造 `.ps-panel/.hint-pop` 这类新浮层外观；定位用 `:style` 动态绑定（fixed 的 top/left 随触发点计算），静态外观进类；
+- **已登记例外**：`.agents-acp-help-popover`（AgentsPage 的 ACP 按钮说明浮层）锚定 ACP 卡片内边距定位，避免 900×600 最小窗口横向溢出；外观沿用 `--bg-elevated`/`--border`/`--radius-md`/`--shadow`/`--z-popover` token，支持悬停桥接、点击固定、Esc/点外部关闭（带 `aria-expanded`/`aria-controls`），不是 fixed `.popover` 菜单；
 - 原生 `title=` 只用于「补充说明」（如完整路径、错误详情），不得作为唯一操作提示；复杂交互（多级动作、带图标说明）用 `.popover`。
 
 ### 3.12 页签 / 分段控件

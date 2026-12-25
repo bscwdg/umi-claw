@@ -6329,3 +6329,27 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 实测：`typecheck:node`/`typecheck:web` 0 错；`typecheck:vue` 45<52；`check:boundary` 全 0；`agent-connect` 28/28、`agent-connect-ipc` 10/10、`agents` 63/63、`ui` 54/54；`npm run build` 通过。
 
 **未做的真机端到端（如实登记）**：未在真实 WorkBuddy 账号上走完浏览器授权（避免替用户触发登录/打开外部浏览器）；helper 的 ACP 交互由假 CLI 验收，真实 `initialize` 已实测返回四种 authMethods。首次使用需在 Umi 中点击「接入向导 → 打开登录终端/浏览器」完成一次 WorkBuddy 账号授权；WorkBuddy 桌面版已登录的加密 session 仍不会被复用。
+
+## 2026-12-25 · ACP 区常驻按钮引导改为标题旁问号帮助（U53 断言同步）
+
+**改动**：把上一版提交 d1dd690 的常驻 `.agents-acp-guide` 引导块移到 ACP 区标题右侧的问号按钮（`.agents-acp-help`）：悬停展开、点击固定/收起，浮层绝对定位不占列表高度；新增无障碍属性（`aria-expanded`/`aria-controls`/`role="region"` disclosure 语义）。关联 `AgentsPage.vue`、`agents.css`、`docs/ui-style-guide.md`、`test/ui.accept.mjs` 的 U53 断言。
+
+**为什么改**：接入向导入口与引导块同时常驻会让 ACP 卡片高度被说明文字长期占用，挤压 Agent 列表；问号帮助按需展开、语义与文案不变，用户仍能看到安装/初始化/加入名册的解释。
+
+**审查后修复（首轮不可提交 → 可提交待复核）**：
+
+- P1 900×600 最小窗口下浮层横向溢出：原 `left:0` 相对问号按钮（标题后约 468px）加 560px 宽会超出视口；改为以 `.agents-acp` 卡片为定位锚点（`position:relative`），浮层 `left: var(--space-4)`、`width: min(560px, calc(100% - var(--space-8)))`，被约束在卡片内宽。
+- P2 悬停移入浮层间隙关闭：浮层与按钮间加 `::before` 透明鼠标桥（`height: var(--space-2)`），指针经过间隙仍在帮助区 DOM 子树内。
+- P2 悬停时点击“收起”无效：新增 `acpHelpSuppressed`，`visible = pinned || (hover && !suppressed)`；点击收起/Esc/点外部调用 `closeAcpHelp()` 立即关闭，重新进入帮助区或再次点击 `?` 才重新展开/固定。
+- P2 固定态无 Esc/点击外部关闭：`onMounted` 注册 `keydown`（Esc）与 `document` `pointerdown`（点在 `.agents-acp-help` 之外），`onUnmounted` 移除。
+- P2 无障碍语义混杂：改用 disclosure（按钮保留 `aria-expanded`/`aria-controls`，浮层 `role="region"` + `aria-label="ACP 按钮说明"`）；外层 `<span>` 改为 `<div>`（HTML 内容模型），可点击按钮 `cursor: pointer`。
+- P2 浮层外观规范：在 `docs/ui-style-guide.md §3.11` 登记 `.agents-acp-help-popover` 例外（锚定卡片内边距，不走 fixed `.popover` 菜单；外观沿用全局 token，含悬停桥接与关闭语义）。
+- P2 断言加强：U53 增加 `v-if="acpHelpVisible"` 默认按需渲染、`:aria-expanded`/`aria-controls`/`role="region"`、可见性 computed（pinned || hover && !suppressed）、Esc/外部监听注册与清理、旧 `agents-acp-guide` 从模板/CSS 移除的负向断言、浮层绝对定位 + 卡片内宽 + z-index token + 鼠标桥 + 圆形 pointer 按钮断言；原有文案/加入名册/白名单/重启口径断言全部保留。
+
+**断言变更说明**：U53 原断言锁的是上一版常驻引导块形态（`agents-acp-guide` 与 `display:block` 覆盖 `.alert`），不是断言写错；本轮 UI 形态调整后有意识改成 `agents-acp-help` / 问号按钮 `aria-*` / 浮层定位与宽度约束断言，并补默认隐藏、旧块移除等负向断言。
+
+**验收**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52、`check:style-tokens` 通过、`ui.accept` 54/54、`npm run build` 通过。
+
+**审查元数据**：scope 为 B 的 5 个文件 / 10 个 hunk（`AgentsPage.vue` 帮助浮层、`agents.css`、`test/ui.accept.mjs` U53、`doc/PROGRESS-4.0.md` 本段、`docs/ui-style-guide.md` 例外登记）；base commit `d1dd690`；冻结方式为 patch 应用快照只读审查；A/B 在 `AgentsPage.vue`、`test/ui.accept.mjs`、`doc/PROGRESS-4.0.md`、`docs/ui-style-guide.md` 同文件不同 hunk（A 为向导按钮/安装编排/U51/U54/U55/向导文档，B 为帮助浮层/CSS/U53/帮助浮层文档/浮层登记），B 审查只覆盖 B hunk，审查期间未改 A hunk。
+
+**对抗审查（§12.1）**：首轮独立只读子代理 `review-acp-help-b` 判不可提交（P1 横向溢出 + P2×6 + P3×4，逐条属实→已修/已登记）；修复后重新冻结快照复核，结论 **可提交**；剩余 P3（悬停桥 1px 边缘/垂直定位硬编码、U53 仍为静态断言缺行为回归、测试假 document 缺 addEventListener 待后续补）已登记接受，逐条处置见对应提交信息。
