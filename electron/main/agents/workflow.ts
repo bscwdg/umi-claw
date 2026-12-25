@@ -61,6 +61,28 @@ export interface WorkflowMessageView {
   at?: number
   messageId?: string
   messageSeq?: number
+  /** 同一 transcript 记录的 sibling display row 组内序号（历史侧） */
+  fragmentIndex?: number
+  /** chat.history 的 commentary fallback 行；实时投影不含该标记 */
+  streamFallback?: boolean
+  fallbackId?: string
+  fallbackIndex?: number
+}
+
+export interface WorkflowHistoryRequestView {
+  sessionKey: string
+  agentId?: string
+}
+
+export interface WorkflowSessionHistoryView {
+  sessionKey: string
+  agentId?: string
+  /** chat.history 响应里的真实会话身份（在途 reset/替换时用于校验与打标） */
+  sessionId?: string
+  lifecycleRevision?: string
+  messages: WorkflowMessageView[]
+  hasMore?: boolean
+  nextOffset?: number
 }
 
 export type WorkflowEventView =
@@ -238,4 +260,68 @@ function asTimestamp(value: unknown): number | undefined {
     if (Number.isFinite(parsed)) return parsed
   }
   return undefined
+}
+
+/** 历史日志请求参数（渲染端/PRELOAD 输入）白名单校验 */
+export function parseWorkflowHistoryRequest(value: unknown): WorkflowHistoryRequestView | null {
+  const payload = asRecord(value)
+  if (!payload) return null
+  if (typeof payload.sessionKey !== 'string') return null
+  const sessionKey = payload.sessionKey.trim()
+  if (!sessionKey || sessionKey.length > 512 || /[\u0000-\u001f]/.test(sessionKey)) return null
+  let agentId: string | undefined
+  if (payload.agentId !== undefined && payload.agentId !== null) {
+    if (typeof payload.agentId !== 'string') return null
+    const trimmed = payload.agentId.trim()
+    if (trimmed) {
+      if (trimmed.length > 128 || !/^[a-z0-9][a-z0-9_-]{0,127}$/i.test(trimmed)) return null
+      agentId = trimmed
+    }
+  }
+  return { sessionKey, ...(agentId ? { agentId } : {}) }
+}
+
+/** chat.history 裁剪结果的最终归一化（只认 role/text/at/messageId/messageSeq；key/agentId 由请求补齐） */
+export function mapWorkflowHistory(payload: unknown): WorkflowSessionHistoryView | null {
+  const root = asRecord(payload)
+  if (!root) return null
+  const sessionKey = asString(root.sessionKey)?.trim()
+  if (!sessionKey || !Array.isArray(root.messages)) return null
+  const agentId = asString(root.agentId)?.trim() || undefined
+  const messages: WorkflowMessageView[] = []
+  for (const raw of root.messages) {
+    const record = asRecord(raw)
+    if (!record) continue
+    const role = asString(record.role) ?? 'message'
+    const text = clipWorkflowText(record.text)
+    if (!text) continue
+    const view: WorkflowMessageView = { key: sessionKey, role, text }
+    if (agentId) view.agentId = agentId
+    const at = asTimestamp(record.at)
+    if (at !== undefined) view.at = at
+    const messageId = asString(record.messageId)
+    if (messageId) view.messageId = messageId
+    const messageSeq = asFiniteNumber(record.messageSeq)
+    if (messageSeq !== undefined) view.messageSeq = messageSeq
+    const fragmentIndex = asFiniteNumber(record.fragmentIndex)
+    if (fragmentIndex !== undefined) view.fragmentIndex = fragmentIndex
+    if (record.streamFallback === true) view.streamFallback = true
+    const fallbackId = asString(record.fallbackId)
+    if (fallbackId) view.fallbackId = fallbackId
+    const fallbackIndex = asFiniteNumber(record.fallbackIndex)
+    if (fallbackIndex !== undefined) view.fallbackIndex = fallbackIndex
+    messages.push(view)
+  }
+  const nextOffset = asFiniteNumber(root.nextOffset)
+  const sessionId = asString(root.sessionId)
+  const lifecycleRevision = asString(root.lifecycleRevision)
+  return {
+    sessionKey,
+    ...(agentId ? { agentId } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(lifecycleRevision ? { lifecycleRevision } : {}),
+    messages: messages.slice(-200),
+    ...(root.hasMore === true ? { hasMore: true } : {}),
+    ...(nextOffset !== undefined ? { nextOffset } : {})
+  }
 }

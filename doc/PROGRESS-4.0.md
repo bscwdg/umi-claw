@@ -6434,3 +6434,36 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - P2-1 旧日志缓存覆盖较新快照最近消息（属实→日志 `at`、`lastAssistantMessage.timestamp`、`lastMessagePreview` 的 `updatedAt` 三者统一比较取新，无缓存日志时同样比较；U56 增快照/实时双向、user-only 预览、无缓存时新预览覆盖旧 assistant 断言）；P2-2 去重身份缺会话生命周期（属实→日志作用域加 `sessionId/lifecycleRevision`，WF8 增同 seq 不同生命周期保留断言）；P2-3 Owner 筛选后 `selectedKey` 悬空（属实→`[stateFilter, ownerFilter]` 共同校准选中，`visibleLogs` 改用 `selected`，U56 增 ops Owner 过滤行为断言）。
 - 接受残差（P3）：旧生命周期日志按每会话 200 上限淘汰、不做显式清理；`workflow-acp-meta` 读取失败保留上一份 Map（stale-tolerant）；`acp_sessions` 同网关键重复时后写覆盖（当前表主键唯一、实测 11 键 0 重复）；U56 的 ACP 行不经子进程真实读取（由 WF10/B3W2 分层覆盖）；撑满时组件卸载恢复未单测（只测 Esc）；`lastMessagePreview` 用 `updatedAt` 近似时间，元数据更新可能让它比实际预览消息时间更晚；大日志量下 `latestActivityBySession`/merge 仍为全量遍历（2000 条上限内）；全屏 overlay 未做焦点陷阱/`aria-modal`；ACP 工具步骤历史（`chat.history` 跳过 tool-only 行）留待后续；`chat.history` 历史回补为批次 B，届时历史消息必须带同 `sessionId/lifecycleRevision` 以与实时缓存去重。
 - 以上修复后再次送同一审查者复核；复核结论与逐条处置见本轮提交信息。
+
+## 2026-12-26 · 工作流历史日志回补（chat.history）+ 实时/历史合并
+
+**诉求**：点节点不只看到当前页打开后的实时消息，而是能看到该会话的历史任务日志；仍不落盘、不复制消息到 Umi 自己的存储。
+
+**B0 契约核实**：
+
+- 随包 OpenClaw `2026.12.18` 文档/源码核对：`sessions.subscribe` 接受 `includeDerivedTitles`/`includeLastMessage`；`chat.history` 是 `operator.read` 只读方法，支持 `sessionKey`/`agentId`/`limit`/`maxChars`/`toolResultMaxChars`/`maxBytes`，返回 `{ messages, sessionInfo, hasMore, nextOffset, ... }`；结果行带 `role`/`content`/`timestamp` 与 `__openclaw.{id,seq,kind}`，显示投影会跳过 hidden/tool-only 行；`id` 不是唯一 display-row key（同一 transcript 记录可投影多条 sibling display row），compaction/reset 合成边界由本层过滤。
+- 本地 transcript SQLite 只读检查（`agents/main/agent/openclaw-agent.sqlite`）：message 事件的 `timestamp` 是 ISO 字符串、`seq` 从 0 起、ACP 会话 transcript 里有 user/assistant 消息；因此本轮统一 ISO→毫秒，并过滤空/合成/隐藏行。
+- 本机网关当前**离线**（3213 未监听），未做 `chat.history` 的真机 RPC 冒烟；契约来自随包源码/文档与本地 transcript 实测。真实网关冒烟列为未做项。
+
+**实现**：
+
+- `resources/workflow-route-lib.mjs` 新增 `sanitizeWorkflowHistory`：只保留 `role/text/at/messageId/messageSeq/fragmentIndex/streamFallback/fallbackId/fallbackIndex`（含 `message.text` 兼容）；同一 id/seq 的多个 display row 记录 `fragmentIndex`（0 起，仅非 fallback 行）以全部保留，`openclawStreamFallback` 行单独标记（`fallbackIndex`/`fallbackId`）；ISO 时间戳转毫秒、跳过 `display:false`（含 `__openclaw.display=false`）/compaction/reset/空文本、最多 200 条；输出请求侧 `sessionKey/agentId`、响应侧 `sessionId/lifecycleRevision`（来自 `sessionInfo.lifecycleRevision`）与可选 `hasMore/nextOffset`。实时 `session-message` 侧同步修正：顶层数字 `messageSeq` 不再被字符串白名单丢弃，并从 `message.__openclaw.{id,seq}` 回退 id/seq。
+- `resources/workflow-route.mjs`：stdin 新增 `{type:'history', requestId, sessionKey, agentId?}` 控制行；调用 `chat.history`（`limit:100, maxChars:4000, toolResultMaxChars:1000, maxBytes:262144`），单请求 30s 超时；按 `requestId` 回 `{type:'history', ok, payload|message}`；只读边界注释同步。
+- `electron/main/agents/workflow.ts`：新增 `WorkflowHistoryRequestView`/`WorkflowSessionHistoryView`、`parseWorkflowHistoryRequest`、`mapWorkflowHistory`（白名单校验、消息补 key/agentId/fragmentIndex、响应 sessionId/lifecycleRevision、hasMore/nextOffset）。
+- `electron/main/services/workflowRoute.ts`：`knownSessions` 保存当前快照每会话的 `agentId/sessionId/lifecycleRevision`（snapshot/session-changed 维护、offline/reset/close/stop 清理）；`history(input)` 只接受当前快照中的会话（否则 `NOT_FOUND`），`agentId` 必须与快照一致（缺省时用快照值补齐，否则 `VALIDATION_ERROR`），历史响应自带的 `sessionId/lifecycleRevision` 与当前快照不一致时以 `CONFLICT` 拒绝；requestId 关联、35s 超时、错误/断开/重置/停止清理 pending。
+- IPC/preload：`AGENTS_IPC.workflowHistory='agents:workflow:history'`，宿主 handler，preload `window.api.agents.workflow.history({sessionKey, agentId?})`。
+- `electron/shared/agentsWorkflowLogs.ts`：去重身份加入 `fragmentIndex`（>0 的 sibling 用独立身份；0/缺省与实时首片段共享身份）以及 `streamFallback/fallbackId/fallbackIndex`（commentary fallback 不占原消息身份），同一记录的多条 display row 不再被误判重复、commentary 不丢失且原消息不重复。
+- `src/views/agents/WorkflowPage.vue`：选中节点/首次自动选中后按会话请求历史（`historyLoaded`/`historyInFlight` 去重、失败可重试）；历史消息用响应里的 `sessionId/lifecycleRevision`（缺省回退当前会话行）校验并打标（与当前行不一致则丢弃并提示重试）；历史/实时用同一作用域写入内存缓存，按 id/seq + `fragmentIndex` 去重且保留 sibling；日志面板显示「正在读取历史日志…」/读取失败；`reset` 清 history 状态；日志副标题改为实时+历史。日志缓存仍只在内存、不落盘。
+- 测试：`test/agents.accept.mjs` 扩 WF1（历史 sanitizer 白名单/ISO/跳过规则/sibling/commentary fallback/200 条上限；实时数字 messageSeq 与 meta 回退）、WF3（历史请求解析/映射/响应身份/sibling/fallback）、WF5（history 控制行/成功/错误/超时/参数与 agentId 绑定/响应身份冲突/stop 清理）、WF6（子进程关闭拒绝 pending）、IPC5（history 信封/未接线）、WF7（静态接线）；WF8 增 sibling 保留、重复拉取、live=原消息 + history=[fallback, 原消息] 反例；`test/ui.accept.mjs` U56 增 history stub、按会话请求、历史消息/sibling/commentary fallback 展示、历史/实时去重、响应身份不一致提示断言。
+
+**验收**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`agents.accept` 66/66；`ui.accept` 55/55；`check:boundary` 全 0；`check:style-tokens` 通过；`npm run build` 通过。
+
+**未做/后续**：真实网关 `chat.history` RPC 冒烟（网关离线）；只取最近 100 条，不做 `hasMore/nextOffset` 加载更早；`chat.history` 跳过 tool-only 行，历史工具步骤可能不完整；会话 `lifecycleRevision` 变化时不清旧日志/不自动重拉历史；历史请求依赖当前快照白名单（会话被删除后可能返回 `NOT_FOUND`）。
+
+**对抗审查（§12.1，`workflow-review-b`，base `30d98a1`，scope 13 文件，含 `electron/shared/agentsWorkflowLogs.ts`）**：
+
+- 流程项：原送审 scope 误写 12 文件，实际包含 `electron/shared/agentsWorkflowLogs.ts`；已把该文件纳入 scope（共 13 文件）并更新本节记录，重新送审。
+- 首轮判**不建议提交**：P1-1 OpenClaw 明确 `__openclaw.id` 不是唯一 display-row key，同一记录可投影多条 sibling display row，原实现按 id/seq 去重会丢掉后续片段（属实→历史侧记录 `fragmentIndex`，merge 只对首片段复用实时身份，其余 sibling 全部保留；WF1/WF8/U56 补同 id/seq 多片段与重复拉取断言）。复核又指出真实 commentary fallback 场景：实时投影不含 fallback，历史为 `[sibling, 原消息]`，首片段与实时共享身份会丢 commentary 且重复原消息（属实→sanitize 标 `streamFallback/fallbackId/fallbackIndex`，非 fallback 行单独计 `fragmentIndex`；merge 让 fallback 独立身份、原消息首片段与实时共享；WF1/WF3/WF8/U56 补「live=原消息、history=[fallback, 原消息]」反例，U56 断言 commentary 保留、原消息只出现一次）。
+- P2-1 实时 `messageSeq` 被字符串白名单丢弃、meta id/seq 未回退（属实→顶层数字 `messageSeq` 保留，`message.__openclaw.id/seq` 回退；WF1/WF3 补断言）；P2-2 `agentId` 未绑定快照行可跨 agent 绕过（属实→`knownSessions` 保存 key→agent/session/lifecycle，`agentId` 校验并缺省补齐；WF5 补错 agentId 拒绝/缺省补齐）；P2-3 历史响应真实 `sessionId/sessionInfo.lifecycleRevision` 被丢弃、在途 reset 身份错配（属实→子进程/主进程/页面透传响应身份，与当前快照/会话不一致时拒绝；WF5/U56 补冲突断言）。
+- P3 处置：B0 描述已改为「投影跳过 hidden/tool-only；compaction/reset 由本层过滤」；`fragmentIndex/fallbackIndex` 按响应顺序生成（非 OpenClaw 稳定字段，顺序变化可能重新错配）；`messages.slice(-200)` 可能从 sibling 组中间截断；大历史响应可能触达主进程 1MB stdout 行缓冲、子进程 `requestHistory` 只有静态锁定、缓存组件级/重试按钮可发现性弱、网关错误码统一映射等登记为残余（未修）。
+- 以上修复后再次送同一审查者复核；复核结论与逐条处置见本轮提交信息。

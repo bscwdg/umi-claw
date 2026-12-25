@@ -40,7 +40,12 @@ import type {
   WorkboardStatusView,
   WorkboardTaskCreateInput
 } from '../main/agents/types'
-import type { WorkflowEventView, WorkflowRouteStatusView } from '../main/agents/workflow'
+import type {
+  WorkflowEventView,
+  WorkflowHistoryRequestView,
+  WorkflowRouteStatusView,
+  WorkflowSessionHistoryView
+} from '../main/agents/workflow'
 import type {
   VoiceAudioPayload,
   VoiceCatalogFile,
@@ -401,6 +406,8 @@ const api = {
       start: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStart),
       stop: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStop),
       status: () => call<WorkflowRouteStatusView>(AGENTS_IPC.workflowStatus),
+      history: (input: WorkflowHistoryRequestView) =>
+        call<WorkflowSessionHistoryView>(AGENTS_IPC.workflowHistory, input),
       onEvent: (cb: (event: WorkflowEventView) => void) => {
         const handler = (_event: unknown, data: WorkflowEventView) => cb(data)
         ipcRenderer.on(AGENTS_WORKFLOW_EVENTS.event, handler)

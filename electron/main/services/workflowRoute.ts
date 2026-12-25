@@ -10,11 +10,16 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import {
   mapWorkflowChanged,
+  mapWorkflowHistory,
   mapWorkflowMessage,
   mapWorkflowSnapshot,
+  parseWorkflowHistoryRequest,
   type WorkflowEventView,
-  type WorkflowRouteStatusView
+  type WorkflowRouteStatusView,
+  type WorkflowSessionHistoryView,
+  type WorkflowSessionView
 } from '../agents/workflow'
+import { AppError, ERROR_CODES } from './errors'
 
 export interface WorkflowRouteDeps {
   nodePath: () => string
@@ -28,6 +33,8 @@ export interface WorkflowRouteDeps {
   spawn?: (command: string, args: string[], options: Record<string, unknown>) => ChildProcessWithoutNullStreams
   logger?: (line: string) => void
   restartDelayMs?: number
+  /** 历史读取请求超时（毫秒）；默认 35s，测试可缩短 */
+  historyTimeoutMs?: number
   onEvent?: (event: WorkflowEventView) => void
 }
 
@@ -40,6 +47,20 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
   let restartTimer: ReturnType<typeof setTimeout> | null = null
   let stdoutBuffer = ''
   let restartAttempt = 0
+  const knownSessions = new Map<
+    string,
+    { agentId?: string; sessionId?: string; lifecycleRevision?: string }
+  >()
+  const historyRequests = new Map<
+    string,
+    {
+      sessionKey: string
+      resolve: (history: WorkflowSessionHistoryView) => void
+      reject: (error: Error) => void
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
+  let historySeq = 0
 
   const log = (line: string): void => deps.logger?.(`[workflow-route] ${line}`)
 
@@ -49,6 +70,26 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     } catch (error) {
       log(`onEvent failed: ${(error as Error)?.message ?? error}`)
     }
+  }
+
+  function rejectHistoryRequests(error: Error): void {
+    for (const pending of historyRequests.values()) {
+      clearTimeout(pending.timer)
+      pending.reject(error)
+    }
+    historyRequests.clear()
+  }
+
+  function rememberSession(session: WorkflowSessionView): void {
+    const previous = knownSessions.get(session.key)
+    const agentId = session.agentId ?? previous?.agentId
+    const sessionId = session.sessionId ?? previous?.sessionId
+    const lifecycleRevision = session.lifecycleRevision ?? previous?.lifecycleRevision
+    knownSessions.set(session.key, {
+      ...(agentId ? { agentId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(lifecycleRevision ? { lifecycleRevision } : {})
+    })
   }
 
   function spawnChild(): void {
@@ -124,6 +165,10 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
       connected = false
       connId = ''
       child = null
+      knownSessions.clear()
+      rejectHistoryRequests(
+        new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流路由已断开')
+      )
       if (wasConnected) emitEvent({ type: 'offline' })
       scheduleRestart()
     })
@@ -165,10 +210,18 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     if (type === 'offline') {
       connected = false
       connId = ''
+      knownSessions.clear()
+      rejectHistoryRequests(
+        new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察已断开')
+      )
       emitEvent({ type: 'offline' })
       return
     }
     if (type === 'reset') {
+      knownSessions.clear()
+      rejectHistoryRequests(
+        new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流连接已重置')
+      )
       emitEvent({ type: 'reset' })
       return
     }
@@ -178,16 +231,119 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
       return
     }
     if (type === 'snapshot') {
-      emitEvent({ type: 'snapshot', snapshot: mapWorkflowSnapshot(message.payload) })
+      const snapshot = mapWorkflowSnapshot(message.payload)
+      knownSessions.clear()
+      for (const session of snapshot.sessions) rememberSession(session)
+      emitEvent({ type: 'snapshot', snapshot })
       return
     }
     if (type === 'session-changed') {
-      emitEvent({ type: 'session-changed', change: mapWorkflowChanged(message.payload) })
+      const change = mapWorkflowChanged(message.payload)
+      for (const row of change.rows) rememberSession(row)
+      if (change.deletedKey) knownSessions.delete(change.deletedKey)
+      emitEvent({ type: 'session-changed', change })
       return
     }
     if (type === 'session-message') {
       emitEvent({ type: 'session-message', message: mapWorkflowMessage(message.payload) })
+      return
     }
+    if (type === 'history') {
+      const requestId = typeof message.requestId === 'string' ? message.requestId : ''
+      const pending = historyRequests.get(requestId)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      historyRequests.delete(requestId)
+      if (message.ok !== true) {
+        const detail =
+          typeof message.message === 'string' && message.message
+            ? message.message
+            : '历史日志读取失败'
+        pending.reject(new AppError(ERROR_CODES.OPENCLAW_NOT_READY, detail))
+        return
+      }
+      const history = mapWorkflowHistory(message.payload)
+      if (!history || history.sessionKey !== pending.sessionKey) {
+        pending.reject(
+          new AppError(ERROR_CODES.VALIDATION_ERROR, '历史日志结果不合法')
+        )
+        return
+      }
+      const current = knownSessions.get(pending.sessionKey)
+      if (
+        current &&
+        ((history.sessionId &&
+          current.sessionId &&
+          history.sessionId !== current.sessionId) ||
+          (history.lifecycleRevision &&
+            current.lifecycleRevision &&
+            history.lifecycleRevision !== current.lifecycleRevision))
+      ) {
+        pending.reject(
+          new AppError(ERROR_CODES.CONFLICT, '会话已变化，请重新点击节点加载日志')
+        )
+        return
+      }
+      pending.resolve(history)
+    }
+  }
+
+  function history(input: unknown): Promise<WorkflowSessionHistoryView> {
+    const request = parseWorkflowHistoryRequest(input)
+    if (!request) {
+      return Promise.reject(
+        new AppError(ERROR_CODES.VALIDATION_ERROR, '历史日志参数不合法')
+      )
+    }
+    const activeChild = child
+    if (stopped || !activeChild || !connected) {
+      return Promise.reject(
+        new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察尚未连接网关')
+      )
+    }
+    const known = knownSessions.get(request.sessionKey)
+    if (!known) {
+      return Promise.reject(
+        new AppError(ERROR_CODES.NOT_FOUND, '会话不在当前工作流快照中')
+      )
+    }
+    const knownAgentId = known.agentId?.trim()
+    const requestedAgentId = request.agentId?.trim()
+    if (knownAgentId && requestedAgentId && knownAgentId !== requestedAgentId) {
+      return Promise.reject(
+        new AppError(ERROR_CODES.VALIDATION_ERROR, 'agentId 与当前会话不一致')
+      )
+    }
+    const agentId = knownAgentId || requestedAgentId
+    const requestId = `h${(historySeq += 1)}`
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        historyRequests.delete(requestId)
+        reject(new AppError(ERROR_CODES.OPENCLAW_TIMEOUT, '读取历史日志超时'))
+      }, deps.historyTimeoutMs ?? 35_000)
+      historyRequests.set(requestId, {
+        sessionKey: request.sessionKey,
+        resolve,
+        reject,
+        timer
+      })
+      try {
+        activeChild.stdin.write(
+          `${JSON.stringify({
+            type: 'history',
+            requestId,
+            sessionKey: request.sessionKey,
+            ...(agentId ? { agentId } : {})
+          })}\n`
+        )
+      } catch {
+        clearTimeout(timer)
+        historyRequests.delete(requestId)
+        reject(
+          new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '发送历史读取请求失败')
+        )
+      }
+    })
   }
 
   function refresh(): void {
@@ -227,6 +383,10 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     child = null
     connected = false
     connId = ''
+    knownSessions.clear()
+    rejectHistoryRequests(
+      new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察已停止')
+    )
     emitEvent({ type: 'offline' })
   }
 
@@ -234,7 +394,7 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     return { running: !stopped, connected, connId, lastError }
   }
 
-  return { start, stop, status }
+  return { start, stop, status, history }
 }
 
 export type WorkflowRoute = ReturnType<typeof createWorkflowRoute>

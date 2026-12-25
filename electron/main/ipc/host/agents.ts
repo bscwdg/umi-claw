@@ -621,6 +621,16 @@ export function registerAgentsIpc(ipc: HostIpcRegistrar, deps: AgentsIpcDeps): v
     }
   })
 
+  ipc.handle(AGENTS_IPC.workflowHistory, async (_event, payload: unknown) => {
+    try {
+      const workflow = deps.workflow
+      if (!workflow) throw new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察尚未接线')
+      return ok(await workflow.history(payload))
+    } catch (error) {
+      return fail(error)
+    }
+  })
+
   ipc.handle(AGENTS_IPC.sessionsAbort, async (_event, sessionKey: unknown) => {
     try {
       return ok(await deps.client.abortSession(sessionKey))

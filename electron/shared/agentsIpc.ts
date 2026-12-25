@@ -31,7 +31,8 @@ export const AGENTS_IPC = {
   connectOpenConfigDir: 'agents:connect:openConfigDir',
   workflowStart: 'agents:workflow:start',
   workflowStop: 'agents:workflow:stop',
-  workflowStatus: 'agents:workflow:status'
+  workflowStatus: 'agents:workflow:status',
+  workflowHistory: 'agents:workflow:history'
 } as const
 
 /** 直接对话的流式事件（主进程 → 渲染端） */

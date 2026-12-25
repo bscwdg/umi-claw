@@ -157,8 +157,7 @@ export function sanitizeWorkflowEvent(type, payload) {
     'agentId',
     'sessionId',
     'reason',
-    'messageId',
-    'messageSeq'
+    'messageId'
   ]) {
     const value = pickString(root, key)
     if (value !== undefined) out[key] = value
@@ -167,6 +166,8 @@ export function sanitizeWorkflowEvent(type, payload) {
     const value = pickTimestampMs(root, key)
     if (value !== undefined) out[key] = value
   }
+  const rootMessageSeq = pickNumber(root, 'messageSeq')
+  if (rootMessageSeq !== undefined) out.messageSeq = rootMessageSeq
   if (typeof root.catalogChanged === 'boolean') out.catalogChanged = root.catalogChanged
   if (type === 'session-changed') {
     if (root.session && typeof root.session === 'object') out.session = pickSessionRow(root.session)
@@ -179,14 +180,17 @@ export function sanitizeWorkflowEvent(type, payload) {
   }
   if (type === 'session-message') {
     const message = asRecord(root.message)
+    const meta = asRecord(message.__openclaw) ?? {}
     const role = pickString(message, 'role', 32) ?? pickString(root, 'reason', 32)
     const content = clipText(readMessageText(message.content), MAX_MESSAGE_CHARS)
     const timestamp = pickTimestampMs(message, 'timestamp') ?? pickTimestampMs(message, 'createdAt')
+    const messageId = pickString(meta, 'id', 160) ?? pickString(message, 'id', 160)
+    const messageSeq = pickNumber(meta, 'seq') ?? pickNumber(message, 'seq')
     out.message = {
       ...(role ? { role } : {}),
-      ...(pickString(message, 'id', 160) ? { id: pickString(message, 'id', 160) } : {}),
+      ...(messageId ? { id: messageId } : {}),
       ...(timestamp !== undefined ? { timestamp } : {}),
-      ...(pickNumber(message, 'seq') !== undefined ? { seq: pickNumber(message, 'seq') } : {}),
+      ...(messageSeq !== undefined ? { seq: messageSeq } : {}),
       content
     }
     return out
@@ -258,4 +262,81 @@ export function sanitizeWorkflowSnapshot(payload) {
   if (limitApplied !== undefined) outList.limitApplied = limitApplied
   if (typeof list.hasMore === 'boolean') outList.hasMore = list.hasMore
   return { subscribed: root.subscribed === true, list: outList }
+}
+
+/**
+ * chat.history 结果裁剪：只保留 role/text/at/messageId/messageSeq/fragmentIndex；
+ * 跳过隐藏、compaction/reset 合成行与空消息；时间戳 ISO→毫秒；最多保留最近 200 条。
+ * 同一 transcript 记录可投影成多条 display row（sibling），用 fragmentIndex 保留组内序号；
+ * commentary fallback 行带 openclawStreamFallback（实时投影不含），单独标记 streamFallback，
+ * 避免把 fallback 当成实时原消息的身份。
+ */
+export function sanitizeWorkflowHistory(payload, meta = {}) {
+  const root = asRecord(payload)
+  const rows = Array.isArray(root.messages) ? root.messages : []
+  const messages = []
+  const groupCounts = new Map()
+  const fallbackCounts = new Map()
+  for (const raw of rows) {
+    const message = asRecord(raw)
+    if (!message) continue
+    const openclaw = asRecord(message.__openclaw) ?? {}
+    if (message.display === false || openclaw.display === false) continue
+    const kind = pickString(openclaw, 'kind', 32)
+    if (kind === 'compaction' || kind === 'reset') continue
+    const role =
+      pickString(message, 'role', 32) ?? pickString(message, 'type', 32) ?? 'message'
+    const text = clipText(
+      readMessageText(message.content) || (typeof message.text === 'string' ? message.text : ''),
+      MAX_MESSAGE_CHARS
+    )
+    if (!text) continue
+    const streamFallback = asRecord(message.openclawStreamFallback)
+    const isFallback = Object.keys(streamFallback).length > 0
+    const entry = { role, text }
+    const messageId =
+      pickString(openclaw, 'id', 200) ??
+      pickString(message, 'id', 200) ??
+      pickString(message, 'messageId', 200)
+    if (messageId) entry.messageId = messageId
+    const seq =
+      pickNumber(openclaw, 'seq') ??
+      pickNumber(message, 'seq') ??
+      pickNumber(message, 'messageSeq')
+    if (seq !== undefined) entry.messageSeq = seq
+    const groupKey =
+      messageId || seq !== undefined ? `${messageId ?? ''}\u0000${seq ?? ''}` : ''
+    if (isFallback) {
+      entry.streamFallback = true
+      const fallbackIndex = groupKey ? fallbackCounts.get(groupKey) ?? 0 : 0
+      if (groupKey) fallbackCounts.set(groupKey, fallbackIndex + 1)
+      entry.fallbackIndex = fallbackIndex
+      const fallbackId = pickString(streamFallback, 'itemId', 200)
+      if (fallbackId) entry.fallbackId = fallbackId
+    } else if (groupKey) {
+      const fragmentIndex = groupCounts.get(groupKey) ?? 0
+      groupCounts.set(groupKey, fragmentIndex + 1)
+      entry.fragmentIndex = fragmentIndex
+    }
+    const at =
+      pickTimestampMs(message, 'timestamp') ??
+      pickTimestampMs(message, 'createdAt') ??
+      pickTimestampMs(openclaw, 'timestamp')
+    if (at !== undefined) entry.at = at
+    messages.push(entry)
+  }
+  const out = { messages: messages.slice(-200) }
+  const sessionKey = typeof meta.sessionKey === 'string' ? meta.sessionKey.trim() : ''
+  if (sessionKey) out.sessionKey = sessionKey
+  const agentId = typeof meta.agentId === 'string' ? meta.agentId.trim() : ''
+  if (agentId) out.agentId = agentId
+  const sessionId = pickString(root, 'sessionId', 256)
+  if (sessionId) out.sessionId = sessionId
+  const sessionInfo = asRecord(root.sessionInfo) ?? {}
+  const lifecycleRevision = pickString(sessionInfo, 'lifecycleRevision', 128)
+  if (lifecycleRevision) out.lifecycleRevision = lifecycleRevision
+  if (root.hasMore === true) out.hasMore = true
+  const nextOffset = pickNumber(root, 'nextOffset')
+  if (nextOffset !== undefined) out.nextOffset = nextOffset
+  return out
 }

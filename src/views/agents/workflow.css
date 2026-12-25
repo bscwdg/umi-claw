@@ -434,6 +434,10 @@
   flex-wrap: wrap;
 }
 
+.workflow-log-status {
+  margin: 0 0 var(--space-2);
+}
+
 .workflow-log-scope-active {
   border-color: var(--accent);
   background: var(--accent-muted);

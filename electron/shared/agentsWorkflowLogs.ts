@@ -13,6 +13,12 @@ export interface WorkflowLogMessageLike {
   at?: number
   messageId?: string
   messageSeq?: number
+  /** 同一 transcript 记录的 sibling display row 组内序号（历史侧）；0/缺省与实时消息共享身份 */
+  fragmentIndex?: number
+  /** chat.history 的 commentary fallback 行：身份与实时/原消息分开 */
+  streamFallback?: boolean
+  fallbackId?: string
+  fallbackIndex?: number
   /** 会话生命周期（重置/clear 后 sessionId/lifecycleRevision 变化，避免新消息被旧缓存当重复） */
   sessionId?: string
   lifecycleRevision?: string
@@ -68,6 +74,24 @@ function normalizeMessage(
   if (typeof message.messageSeq === 'number' && Number.isFinite(message.messageSeq)) {
     entry.messageSeq = message.messageSeq
   }
+  if (
+    typeof message.fragmentIndex === 'number' &&
+    Number.isInteger(message.fragmentIndex) &&
+    message.fragmentIndex >= 0
+  ) {
+    entry.fragmentIndex = message.fragmentIndex
+  }
+  if (message.streamFallback === true) entry.streamFallback = true
+  if (typeof message.fallbackId === 'string' && message.fallbackId) {
+    entry.fallbackId = message.fallbackId
+  }
+  if (
+    typeof message.fallbackIndex === 'number' &&
+    Number.isInteger(message.fallbackIndex) &&
+    message.fallbackIndex >= 0
+  ) {
+    entry.fallbackIndex = message.fallbackIndex
+  }
   if (typeof message.sessionId === 'string' && message.sessionId) {
     entry.sessionId = message.sessionId
   }
@@ -77,7 +101,13 @@ function normalizeMessage(
   return entry
 }
 
-/** 只有稳定的消息身份（id 或 seq）才用于去重；都没有时宁可保留重复，也不误删合法消息 */
+/**
+ * 只有稳定的消息身份（id 或 seq）才用于去重；都没有时宁可保留重复，也不误删合法消息。
+ * 同一记录可投影出多条 display row：fragmentIndex>0 的 sibling 用独立身份保留，
+ * 首条（0/缺省）与实时 session.message 共享身份，避免历史/实时重复；
+ * commentary fallback 行用 streamFallback + fallbackId/index 独立身份，
+ * 不与实时原消息（无 fragmentIndex）互相覆盖。
+ */
 function identityKeys(entry: WorkflowLogEntry): string[] {
   const keys: string[] = []
   const scope = [
@@ -85,9 +115,14 @@ function identityKeys(entry: WorkflowLogEntry): string[] {
     entry.sessionId ?? '',
     entry.lifecycleRevision ?? ''
   ].join('\u0000')
-  if (entry.messageId) keys.push(`${scope}\u0000id\u0000${entry.messageId}`)
+  const fragment = entry.streamFallback
+    ? `\u0000fallback\u0000${entry.fallbackId ?? ''}\u0000${entry.fallbackIndex ?? ''}`
+    : typeof entry.fragmentIndex === 'number' && entry.fragmentIndex > 0
+      ? `\u0000fragment\u0000${entry.fragmentIndex}`
+      : ''
+  if (entry.messageId) keys.push(`${scope}\u0000id\u0000${entry.messageId}${fragment}`)
   if (typeof entry.messageSeq === 'number' && Number.isFinite(entry.messageSeq)) {
-    keys.push(`${scope}\u0000seq\u0000${entry.messageSeq}`)
+    keys.push(`${scope}\u0000seq\u0000${entry.messageSeq}${fragment}`)
   }
   return keys
 }
@@ -113,7 +148,8 @@ function trimWorkflowLogs(
 
 /**
  * 合并实时/历史日志：
- * - 按 sessionKey 归桶；id 相同或 seq 相同视为同一消息（历史与实时不重复展示）
+ * - 按 sessionKey 归桶；id 相同或 seq 相同视为同一消息（历史与实时不重复展示），
+ *   同一记录的 sibling display row 靠 fragmentIndex 区分并全部保留
  * - 按时间稳定排序，处理并发事件与历史回补的先后错位
  * - 每会话保留最近 maxPerSession 条，全局保留最近 maxTotal 条
  */

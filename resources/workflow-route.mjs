@@ -5,7 +5,7 @@
 // 复用 approval-route 的子进程模式：绿色 Node 连 Gateway，stdout 每行一个 JSON 控制消息。
 //
 // 边界：
-//   - 只读：只调用 connect / sessions.subscribe，不调用任何写 RPC；不触发 Workboard dispatch；
+//   - 只读：只调用 connect / sessions.subscribe / chat.history，不调用任何写 RPC；不触发 Workboard dispatch；
 //   - token 只经环境变量传入，不落盘、不打印；stdout 只输出分类后的 JSON 控制行；
 //   - 断线自动重连（1s→2s→5s→10s→30s）；stdin 关闭即退出；
 //   - 订阅响应前到达的 session 事件先入队，快照发出后再补发，避免丢事件/乱序覆盖。
@@ -13,6 +13,7 @@
 import {
   attachAcpMeta,
   classifyWorkflowEvent,
+  sanitizeWorkflowHistory,
   sanitizeWorkflowEvent,
   sanitizeWorkflowSnapshot
 } from './workflow-route-lib.mjs'
@@ -29,6 +30,12 @@ const LIST_PARAMS = {
   includeMessageBodies: true,
   includeDerivedTitles: true,
   includeLastMessage: true
+}
+const HISTORY_PARAMS = {
+  limit: 100,
+  maxChars: 4000,
+  toolResultMaxChars: 1000,
+  maxBytes: 262144
 }
 
 // 网关会话行（2026.12.18 的 GatewaySessionRow/SessionRowSchema）不暴露 ACP harness；
@@ -86,6 +93,41 @@ function handleResponse(data) {
   clearTimeout(waiting.timer)
   if (data.ok) waiting.resolve(data.payload)
   else waiting.reject(new Error(String(data.error?.message ?? 'rpc failed').slice(0, 200)))
+}
+
+async function requestHistory(message) {
+  const requestId = typeof message.requestId === 'string' ? message.requestId : ''
+  if (!requestId) return
+  if (!ws || ws.readyState !== 1) {
+    emit({ type: 'history', requestId, ok: false, message: '网关未连接' })
+    return
+  }
+  const sessionKey = typeof message.sessionKey === 'string' ? message.sessionKey.trim() : ''
+  if (!sessionKey) {
+    emit({ type: 'history', requestId, ok: false, message: '缺少会话键' })
+    return
+  }
+  const agentId = typeof message.agentId === 'string' ? message.agentId.trim() : ''
+  try {
+    const result = await send(
+      'chat.history',
+      { sessionKey, ...HISTORY_PARAMS, ...(agentId ? { agentId } : {}) },
+      30000
+    )
+    emit({
+      type: 'history',
+      requestId,
+      ok: true,
+      payload: sanitizeWorkflowHistory(result, { sessionKey, agentId })
+    })
+  } catch (error) {
+    emit({
+      type: 'history',
+      requestId,
+      ok: false,
+      message: String(error?.message ?? '历史读取失败').slice(0, 200)
+    })
+  }
 }
 
 function forwardEvent(type, payload) {
@@ -279,6 +321,7 @@ process.stdin.on('data', (chunk) => {
     try {
       const message = JSON.parse(line)
       if (message?.type === 'refresh' && ws && ws.readyState === 1) void subscribe()
+      else if (message?.type === 'history') void requestHistory(message)
     } catch {
       // 忽略非法控制行
     }

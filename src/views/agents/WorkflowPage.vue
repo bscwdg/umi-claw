@@ -288,8 +288,8 @@
           <div>
             <h2>实时日志</h2>
             <p class="text-muted text-sm">
-              来自 session.message 事件（按会话保留最近 {{ WORKFLOW_LOG_LIMIT_PER_SESSION }} 条，全局最多
-              {{ WORKFLOW_LOG_LIMIT_TOTAL }} 条）
+              来自 session.message 实时事件与 chat.history 历史回补（按会话保留最近
+              {{ WORKFLOW_LOG_LIMIT_PER_SESSION }} 条，全局最多 {{ WORKFLOW_LOG_LIMIT_TOTAL }} 条）
             </p>
           </div>
           <div class="workflow-log-tools" role="group" aria-label="日志范围">
@@ -314,6 +314,12 @@
             </button>
           </div>
         </div>
+        <p v-if="historyLoadingSelected" class="text-muted text-sm workflow-log-status">
+          正在读取历史日志…
+        </p>
+        <p v-else-if="historyErrorSelected" class="text-muted text-sm workflow-log-status">
+          历史日志读取失败：{{ historyErrorSelected }}
+        </p>
         <p v-if="!visibleLogs.length" class="text-muted text-sm workflow-log-empty">
           {{ logEmptyText }}
         </p>
@@ -507,6 +513,10 @@ const FILTER_OPTIONS: Array<{
 
 const sessions = ref<WorkflowSessionView[]>([])
 const logs = ref<WorkflowLogEntry[]>(getWorkflowLogCache())
+const historyLoading = ref<Record<string, boolean>>({})
+const historyErrors = ref<Record<string, string>>({})
+const historyLoaded = new Set<string>()
+const historyInFlight = new Map<string, Promise<void>>()
 const agentInfo = ref<Record<string, WorkflowAgentInfo>>({})
 const acpAgentLabels = ref<Record<string, string>>({})
 const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(['active'])
@@ -592,6 +602,12 @@ const logEmptyText = computed(() =>
   logScope.value === 'session' && selected.value
     ? '当前会话还没有收到消息事件；该节点产生新消息时会实时出现在这里。'
     : '暂无消息事件；会话产生新消息时会实时出现在这里。'
+)
+const historyLoadingSelected = computed(() =>
+  selectedKey.value ? Boolean(historyLoading.value[selectedKey.value]) : false
+)
+const historyErrorSelected = computed(() =>
+  selectedKey.value ? historyErrors.value[selectedKey.value] ?? '' : ''
 )
 // hover 优先于 focus：点击节点会原生 focus，之后 hover 其它节点仍应显示被 hover 的内容
 const activeHoverKey = computed(() => hoveredKey.value || focusedKey.value)
@@ -977,6 +993,8 @@ function selectAllStates(): void {
 function selectNode(key: string): void {
   selectedKey.value = key
   logScope.value = 'session'
+  const session = sessions.value.find((item) => item.key === key)
+  if (session) void loadSessionHistory(session)
 }
 
 function logEntryKey(entry: WorkflowLogEntry, index: number): string {
@@ -1062,6 +1080,12 @@ watch(expanded, (value) => {
   applyBackgroundScrollLock(value)
 })
 
+watch(selectedKey, (key) => {
+  if (!key) return
+  const session = sessions.value.find((item) => item.key === key)
+  if (session) void loadSessionHistory(session)
+})
+
 function applySnapshot(snapshot: WorkflowSnapshotView): void {
   sessions.value = snapshot.sessions
   snapshotHasMore.value = snapshot.hasMore
@@ -1091,6 +1115,67 @@ function handleSessionChanged(change: {
       selectFirstIfNeeded()
     }
   }
+}
+
+async function loadSessionHistory(session: WorkflowSessionView): Promise<void> {
+  const key = session.key
+  if (!key || historyLoaded.has(key)) return
+  const existing = historyInFlight.get(key)
+  if (existing) return existing
+  const task = (async () => {
+    historyLoading.value = { ...historyLoading.value, [key]: true }
+    const nextErrors = { ...historyErrors.value }
+    delete nextErrors[key]
+    historyErrors.value = nextErrors
+    try {
+      const history = await window.api.agents.workflow.history({
+        sessionKey: key,
+        ...(session.agentId ? { agentId: session.agentId } : {})
+      })
+      const responseSessionId = history?.sessionId?.trim()
+      const responseLifecycle = history?.lifecycleRevision?.trim()
+      if (
+        (responseSessionId &&
+          session.sessionId &&
+          responseSessionId !== session.sessionId) ||
+        (responseLifecycle &&
+          session.lifecycleRevision &&
+          responseLifecycle !== session.lifecycleRevision)
+      ) {
+        throw new Error('会话已变化，旧历史未合并；请重新点击节点加载')
+      }
+      const sessionId = responseSessionId || session.sessionId
+      const lifecycleRevision = responseLifecycle || session.lifecycleRevision
+      historyLoaded.add(key)
+      if (history && Array.isArray(history.messages) && history.messages.length) {
+        const scoped = history.messages.map((message) => ({
+          ...message,
+          key: message.key || key,
+          ...(message.agentId || session.agentId
+            ? { agentId: message.agentId || session.agentId }
+            : {}),
+          ...(sessionId ? { sessionId } : {}),
+          ...(lifecycleRevision
+            ? { lifecycleRevision }
+            : {})
+        }))
+        logs.value = appendWorkflowLogCache(scoped, 'history')
+        void nextTick(() => {
+          if (logListRef.value) logListRef.value.scrollTop = logListRef.value.scrollHeight
+        })
+      }
+    } catch (value) {
+      historyErrors.value = {
+        ...historyErrors.value,
+        [key]: errorMessage(value, '读取历史日志失败')
+      }
+    } finally {
+      historyLoading.value = { ...historyLoading.value, [key]: false }
+      historyInFlight.delete(key)
+    }
+  })()
+  historyInFlight.set(key, task)
+  return task
 }
 
 function pushLog(message: WorkflowMessageView): void {
@@ -1130,6 +1215,9 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
     sessions.value = []
     selectedKey.value = ''
     logScope.value = 'all'
+    historyLoaded.clear()
+    historyLoading.value = {}
+    historyErrors.value = {}
     cancelHideHover()
     hoveredKey.value = ''
     focusedKey.value = ''
