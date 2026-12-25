@@ -3406,6 +3406,41 @@ await r.check('U46', 'Toast 统一：useToast 模块级单例 + App 挂载全局
   const sdk = readFileSync(join(repoRoot, 'plugin-sdk', 'src', 'client-official.ts'), 'utf8')
   assert(sdk.includes("export { useToast } from '../../src/composables/useToast'"), 'plugin-sdk 必须 re-export 宿主同一 useToast 模块')
 
+  const toastMod = await import(
+    pathToFileURL(bundleEntry('src/composables/useToast.ts', 'ui-use-toast.mjs', { externals: ['vue'] })).href
+  )
+  assertEq(toastMod.toastDuration('已保存', 'success'), 3500, 'success 提示最短展示 3.5s（原固定 2.5s 太短）')
+  assertEq(toastMod.toastDuration('已保存', 'info'), 3500, 'info 提示最短展示 3.5s')
+  assertEq(toastMod.toastDuration('较短警告', 'warning'), 5000, 'warning 提示最短展示 5s')
+  assertEq(toastMod.toastDuration('较短错误', 'error'), 6500, 'error 提示最短展示 6.5s')
+  assertEq(toastMod.toastDuration('错'.repeat(80), 'error'), 7900, '长错误文案按阅读时间延长到 7.9s')
+  assertEq(toastMod.toastDuration('错'.repeat(500), 'error'), 12000, '超长文案时长封顶 12s')
+  assertEq(toastMod.toastDuration('', 'error'), 6500, '空文案不抛错并回退类型最短时长')
+  assertEq(toastMod.resolveToastDuration('已保存', 'success', 5000), 5000, '显式 duration 优先')
+  assertEq(toastMod.resolveToastDuration('已保存', 'success', 0), 3500, 'duration=0 回退自动时长')
+  assertEq(toastMod.resolveToastDuration('已保存', 'success', -1), 3500, '负数 duration 回退自动时长')
+  assertEq(toastMod.resolveToastDuration('已保存', 'success', Number.NaN), 3500, 'NaN duration 回退自动时长')
+  assertEq(
+    toastMod.resolveToastDuration('已保存', 'success', Number.POSITIVE_INFINITY),
+    3500,
+    '非有限 duration 回退自动时长'
+  )
+  // showToast 真接入路径：捕获 setTimeout 的延迟，防纯函数通过但调用处仍写死/忽略第三参数
+  const realSetTimeout = globalThis.setTimeout
+  const toastDelays = []
+  try {
+    globalThis.setTimeout = (_fn, ms) => {
+      toastDelays.push(ms)
+      return 1
+    }
+    toastMod.showToast('已保存', 'success')
+    toastMod.showToast('已保存', 'warning', 5000)
+    toastMod.showToast('已保存', 'error', 5000)
+    assertDeepEq(toastDelays, [3500, 5000, 5000], 'showToast 用自动时长且显式 duration 生效')
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+
   const offenders = []
   for (const file of allVueFiles()) {
     const rel = relPath(file)
