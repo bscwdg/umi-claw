@@ -41,6 +41,52 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
+ * auth 凭据指纹只取稳定的账号身份字段。
+ * 为什么不能哈希整段 auth 文本：CodeBuddy/WorkBuddy CLI 在启动或探针期间会自行刷新 token
+ * 并写回 accessToken/refreshToken/expiresAt/lastRefreshTime，整段哈希会把这次合法轮换误判为
+ * 「验证期间用户配置/凭据发生变化」，也会让成功记录在下一次 token 刷新后失效。
+ * 非 JSON 或缺少账号身份（旧格式）时退回整段哈希，保持原有失效语义。
+ */
+function authIdentityFingerprint(
+  authText: string | null,
+  parsed: Record<string, unknown> | null
+): string {
+  if (!authText) return ''
+  const account = asRecord(parsed?.account)
+  const auth = asRecord(parsed?.auth)
+  // accessToken 是会轮换的凭据，不是账号身份：只有存在稳定账号身份字段时才走身份指纹，
+  // 否则（例如旧格式 JSON 只有 auth.accessToken）退回整段哈希，避免换号后旧验证误判仍有效。
+  const hasIdentity = Boolean(
+    account &&
+      [account.uid, account.uniqueUserId, account.enterpriseId].some(
+        (value) => typeof value === 'string' && value.trim()
+      )
+  )
+  if (!parsed || !account || !hasIdentity) return hashFingerprintValue(authText)
+  return hashFingerprintValue(
+    canonicalJsonString({
+      account: account
+        ? {
+            uid: account.uid ?? null,
+            type: account.type ?? null,
+            uniqueUserId: account.uniqueUserId ?? null,
+            enterpriseId: account.enterpriseId ?? null,
+            loginMethod: account.loginMethod ?? null,
+            ssoDomain: asRecord(account.sso)?.domain ?? null,
+            idp: account.idp ?? null
+          }
+        : null,
+      auth: auth
+        ? {
+            domain: auth.domain ?? null,
+            tokenType: auth.tokenType ?? null
+          }
+        : null
+    })
+  )
+}
+
+/**
  * 供独立 WorkBuddy 适配器复用 CodeBuddy 系 CLI 的配置/安全扫描；
  * options.workBuddy=true 时登录凭据只取 WorkBuddy 私有 CLI 自己的 workbuddy-desktop.info，
  * 不再复用官方 CodeBuddy 账号。
@@ -214,7 +260,7 @@ export function readCodeBuddyProfile(
       ),
       models: hashFingerprintValue(modelsText),
       authFile: authFile ?? '',
-      auth: hashFingerprintValue(authText),
+      auth: authIdentityFingerprint(authText, parsedAuth),
       envToken: hashFingerprintValue(envToken),
       workBuddySharedToken: workBuddySharedToken ? 'present' : '',
       agents: hashFingerprintValue(agentScan.permissionSignature),

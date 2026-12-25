@@ -6366,3 +6366,48 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - `App.vue`：运行时探针失败横幅右侧新增 `✕` 关闭按钮（`aria-label="关闭提示"`）；`refreshRuntimeProbe` 用 `${reason}|${detail}` 作为当前失败 key，`dismissRuntimeProbe()` 写入 `runtimeProbeDismissedKey` 并清空横幅，同一失败在挂载时一次 + 3 秒后一次刷新中不再弹出；探针恢复 `ok` 时清空 dismissed/current key。长文案下重装按钮 `margin-left:auto` 与关闭按钮保持靠右成组。`node-runtime.accept.mjs` N14 新增关闭/判等/清空断言。
 
 **验收**：`typecheck:web`、`typecheck:vue` 45<52、`check:style-tokens`、`npm run build` 通过；`ui.accept` 54/54、`node-runtime.accept` 通过。
+
+## 2026-12-26 · WorkBuddy 登录自取消修复 + Toast 时长调长 + 认证失败指引
+
+**用户反馈**：① 右下角 Toast 一闪而过；② WorkBuddy 初始化报 `Authentication required`；③ 在接入向导/网页完成登录后仍报「未检测到 WorkBuddy 登录凭据」。
+
+**根因证据（本机实测）**：
+
+- `data/config/acp-harnesses/verified.json`：`workbuddy-desktop` 两次失败分别记录 `真实对话验证失败（Authentication required）` 与 `未检测到 WorkBuddy 登录凭据`。
+- 私有 CLI 日志 `~/.codebuddy/logs/2026-12-25/...`：00:29:49 `POST https://www.workbuddy.cn/v2/plugin/auth/token/refresh` 返回 401（旧凭据失效）；00:29:56.617 旧 `workbuddy-desktop.info` 被改名备份并写 `.logged-out`（`logout-origin.json` 的 `reason=acp_reauthenticate`、`trigger=cli.acp_authenticate`）；00:29:56.642 `Start login...`；00:29:56.996 打开登录 URL；00:29:58.008 `sign in error: CanceledError`。
+- CLI 5.13.2 源码（`cli/dist/codebuddy-lite-wb.mjs`）：已有会话时 ACP `authenticate` 先 `logout()` 再 `login()`；`logout` 写出的 `.logged-out` 触发同进程 75ms 去抖的 auth 文件监视器，回读后发出空会话事件，`AuthenticationManager` 的订阅调用 `clearPendingSign()` 中止刚启动的登录；`loopGetToken` 在 1s 轮询时发现 `abortController.signal.aborted` 抛 `CanceledError`，`login()` 返回 false 后 `authenticate` 卡在 `waitAuthSession()`。网页登录因此不会把凭据写回 `workbuddy-desktop.info`。
+- 首次排查前 `data/config/agent-login/` 下并无 WorkBuddy 登录脚本；本次登录流程生成的 `workbuddy-login.mjs` 仍为修改前版本。
+
+**实现**：
+
+- `src/composables/useToast.ts`：默认时长 2.5s → 按类型/长度（success/info 3.5s、warning 5s、error 6.5s；1.5s + 80ms/字，上限 12s；显式第 3 参数须为有限正数，否则按自动时长）；`docs/ui-style-guide.md §3.7` 同步；`test/ui.accept.mjs` U46 增 `toastDuration` / `resolveToastDuration` / 捕获 `setTimeout` 的 `showToast` 真接入断言；`AgentsPage.vue` 去掉与新 error 最短时长冲突的显式 5000ms。
+- `electron/main/agents/harnesses/externalCliHarness.ts`：新增 `isAuthFailureReason` 与 `ExternalCliSpec.authFailureHint`，探针认证类错误追加中文重登录指引；指引放在失败原因前，避免 240 字失败记录截断丢掉指引；`isAuthFailureReason` 补齐 invalid token / token expired / invalid access token / login required / session expired / invalid credentials / 登录已过期 / 凭证已失效 等常见文案；`workbuddy.ts` 配置 WorkBuddy 提示文案；`test/agents.accept.mjs` H14B 增认证失败/普通失败/超长原因仍保留指引/词表用例。
+- `electron/main/agents/harnesses/workbuddyDesktop.ts`：登录助手改为先询问方式，再在拉起 CLI 前写入 `<auth>.logged-out` 标记（让 CLI 启动即未登录，`authenticate` 直接走首次登录、不再触发 CLI 的 logout-first 路径）；只写标记不删旧凭据；`authenticate` 加 360s 超时，避免 CLI 卡死时终端永久等待；`test/agents.accept.mjs` H14B 用隔离 auth 路径执行假 CLI，断言写标记、不删旧凭据、无旧凭据不写标记。
+
+**验收**：`typecheck:node`/`typecheck:web` 0 错；`agents.accept` 63/63；`ui.accept` 54/54；`agent-connect-ipc.accept` 10/10；`npm run build` 通过；`check:boundary` 全 0。
+
+**对抗审查（§12.1，`pending-review`，base `c15b782`，scope 10 文件：9 个改动文件 + 后补的 `AgentsPage.vue`）**：
+
+- 首轮结论「可提交」，无 P0/P1；P2-1 超长失败原因会截掉重登录指引（属实→改为指引在前 + 补超长用例）、P2-2 认证文案词表漏判（属实→补词表 + 表驱动断言）、P2-3 Toast 显式 duration/`showToast` 集成未测（属实→抽 `resolveToastDuration` + 捕获 `setTimeout` 真接入断言）。
+- 接受登记：登录失败/取消/超时后 `.logged-out` 不回滚（fail-closed 代价）、`initialize` 无超时（超出本次目标）、同账号登出重登旧成功记录可恢复 ready、身份哈希含 account 形状字段（不同 CLI 版本刷新可能补字段导致指纹变化，待后续收敛/加回归）；显式非有限 duration 按自动时长。
+
+**仍未做**：未替用户完成真实 WorkBuddy 浏览器授权（需用户重新打开登录终端完成）。
+
+## 2026-12-26 · ACP 凭据指纹改账号身份（修复 token 轮换被误判为凭据变化）
+
+**用户反馈**：WorkBuddy 初始化报「验证期间用户配置/凭据发生变化，请重新初始化（已回滚网关启动命令项；ACP 启用开关保留）」。
+
+**根因证据（本机实测）**：
+
+- 探针日志 `~/.codebuddy/logs/2026-12-25/acp-probe-workspace__*.log`（pid=13300）：00:40:58 启动时恢复 auth 成功并 `[AuthRefresh] started: trigger=immediate`；00:41:00.898 `AuthRefresh succeeded`（sessionPublished=true）；00:41:02 发出最小 prompt、00:41:05.826 收到首个 chunk。失败发生在 prompt 通过之后的指纹复核，不是模型验证失败。
+- auth 文件 `workbuddy-desktop.info` 在 00:41:00 被 CLI 刷新并写回（size 6721，`lastRefreshTime` 更新；accessToken/refreshToken/expiresAt 变化）；验证失败记录 `failedAt=00:41:06.368`。
+- `readCodeBuddyProfile` 原指纹把整段 auth 文本哈希，CLI 自行 token 轮换即被视为「用户配置/凭据变化」；成功记录也会在下一次 token 刷新后失效。
+
+**实现**：
+
+- `electron/main/agents/harnesses/codebuddy.ts`：新增 `authIdentityFingerprint`，只对稳定账号身份字段（`account.uid/type/uniqueUserId/enterpriseId/loginMethod/sso.domain/idp` 与 `auth.domain/tokenType`）取哈希；非 JSON 或缺少账号身份（旧格式）退回整段文本哈希，保持原失效语义。`hasIdentity` 只认 `uid/uniqueUserId/enterpriseId`，`auth.accessToken` 不算账号身份（只有 token 的旧 JSON 仍整段哈希）。CodeBuddy 与 WorkBuddy 共用该逻辑。
+- `test/agents.accept.mjs`：H14 新增 JSON 凭据 token 轮换后 ready、切账号失效、非 JSON 凭据变化仍失效、只有 accessToken 的 JSON 仍整段哈希断言；H14B 新增探针期间 CLI 刷新 token 后初始化仍成功、后续 token 轮换保持 ready、切账号失效断言。
+
+**验收**：`typecheck:node` 0 错；`agents.accept` 63/63；`npm run build` 通过（ui.accept 未受本次改动影响，上一轮 54/54）。
+
+**对抗审查（§12.1，`pending-review`，与上一节同一轮 scope）**：无 P0/P1 阻塞项；P2 项均按上一节处置。接受登记：同账号登出重登旧成功记录会恢复 ready；哈希字段多于身份判定字段（若 CLI 后续在 token 刷新时顺带补 account 形状字段仍可能使指纹变化，待后续收敛/加回归）。未在真机重新初始化（旧失败指纹随算法变化不再匹配，用户下次点「初始化 WorkBuddy」即可）。

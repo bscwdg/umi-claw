@@ -89,8 +89,36 @@ export interface ExternalCliSpec {
     profile: ExternalCliProfile,
     target: AcpHarnessTarget
   ) => Promise<string | null>
+  /** 探针错误判定为登录/认证失败时追加的中文处置提示（重登录指引）；不配置则保持原文 */
+  authFailureHint?: string
   /** 成功后的附加说明 */
   successMessage?: (profile: ExternalCliProfile) => string
+}
+
+/**
+ * 探针错误是否属于「本地登录态失效」类：CLI 在未登录/凭据被服务端拒绝时通常返回
+ * ACP error "Authentication required"、401/unauthorized 或 token 失效文案。
+ * 只用于给用户追加可操作的重登录指引，失败本身仍 fail-closed 不通过。
+ */
+export function isAuthFailureReason(reason: string): boolean {
+  const text = String(reason ?? '')
+  if (!text) return false
+  return (
+    /authentication required/i.test(text) ||
+    /not logged in/i.test(text) ||
+    /login required/i.test(text) ||
+    /unauthori[sz]ed/i.test(text) ||
+    /invalid credentials/i.test(text) ||
+    /session expired/i.test(text) ||
+    /\b401\b/.test(text) ||
+    /\binvalid[ _-]?token\b/i.test(text) ||
+    /\b(?:expired|invalid|revoked)[ _-]+(?:(?:access|refresh|auth|bearer|id)[ _-]+)?token\b/i.test(
+      text
+    ) ||
+    /\btoken[ _-]?(?:has )?(?:expired|invalid|revoked)\b/i.test(text) ||
+    /(?:access|refresh|auth)[ _-]?token[^.]{0,40}(?:expired|invalid|revoked)/i.test(text) ||
+    /(?:登录态已失效|登录已失效|登录已过期|登录过期|凭证已失效|请先登录|未登录)/.test(text)
+  )
 }
 
 export function parseJsonObject(text: string | null): Record<string, unknown> | null {
@@ -666,8 +694,11 @@ export function createExternalCliHarnessAdapter(
       }
     } catch (error) {
       const reason = redactedMessageWithSecrets(error, secrets) || '探针执行失败'
-      return failExec(`${spec.label} 初始化未完成：真实对话验证失败（${reason}）`, {
-        statusError: reason,
+      const authHint =
+        spec.authFailureHint && isAuthFailureReason(reason) ? `；${spec.authFailureHint}` : ''
+      // 重登录指引放在失败原因前：失败记录会按 240 字截断，放尾部会被超长 reason 截掉。
+      return failExec(`${spec.label} 初始化未完成：真实对话验证失败${authHint}（${reason}）`, {
+        statusError: `${reason}${authHint}`,
         configChanged
       })
     }

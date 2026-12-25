@@ -50,6 +50,8 @@ export function createWorkBuddyAcpHarnessAdapter(
       installHint:
         '未检测到 WorkBuddy 桌面版自带 CLI；请先安装 WorkBuddy 桌面版 5.x（Umi 不提供 WorkBuddy 一键安装）；Umi 使用 WorkBuddy 自己的 CLI 登录凭据，需先在接入向导中完成 WorkBuddy 登录',
       readProfile,
+      authFailureHint:
+        'WorkBuddy 登录态已失效：请在「接入向导」重新登录 WorkBuddy（打开登录终端 / 浏览器完成授权）后再点「初始化 WorkBuddy」',
       successMessage: () =>
         'WorkBuddy 私有 CLI 已通过最小真实对话验证；主会话强制 default 审批模式（用户原生 allow 规则仍可能自动放行，属已知边界）'
     },
