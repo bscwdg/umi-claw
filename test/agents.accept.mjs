@@ -4198,9 +4198,9 @@ await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精�
   return '0C 目录与 patch 纯函数 ✓'
 })
 
-await r.check('H6', '0C 网关 ACP home env：6 个目录同源钉住真实 home、Qoder CN/国际版冲突 fail-closed、buildOpenClawEnv 集成', () => {
+await r.check('H6', '0C 网关 ACP home env：6 个目录同源钉住真实 home、Qoder CN/国际版冲突 fail-closed、Claude 守卫门禁与 buildOpenClawEnv 集成', () => {
   const { resolveAcpHarnessHomeEnv, inspectQoderHomeConflict, buildOpenClawEnv: buildEnv, defaultAcpExtraSearchDirs } = mods.openClawPaths
-  const dataDir = resolve(tmpdir(), 'umi-acp-home-data')
+  const dataDir = mkdtempSync(join(tmpdir(), 'umi-acp-home-data-'))
   const userHome = resolve(tmpdir(), 'umi-real-user-home')
 
   // 1) 默认全落到用户真实 homeDir（不跟随被隔离的便携 HOME）
@@ -4286,13 +4286,15 @@ await r.check('H6', '0C 网关 ACP home env：6 个目录同源钉住真实 home
     rmSync(linkSandbox, { recursive: true, force: true })
   }
 
-  // 4) buildOpenClawEnv 集成：HOME/USERPROFILE 仍隔离在 dataDir/config，但 6 个 harness home 独立钉住
+  // 4) buildOpenClawEnv 集成：HOME/USERPROFILE 仍隔离在 dataDir/config，6 个 harness home 独立钉住，
+  //    ACPX_CLAUDE_INCLUDE_USER_SETTINGS 只在 agents.claude 指向 Umi 守卫 launcher 时开启
   const prev = {}
-  for (const k of ['DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'QODER_CONFIG_DIR', 'QODERCN_CONFIG_DIR', 'TRAE_HOME']) {
+  for (const k of ['DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'QODER_CONFIG_DIR', 'QODERCN_CONFIG_DIR', 'TRAE_HOME', 'ACPX_CLAUDE_INCLUDE_USER_SETTINGS']) {
     prev[k] = process.env[k]
     delete process.env[k]
   }
   try {
+    process.env.ACPX_CLAUDE_INCLUDE_USER_SETTINGS = '1'
     const env = buildEnv(dataDir, 'C:/node/node.exe')
     assertEq(env.HOME, join(dataDir, 'config').replace(/\\/g, '/'), '网关 HOME 仍是便携隔离目录')
     for (const k of ['DSH_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'QODER_CONFIG_DIR', 'QODERCN_CONFIG_DIR', 'TRAE_HOME']) {
@@ -4301,10 +4303,88 @@ await r.check('H6', '0C 网关 ACP home env：6 个目录同源钉住真实 home
     }
     assertEq(env.DSH_HOME, join(homedir(), '.dsh'), 'DSH_HOME 与 H4 同源不变')
     assertEq(env.CODEX_HOME, join(homedir(), '.codex'), 'CODEX_HOME 默认用户真实 .codex')
+    assertEq(env.ACPX_CLAUDE_INCLUDE_USER_SETTINGS, undefined, '未配置 Claude 守卫 launcher 时剥离 ambient ACPX_CLAUDE_INCLUDE_USER_SETTINGS')
     assert(String(env.PATH).startsWith(dirname('C:/node/node.exe')), 'PATH 首位仍为便携 Node bin（不影响 N10）')
     // extra 显式覆盖仍最高优先级
     const overridden = buildEnv(dataDir, 'C:/node/node.exe', { CODEX_HOME: resolve(tmpdir(), 'override-codex') })
     assertEq(overridden.CODEX_HOME, resolve(tmpdir(), 'override-codex'), 'extra 覆盖优先级保持')
+    assertEq(
+      buildEnv(dataDir, 'C:/node/node.exe', { ACPX_CLAUDE_INCLUDE_USER_SETTINGS: '1' })
+        .ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+      undefined,
+      'extra 显式传入也不能绕过 Claude 守卫门禁'
+    )
+    const guardDataDir = mkdtempSync(join(tmpdir(), 'umi-claude-guard-'))
+    try {
+      const guardConfigDir = join(guardDataDir, 'config', '.openclaw')
+      const guardLauncherDir = join(guardDataDir, 'config', 'acp-harnesses')
+      mkdirSync(guardConfigDir, { recursive: true })
+      mkdirSync(guardLauncherDir, { recursive: true })
+      const guardNodePath = 'C:/node/node.exe'
+      const guardLauncherPath = join(guardLauncherDir, 'claude-agent-acp-umi-launcher.mjs')
+      const guardConfigPath = join(guardConfigDir, 'openclaw.json')
+      const guardConfig = (command, args) =>
+        JSON.stringify({
+          plugins: {
+            entries: {
+              acpx: { config: { agents: { claude: { command, args } } } }
+            }
+          }
+        })
+      writeFileSync(guardConfigPath, guardConfig(guardNodePath, [guardLauncherPath]))
+      assertEq(
+        buildEnv(guardDataDir, guardNodePath).ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+        undefined,
+        '配置指向 Umi launcher 但文件缺失时不开用户 settings 门禁'
+      )
+      writeFileSync(guardLauncherPath, '// umi-claude-launcher-v2\n// 非守卫脚本\n')
+      assertEq(
+        buildEnv(guardDataDir, guardNodePath).ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+        undefined,
+        'launcher 缺少守卫标记时不开用户 settings 门禁'
+      )
+      writeFileSync(
+        guardLauncherPath,
+        "// not-umi\n// session/set_mode\n// modeId: 'default'\n"
+      )
+      assertEq(
+        buildEnv(guardDataDir, guardNodePath).ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+        undefined,
+        'launcher 缺 Umi 首行标记时不开用户 settings 门禁'
+      )
+      writeFileSync(
+        guardLauncherPath,
+        "// umi-claude-launcher-v2\n// session/set_mode\n// modeId: 'default'\n"
+      )
+      assertEq(
+        buildEnv(guardDataDir, guardNodePath).ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+        '1',
+        '配置与文件都确认为 Umi Claude 守卫 launcher 后开启用户 settings（覆盖 ambient 1）'
+      )
+      writeFileSync(guardConfigPath, guardConfig('C:/other/node.exe', [guardLauncherPath]))
+      assertEq(
+        buildEnv(guardDataDir, guardNodePath).ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+        undefined,
+        'agents.claude.command 不是 Umi nodePath 时不开用户 settings 门禁'
+      )
+      writeFileSync(guardConfigPath, guardConfig(guardNodePath, [guardLauncherPath, '--extra']))
+      assertEq(
+        buildEnv(guardDataDir, guardNodePath).ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+        undefined,
+        'agents.claude.args 不是恰好 Umi launcher 时不开用户 settings 门禁'
+      )
+      writeFileSync(
+        guardConfigPath,
+        '\ufeff' + guardConfig(guardNodePath, [guardLauncherPath])
+      )
+      assertEq(
+        buildEnv(guardDataDir, guardNodePath).ACPX_CLAUDE_INCLUDE_USER_SETTINGS,
+        '1',
+        'openclaw.json 带 UTF-8 BOM 时门禁仍生效'
+      )
+    } finally {
+      rmSync(guardDataDir, { recursive: true, force: true })
+    }
   } finally {
     for (const k of Object.keys(prev)) {
       if (prev[k] === undefined) delete process.env[k]
@@ -4316,6 +4396,7 @@ await r.check('H6', '0C 网关 ACP home env：6 个目录同源钉住真实 home
   const extraDirs = defaultAcpExtraSearchDirs({ APPDATA: 'C:\\Roaming', LOCALAPPDATA: 'C:\\Local' })
   assert(extraDirs.some((d) => d.endsWith('npm')), 'extraDirs 含 APPDATA/npm')
   assert(extraDirs.some((d) => d.includes('TraeCLI')), 'extraDirs 含 TraeCLI bin 目录')
+  rmSync(dataDir, { recursive: true, force: true })
   return 'ACP 网关 home env ✓'
 })
 
