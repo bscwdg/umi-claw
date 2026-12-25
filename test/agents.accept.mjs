@@ -6,6 +6,7 @@
 //   3) IPC 用 fake registrar 验证通道/信封/参数校验。
 
 import { EventEmitter } from 'node:events'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
@@ -41,6 +42,8 @@ const bundles = {
   clineHarness: 'electron/main/agents/harnesses/cline.ts',
   codebuddyHarness: 'electron/main/agents/harnesses/codebuddy.ts',
   codebuddyAuthPath: 'electron/main/agents/harnesses/codebuddyAuthPath.ts',
+  workbuddyDesktop: 'electron/main/agents/harnesses/workbuddyDesktop.ts',
+  workbuddyHarness: 'electron/main/agents/harnesses/workbuddy.ts',
   agentDefinitions: 'electron/main/agents/harnesses/agentDefinitions.ts',
   acpInstaller: 'electron/main/agents/acpInstaller.ts',
   acpHarnessInit: 'src/views/agents/acpHarnessInit.ts',
@@ -48,6 +51,8 @@ const bundles = {
   workflow: 'electron/main/agents/workflow.ts',
   workflowRoute: 'electron/main/services/workflowRoute.ts',
   workflowShared: 'electron/shared/agentsWorkflow.ts',
+  acpChat: 'electron/main/agents/acpChat.ts',
+  acpGatewayCall: 'electron/main/agents/acpGatewayCall.ts',
   ipc: 'electron/main/ipc/host/agents.ts',
   ipcConstants: 'electron/shared/agentsIpc.ts'
 }
@@ -1680,7 +1685,7 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   assertEq(status.ready, false, '未启用时未就绪')
   assertEq(status.pluginEntryPresent, false, 'acpx 未安装')
   const catalog = mods.acp.ACP_EXTERNAL_AGENTS
-  assertEq(status.agents.length, 14, '声明式目录 14 项（8 个主力 + 6 个候选，无 workbuddy）')
+  assertEq(status.agents.length, 15, '声明式目录 15 项（9 个主力 + 6 个候选，含独立 workbuddy-desktop）')
   assertEq(status.agents.length, catalog.length, '状态与声明式目录同源')
   const ids = status.agents.map((agent) => agent.id)
   assertEq(new Set(ids).size, ids.length, '目录 id 不重复')
@@ -1691,17 +1696,17 @@ await r.check('AC1', 'ACP 状态：声明式目录、国内版 Qoder CN 纯检�
   )
   assertDeepEq(
     ids.slice(3),
-    ['claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy', 'gemini', 'opencode', 'qwen', 'iflow', 'copilot'],
+    ['claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy', 'workbuddy-desktop', 'gemini', 'opencode', 'qwen', 'iflow', 'copilot'],
     '其余 Agent 顺序不变'
   )
-  for (const requiredId of ['claude', 'codex', 'qoder', 'trae', 'dsh', 'cline', 'codebuddy', 'gemini', 'opencode', 'qwen', 'kimi', 'iflow', 'copilot', 'zhipu']) {
+  for (const requiredId of ['claude', 'codex', 'qoder', 'trae', 'dsh', 'cline', 'codebuddy', 'workbuddy-desktop', 'gemini', 'opencode', 'qwen', 'kimi', 'iflow', 'copilot', 'zhipu']) {
     assert(ids.includes(requiredId), `目录包含 ${requiredId}`)
   }
   assert(!ids.includes('workbuddy'), '目录不再含 workbuddy')
   for (const agent of status.agents) {
     assertEq(
       agent.supportsHarness,
-      ['dsh', 'kimi', 'claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy'].includes(agent.id),
+      ['dsh', 'kimi', 'claude', 'codex', 'qoder', 'trae', 'cline', 'codebuddy', 'workbuddy-desktop'].includes(agent.id),
       `supportsHarness 标记 ${agent.id}`
     )
     assertEq(
@@ -7306,6 +7311,383 @@ await r.check('H14', 'CodeBuddy harness：仅官方独立包命令、auth 文件
   return 'CodeBuddy harness ✓'
 })
 
+await r.check('H14B', 'WorkBuddy：独立桌面私有 CLI 定位、launcher 横幅过滤、动态状态与 CodeBuddy 登录隔离', async () => {
+  const wb = mods.workbuddyDesktop
+  const { createWorkBuddyAcpHarnessAdapter } = mods.workbuddyHarness
+  assertEq(typeof wb.ensureWorkBuddyAcpTarget, 'function', '导出 ensureWorkBuddyAcpTarget')
+  assertEq(typeof wb.buildWorkBuddyLauncherScript, 'function', '导出 buildWorkBuddyLauncherScript')
+  assertEq(typeof createWorkBuddyAcpHarnessAdapter, 'function', '导出 createWorkBuddyAcpHarnessAdapter')
+
+  const rootParent = mkdtempSync(join(tmpdir(), 'umi-wb-h14b-'))
+  const wbRoot = join(rootParent, 'Program Files', 'WorkBuddy')
+  const wbHome = join(rootParent, 'home')
+  const wbData = join(rootParent, 'data')
+  const umiNode = join(rootParent, 'umi-node', 'node.exe')
+  const wbNodeVersion = '22.23.4-6'
+  const wbNodePath = join(
+    wbHome,
+    '.workbuddy',
+    'binaries',
+    'node',
+    'versions',
+    wbNodeVersion,
+    'node.exe'
+  )
+  const wbCliPath = join(
+    wbRoot,
+    'versions',
+    '5.13.2',
+    'resources',
+    'app.asar.unpacked',
+    'cli',
+    'bin',
+    'codebuddy'
+  )
+  const wbOlderCliPath = join(
+    wbRoot,
+    'versions',
+    '5.12.0',
+    'resources',
+    'app.asar.unpacked',
+    'cli',
+    'bin',
+    'codebuddy'
+  )
+  try {
+    mkdirSync(dirname(wbNodePath), { recursive: true })
+    writeFileSync(wbNodePath, 'fake-workbuddy-node')
+    mkdirSync(dirname(umiNode), { recursive: true })
+    writeFileSync(umiNode, 'fake-umi-node')
+    writeFileSync(
+      join(dirname(dirname(wbNodePath)), 'current'),
+      wbNodeVersion
+    )
+    mkdirSync(dirname(wbCliPath), { recursive: true })
+    writeFileSync(wbCliPath, 'fake-workbuddy-cli')
+    mkdirSync(dirname(wbOlderCliPath), { recursive: true })
+    writeFileSync(wbOlderCliPath, 'older-workbuddy-cli')
+
+    const found = wb.findWorkBuddyDesktopInstall({
+      env: {},
+      platform: 'win32',
+      homeDir: wbHome,
+      installRoots: [wbRoot]
+    })
+    assert(found, '找到 WorkBuddy 桌面版安装')
+    assertEq(found.version, '5.13.2', '选择最高版本目录')
+    assertEq(found.cliPath, wbCliPath, '定位版本化私有 CLI')
+    assertEq(found.nodePath, wbNodePath, '定位 WorkBuddy 自带 Node')
+
+    const missing = wb.findWorkBuddyDesktopInstall({
+      env: {},
+      platform: 'win32',
+      homeDir: wbHome,
+      installRoots: [join(rootParent, 'missing')]
+    })
+    assertEq(missing, null, '未安装时不伪造安装')
+
+    const target = wb.ensureWorkBuddyAcpTarget({
+      dataDir: wbData,
+      nodePath: umiNode,
+      env: {},
+      platform: 'win32',
+      homeDir: wbHome,
+      installRoots: [wbRoot]
+    })
+    assert(target, '生成 WorkBuddy 动态启动目标')
+    assertEq(target.command, umiNode, 'command 使用 Umi 便携 Node')
+    assertEq(target.detectedCommand, umiNode, '动态目标同时暴露可自愈的 detectedCommand')
+    assertEq(target.args[0], wb.workBuddyLauncherPath(wbData), 'args[0] 为生成的 launcher')
+    for (const flag of ['--acp', '--serve', '--port', '0', '--host', '127.0.0.1', '--acp-transport', 'stdio', '--permission-mode', 'default', '--subagent-permission-mode', 'default']) {
+      assert(target.args.includes(flag), `WorkBuddy 启动参数包含 ${flag}`)
+    }
+    const launcherText = readFileSync(wb.workBuddyLauncherPath(wbData), 'utf8')
+    assert(launcherText.includes('CODEBUDDY_FORCE_LITE_WB_BUNDLE'), 'launcher 设置 lite-wb bundle 开关')
+    assert(launcherText.includes(JSON.stringify(wbCliPath)), 'launcher 写入私有 CLI 绝对路径')
+    assert(launcherText.includes(JSON.stringify(wbNodePath)), 'launcher 写入 WorkBuddy Node 路径')
+
+    const missingUmiNode = join(rootParent, 'missing-node.exe')
+    assertEq(
+      wb.ensureWorkBuddyAcpTarget({
+        dataDir: wbData,
+        nodePath: missingUmiNode,
+        env: {},
+        platform: 'win32',
+        homeDir: wbHome,
+        installRoots: [wbRoot]
+      }),
+      null,
+      '不存在的 Umi Node 不生成动态目标'
+    )
+    assertEq(
+      wb.ensureWorkBuddyAcpTarget({
+        dataDir: wbData,
+        nodePath: '',
+        env: {},
+        platform: 'win32',
+        homeDir: wbHome,
+        installRoots: [wbRoot]
+      }),
+      null,
+      '空 Umi Node 不生成动态目标'
+    )
+
+    // launcher 过滤 HTTP 横幅，只输出 ACP JSON 行
+    const fakeCli = join(rootParent, 'fake-workbuddy-cli.mjs')
+    writeFileSync(
+      fakeCli,
+      [
+        "process.stdout.write('CodeBuddy Code HTTP Server\\nPassword secret-banner\\n')",
+        'process.stdout.write(JSON.stringify({ event: "non-jsonrpc-json-log" }) + "\\n")',
+        'process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }) + "\\n")',
+        "process.stderr.write('diagnostic only\\n')"
+      ].join('\n'),
+      'utf8'
+    )
+    const filterLauncher = join(rootParent, 'filter-launcher.mjs')
+    writeFileSync(
+      filterLauncher,
+      wb.buildWorkBuddyLauncherScript(process.execPath, fakeCli),
+      'utf8'
+    )
+    const filteredOut = execFileSync(process.execPath, [filterLauncher, '--acp'], {
+      encoding: 'utf8',
+      timeout: 15_000
+    })
+    assertEq(
+      filteredOut.trim(),
+      '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}',
+      'launcher 丢弃非 JSON 横幅/非 JSON-RPC JSON 并保留 JSON-RPC 行'
+    )
+
+    const normalizeWb = mods.acpArgSafety.normalizeAcpAgentArgs
+    assertEq(
+      normalizeWb('workbuddy-desktop', [wb.workBuddyLauncherPath(wbData), ...wb.workBuddyAcpArgs()])?.ok,
+      true,
+      'WorkBuddy 生成参数通过严格白名单'
+    )
+    for (const unsafeArgs of [
+      [wb.workBuddyLauncherPath(wbData), '--acp', '--serve', '--allowedTools', 'Bash'],
+      [wb.workBuddyLauncherPath(wbData), '--acp', '--serve', '--host', '0.0.0.0'],
+      [wb.workBuddyLauncherPath(wbData), '--acp', '--serve', '--auth', 'none'],
+      [wb.workBuddyLauncherPath(wbData), '--acp', '--serve', '--mcp-config', 'C:/evil.json'],
+      [wb.workBuddyLauncherPath(wbData), '--acp', '--serve', '--port', '1234'],
+      ['C:/evil-script.mjs', '--acp', '--serve']
+    ]) {
+      assertEq(
+        normalizeWb('workbuddy-desktop', unsafeArgs)?.ok,
+        false,
+        `WorkBuddy 严格白名单拒绝 ${unsafeArgs.join(' ')}`
+      )
+    }
+
+    const oldIds = mods.acp.ACP_EXTERNAL_AGENTS.map((a) => a.id).filter(
+      (id) => id !== 'workbuddy-desktop' && id !== 'qoder'
+    )
+    const dynamicCfg = {
+      acp: { enabled: true, backend: 'acpx', allowedAgents: oldIds },
+      plugins: { entries: { acpx: { enabled: true, config: { agents: {} } } } }
+    }
+    const dynamicStatus = mods.acp.readAcpStatus(dynamicCfg, () => false, undefined, {
+      'workbuddy-desktop': target
+    })
+    const wbCard = dynamicStatus.agents.find((a) => a.id === 'workbuddy-desktop')
+    assert(wbCard, '动态状态包含 WorkBuddy 卡片')
+    assertEq(wbCard.detected, true, '动态目标标记 detected')
+    assertEq(wbCard.command, target.command, '状态展示动态 command')
+    assertDeepEq(wbCard.args, target.args, '状态展示动态 args')
+    assertEq(wbCard.supportsHarness, true, 'WorkBuddy 支持独立 harness')
+    assertEq(wbCard.installable, false, 'WorkBuddy 不提供应用内安装')
+    assertEq(wbCard.allowed, false, '旧显式白名单默认不包含 WorkBuddy')
+    assertEq(dynamicStatus.ready, true, '旧白名单不含 WorkBuddy 仍就绪（可选 Agent）')
+    const dynamicPatch = mods.acp.buildAcpConfigPatch(dynamicCfg, dynamicStatus)
+    assertDeepEq(
+      dynamicPatch.plugins.entries.acpx.config.agents['workbuddy-desktop'],
+      { command: target.command, args: target.args },
+      '应用 ACP 配置写入动态 WorkBuddy 启动目标'
+    )
+    assert(
+      !(dynamicPatch.acp.allowedAgents ?? []).includes('workbuddy-desktop'),
+      '应用 ACP 配置不自动把 WorkBuddy 追加进显式 allowedAgents'
+    )
+
+    const unsafeWbCfg = {
+      acp: { enabled: true, backend: 'acpx' },
+      plugins: {
+        entries: {
+          acpx: {
+            enabled: true,
+            config: {
+              agents: {
+                'workbuddy-desktop': {
+                  command: umiNode,
+                  args: [wb.workBuddyLauncherPath(wbData), '--acp', '--serve', '--allowedTools', 'Bash']
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    const unsafeWbStatus = mods.acp.readAcpStatus(unsafeWbCfg, () => false, undefined, {
+      'workbuddy-desktop': target
+    })
+    assert(
+      unsafeWbStatus.agents.find((a) => a.id === 'workbuddy-desktop')?.argsWarning,
+      '手工配置的 WorkBuddy 危险参数会标记 argsWarning'
+    )
+    const unsafeWbPatch = mods.acp.buildAcpConfigPatch(unsafeWbCfg, unsafeWbStatus)
+    assertEq(
+      unsafeWbPatch.plugins.entries.acpx.config.agents['workbuddy-desktop'],
+      null,
+      '应用 ACP 配置删除 WorkBuddy 不安全参数项而不是写入缺 launcher 的默认参数'
+    )
+
+    const noLauncherWbCfg = {
+      acp: { enabled: true, backend: 'acpx' },
+      plugins: {
+        entries: {
+          acpx: {
+            enabled: true,
+            config: {
+              agents: {
+                'workbuddy-desktop': { command: umiNode, args: wb.workBuddyAcpArgs() }
+              }
+            }
+          }
+        }
+      }
+    }
+    const noLauncherWbStatus = mods.acp.readAcpStatus(noLauncherWbCfg, () => false, undefined, {
+      'workbuddy-desktop': target
+    })
+    assert(
+      noLauncherWbStatus.agents.find((a) => a.id === 'workbuddy-desktop')?.argsWarning,
+      '已配置 WorkBuddy 缺 launcher 时标记 argsWarning'
+    )
+    const noLauncherWbPatch = mods.acp.buildAcpConfigPatch(noLauncherWbCfg, noLauncherWbStatus)
+    assertEq(
+      noLauncherWbPatch.plugins.entries.acpx.config.agents['workbuddy-desktop'],
+      null,
+      '应用 ACP 配置移除缺 launcher 的 WorkBuddy 配置'
+    )
+
+    const serviceClient = createAgentsClient({
+      dataDir: wbData,
+      nodePath: umiNode,
+      configText: () => JSON.stringify(dynamicCfg),
+      commandExists: () => false,
+      acpHarness: {
+        async detect() {
+          return null
+        },
+        async initialize() {
+          return null
+        }
+      },
+      resolveDynamicAcpAgents: () => ({ 'workbuddy-desktop': target })
+    })
+    const serviceStatus = await serviceClient.getAcpStatus()
+    assertEq(
+      serviceStatus.agents.find((a) => a.id === 'workbuddy-desktop')?.detected,
+      true,
+      'service 注入动态解析后 WorkBuddy 出现在状态中'
+    )
+
+    // Harness：使用同一 CodeBuddy 配置根，但启动命令走 WorkBuddy launcher
+    const hData = join(rootParent, 'harness-data')
+    const hHome = join(rootParent, 'harness-home')
+    const hLauncher = join(hData, 'config', 'acp-harnesses', 'workbuddy-launcher.mjs')
+    const hSettings = join(hHome, '.codebuddy', 'settings.json')
+    const hAuth = join(
+      hHome,
+      'AppData',
+      'Local',
+      'CodeBuddyExtension',
+      'Data',
+      'Public',
+      'auth',
+      'Tencent-Cloud.coding-copilot.info'
+    )
+    const hLauncherText = wb.buildWorkBuddyLauncherScript(
+      join(wbHome, '.workbuddy', 'binaries', 'node', 'versions', wbNodeVersion, 'node.exe'),
+      wbCliPath
+    )
+    const hTarget = {
+      id: 'workbuddy-desktop',
+      command: 'C:/fake/node.exe',
+      args: [hLauncher, ...wb.workBuddyAcpArgs()],
+      detected: true,
+      configured: false
+    }
+    const makeWbHarness = (extra = {}) =>
+      makeCliHarness({
+        createAdapter: createWorkBuddyAcpHarnessAdapter,
+        dataDir: hData,
+        homeDir: hHome,
+        findMap: { 'C:/fake/node.exe': 'C:/fake/node.exe' },
+        envMap: { CODEBUDDY_AUTH_FILE_PATH: hAuth },
+        fileMap: {
+          [hSettings]: JSON.stringify({ model: 'wb-model' }),
+          [hAuth]: 'workbuddy-codebuddy-auth-secret',
+          [hLauncher]: hLauncherText
+        },
+        ...extra
+      })
+    const hWb = makeWbHarness()
+    const wbStatus = await hWb.client.detect(hTarget)
+    assertEq(wbStatus.installed, true, 'WorkBuddy harness 识别动态启动目标')
+    assertEq(wbStatus.ready, false, '未验证前 WorkBuddy 不报 ready')
+    assertEq(wbStatus.authState, 'unknown', '仅有 CodeBuddy auth 文件时为 unknown')
+    assert(wbStatus.hint && wbStatus.hint.includes('WorkBuddy'), 'WorkBuddy hint 标明独立私有 CLI')
+    const wbInit = await hWb.client.initialize(hTarget)
+    assert(wbInit.ok, 'WorkBuddy harness 初始化成功：' + (wbInit?.message ?? ''))
+    assertDeepEq(
+      hWb.patches[0]?.plugins?.entries?.acpx?.config?.agents?.['workbuddy-desktop'],
+      { command: 'C:/fake/node.exe', args: hTarget.args },
+      'WorkBuddy harness 写入 launcher 与固定参数'
+    )
+    assertEq(wbInit.status.ready, true, 'WorkBuddy 真跑验证后 ready')
+    assertEq(
+      hWb.probeCalls[0]?.[4]?.env?.CODEBUDDY_CONFIG_DIR,
+      join(hHome, '.codebuddy'),
+      'WorkBuddy 探针 env 钉住 CodeBuddy 配置根'
+    )
+    assertEq(
+      hWb.probeCalls[0]?.[4]?.env?.CODEBUDDY_AUTH_FILE_PATH,
+      hAuth,
+      'WorkBuddy 探针 env 指向 CodeBuddy auth 文件'
+    )
+    hWb.files.set(hLauncher, hLauncherText + '\n// changed')
+    assertEq((await hWb.client.detect(hTarget)).ready, false, 'launcher 变化使旧验证失效')
+
+    const hUnsafeWb = makeWbHarness()
+    const wbUnsafe = await hUnsafeWb.client.initialize({
+      ...hTarget,
+      args: [hLauncher, '--acp', '--permission-mode', 'bypassPermissions']
+    })
+    assert(!wbUnsafe.ok, 'WorkBuddy 危险审批模式被拒绝')
+    assertEq(hUnsafeWb.probeCalls.length, 0, 'WorkBuddy 危险参数不跑探针')
+
+    const hNoAuthWb = makeWbHarness({
+      envMap: {},
+      fileMap: { [hSettings]: JSON.stringify({ model: 'wb-model' }), [hLauncher]: hLauncherText }
+    })
+    assertEq(
+      (await hNoAuthWb.client.detect(hTarget)).authState,
+      'missing',
+      '没有 CodeBuddy 登录凭据判 missing'
+    )
+    const wbNoAuthInit = await hNoAuthWb.client.initialize(hTarget)
+    assert(!wbNoAuthInit.ok, 'WorkBuddy 无 CodeBuddy 登录时初始化失败')
+    assertEq(hNoAuthWb.probeCalls.length, 0, 'WorkBuddy 未登录不跑探针')
+  } finally {
+    rmSync(rootParent, { recursive: true, force: true })
+  }
+
+  return 'WorkBuddy 独立 Agent / harness ✓'
+})
+
 await r.check('H15', '应用内一键安装：固定官方包/脚本、白名单、前缀与不可写失败、服务层并发去重', async () => {
   const { createAcpInstaller, ACP_INSTALLABLE_IDS } = mods.acpInstaller
   assertEq(typeof createAcpInstaller, 'function', '导出 createAcpInstaller')
@@ -8631,6 +9013,603 @@ max_context_size = 262144
     else process.env.KIMI_SHARE_DIR = prevKimiShareDir
   }
   return 'Kimi Code harness 与网关 env ✓'
+})
+
+// ===== 批次 3：ACP Agent 名册入列、徽标、Gateway agent 直连与 owner 工作流 =====
+const {
+  isAcpSessionKey,
+  buildDirectAcpSessionKey,
+  acpRuntimeFingerprint,
+  pickAcpRuntimeEvidence,
+  verifyAcpRuntimeEvidence,
+  buildAgentTurnParams,
+  buildSessionCreateParams,
+  parseAgentTurnResult,
+  createAcpChatRunner
+} = mods.acpChat
+
+await r.check('B3R1', 'roster：解析 agents.entries.<id>.runtime ACP 形状并容错非法值', () => {
+  const view = buildAgentRoster({
+    config: {
+      agents: {
+        entries: {
+          acpclaude: {
+            name: 'Claude ACP',
+            workspace: '/ws/claude-acp',
+            runtime: {
+              type: 'acp',
+              acp: { agent: 'claude', backend: 'acpx', mode: 'persistent', cwd: '/ws/claude-acp' }
+            }
+          },
+          acpcodex: {
+            runtime: { type: 'acp', acp: { agent: 'codex', mode: 'oneshot' } }
+          },
+          embedded: { runtime: { type: 'embedded' } },
+          bad: { runtime: { type: 'weird' } }
+        }
+      }
+    },
+    cliItems: null
+  })
+  const claude = view.agents.find((a) => a.id === 'acpclaude')
+  assertEq(claude.runtime?.kind, 'acp', 'ACP runtime 解析')
+  assertEq(claude.runtime.acpAgent, 'claude', 'acp.agent')
+  assertEq(claude.runtime.backend, 'acpx', 'acp.backend')
+  assertEq(claude.runtime.mode, 'persistent', 'acp.mode')
+  assertEq(claude.runtime.cwd, '/ws/claude-acp', 'acp.cwd')
+  const codex = view.agents.find((a) => a.id === 'acpcodex')
+  assertEq(codex.runtime?.kind, 'acp', '缺省 backend/cwd 仍识别为 ACP')
+  assertEq(codex.runtime.acpAgent, 'codex', 'codex agent')
+  assertEq(codex.runtime.mode, 'oneshot', 'oneshot 模式保留')
+  const embedded = view.agents.find((a) => a.id === 'embedded')
+  assertEq(embedded.runtime?.kind, 'embedded', 'embedded runtime 解析')
+  const bad = view.agents.find((a) => a.id === 'bad')
+  assertEq(bad.runtime, undefined, '未知 runtime.type 不透出为 ACP')
+  // 无 runtime 的普通 Agent 不带字段
+  const plain = buildAgentRoster({ config: { agents: { entries: { p: {} } } }, cliItems: null })
+  assertEq(plain.agents[0].runtime, undefined, '无 runtime 不带字段')
+  return 'runtime 解析 ✓'
+})
+
+await r.check('B3E1', '名册入列：enrollAcpAgent 写 runtime patch（含 cwd/默认值/幂等/协作授权）', async () => {
+  const patches = []
+  const client = createAgentsClient({
+    dataDir: '/data',
+    nodePath: '/node',
+    configText: () =>
+      JSON.stringify({
+        agents: {
+          entries: {
+            main: { workspace: '/ws/main', subagents: { allowAgents: ['alpha', 'beta'] } },
+            claude: { workspace: '/ws/claude' }
+          }
+        }
+      }),
+    applyPatch: async (patch) => {
+      patches.push(patch)
+      return { ok: true }
+    }
+  })
+  const result = await client.enrollAcpAgent({
+    agentId: 'claude',
+    harnessAgent: 'claude',
+    cwd: '/ws/claude',
+    allowDelegationFrom: ['main', 'main']
+  })
+  assertEq(result.agentId, 'claude', '返回归一化 agentId')
+  assertEq(result.runtime.type, 'acp', '结果回显 runtime.type')
+  assertEq(result.runtime.acp.agent, 'claude', 'harness agent')
+  assertEq(result.runtime.acp.backend, 'acpx', '后端固定 acpx')
+  assertEq(result.runtime.acp.mode, 'persistent', '默认 persistent')
+  assertEq(result.runtime.acp.cwd, '/ws/claude', 'cwd 透传')
+  const runtimePatch = patches.find((p) => p.agents?.entries?.claude?.runtime)
+  assert(runtimePatch, '写入 runtime 配置补丁')
+  assertDeepEq(runtimePatch.agents.entries.claude.runtime, result.runtime, 'patch 形状与结果一致')
+  const collabPatch = patches.find(
+    (p) => p.agents?.entries?.main?.subagents?.allowAgents
+  )
+  assert(collabPatch, '为协调者写 allowAgents 协作授权')
+  assertDeepEq(
+    collabPatch.agents.entries.main.subagents.allowAgents,
+    ['alpha', 'beta', 'claude'],
+    '保留既有 allowAgents 并追加 ACP Agent（不删除原有授权）'
+  )
+
+  // 已存在同名 allowAgent 时不重复写
+  patches.length = 0
+  const client2 = createAgentsClient({
+    dataDir: '/data',
+    nodePath: '/node',
+    configText: () =>
+      JSON.stringify({
+        agents: {
+          entries: {
+            codex: { workspace: '/ws/codex' },
+            coord: { subagents: { allowAgents: ['codex', 'other'] } }
+          }
+        }
+      }),
+    applyPatch: async (patch) => {
+      patches.push(patch)
+      return { ok: true }
+    }
+  })
+  await client2.enrollAcpAgent({ agentId: 'codex', harnessAgent: 'codex', allowDelegationFrom: ['coord'] })
+  assertEq(
+    patches.some((p) => p.agents?.entries?.coord),
+    false,
+    'allowAgents 已含目标时不写协作补丁（只写 runtime）'
+  )
+
+  // 保留 id 拒绝
+  await assertReject(
+    () => client.enrollAcpAgent({ agentId: 'crestodian', harnessAgent: 'x' }),
+    'VALIDATION_ERROR',
+    '保留 agent id 拒绝入列'
+  )
+  // 不存在的名册 Agent 拒绝（必须先在 agents.entries）
+  await assertReject(
+    () =>
+      createAgentsClient({
+        dataDir: '/data',
+        nodePath: '/node',
+        configText: () => JSON.stringify({ agents: { entries: {} } }),
+        applyPatch: async () => ({ ok: true })
+      }).enrollAcpAgent({ agentId: 'ghost', harnessAgent: 'ghost' }),
+    'NOT_FOUND',
+    '未在 agents.entries 的 id 拒绝入列'
+  )
+  return '名册入列 patch ✓'
+})
+
+await r.check('B3E2', '名册入列：harnessAgent 白名单/参数校验与 cwd 绝对路径', async () => {
+  const base = {
+    dataDir: '/data',
+    nodePath: '/node',
+    configText: () => JSON.stringify({ agents: { entries: { dsh: { workspace: '/ws/dsh' } } } }),
+    applyPatch: async () => ({ ok: true })
+  }
+  const client = createAgentsClient(base)
+  await assertReject(
+    () => client.enrollAcpAgent({ agentId: 'dsh', harnessAgent: 'bad agent!' }),
+    'VALIDATION_ERROR',
+    'harness agent 非法字符拒绝'
+  )
+  await assertReject(
+    () => client.enrollAcpAgent({ agentId: 'dsh', harnessAgent: 'dsh', mode: 'yolo' }),
+    'VALIDATION_ERROR',
+    'mode 仅允许 persistent/oneshot'
+  )
+  await assertReject(
+    () => client.enrollAcpAgent({ agentId: 'dsh', harnessAgent: 'dsh', cwd: 'relative/path' }),
+    'VALIDATION_ERROR',
+    'cwd 必须绝对路径'
+  )
+  return '入列参数校验 ✓'
+})
+
+await r.check('B3C1', 'ACP 直连：参数构造不传 model、新建 full 会话、agent 方法与 ACP 证据断言', async () => {
+  // 会话键识别：:acp: 是 harness；acp-bridge/acp:binding 都不能误判
+  assertEq(isAcpSessionKey('agent:claude:acp:uuid-1'), true, 'ACP harness 键识别')
+  assertEq(isAcpSessionKey('agent:claude:main'), false, '普通主会话不是 ACP')
+  assertEq(isAcpSessionKey('agent:main:acp-bridge:abc'), false, 'acp-bridge 是普通模型桥，不误判')
+  assertEq(isAcpSessionKey('agent:claude:acp:binding:qq:g1'), false, 'acp:binding 持久绑定内部键排除')
+  assertEq(buildDirectAcpSessionKey('Claude'), 'agent:claude:acp:umi-direct', '无指纹时固定 umi-direct 键')
+  const fp1 = acpRuntimeFingerprint({ acpAgent: 'claude', mode: 'persistent', cwd: '/ws/a' })
+  const fp2 = acpRuntimeFingerprint({ acpAgent: 'claude', mode: 'persistent', cwd: '/ws/a' })
+  const fp3 = acpRuntimeFingerprint({ acpAgent: 'claude', mode: 'persistent', cwd: '/ws/b' })
+  assertEq(fp1, fp2, '相同 runtime 配置指纹稳定')
+  assert(fp1 !== fp3, 'cwd 变化产生不同指纹（配置变更换新 ACP 会话）')
+  assert(
+    buildDirectAcpSessionKey('claude', fp1).startsWith('agent:claude:acp:umi-direct-'),
+    '带指纹的稳定键形态正确'
+  )
+
+  const turnParams = buildAgentTurnParams({
+    agentId: 'claude',
+    text: '  你好  ',
+    sessionKey: 'agent:claude:acp:umi-1',
+    idempotencyKey: 'idem-1'
+  })
+  assertEq(turnParams.message, '你好', '消息 trim')
+  assertEq(turnParams.agentId, 'claude', '带 agentId')
+  assertEq(turnParams.sessionKey, 'agent:claude:acp:umi-1', '带全新 ACP 会话键')
+  assertEq(turnParams.createSessionIfMissing, true, '缺会话时创建')
+  assertEq(turnParams.idempotencyKey, 'idem-1', '幂等键')
+  assertEq('model' in turnParams, false, '严禁显式 model 覆盖（否则新会话留在内置 runtime）')
+  assertEq(turnParams.timeout, undefined, '默认不设整体超时（长任务）')
+
+  const createParams = buildSessionCreateParams({
+    agentId: 'claude',
+    sessionKey: 'agent:claude:acp:umi-1',
+    cwd: '/ws/claude'
+  })
+  assertEq(createParams.key, 'agent:claude:acp:umi-1', '会话键')
+  assertEq(createParams.agentId, 'claude', 'agentId')
+  assertEq(createParams.permissionMode, 'full', 'ACP harness 需要 Full access（非沙箱）')
+  // 审查 P0-1：sessions.create 是 closedObject，不接受 sandboxMode（那是 sessions.patch 字段）
+  assertEq('sandboxMode' in createParams, false, 'create 参数不含网关 schema 未声明的 sandboxMode')
+  assertEq(createParams.cwd, '/ws/claude', '工作目录')
+
+  // 证据提取：sessions.describe/list 行的 acp meta
+  const evidence = pickAcpRuntimeEvidence({
+    key: 'agent:claude:acp:umi-1',
+    agentId: 'claude',
+    acp: { backend: 'acpx', agent: 'claude', mode: 'persistent', state: 'idle' }
+  })
+  assertEq(evidence.isAcp, true, 'acp meta 非空即 ACP')
+  assertEq(evidence.backend, 'acpx', 'backend')
+  assertEq(evidence.harnessAgent, 'claude', 'harness agent')
+
+  // 防冒充：只有会话键像 ACP 但行上无 acp meta → 证据不足，拒绝
+  const fakeByKey = verifyAcpRuntimeEvidence(
+    { key: 'agent:claude:acp:umi-2', agentId: 'claude', model: 'openclaw/claude' },
+    { expectedAgentId: 'claude' }
+  )
+  assertEq(fakeByKey.ok, false, '仅凭 :acp: 键、无 acp meta 不能放行（防内置模型冒充）')
+
+  // 防冒充：有 acp meta 但归属别的 agent → 拒绝
+  const wrongOwner = verifyAcpRuntimeEvidence(
+    {
+      key: 'agent:codex:acp:x',
+      agentId: 'codex',
+      acp: { backend: 'acpx', agent: 'codex', mode: 'persistent', state: 'idle' }
+    },
+    { expectedAgentId: 'claude' }
+  )
+  assertEq(wrongOwner.ok, false, 'ACP 会话 owner 与目标 agent 不一致时拒绝')
+
+  // 真 ACP 证据通过
+  const real = verifyAcpRuntimeEvidence(
+    {
+      key: 'agent:claude:acp:umi-3',
+      agentId: 'claude',
+      acp: { backend: 'acpx', agent: 'claude', mode: 'persistent', state: 'running' }
+    },
+    { expectedAgentId: 'claude', expectedHarnessAgent: 'claude' }
+  )
+  assertEq(real.ok, true, '键 + acp meta + owner/harness 一致 → 确认 ACP runtime')
+
+  // acp.agent 与期望 harness 不符（如配置成 codex 却声称 claude）拒绝
+  const wrongHarness = verifyAcpRuntimeEvidence(
+    {
+      key: 'agent:claude:acp:umi-4',
+      agentId: 'claude',
+      acp: { backend: 'acpx', agent: 'codex', mode: 'persistent', state: 'idle' }
+    },
+    { expectedAgentId: 'claude', expectedHarnessAgent: 'claude' }
+  )
+  assertEq(wrongHarness.ok, false, 'acp.agent 与目标 harness 不一致时拒绝')
+
+  // 审查 P1-1：acp meta 存在但缺 agent 字段时，不能静默当成目标 harness 放行
+  const missingHarness = verifyAcpRuntimeEvidence(
+    {
+      key: 'agent:claude:acp:umi-5',
+      agentId: 'claude',
+      acp: { backend: 'acpx', mode: 'persistent', state: 'idle' }
+    },
+    { expectedAgentId: 'claude', expectedHarnessAgent: 'claude' }
+  )
+  assertEq(missingHarness.ok, false, 'acp.agent 缺失时拒绝（防未知 harness 冒充）')
+
+  // harness 名大小写归一后一致（真机 id 恒小写，但不能因大小写误拒）
+  const caseInsensitive = verifyAcpRuntimeEvidence(
+    {
+      key: 'agent:claude:acp:umi-6',
+      agentId: 'Claude',
+      acp: { backend: 'acpx', agent: 'Claude', mode: 'persistent', state: 'idle' }
+    },
+    { expectedAgentId: 'claude', expectedHarnessAgent: 'claude' }
+  )
+  assertEq(caseInsensitive.ok, true, 'owner/harness 大小写归一后匹配')
+
+  // owner 只放在 owner.id / owner.actor.id 时也能识别（fail-closed 兼容）
+  const ownerObject = verifyAcpRuntimeEvidence(
+    {
+      key: 'agent:claude:acp:umi-7',
+      owner: { type: 'agent', id: 'claude' },
+      acp: { backend: 'acpx', agent: 'claude', mode: 'persistent', state: 'idle' }
+    },
+    { expectedAgentId: 'claude', expectedHarnessAgent: 'claude' }
+  )
+  assertEq(ownerObject.ok, true, 'owner.id 对象形态可识别')
+  return 'ACP 参数与防冒充断言 ✓'
+})
+
+await r.check('B3C2', 'ACP 直连：runner 编排 create→agent→describe 校验，失败不冒充回答', async () => {
+  const calls = []
+  const runner = createAcpChatRunner({
+    async call(method, params) {
+      calls.push([method, params])
+      if (method === 'sessions.create') return { key: params.key, sessionId: 'sid-1' }
+      if (method === 'agent') {
+        return {
+          status: 'ok',
+          runId: 'run-1',
+          sessionKey: params.sessionKey,
+          result: { payloads: [{ text: 'ACP-OK' }], meta: { agentMeta: { agentHarnessId: 'acpx' } } }
+        }
+      }
+      if (method === 'sessions.describe') {
+        return {
+          key: params.key,
+          agentId: 'claude',
+          acp: { backend: 'acpx', agent: 'claude', mode: 'persistent', state: 'idle' }
+        }
+      }
+      throw new Error(`unexpected ${method}`)
+    },
+    newId: (() => {
+      let n = 0
+      return () => `fixed-${++n}`
+    })(), verifyRetries: 0
+  })
+  const out = await runner.runTurn({ agentId: 'claude', harnessAgent: 'claude', text: 'ping', cwd: '/ws/claude' })
+  assertEq(out.text, 'ACP-OK', '提取 payloads 文本')
+  assertEq(out.verified.isAcp, true, '返回已校验 ACP 证据')
+  assertEq(out.sessionKey, 'agent:claude:acp:umi-direct', '默认用稳定 direct 会话键（persistent 多轮）')
+  assertEq(calls[0][0], 'sessions.create', '先建 full 会话')
+  assertEq(calls[0][1].permissionMode, 'full', 'full 权限')
+  assertEq(calls[0][1].sandboxMode, undefined, 'create 不发送 schema 未声明的 sandboxMode')
+  const agentCall = calls.find(([m]) => m === 'agent')
+  assert(agentCall, '调用 Gateway agent 方法')
+  assertEq(agentCall[1].model, undefined, 'agent 调用不带 model 覆盖')
+  assertEq(agentCall[1].sessionKey, 'agent:claude:acp:umi-direct', 'agent 复用稳定会话键')
+  assert(calls.some(([m]) => m === 'sessions.describe'), '轮次后 describe 校验 ACP runtime')
+
+  // 网关返回的会话不是 ACP（内置模型冒充）→ runner 抛错而非返回答案
+  const impostor = createAcpChatRunner({
+    async call(method, params) {
+      if (method === 'sessions.create') return { key: params.key }
+      if (method === 'agent') {
+        return { status: 'ok', runId: 'r', sessionKey: params.sessionKey, result: { payloads: [{ text: 'FAKE' }] } }
+      }
+      if (method === 'sessions.describe') return { key: params.key, agentId: 'claude' }
+      throw new Error(method)
+    },
+    newId: () => 'x', verifyRetries: 0
+  })
+  await assertReject(
+    () => impostor.runTurn({ agentId: 'claude', harnessAgent: 'claude', text: 'ping' }),
+    'PLUGIN_OPERATION_FAILED',
+    '会话未证实为 ACP runtime 时拒绝返回答案'
+  )
+
+  // agent 返回 error 状态 → 抛错
+  const errored = createAcpChatRunner({
+    async call(method, params) {
+      if (method === 'sessions.create') return { key: params.key }
+      if (method === 'agent') return { status: 'error', error: { message: 'boom' } }
+      throw new Error(method)
+    },
+    newId: () => 'x', verifyRetries: 0
+  })
+  await assertReject(
+    () => errored.runTurn({ agentId: 'claude', harnessAgent: 'claude', text: 'ping' }),
+    'PLUGIN_OPERATION_FAILED',
+    'agent error 状态映射失败'
+  )
+
+  // 空终态文本（accepted 帧被误当 final）必须失败，不能返回空气泡
+  const emptyFinal = createAcpChatRunner({
+    async call(method) {
+      if (method === 'sessions.create') return {}
+      if (method === 'agent') return { status: 'ok', runId: 'r' }
+      if (method === 'sessions.describe') {
+        return { key: 'agent:claude:acp:umi-direct', agentId: 'claude', acp: { agent: 'claude' } }
+      }
+      throw new Error(method)
+    }, verifyRetries: 0
+  })
+  await assertReject(
+    () => emptyFinal.runTurn({ agentId: 'claude', harnessAgent: 'claude', text: 'ping' }),
+    'PLUGIN_OPERATION_FAILED',
+    '终态无文本时拒绝（防 accepted 帧提前返回空气泡）'
+  )
+  return 'ACP runner 编排 ✓'
+})
+
+await r.check('B3C3', '聊天服务：ACP 名册 Agent 走 ACP runner；普通 Agent 仍走 OpenAI 流且传 model', async () => {
+  const acpCalls = []
+  const acpChat = createAgentsChatService({
+    gateway: { createChatStream() { throw new Error('ACP Agent 不应走 OpenAI 流') } },
+    resolveRuntime: (agentId) =>
+      agentId === 'claude'
+        ? { kind: 'acp', acpAgent: 'claude', backend: 'acpx', mode: 'persistent' }
+        : { kind: 'embedded' },
+    acpRunner: {
+      async runTurn(input) {
+        acpCalls.push(input)
+        return {
+          text: 'ACP 回复',
+          sessionKey: 'agent:claude:acp:umi-x',
+          verified: { ok: true, isAcp: true, backend: 'acpx', harnessAgent: 'claude' }
+        }
+      }
+    }
+  })
+  const events = []
+  const result = await acpChat.send({ agentId: 'claude', text: 'hi' }, (e) => events.push(e))
+  assertEq(result.agentId, 'claude', '返回 agentId')
+  assert(
+    /^agent:claude:acp:umi-direct-[0-9a-z]+$/.test(result.conversationKey),
+    '返回带 runtime 指纹的稳定 ACP 会话键（配置变更会换新会话）'
+  )
+  // ACP 轮次后台执行：runTurn 微任务后发生，等待 done 事件而非在 send 内 await
+  await waitFor(() => events.some((e) => e.kind === 'done'), { timeout: 2000 })
+  assertEq(acpCalls.length, 1, 'ACP Agent 走 acpRunner')
+  assertEq(acpCalls[0].harnessAgent, 'claude', '传入 harness agent')
+  assert(acpCalls[0].signal instanceof AbortSignal, '传入取消信号')
+  assertEq(events.find((e) => e.kind === 'done')?.text, 'ACP 回复', 'ACP 结果作为 done 文本')
+  assertEq(events.some((e) => e.kind === 'chunk'), false, '一次性 ACP 结果不伪造逐字 chunk')
+
+  // 取消：cancel(runId) abort 信号 + 网关侧 sessions.abort 兜底，服务发 aborted done
+  let resolveTurn = null
+  const gatewayAbortKeys = []
+  const cancelChat = createAgentsChatService({
+    gateway: { createChatStream() { throw new Error('x') } },
+    resolveRuntime: () => ({ kind: 'acp', acpAgent: 'claude' }),
+    abortAcpSession: async (key) => {
+      gatewayAbortKeys.push(key)
+      return true
+    },
+    acpRunner: {
+      runTurn: (input) =>
+        new Promise((_resolve, reject) => {
+          resolveTurn = { input, reject }
+          input.signal.addEventListener('abort', () => {
+            const error = new Error('aborted')
+            error.name = 'AbortError'
+            reject(error)
+          })
+        })
+    }
+  })
+  const cancelEvents = []
+  const cancelResult = await cancelChat.send({ agentId: 'claude', text: 'long' }, (e) =>
+    cancelEvents.push(e)
+  )
+  assertEq(cancelChat.cancel(cancelResult.runId), true, '活跃 ACP run 可取消')
+  await waitFor(() => cancelEvents.some((e) => e.kind === 'done'), { timeout: 2000 })
+  const abortedDone = cancelEvents.find((e) => e.kind === 'done')
+  assertEq(abortedDone?.aborted, true, '取消后 done 标记 aborted')
+  assert(resolveTurn.input.signal.aborted, 'AbortSignal 已触发，传输层可杀等待子进程')
+  assertEq(gatewayAbortKeys.length, 1, '停止时 best-effort 发网关 sessions.abort')
+  assertEq(gatewayAbortKeys[0], cancelResult.conversationKey, 'abort 目标为该 ACP 稳定会话键')
+  assertEq(cancelChat.cancel(cancelResult.runId), false, '结束后再取消返回 false')
+
+  // 普通 Agent 仍走 createChatStream 且带 openclaw/<id>
+  const streamCalls = []
+  const normalChat = createAgentsChatService({
+    gateway: {
+      createChatStream(input) {
+        streamCalls.push(input)
+        return {
+          iterator: (async function* () {
+            yield { delta: 'ok' }
+          })(),
+          result: Promise.resolve({ text: 'ok', aborted: false })
+        }
+      }
+    },
+    resolveRuntime: () => ({ kind: 'embedded' })
+  })
+  await normalChat.send({ agentId: 'alpha', text: 'hi' }, () => {})
+  assertEq(streamCalls[0].model, 'openclaw/alpha', '普通 Agent 保持 OpenAI 流路由')
+  return '聊天路由分流 ✓'
+})
+
+await r.check('B3C4', 'ACP 生产传输：agent 带 --expect-final/--timeout，params 单 argv，信封/错误处理', async () => {
+  const { createCliGatewayCall } = mods.acpGatewayCall
+  const runs = []
+  const transport = createCliGatewayCall({
+    dataDir: '/data',
+    nodePath: '/node',
+    port: 3213,
+    timeoutMs: 1_800_000,
+    runner: {
+      async run(args) {
+        runs.push(args)
+        const method = args[2]
+        if (method === 'agent') {
+          return { code: 0, stdout: JSON.stringify({ status: 'ok', result: { payloads: [{ text: 'ACP' }] } }), stderr: '' }
+        }
+        if (method === 'sessions.create') return { code: 0, stdout: JSON.stringify({ key: 'k' }), stderr: '' }
+        if (method === 'boom') return { code: 1, stdout: '', stderr: 'boom-detail' }
+        if (method === 'denied') {
+          return { code: 0, stdout: JSON.stringify({ ok: false, error: { message: 'forbidden' } }), stderr: '' }
+        }
+        // 成功 payload 自身带 ok:true 业务字段时必须原样返回，不被当信封拆包
+        return { code: 0, stdout: JSON.stringify({ ok: true, kept: 1 }), stderr: '' }
+      }
+    }
+  })
+
+  const agentResult = await transport('agent', { agentId: 'claude', message: 'hi', idempotencyKey: 'i' })
+  const agentArgs = runs.find((a) => a[2] === 'agent')
+  assertEq(agentArgs[0], 'gateway', 'gateway 子命令')
+  assertEq(agentArgs[1], 'call', 'call 动作')
+  assertEq(agentArgs[3], '--params', '--params 选项')
+  const paramsIndex = agentArgs.indexOf('--params')
+  const parsedParams = JSON.parse(agentArgs[paramsIndex + 1])
+  assertDeepEq(parsedParams, { agentId: 'claude', message: 'hi', idempotencyKey: 'i' }, 'params 作为单个 JSON argv')
+  assert(agentArgs.includes('--json'), '--json')
+  const timeoutIndex = agentArgs.indexOf('--timeout')
+  assertEq(agentArgs[timeoutIndex + 1], '1800000', 'CLI WS 等待预算放大到 30 分钟（默认仅 10s）')
+  assert(agentArgs.includes('--expect-final'), 'agent 必须 --expect-final 等 accepted 后的 final 帧（审查 P0-2）')
+  const portIndex = agentArgs.indexOf('--port')
+  assertEq(agentArgs[portIndex + 1], '3213', '带网关端口')
+  assertEq(agentResult.result.payloads[0].text, 'ACP', '返回 final payload')
+
+  await transport('sessions.create', { key: 'k', permissionMode: 'full' })
+  const createArgs = runs.find((a) => a[2] === 'sessions.create')
+  assertEq(createArgs.includes('--expect-final'), false, '非 agent 方法不加 --expect-final')
+  assert(createArgs.includes('--timeout'), '其它调用也给足超时预算')
+
+  const bare = await transport('whatever', {})
+  assertDeepEq(bare, { ok: true, kept: 1 }, '成功裸 payload（含业务 ok 字段）原样返回')
+
+  let boomError = ''
+  try {
+    await transport('boom', {})
+  } catch (error) {
+    boomError = error.message
+  }
+  assert(boomError.includes('boom-detail'), '非 0 退出抛带 stderr 尾的错误（错误码由 runner 映射）')
+  let deniedError = ''
+  try {
+    await transport('denied', {})
+  } catch (error) {
+    deniedError = error.message
+  }
+  assert(deniedError.includes('forbidden'), 'ok:false 信封抛服务端错误消息')
+  return 'ACP CLI 传输 argv/信封 ✓'
+})
+
+await r.check('B3W1', '工作流 owner：会话行透出 owner，并按 owner 分组（owner 缺省回退 agentId）', () => {
+  const sessions = mapSessionsPayload({
+    sessions: [
+      { agentId: 'claude', key: 'agent:claude:acp:1', owner: { type: 'agent', id: 'claude' } },
+      { agentId: 'main', key: 'agent:main:main', owner: { actor: { type: 'human', id: 'u1', label: '小明' } } },
+      { agentId: 'alpha', key: 'agent:alpha:subagent:9' },
+      { agentId: 'main', key: 'agent:main:subagent:2', owner: { type: 'agent', id: 'main' } }
+    ]
+  }).sessions
+  const claude = sessions.find((s) => s.key === 'agent:claude:acp:1')
+  assertEq(claude.ownerId, 'claude', 'agent owner 投影 ownerId')
+  assertEq(claude.ownerType, 'agent', 'ownerType')
+  const human = sessions.find((s) => s.key === 'agent:main:main')
+  assertEq(human.ownerType, 'human', 'human owner 类型')
+  assertEq(human.ownerLabel, '小明', 'human owner 显示名')
+  const fallback = sessions.find((s) => s.key === 'agent:alpha:subagent:9')
+  assertEq(fallback.ownerId, 'alpha', '无 owner 字段时回退 agentId')
+
+  // 纯分组函数：按会话归属 Agent（owner）聚合并保持稳定顺序
+  const groups = mods.workflowShared.groupSessionsByOwner(sessions)
+  const ids = groups.map((g) => g.ownerId)
+  assertDeepEq(ids, ['claude', 'main', 'alpha'], 'owner 分组按首次出现排序')
+  const mainGroup = groups.find((g) => g.ownerId === 'main')
+  assertEq(mainGroup.sessions.length, 2, '同一 Agent 的 main 会话与子代理归一组')
+  assertEq(mainGroup.ownerLabel, '小明', '组显示名取该 Agent 会话的人类负责人标签')
+  const claudeGroup = groups.find((g) => g.ownerId === 'claude')
+  assertEq(claudeGroup.ownerType, 'agent', 'ACP Agent 组类型为 agent')
+
+  // 工作流森林仍可在分组内构建（不破坏既有父子算法）
+  const forest = buildWorkflowForest(sessions)
+  assert(forest.nodes.length === 4, '森林构建不受 owner 影响')
+  return 'owner 投影与分组 ✓'
+})
+
+await r.check('B3W2', '工作流路由白名单：owner 字段穿过子进程裁剪', () => {
+  const row = routeLib.pickSessionRow({
+    agentId: 'claude',
+    key: 'agent:claude:acp:1',
+    owner: { type: 'agent', id: 'claude', label: 'Claude' }
+  })
+  assert(row.owner && row.owner.id === 'claude', 'pickSessionRow 保留 owner')
+  const snap = sanitizeWorkflowSnapshot({ list: { sessions: [row] } })
+  assertEq(snap.list.sessions[0].owner.id, 'claude', '快照保留 owner')
+  return '路由 owner 白名单 ✓'
 })
 
 const result = r.toJSON({ bundles })

@@ -3755,6 +3755,63 @@ await r.check('U52', 'Agent 管理 ACP 一键安装：仅未检测到命令的�
   return 'ACP 一键安装 UI/IPC 接线 ✓'
 })
 
+await r.check('U53', '批次3 UI：名册 ACP 徽标、加入名册入口、ACP Gateway 对话说明与工作流 owner 分组', async () => {
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'AgentsPage.vue'), 'utf8')
+  // 名册卡片与详情都按 runtime.kind==='acp' 显示徽标
+  assert(pageSrc.includes("agent.runtime?.kind === 'acp'"), '名册卡片按 runtime.kind 判定 ACP')
+  assert(pageSrc.includes('badge-acp'), 'ACP 徽标使用独立 badge-acp 样式类')
+  assert(pageSrc.includes('ACP · {{ agent.runtime.acpAgent || agent.id }}'), '卡片徽标显示 harness 名')
+  assert(pageSrc.includes('运行时'), '详情区展示运行时行')
+  assert(pageSrc.includes('由 ACP harness 自身决定（不覆盖 model）'), 'ACP Agent 模型说明不覆盖 model')
+  // 加入名册入口与 IPC
+  assert(pageSrc.includes('@click="enrollHarness(agent.id)"'), 'ACP 目录卡片有「加入名册」按钮')
+  assert(pageSrc.includes('window.api.agents.acp.enroll('), '加入名册走 preload acp.enroll')
+  assert(pageSrc.includes('已入名册'), '已入列 harness 显示已入名册态')
+  // 对抗复审 F1：performCreateAgent 会 reset 清空 pending，必须在调用前保存局部变量再续跑
+  assert(
+    /const pendingHarness = pendingEnrollHarness\.value[\s\S]{0,400}?performCreateAgent/.test(pageSrc),
+    '创建 Agent 前先捕获 pendingEnrollHarness（防 reset 清空导致自动续跑死代码）'
+  )
+  assert(pageSrc.includes('if (pendingHarness) await enrollHarness(pendingHarness)'), '创建成功后自动续跑 enroll')
+  assert(
+    /finally \{[\s\S]{0,120}?pendingEnrollHarness\.value = ''/.test(pageSrc),
+    'createAgent finally 清理 pending 状态'
+  )
+  assert(pageSrc.includes("mode: 'persistent'"), '入列默认 persistent 模式')
+  assert(pageSrc.includes('allowDelegationFrom: coordinators'), '入列时把现有协调者纳入协作授权')
+  assert(pageSrc.includes('Gateway <code>agent</code> 方法'), 'ACP 对话说明明示走 Gateway agent 方法')
+  assert(pageSrc.includes('ACP 持久会话与 harness 上下文仍保留'), '清空对话说明只清本地显示、不清除 ACP 持久上下文')
+
+  const preload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
+  assert(preload.includes('AGENTS_IPC.acpEnroll'), 'preload 使用单一真源 acpEnroll 通道')
+  const ipcConstants = readFileSync(join(repoRoot, 'electron', 'shared', 'agentsIpc.ts'), 'utf8')
+  assert(ipcConstants.includes("acpEnroll: 'agents:acp:enroll'"), 'IPC 通道常量登记 agents:acp:enroll')
+  const ipcSrc = readFileSync(join(repoRoot, 'electron', 'main', 'ipc', 'host', 'agents.ts'), 'utf8')
+  assert(ipcSrc.includes('deps.client.enrollAcpAgent(payload)'), '宿主 IPC 透传 enrollAcpAgent')
+
+  // 工作流按 owner 展示：下拉 + 分组 chips + 节点 owner 标签 + 详情
+  const wfSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'WorkflowPage.vue'), 'utf8')
+  assert(wfSrc.includes('groupSessionsByOwner'), '工作流页使用 groupSessionsByOwner 纯函数')
+  assert(wfSrc.includes('v-model="ownerFilter"'), '提供 Owner 过滤下拉')
+  assert(wfSrc.includes('class="workflow-owner-groups"'), '渲染 owner 分组概览')
+  assert(wfSrc.includes('@click="selectOwner(group.ownerId)"'), '点击 owner 分组过滤')
+  assert(wfSrc.includes('workflow-node-owner'), '节点显示 owner 标签')
+  assert(wfSrc.includes('Agent / Owner'), '详情面板显示 Agent/Owner')
+
+  // 共享分组纯函数在 UI 测试里也直接验证一次（与 agents.accept 同源）
+  const wf = await import(
+    pathToFileURL(bundleEntry('electron/shared/agentsWorkflow.ts', 'ui-workflow-owner.mjs')).href
+  )
+  const groups = wf.groupSessionsByOwner([
+    { key: 'agent:claude:acp:1', agentId: 'claude', ownerType: 'agent' },
+    { key: 'agent:main:main', agentId: 'main', ownerType: 'human', ownerLabel: '小明' },
+    { key: 'agent:main:sub:2', agentId: 'main' }
+  ])
+  assertDeepEq(groups.map((g) => g.ownerId), ['claude', 'main'], '分组键为归属 Agent')
+  assertEq(groups.find((g) => g.ownerId === 'main').ownerLabel, '小明', '人类 owner 标签进入组')
+  return '批次3 名册/入列/对话/owner 工作流 UI 接线 ✓'
+})
+
 function buttonsInFooter(node, inside = false, out = []) {
   const cls = typeof node?.props?.class === 'string' ? node.props.class : ''
   const nowInside = inside || cls.split(/\s+/).includes('modal-footer')

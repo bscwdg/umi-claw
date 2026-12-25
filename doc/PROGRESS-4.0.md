@@ -6135,3 +6135,87 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **已知边界**：一键安装会执行官方远程脚本（供应链信任与 TRAE 同口径）；Windows 需 Git for Windows（CLI 的 shell 工具依赖，脚本本身不安装 Git；提示已给出，未自动检测/安装）；已运行 gateway 若不重启且不走初始化（初始化会写绝对路径），内置 acpx `kimi` 别名可能仍看不到新 PATH；已有旧 `kimi` 命令在 PATH 时卡片会判 detected，不会显示 Kimi 安装按钮（升级入口待后续按版本识别）；Alpine/musl 或缺少 curl/网络时脚本会报错，未实现 npm 回退。`KIMI_VERSION` 被一键安装清掉以确保装最新版；如需固定版本需手动运行官方脚本。
 
 **对抗审查（§12.1）**：独立只读子代理 `review-kimi-zhipu`（base `9df81dd`）复核前一轮代码与官方脚本，结论 **代码可提交**，无 P1/P2；它独立核对 `install.ps1/.sh` 的 URL/默认目录/env 语义、`~/.kimi-code/bin` 搜索路径、桌面 token-store 加密与 CLI 不读取的证据、缺失命令文案无既有契约依赖；要求提交前补本轮 PROGRESS（即本段）。其 P3 建议已处理：脚本安装假成功文案按 Kimi/TRAE/npm 分支、`externalCliHarness` 缩进与新文案断言、清 `KIMI_VERSION` 并补测试；其余边界（旧 CLI 升级入口、已运行 gateway PATH、非 Windows 目录测试平台、Git 检测、Alpine 回退）已登记。P3 微调后复核：独立只读复核（`review-kimi-zhipu`）结论 **可提交**，未发现新增问题。
+
+## 2026-12-25 · WorkBuddy 独立 ACP Agent（桌面版自带私有 CLI）
+
+**用户需求**：WorkBuddy 技术上能跑 ACP，要求把它作为独立条目录入 Umi，与官方 CodeBuddy 分开。用户接受“Umi 只注入 CodeBuddy 凭据、不桥接 WorkBuddy 桌面登录”、私有 CLI 与 `--acp --serve` 本地 HTTP 服务副作用。
+
+**现场核查与机制**
+
+- 本机 WorkBuddy 5.13.2，私有 CLI：`D:\Program Files\WorkBuddy\versions\5.13.2\resources\app.asar.unpacked\cli\bin\codebuddy`（Node 脚本，不在 PATH）；自带 Node：`%USERPROFILE%\.workbuddy\binaries\node\versions\22.23.4-6\node.exe`。
+- 直接 `codebuddy --acp` 会立即退出 0；`--acp --serve --port 0` 才能起 ACP stdio，但同时启动仅本机随机端口 HTTP 服务，stdout 会打印含随机口令的服务横幅。launcher 只转发 jsonrpc=2.0 且含 id/method 的行；HTTP 服务本身仍存在，已在卡片 note/hint 告知。
+- **登录机制**：WorkBuddy CLI 的 product auth id 是 `workbuddy-desktop`；WorkBuddy 桌面凭据在 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info` 与 `~/.workbuddy/auth`。但 Umi 的 `resolveCodeBuddyAuthFilePath` 主动排除 WorkBuddy 凭据，网关 env 只注入官方 CodeBuddy auth；因此不是“CLI 读不到桌面登录”，而是 **Umi 不桥接它**。本机只有 `workbuddy-desktop.info`，`resolveCodeBuddyAuthFilePath()` 返回 null；session/new 在带旧凭据时可行，prompt 返回 401；`~/.workbuddy/auth/workbuddy-desktop.info` 也未通过。真实认证 prompt 仍未验证，需用户另行登录 CodeBuddy 账号。
+
+**实现**
+
+- `electron/main/agents/acp.ts`：`codebuddy` 后新增独立 `workbuddy-desktop`（label WorkBuddy，custom，supportsHarness=true，installable=false），目录 15 项；`readAcpStatus` 支持宿主注入 `dynamicAgents`（检测/命令/args/detectedCommand）；ready 把 `workbuddy-desktop` 与 qoder/zhipu 列为可选 Agent（旧显式白名单不含它仍就绪）；自动 probeAgent 候选、自动 allowedAgents 追加均排除它；`buildAcpConfigPatch` 对 WorkBuddy 参数 normalize 失败、configured 缺 `workbuddy-launcher.mjs` 或缺 launcher 时写 `null` 删除，避免写出无法启动的安全默认 args。
+- `electron/main/agents/harnesses/workbuddyDesktop.ts`（新）：扫描 Program Files/Program Files (x86)/C:–Z:/LocalAppData 的 `WorkBuddy`、`WorkBuddy AI`、`WorkBuddyAI` 根，取最高版本目录的 `resources/app.asar.unpacked/cli/bin/codebuddy` 与 `~/.workbuddy/binaries/node/versions/current` 的 Node；安装定位有 30s 进程内缓存（`installRoots` 测试绕过）；生成 `dataDir/config/acp-harnesses/workbuddy-launcher.mjs`；动态 command 必须是通过存在性校验的 Umi 便携 Node；launcher 注入 `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1` 并转发 ACP JSON-RPC；`detectedCommand` 暴露当前 node 路径以便旧配置自愈。
+- `electron/main/agents/service.ts` + `electron/main/startup/agents.ts`：`AgentsClientOptions` 新增 `resolveDynamicAcpAgents`，service 所有 ACP 状态读取统一走 `readStatus`；startup 接 `ensureWorkBuddyAcpTarget`（生产）；测试可注入。审查记录与提交说明中该接线属于本任务 WorkBuddy hunk。
+- `electron/main/agents/harnesses/workbuddy.ts`（新）+ `harness.ts`：独立 `workbuddy-desktop` harness，复用 `readCodeBuddyProfile` 读取 `~/.codebuddy`/官方 CodeBuddy auth；launcher 内容 hash 并入指纹，WorkBuddy 更新/launcher 变化后旧验证失效；不桥接 WorkBuddy 桌面凭据。
+- `electron/main/agents/acpArgSafety.ts`：`workbuddy-desktop` 命令白名单 `umi-workbuddy`/`node`；参数采用 **严格白名单**（可选 `workbuddy-launcher.mjs` 绝对路径 + `--acp/--serve/--port 0/--host 127.0.0.1/--acp-transport stdio/--permission-mode default/--subagent-permission-mode default`），其余一律拒绝（含 `--allowedTools`、`--host 0.0.0.0`、`--auth none`、`--mcp-config`、非 0 端口与任意脚本）。
+- `test/agents.accept.mjs`：AC1 目录 15 项/顺序/supportsHarness；新增 H14B，覆盖假安装定位、最高版本、真实 launcher 子进程过滤横幅/非 JSON-RPC JSON、严格参数白名单、动态 status/patch、缺少 launcher 的删除、显式 allowedAgents 不自动追加、service 注入、独立 harness、CodeBuddy auth 复用、launcher 哈希失效、危险参数与未登录前置拒绝。CodeBuddy 官方包拒绝 WorkBuddy 私有路径的 H14 保持原样。
+
+**验收实测（WorkBuddy 改动后）**
+
+- `typecheck:node`/`typecheck:web` 0 错；`typecheck:vue` 45<52；`check:boundary` 全 0、`check:style-tokens` 通过；`npm run build` 通过。
+- 最终复跑 `accept:agents` **62/62**（其中 WorkBuddy H14B 通过；并行 workflow/ACP chat 的测试也已通过）、`accept:ui` **52/52**。全量 `npm run accept` 未跑。
+- 真实环境（本机 WorkBuddy 5.13.2）用生成的 launcher 做 ACP initialize 成功，输出干净 JSON-RPC；**未完成真实 prompt/认证成功验证**（本机无有效官方 CodeBuddy 登录，Umi 不桥接 WorkBuddy 桌面凭据）。
+
+**已知边界**
+
+- WorkBuddy 卡片不提供一键安装（需先装桌面版）、不自动应用 ACP 配置；显式点击“初始化 WorkBuddy”时现有 `buildCliGatewayPatch` 仍按显式动作把 WorkBuddy 加入显式 `allowedAgents`，与“安装/应用配置不自动追加”是两条路径，已登记为有意行为。
+- WorkBuddy 私有 CLI 的 `--acp --serve` 本地随机端口 HTTP 服务无法关闭，Umi 只过滤横幅；launcher stderr 直接继承，未过滤 WorkBuddy CLI stderr；stdin EOF 依赖继承与 acpx 进程树清理（本机 acpx 0.26 已验证会清理 descendants）。
+- 安装根按常见 Program Files/盘符目录扫描，不读卸载注册表；自定义安装根可能漏检；首次或缓存 30s 过期时仍可能同步扫 C:–Z: 的变体路径，断开的映射网络盘可能阻塞首次检测。
+- 参数安全闸只接受绝对路径且文件名为 `workbuddy-launcher.mjs`，不逐字比对 Umi 生成的具体路径；手工配同名脚本需自行承担。缺失 launcher 的 configured 项会被标 argsWarning 并在应用 ACP 配置时删除；动态 target 正常路径不受影响。
+- WorkBuddy 主配置复用 `~/.codebuddy`（CodeBuddy auth/settings）；网关 HOME 隔离后，`~/.workbuddy` 下的 WorkBuddy 专属代理等设置在 Umi 中不生效（未设置 `WORKBUDDY_CONFIG_DIR`，避免改变认证边界）。
+- 私有 CLI 更新后 launcher hash 使旧验证失效，但不自动重建已运行会话；不解决私有 CLI 长期更新/兼容问题。
+
+**对抗审查（§12.1）**
+
+- 独立只读子代理 `review-workbuddy`（base `c1aeb39`；工作区并行 workflow/ACP chat 改动明确排除在结论外）。
+- 首轮判 **有条件可提交**：P1-A WorkBuddy 参数闸是 denylist、可被 `--allowedTools Bash`/`--host 0.0.0.0`/`--auth none` 绕过（属实→已改为严格白名单 + 删除不安全配置）；P1-B 真实认证 prompt 未验证、本机 `resolveCodeBuddyAuthFilePath=null`（属实→登记为本机无有效 CodeBuddy 登录的限制，未改用 WorkBuddy 桌面凭据）；P2-A 自动追加显式 allowedAgents（属实→自动追加排除 WorkBuddy，H14B 断言）；P2-B 每次 26 盘符扫描（属实→30s 缓存 + 变体 + 从 C: 起；首次扫描残余接受）；P2-C 登录文案不准确（属实→改为 Umi 只注入 CodeBuddy 凭据、不桥接桌面登录、不加载 `.workbuddy` 设置）；P2-D `WORKBUDDY_CONFIG_DIR` 未钉住（属实→登记，不改以避免认证边界变化）；P3 launcher exit→close、JSON-RPC 过滤、空/不存在 nodePath 校验、detectedCommand 自愈均已修，stdin EOF/stderr 与同名 launcher 路径等登记接受。
+- 第二轮复核确认 P1-A、P2-A/B/C 修复成立；发现 configured WorkBuddy 缺 launcher 仍 normalize 成功并回写（属实→已修：`isWorkBuddyLauncherArgument` 检查，缺 launcher 标 argsWarning 并删除配置，H14B 补断言）。最终确认 **可提交**；P1-B 真实认证 prompt、P2-B 首次扫描、P2-D 与 P3 残余均按上述登记。
+
+## 2026-12-25 · 多 Agent ACP 扩展批次 3（名册入列、ACP 徽标、Gateway `agent` 直连、协作授权与工作流 owner）
+
+**目标（承接 2026-12-25 批次 0/1/2 末尾登记的批次 3 待办）**：ACP Agent 写入 `agents.entries.<id>.runtime={type:'acp',acp:{agent,backend:'acpx',mode:'persistent',cwd}}`；`roster.ts` 解析 runtime 并在界面显示徽标；ACP 名册 Agent 直接对话走 Gateway `agent` 方法（不传显式 model、Full access/非沙箱，验收必须断言会话确为 ACP runtime，防内置模型冒充）；协作 `subagents.allowAgents` 纳入 ACP Agent；工作流按 owner 展示。
+
+**契约核实（随包 openclaw 2026.12.18，文档 + dist 类型/源码 + 只读子代理 `gw-agent-research`）**
+
+- 配置形状权威来源：`docs/tools/acp-agents/bindings.md:112-124`（runtime.type='acp' 与 acp.agent/backend/mode/cwd；Gateway `agent` 方法对该 agent 走 ACP，且不需要 `agents.defaults.model`）；schema `dist/config-contracts-Br_MT9J1.d.ts:21690-21700`（mode 仅 `oneshot|persistent`）。
+- 直连契约：`docs/cli/agent.md:27`——**显式 model 会让尚未成为 ACP 的新会话留在内置 runtime**；read-only/guarded/workspace 权限与沙箱会话强制内置 runtime，ACP harness 需 **Full access**；已跑过内置 runtime 的会话不会自行切 ACP，需全新会话。Full access = 会话级 `permissionMode:'full'`（`docs/gateway/permission-modes.md:17,33`，full 需 operator.admin；本机 shared token 具备完整默认 scope，无需 `--admin`）。
+- Gateway WS 方法名就是 `agent`（非 chat.send），schema `dist/index-CCzte30S.d.ts:3138-3229`：必填仅 `message`+`idempotencyKey`，可选 agentId/sessionKey/createSessionIfMissing/timeout(秒)/cwd，**不含 model 时才走 runtime 解析**。两段式：同 req id 先回 `{status:'accepted',runId,sessionKey}`，终态第二帧才有 `result.payloads[].text`；`openclaw gateway call agent` 默认 `--expect-final=false` 会在 accepted 帧即返回，且 CLI `--timeout` 默认仅 10000ms。
+- ACP runtime 权威证据（组合，不可只看文本/agentMeta）：会话键 `agent:<id>:acp:<...>`（排除 `acp-bridge:` 普通模型桥与 `acp:binding:` 持久绑定内部键，判定见 `dist/session-key-utils-*.mjs` 的 `isAcpSessionKey`）**且** `sessions.describe/list` 行带非空 `acp: SessionAcpMeta`（`{backend,agent,mode,state,...}`，`config-contracts d.ts:23554-23565`）**且** owner agentId 与目标一致、`acp.agent` 与期望 harness 一致。会话行 `agentRuntime.id` 是内置 harness 选择（无 `'acp'` 取值），不能用作断言；`result.meta.agentMeta` 也无承诺的 ACP 布尔。
+- `sessions.create` 的 `SessionsCreateParamsSchema` 是 closedObject（`dist/src-CjP4XSEQ.mjs:71`）：接受 `permissionMode`/`cwd`，**不接受 `sandboxMode`**（那是 `sessions.patch` 字段），多传会 INVALID_REQUEST。
+
+**实现（批次 3 自有文件/改动）**
+
+- `electron/main/agents/acpChat.ts`（新，纯逻辑 + 可注入 runner）：`isAcpSessionKey`（排除 bridge/binding）、`buildDirectAcpSessionKey` + `acpRuntimeFingerprint`（稳定键随 harness|mode|cwd 指纹变化，配置变更不复用 pin 旧 runtime/cwd 的 ACP 会话）、`pickAcpRuntimeEvidence`/`verifyAcpRuntimeEvidence`（键+owner 兼容 `owner.id`/`owner.actor.id`+非空 acp meta+harness 存在且归一一致，缺失 harness 也拒绝）、`buildAgentTurnParams`（刻意无 model）、`buildSessionCreateParams`（仅 full，无 sandboxMode）、`parseAgentTurnResult`、`createAcpChatRunner`（create full 会话→`agent` expect-final 终态→describe 带 3×400ms 可 abort 重试/ list 精确键兜底→证据硬校验，证据不足或空终态文本一律抛错不返回）。
+- `electron/main/agents/acpGatewayCall.ts`（新，生产传输）：`createCliGatewayCall` 复用随包 Node+CLI，argv=`gateway call <m> --params <单 JSON argv> --json --timeout 1800000 [agent 才加 --expect-final] [--port]`；成功裸 payload 原样返回（仅 `ok===false` 按信封错误），错误只取 stdout `error.message`/stderr 尾 300 字，不含 token/env；生产路径自带 spawn 以支持 AbortSignal 杀等待子进程，注入 runner 供验收。另 `createGatewayAbortCall` 用独立 20s CLI 发 `sessions.abort {key}` 做停止时的网关侧兜底。
+- `electron/main/agents/roster.ts`：新增并导出 `readAgentRuntime`（识别 `{type:'acp',acp?}` 与 `{type:'embedded'}`，未知/损坏返回 undefined），`AgentRosterItem.runtime` 透出 `AgentRuntimeView`。
+- `electron/main/agents/types.ts`：新增 `AgentRuntimeView`、`AgentAcpEnrollInput/ResultView`；`AgentSessionView` 增 `ownerId/ownerType/ownerLabel`。
+- `electron/main/agents/sessions.ts`：`readOwner` 兼容 `owner:{type,id,label}` 与 `owner:{actor:{...}}`，缺 owner 时回退 agentId（工作流按归属 Agent 分组）。
+- `electron/shared/agentsWorkflow.ts`：新增 `groupSessionsByOwner`（分组键恒为 `agentId || ownerId || 'unknown'`，顺序稳定，人类 owner label 仅作展示）与 `WorkflowOwnerGroup`。
+- `electron/main/agents/service.ts`：新增 `enrollAcpAgent`（校验 id/保留字、harness 安全标识、mode 枚举、backend 白名单、cwd 绝对路径+拒盘根/Windows 尾点；RFC7396 只写该 agent `runtime`；`allowDelegationFrom` 每个协调者**写入前重读最新 entries** 再追加去重，只增不删）与 `getAgentRuntime`（聊天分流读配置，不抛错）。
+- `electron/main/agents/chat.ts`：ACP runtime 分流到 `acpRunner.runTurn`，普通 Agent 保持原 OpenAI 流（`model=openclaw/<id>` 不回归）；ACP 轮次改后台 async + 立即返回 runId（与流分支同契约），`activeAcp: Map<runId,{abort,sessionKey}>` 支持 `cancel`（abort 信号透传杀 CLI + best-effort `abortAcpSession(sessionKey)`），错误只走 `error` 事件不 reject。
+- `electron/main/startup/agents.ts`：构造 `agentsClient` 后装配 `createAcpChatRunner({call:createCliGatewayCall(...)})` 与 `abortAcpSession:createGatewayAbortCall(...)` 注入 chat。
+- IPC/preload：`AGENTS_IPC.acpEnroll='agents:acp:enroll'`、host handler `deps.client.enrollAcpAgent(payload)`、`window.api.agents.acp.enroll` 与类型导入。
+- `resources/workflow-route-lib.mjs`：`pickSessionRow` 白名单保留 `owner` 对象（type/id/label 均过 `pickString`→`clipText` 与控制字符清洗）。
+- 前端 `src/views/agents/AgentsPage.vue`：名册卡片与详情显示紫色 `badge-acp`（`ACP · <harness> · <backend> · <mode>`）与「运行时/模型由 harness 决定不覆盖」行；ACP 目录卡片加「加入名册/已入名册」按钮与 `enrollHarness`（默认 persistent、cwd 取 workspace、把现有协调者作为 `allowDelegationFrom`；无名册同名 Agent 时记 `pendingEnrollHarness` 打开新建框，`createAgent` 在 `performCreateAgent`（其内部 reset 会清 pending）**之前**捕获局部变量，创建+load 后自动续跑 enroll，finally 清理）；ACP 对话区说明走 Gateway `agent` 方法与「清空只清本地面板、持久会话保留、配置变更自动用新会话」。
+- 前端 `src/views/agents/WorkflowPage.vue`：Owner 过滤下拉（基于全量 sessions）、按 owner 分组 chips（计数/活跃点/点击过滤）、节点 owner 标签、详情「Agent / Owner / Owner 类型」、tooltip 带 owner；分组用 `groupSessionsByOwner`，过滤仍保留父链上下文。
+- `src/assets/style.css`：新增 `.badge-acp`（紫色，与蓝协调者徽标区分）；`src/views/agents/workflow.css`：owner 过滤/chip/节点 owner 样式（全走主题变量与 `var(--text-xs)`，过 style-tokens）。
+
+**验收（先断言后实现；`test/agents.accept.mjs` 新增 B3R1/B3E1/B3E2/B3C1–C4/B3W1/W2，`test/ui.accept.mjs` 新增 U53）**
+
+- B3R1 runtime 解析与容错；B3E1/E2 enroll patch 形状、保留字/不存在 id/harness/mode/cwd 校验、协作授权保留既有并追加、已含不重复写。
+- B3C1 会话键（含 bridge/binding 排除）、稳定+指纹键、无 model、create 仅 full 无 sandboxMode、证据四组合反例（无 meta/错 owner/错 harness/**harness 缺失**/大小写/owner.id）；B3C2 runner 编排与冒充/error/空终态拒绝；B3C3 chat 分流、后台 done、取消（signal+`abortAcpSession` 恰好 1 次且目标为指纹会话键）；B3C4 生产 CLI argv（`--expect-final` 仅 agent、`--timeout 1800000`、单 JSON argv、`--port`、裸 payload/`ok:false`/非 0 处理）；B3W1 owner 投影/回退/分组；B3W2 路由 owner 白名单。
+- 自测（修复后最终树）：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`node test/agents.accept.mjs` **62/62**、`node test/ui.accept.mjs` **52/52**；`check:boundary` 0/0/0/0、`check:style-tokens` 通过；`npm run build` 成功。未跑全量 `npm run accept`（§10.0 分档，批次收口全量留待合并前）。
+
+**对抗审查（§12.1，独立只读子代理 `b3-review`，三轮）**
+
+- 工作树为**混合树**：同一工作区有并行 WorkBuddy 会话的未提交改动（`acp.ts`/`acpArgSafety.ts`/`harness.ts`/`harnesses/codebuddy.ts`/新增 `harnesses/workbuddy*.ts`、其 H14B 测试与 PROGRESS WorkBuddy 段，以及 `startup/agents.ts`/`service.ts`/`agents.accept.mjs` 中与其交叉的 hunk）。按 §12.5 送审明确列出批次 3 scope 与范围外文件，审查员仅对 B3 文件/B3 测试块下结论；两批改动在 `startup/agents.ts`、`service.ts` 与测试文件中干净共存，双 typecheck 与 62/62 同时覆盖两批。**本次未执行 git commit**，以免把并行 WorkBuddy 未提交工作裹挟进批次 3 提交；提交/冻结快照需在两批工作拆分或并行会话收尾后进行。
+- 第一轮判 **不可提交**，抓出 2 个 P0 + 3 个 P1 + 5 个 P2：P0-1 `sessions.create` 误发 closed schema 不接受的 `sandboxMode:'off'`（属实→删除并改测试）；P0-2 生产 `gateway call agent` 缺 `--expect-final` 与 `--timeout`，accepted 帧即返回导致空文本/describe 竞态误拒（属实→传输层补双参数 + 新增 B3C4 argv 验收 + 空终态拒绝）；P1-1 `acp.agent` 缺失时防冒充误放行（实测复现，属实→缺失/归一不一致均拒 + 变异断言）；P1-2 每条消息换随机键使 persistent 无多轮（属实→稳定指纹键）；P1-3 ACP run 无法取消且错误双发（属实→AbortController+activeAcp+网关 abort 兜底+统一事件契约+取消断言）；P2-1 未排除 `acp:binding:`（已修+断言）；P2-2 allowDelegationFrom 用过期 entries 快照（属实→每 owner 重读最新配置）；P2-3 cwd 仅 isAbsolute（属实→补根/尾点校验）；P2-4 信封判定过宽（属实→仅 `ok===false` 拆错误）；P2-5 describe 无重试/list 仅前 50（属实→可 abort 重试 3×400ms + limit 200 精确键）。
+- 第二轮「有条件可提交」，新抓 F1 前端创建后自动续跑因 `performCreateAgent` 内 reset 清空 pending 而成死代码（属实→创建前捕获局部变量 + U53 顺序正则）、F2 停止只杀等待进程网关 run 继续（属实→`createGatewayAbortCall` 发 `sessions.abort` + 断言）、F3 稳定键在「清空不净」「配置变更复用旧会话」的语义代价（属实→配置指纹键 + 清空说明文案）、P3-1 重试 sleep 不可 abort（属实→abortableSleep + 每轮 aborted 早退）。
+- 第三轮终审 `b3-review` 亲自复跑 agents 62/62、ui 52/52，确认 P0×2/P1×3/P2×5 与 F1/F2/F3/P3-1 全部真实闭环、无新增 P0/P1/P2，结论 **可提交**；残留仅：指纹为 32 位 djb2 短哈希（低概率碰撞，可后续换 sha1 截断）、F2 真机 `sessions.abort` 链路与 F1 真实点击仍只由 fake/正则覆盖（建议隔离环境真机点一次停止/入列）。
+
+**未做的真机端到端（如实登记）**：本轮 B3 验收全部基于注入 fake call/runner 与源码契约核对，未在真实网关上用真实登录的 ACP harness 跑「enroll→Full 新会话→Gateway `agent`→断言 `:acp:` 键 + `acp` meta→多轮/停止」。原因：需要用户已登录的外部 harness（Claude/Codex/DSH 等）与运行中的网关，且批次 1/2 已登记同类真实模型/权限端到端留待登录后补；生产 CLI 传输的 accepted/final 时序、`sessions.abort` 真停 harness 需在隔离 `dataDir` + 临时 state、不写用户真实 `openclaw.json` 的环境补一次真机验收。
