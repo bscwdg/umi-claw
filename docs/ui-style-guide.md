@@ -332,7 +332,7 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 - TerminalPage `.quick-bar` 快捷命令条统一 `btn-sm`（终端紧凑工具条特例）；
 - 中止「正在运行的服务/进程」（Dashboard 停止、Terminal 停止、Obsidian 取消安装、审批拒绝）沿用 `.btn-danger`；而 AI 生成流的「停止生成 / 取消合成 / 停止识别」用无修饰 `.btn`（只中断本次请求，不伤数据）；
 - 「重置数值 / 重置表单 / 清空聊天 / 清空筛选 / 清空缓存 / 归档」**不算**危险动作，用无修饰 `.btn`（归档可恢复；与「删除」区分）。
-- **工作流全屏日志折叠轨** `.workflow-logs-expand`：40px 窄轨整轨展开按钮（`height:100%`、无 padding，按钮本体铺满右侧日志轨），不是常规动作按钮，不走 `.btn` 尺寸档；已登记在 U38 `BUTTON_LIGHT_CONTROLS` 允许名单（工作流全屏专用的折叠控件）。
+- **工作流日志折叠轨（普通/全屏）** `.workflow-logs-expand`：40px 窄轨整轨展开按钮（`height:100%`、无 padding，按钮本体铺满右侧日志轨），不是常规动作按钮，不走 `.btn` 尺寸档；已登记在 U38 `BUTTON_LIGHT_CONTROLS` 允许名单（工作流日志折叠控件）。
 
 ---
 

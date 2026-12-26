@@ -52,7 +52,7 @@
       class="workflow-main-grid"
       :class="{
         'workflow-main-grid-expanded': expanded,
-        'workflow-logs-collapsed': expanded && logsCollapsed
+        'workflow-logs-collapsed': logsCollapsed
       }"
     >
       <section class="card workflow-graph-card">
@@ -296,7 +296,7 @@
 
       <section
         class="card workflow-logs"
-        :class="{ 'workflow-logs-folded': expanded && logsCollapsed }"
+        :class="{ 'workflow-logs-folded': logsCollapsed }"
       >
         <button
           v-if="logsCollapsed"
@@ -318,15 +318,32 @@
           <span>日志</span>
         </button>
         <template v-if="!logsCollapsed">
-          <div class="workflow-card-head">
-            <div>
+          <div class="workflow-logs-head">
+            <div class="workflow-logs-title-row">
               <h2>实时日志</h2>
+              <button
+                type="button"
+                class="btn btn-sm btn-icon"
+                aria-label="向右折叠日志"
+                title="向右折叠日志"
+                @click="toggleLogsCollapsed"
+              >
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 3.5 7.5 7 4 10.5M8 3.5 11.5 7 8 10.5"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
+            <div class="workflow-logs-sub-row">
               <p class="text-muted text-sm">
                 来自 session.message 实时事件与 chat.history 历史回补（按会话保留最近
                 {{ WORKFLOW_LOG_LIMIT_PER_SESSION }} 条，全局最多 {{ WORKFLOW_LOG_LIMIT_TOTAL }} 条）
               </p>
-            </div>
-            <div class="workflow-card-tools">
               <div class="workflow-log-tools" role="group" aria-label="日志范围">
                 <button
                   type="button"
@@ -348,24 +365,6 @@
                   当前会话
                 </button>
               </div>
-              <button
-                v-if="expanded"
-                type="button"
-                class="btn btn-sm btn-icon"
-                aria-label="向右折叠日志"
-                title="向右折叠日志"
-                @click="toggleLogsCollapsed"
-              >
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                  <path
-                    d="M4 3.5 7.5 7 4 10.5M8 3.5 11.5 7 8 10.5"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </button>
             </div>
           </div>
           <p v-if="historyLoadingSelected" class="text-muted text-sm workflow-log-status">
@@ -1173,7 +1172,6 @@ function applyBackgroundScrollLock(locked: boolean): void {
 
 watch(expanded, (value) => {
   applyBackgroundScrollLock(value)
-  if (!value) logsCollapsed.value = false
 })
 
 watch(selectedKey, (key) => {

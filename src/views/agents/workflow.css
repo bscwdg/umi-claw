@@ -119,6 +119,37 @@
   flex-wrap: wrap;
 }
 
+.workflow-logs-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.workflow-logs-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.workflow-logs-title-row h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.workflow-logs-sub-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.workflow-logs-sub-row > p {
+  margin: 0;
+}
+
 .workflow-card-head h2,
 .workflow-detail h2 {
   margin: 0;
@@ -611,11 +642,15 @@
   min-height: 0;
 }
 
-.workflow-main-grid.workflow-main-grid-expanded.workflow-logs-collapsed {
+.workflow-main-grid.workflow-logs-collapsed {
   grid-template-columns: minmax(0, 1fr) var(--space-10);
 }
 
-.workflow-main-grid.workflow-main-grid-expanded .workflow-logs.workflow-logs-folded {
+.workflow-main-grid.workflow-logs-collapsed .workflow-logs {
+  overflow: hidden;
+}
+
+.workflow-logs.workflow-logs-folded {
   padding: 0;
   align-items: stretch;
 }
@@ -659,7 +694,7 @@
     grid-template-rows: minmax(0, 1.6fr) minmax(0, 1fr);
   }
 
-  .workflow-main-grid.workflow-main-grid-expanded.workflow-logs-collapsed {
+  .workflow-main-grid.workflow-logs-collapsed {
     grid-template-columns: minmax(0, 1fr) var(--space-10);
     grid-template-rows: minmax(0, 1fr);
   }
