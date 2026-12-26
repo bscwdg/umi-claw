@@ -6512,3 +6512,25 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 真实历史回补：live 验收当时首次自动选中的是 Agent `main` 的 dashboard 会话 `agent:main:dashboard:8b66…`，显示 56 条历史消息；点击 Qoder ACP 节点显示 2 条历史，点击 DeepSeek Harness (DSH) ACP 节点显示 2 条历史；均无「正在读取历史日志」或错误提示。独立复核（`workflow-fact-check`，只读）：页面内存缓存 logs 60 条且 origin 全为 `history`（main dashboard 56、当前 DSH 2、Qoder 2），`historyLoaded` 3 个键、`historyErrors` 0，当前 DSH 节点 2 条。证明 route → IPC → preload → UI 的 `chat.history` 链路在真实 Gateway 上工作，ACP 外部 transcript 可读，且回补/去重结果正确。
 - 本次 live 验收关闭了 B0 登记的「真实网关 `chat.history` RPC 冒烟未做」缺口；测试覆盖的是已有历史会话的回补，不涉及真实新建会话/长历史分页；展示的会话数量与 ACP 列表随实时网关会话变化。
 - **live 记录核对**：`workflow-fact-check` 只读复核确认端口 3213/5173/9222 监听、页面 `#/agents/workflow`、当前选中的 DSH 节点 2 条历史且无 loading/error、页面内存 60 条 `origin=history` 缓存（56/2/2）；并指出当前节点已由 19 变为 16、Qoder/workbuddy 不在当前节点集合，已按复核意见给会话数量与当时 ACP 展示加时点限定。
+
+## 2026-12-26 · 工作流 ACP 节点模型改为 harness 自身模型（用户反馈）
+
+**用户反馈**：其他 Agent 的模型名称不对，仍显示 main OpenClaw 的模型。
+
+**根因**：工作流快照里的 `session.model/modelProvider` 来自 Gateway 会话行；ACP 子会话在 OpenClaw 侧记录的是主 OpenClaw 默认模型（本机 `volcengine-agent-plan/ark-code-latest`），不是各 harness 实际使用的模型。ACP 目录（`window.api.agents.acp.status()` 的 `agent.harness.provider/model`）才有 harness 自身模型，如 DSH `deepseek-account/deepseek-flash`、Codex `arkcli-agent-plan/deepseek-v4.1-flash-economy`、Claude `ark.cn-beijing.volces.com/ark-code-latest`。
+
+**修复**：
+
+- `src/views/agents/WorkflowPage.vue` 在 `loadAgentInfo()` 与展示标签同源缓存 ACP harness 的 `{provider, model}`（`acpHarnessModels`）；`formatModel()` 对有 `session.acp.agent` 或会话键为 `agent:<agentId>:acp:` 前缀的 ACP 会话优先显示 harness provider/model，harness 未配置模型时显示「由 ACP harness 自身决定（不覆盖 model）」，不再回退到主 OpenClaw 模型；非 ACP 会话保持原会话模型（避免把名为 `acp` 的普通 Agent 误判）。
+- 节点 `aria-label`、hover 卡和所选节点详情三个模型展示入口都走 `formatModel()`，同步修正。
+- 测试 U56：ACP 目录 fixture 增加 harness provider/model（Codex 故意不配模型）；ACP 会话夹具故意保留 Gateway 的主 OpenClaw 模型；断言 Claude/DSH 节点 ARIA 显示各自 harness 模型且不出现主模型、Codex 无模型时显示通用回退且不出现主模型、Claude 详情显示 harness 模型、非 ACP 根节点仍显示主模型。`ui.accept` 仍 55/55。
+
+**验收**：`typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`ui.accept` 55/55；`npm run build`、`check:boundary`、`check:style-tokens` 见提交记录。
+
+**live 验证**（现有 dev 实例 HMR 后，未重启 gateway）：工作流页 ACP 节点模型分别显示 Codex `arkcli-agent-plan/deepseek-v4.1-flash-economy`、DSH `deepseek-account/deepseek-flash`、Claude `ark.cn-beijing.volces.com/ark-code-latest`；非 ACP 的 main 节点仍显示 `volcengine-agent-plan/ark-code-latest`；选中 DSH 节点详情模型为 `deepseek-account/deepseek-flash`。
+
+**未改/后续**：Agent 管理页 ACP 目录原本已按 harness 显示模型；Agent 工作台「会话/子代理」表使用另一条 `sessions --all-agents --json` 数据路径，ACP 会话行仍显示 `acpx/main-acp`（本次只修工作流节点/详情）。如需统一，可在该服务补 `acp_sessions`→harness 映射后再展示 harness 模型。`acp.status()` 只在 `loadAgentInfo()`（挂载）读取一次：失败无自动重试、迟到会先显示通用回退再更新，在 Agent 管理页修改 harness 后需重挂载工作流页才更新（与既有标签加载时机一致）。非标准 ACP 会话键且缺 `acp` 元数据时无法判断为 ACP，仍可能显示 Gateway 主模型；当前 OpenClaw 2026.12.18 标准键为 `agent:<agentId>:acp:`。
+
+**对抗审查（§12.1，`workflow-review-b`，base `3772858`，scope 3 文件）**：
+
+- 首轮判**可提交**（无 P0/P1/P2）。P3 处置：PROGRESS 验收把 vue 写成 0 错（属实→改为 node/web 0 错、vue 45<52）；U56 未覆盖 DSH 不回退主模型与无 harness 模型回退（属实→补断言并把 Codex 改为无模型 fixture）；harness.model/provider 纯空白（属实→trim 后不入模型表）；ACP status 仅挂载加载/失败不重试/迟到更新、非标准 ACP key 且缺 `acp` 元数据、Agent 工作台 sessions 表另一条数据路径均登记为残余；复核确认可提交。

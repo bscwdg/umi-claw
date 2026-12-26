@@ -481,6 +481,7 @@ import {
   type WorkflowLogEntry
 } from '../../../electron/shared/agentsWorkflowLogs'
 import { appendWorkflowLogCache, getWorkflowLogCache } from './workflowLogCache'
+import { formatHarnessModelText } from './acpHarnessInit'
 import type {
   WorkflowEventView,
   WorkflowMessageView,
@@ -524,6 +525,7 @@ const historyLoaded = new Set<string>()
 const historyInFlight = new Map<string, Promise<void>>()
 const agentInfo = ref<Record<string, WorkflowAgentInfo>>({})
 const acpAgentLabels = ref<Record<string, string>>({})
+const acpHarnessModels = ref<Record<string, { provider?: string; model?: string }>>({})
 const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(
   FILTER_OPTIONS.map((option) => option.value)
 )
@@ -884,6 +886,17 @@ function nodeTooltip(session: WorkflowSessionView): string {
 }
 
 function formatModel(session: WorkflowSessionView): string {
+  const harnessId = session.acp?.agent
+  // ACP 会话的网关 session.model 仍是 OpenClaw 默认模型，不能代表 harness 自己用的模型。
+  // 以 ACP 目录（harness.provider/model）为准；缺配置时不要回退到主 OpenClaw 模型。
+  const isAcpSession =
+    Boolean(harnessId) ||
+    (Boolean(session.agentId) && session.key.startsWith(`agent:${session.agentId}:acp:`))
+  if (isAcpSession) {
+    const harness = harnessId ? acpHarnessModels.value[harnessId] : undefined
+    if (harness?.model) return formatHarnessModelText(harness)
+    return '由 ACP harness 自身决定（不覆盖 model）'
+  }
   if (session.modelProvider && session.model) return `${session.modelProvider}/${session.model}`
   return session.model || session.modelProvider || '—'
 }
@@ -939,10 +952,22 @@ async function loadAgentInfo(): Promise<void> {
   try {
     const acpStatus = await window.api.agents.acp.status()
     const labels: Record<string, string> = {}
+    const models: Record<string, { provider?: string; model?: string }> = {}
     for (const agent of acpStatus?.agents ?? []) {
       if (agent?.id && agent.label) labels[agent.id] = agent.label
+      const harnessModel =
+        typeof agent?.harness?.model === 'string' ? agent.harness.model.trim() : ''
+      if (agent?.id && harnessModel) {
+        const harnessProvider =
+          typeof agent.harness?.provider === 'string' ? agent.harness.provider.trim() : ''
+        models[agent.id] = {
+          ...(harnessProvider ? { provider: harnessProvider } : {}),
+          model: harnessModel
+        }
+      }
     }
     acpAgentLabels.value = labels
+    acpHarnessModels.value = models
   } catch {
     /* ACP 目录不可用时 ACP 节点退回显示 acp.agent */
   }
