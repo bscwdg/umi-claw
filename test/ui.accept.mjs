@@ -4102,6 +4102,12 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     '节点显示任务标题与最近活动'
   )
   assert(
+    wfSrc.includes('acpHarnessModels') &&
+      wfSrc.includes('formatHarnessModelText') &&
+      wfSrc.includes('session.key.startsWith(`agent:${session.agentId}:acp:`)'),
+    'ACP 节点模型从 ACP 目录读取，不回退到主 OpenClaw 会话模型'
+  )
+  assert(
     wfSrc.includes("toolResult: '工具结果'") && wfSrc.includes("developer: '开发者'"),
     '历史工具/开发者角色有中文标签'
   )
@@ -4129,9 +4135,20 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
   }
   const acpStatusFixture = {
     agents: [
-      { id: 'claude', label: 'Claude Code' },
-      { id: 'dsh', label: 'DeepSeek Harness (DSH)' },
-      { id: 'codex', label: 'Codex' }
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        harness: { provider: 'anthropic', model: 'claude-sonnet-4' }
+      },
+      {
+        id: 'dsh',
+        label: 'DeepSeek Harness (DSH)',
+        harness: { provider: 'deepseek-account', model: 'deepseek-flash' }
+      },
+      {
+        id: 'codex',
+        label: 'Codex'
+      }
     ]
   }
   const historyCalls = []
@@ -4264,6 +4281,8 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
             sessionId: 'sid-root',
             lifecycleRevision: 'lr-root',
             label: '调度多 Agent',
+            modelProvider: 'volcengine-agent-plan',
+            model: 'ark-code-latest',
             status: 'active',
             hasActiveRun: true,
             totalTokens: 500,
@@ -4281,6 +4300,8 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
             spawnedBy: 'agent:main:root',
             spawnDepth: 1,
             acp: { agent: 'claude', backend: 'acpx', mode: 'persistent' },
+            modelProvider: 'volcengine-agent-plan',
+            model: 'ark-code-latest',
             lastAssistantMessage: { text: '等待执行测试', timestamp: 150 },
             totalTokens: 1200,
             updatedAt: 1000
@@ -4297,6 +4318,8 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
             spawnedBy: 'agent:main:root',
             spawnDepth: 1,
             acp: { agent: 'dsh', backend: 'acpx', mode: 'persistent' },
+            modelProvider: 'volcengine-agent-plan',
+            model: 'ark-code-latest',
             totalTokens: 800,
             updatedAt: 950
           },
@@ -4320,6 +4343,8 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
             status: 'running',
             hasActiveRun: true,
             acp: { agent: 'codex', backend: 'acpx', mode: 'persistent' },
+            modelProvider: 'volcengine-agent-plan',
+            model: 'ark-code-latest',
             lastAssistantMessage: { text: '旧的助手输出', timestamp: 100 },
             lastMessagePreview: '新的用户指令',
             totalTokens: 100,
@@ -4346,6 +4371,54 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     assert(
       snapshotHtml.includes('Claude Code') && snapshotHtml.includes('DeepSeek Harness (DSH)'),
       'ACP 会话节点显示 harness 展示名（Agent ID 都是 main 时也能分清 claude/dsh）'
+    )
+    const nodeAria = (node) => String(node?.props?.['aria-label'] ?? '')
+    const snapshotNodes = [...walk(res.root)].filter((node) =>
+      classTokens(node).includes('workflow-node')
+    )
+    const claudeSnapshotNode = snapshotNodes.find((node) =>
+      nodeAria(node).includes('ACP harness：claude')
+    )
+    assert(
+      claudeSnapshotNode &&
+        nodeAria(claudeSnapshotNode).includes('模型：anthropic/claude-sonnet-4'),
+      'Claude ACP 节点显示 harness 模型'
+    )
+    assert(
+      !nodeAria(claudeSnapshotNode).includes('模型：volcengine-agent-plan/ark-code-latest'),
+      'Claude ACP 节点不回退主 OpenClaw 模型'
+    )
+    const dshSnapshotNode = snapshotNodes.find((node) =>
+      nodeAria(node).includes('ACP harness：dsh')
+    )
+    assert(
+      dshSnapshotNode &&
+        nodeAria(dshSnapshotNode).includes('模型：deepseek-account/deepseek-flash'),
+      'DSH ACP 节点显示自己的 harness 模型'
+    )
+    assert(
+      !nodeAria(dshSnapshotNode).includes('模型：volcengine-agent-plan/ark-code-latest'),
+      'DSH ACP 节点不回退主 OpenClaw 模型'
+    )
+    const codexSnapshotNode = snapshotNodes.find((node) =>
+      nodeAria(node).includes('ACP harness：codex')
+    )
+    assert(
+      codexSnapshotNode &&
+        nodeAria(codexSnapshotNode).includes('模型：由 ACP harness 自身决定（不覆盖 model）'),
+      '无 harness 模型时显示通用说明而非主模型'
+    )
+    assert(
+      !nodeAria(codexSnapshotNode).includes('模型：volcengine-agent-plan/ark-code-latest'),
+      '无 harness 模型时也不回退主 OpenClaw 模型'
+    )
+    const rootSnapshotNode = snapshotNodes.find((node) =>
+      nodeAria(node).includes('会话键：agent:main:root')
+    )
+    assert(
+      rootSnapshotNode &&
+        nodeAria(rootSnapshotNode).includes('模型：volcengine-agent-plan/ark-code-latest'),
+      '非 ACP 节点仍显示会话模型'
     )
     assert(snapshotHtml.includes('主 Agent') && snapshotHtml.includes('协调者'), '节点显示名册名称与协调者标记')
     assert(snapshotHtml.includes('任务：修复登录页 ACP 鉴权'), '无 label 时用 derivedTitle 显示任务')
@@ -4457,6 +4530,10 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     assert(
       !serialize(logsPanel).includes('运维日志'),
       '点节点后其它 Owner 的会话日志也被过滤掉'
+    )
+    assert(
+      serialize(res.root).includes('anthropic/claude-sonnet-4'),
+      '选中 ACP 节点详情显示 harness 模型'
     )
     const claudeLogsHtml = serialize(logsPanel)
     assert(claudeLogsHtml.includes('历史用户任务'), '点节点后加载并展示该会话历史')
