@@ -2741,7 +2741,9 @@ const BUTTON_LIGHT_CONTROLS = new Set([
   // 缩略图右上角的移除角标（16/18px，浮在图片上，不是并排动作按钮）：§3.9 已登记
   'image-ref-remove', 'cover-ref-remove',
   // 接入向导的认证方式选项卡（整卡可点，等价 radio）：§3.9 已登记
-  'agent-wizard-option'
+  'agent-wizard-option',
+  // 工作流全屏日志折叠轨的整轨展开按钮（40px 窄轨，height:100%）：§3.9 已登记
+  'workflow-logs-expand'
 ])
 const BUTTON_ROW_TOKEN = /^(?:flex|row|actions?|action-row|footer|modal-footer|modal-foot|page-head|section-head|card-head|toolbar|buttons?|btns|controls|status-actions|batch-btns|head-actions|input-with-action|search-row|rec-actions|model-actions|docs-row|quick-bar|agreement-actions|olddb-actions|push-actions|ps-actions|ps-form-actions|gen-actions|edit-actions|suggest-actions|clone-actions|detail-actions|copy-row|next-step-bar|workflow-bar|matter-add|quick-actions)$/
 
@@ -4062,6 +4064,16 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     '撑满覆盖内容区且不挡窗口控制'
   )
   assert(
+    wfSrc.includes('toggleLogsCollapsed') &&
+      wfSrc.includes('向右折叠日志') &&
+      wfSrc.includes('workflow-logs-folded') &&
+      wfCss.includes(
+        '.workflow-main-grid.workflow-main-grid-expanded.workflow-logs-collapsed'
+      ) &&
+      wfCss.includes('.workflow-logs-expand'),
+    '撑满时右侧日志可折叠为窄轨并展开'
+  )
+  assert(
     wfSrc.includes('applyBackgroundScrollLock') &&
       wfSrc.includes("document.querySelector<HTMLElement>('.content')"),
     '撑满锁真实滚动容器 .content（不只改 body）'
@@ -4674,6 +4686,16 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       )
     )
     assert(expandBtn, '找到撑满应用图标按钮')
+    const findLogsPanel = () =>
+      [...walk(res.root)].find((node) => classTokens(node).includes('workflow-logs'))
+    assert(
+      !buttons(res.root).some((node) =>
+        Object.values(node.props ?? {}).some(
+          (value) => typeof value === 'string' && value.includes('向右折叠日志')
+        )
+      ),
+      '未撑满时不显示向右折叠日志按钮'
+    )
     const fakeScroller = { style: { overflowY: 'auto' } }
     if (globalThis.document) {
       originalDocumentQuerySelector = globalThis.document.querySelector
@@ -4691,11 +4713,64 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       ),
       '撑满后按钮切换为还原态'
     )
+    const collapseLogsBtn = buttons(res.root).find((node) =>
+      Object.values(node.props ?? {}).some(
+        (value) => typeof value === 'string' && value.includes('向右折叠日志')
+      )
+    )
+    assert(collapseLogsBtn, '撑满时有向右折叠日志按钮')
+    collapseLogsBtn.props.onClick()
+    await ticks()
+    assert(classTokens(grid).includes('workflow-logs-collapsed'), '折叠后主区切换为流程图+日志窄轨')
+    let foldedPanel = findLogsPanel()
+    assert(
+      foldedPanel && classTokens(foldedPanel).includes('workflow-logs-folded'),
+      '日志面板进入折叠态'
+    )
+    assert(
+      !buttons(foldedPanel).some((node) => textOf(node).includes('全部')),
+      '折叠态隐藏日志内容和范围按钮'
+    )
+    assert(!serialize(foldedPanel).includes('实时日志'), '折叠态隐藏日志标题')
+    const expandLogsBtn = buttons(foldedPanel).find((node) =>
+      Object.values(node.props ?? {}).some(
+        (value) => typeof value === 'string' && value.includes('展开日志')
+      )
+    )
+    assert(expandLogsBtn, '折叠态有展开日志按钮')
+    expandLogsBtn.props.onClick()
+    await ticks()
+    assert(!classTokens(grid).includes('workflow-logs-collapsed'), '展开日志后恢复双栏')
+    foldedPanel = findLogsPanel()
+    assert(
+      foldedPanel && !classTokens(foldedPanel).includes('workflow-logs-folded'),
+      '展开日志后日志面板恢复'
+    )
+    assert(
+      buttons(foldedPanel).some((node) => textOf(node).includes('全部')),
+      '展开日志后范围按钮重新可见'
+    )
+    assert(serialize(foldedPanel).includes('实时日志'), '展开日志后标题重新可见')
+    const collapseAgain = buttons(res.root).find((node) =>
+      Object.values(node.props ?? {}).some(
+        (value) => typeof value === 'string' && value.includes('向右折叠日志')
+      )
+    )
+    assert(collapseAgain, '恢复后可再次折叠日志')
+    collapseAgain.props.onClick()
+    await ticks()
+    assert(classTokens(grid).includes('workflow-logs-collapsed'), '再次折叠日志')
     for (const listener of res.windowListeners.keydown ?? []) {
       listener({ key: 'Escape', preventDefault() {} })
     }
     await ticks()
     assert(!classTokens(grid).includes('workflow-main-grid-expanded'), 'Esc 退出撑满')
+    assert(!classTokens(grid).includes('workflow-logs-collapsed'), 'Esc 退出撑满时同时还原日志折叠')
+    foldedPanel = findLogsPanel()
+    assert(
+      foldedPanel && !classTokens(foldedPanel).includes('workflow-logs-folded'),
+      '退出撑满后日志面板恢复'
+    )
     assertEq(fakeScroller.style.overflowY, 'auto', '退出撑满后恢复 .content 滚动')
 
     // 应用内内存缓存：组件卸载再挂回同一个页面模块，日志仍在
