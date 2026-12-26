@@ -1,6 +1,6 @@
 # Umi Claw 架构设计（5.x）
 
-> 状态：5.2.2 现行｜适用范围：`release/5.0` 与 `master`｜性质：**实现结构说明**，不替代 `doc/archive/PLAN-4.0.md` / `PLAN-5.0-EXTENSIBILITY.md` 的决策记录。
+> 状态：5.2.3 现行｜适用范围：`release/5.0` 与 `master`｜性质：**实现结构说明**，不替代 `doc/archive/PLAN-4.0.md` / `PLAN-5.0-EXTENSIBILITY.md` 的决策记录。
 > 关联：[架构契约](archive/PLAN-4.0.md) · [扩展性规划](PLAN-5.0-EXTENSIBILITY.md) · [插件 API](PLUGIN-API.md) · [插件开发指南](PLUGIN-DEV-GUIDE.md) · [协作规范](../AGENTS.md)
 
 ---
@@ -260,7 +260,7 @@ plugins/<id>/
 
 - **插件边界**：`npm run check:boundary` 扫描插件对宿主的越界引用；ratchet 只准降不准升。
 - **样式门禁**：`check:style-tokens`（八项）+ `theme-contrast`（9 项）+ `ui.accept`（U46–U48）。
-- **验收**：144 套 = accept×138 + e2e×5 + smoke；另有 `node:test` 21 条（openclaw-config-writer）。断言打真源码，零 npm 依赖。
+- **验收**：146 套 = accept×140 + e2e×5 + smoke；另有 `node:test` 21 条（openclaw-config-writer）。断言打真源码，零 npm 依赖。
 - **类型**：`typecheck:node` / `typecheck:web` / `typecheck:vue` 三道；vue 用 ratchet 基线。
 - **生成物**：插件入口表由 `plugin:gen` 生成；`*.generated.ts` 禁止手改。
 

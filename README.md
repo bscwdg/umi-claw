@@ -6,14 +6,14 @@
 >
 > Windows / macOS / Linux · 数据默认留在本机 · 支持 U 盘便携
 
-[![Latest](https://img.shields.io/badge/latest-v5.2.2-brightgreen)](https://github.com/bscwdg/umi-claw/releases/latest)
+[![Latest](https://img.shields.io/badge/latest-v5.2.3-brightgreen)](https://github.com/bscwdg/umi-claw/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> **当前版本：`v5.2.2`（2026-12-05）** · [⬇️ 下载安装包](https://github.com/bscwdg/umi-claw/releases/latest) · [使用文档](doc/Umi_Claw_使用文档.docx) · [更新日志](CHANGELOG.md)
+> **当前版本：`v5.2.3`（2026-12-27）** · [⬇️ 下载安装包](https://github.com/bscwdg/umi-claw/releases/latest) · [使用文档](doc/Umi_Claw_使用文档.docx) · [更新日志](CHANGELOG.md)
 >
 > **4.x 线已于 2026-12-05 冻结归档**（`archive/freeze-4.0-2026-12-05`），不再接收功能改动；新装 / 升级请使用 `master` 或 `release/5.0`。
 >
-> `master` 已于 2026-12-14 同步 `release/5.0` 最新快照（`v5.2.2` + 之后 9 个未发版代码提交，另含本次文档提交）；5.x 功能开发在 `release/5.0`，稳定后合入 `master`。
+> `master` 已于 2026-12-27 同步 `release/5.0` 最新快照（`v5.2.3`）；5.x 功能开发在 `release/5.0`，稳定后合入 `master`。
 >
 > 原跟踪 `master` 的 1.0 用户请改用 `release/1.0`；继续跟随默认分支的旧克隆请 `git fetch origin && git reset --hard origin/master`。旧 `master` tip 已归档到 tag `archive/master-pre-sync-5.0-2026-12-14`。
 
@@ -195,13 +195,13 @@ umi-claw/
 
 | 版本 | 分支 / 状态 | 定位 |
 | --- | --- | --- |
-| **5.0（最新 `v5.2.2`）** | `master`（默认分支，已同步） / `release/5.0`（开发与发布） | 受控第三方插件 + 大肥鱼 + 营销 / 办公工作台 |
+| **5.0（最新 `v5.2.3`）** | `master`（默认分支，已同步） / `release/5.0`（开发与发布） | 受控第三方插件 + 大肥鱼 + 营销 / 办公工作台 |
 | **4.x（`v4.1.0`）** | `release/4.0` · **已于 2026-12-05 冻结归档** | 插件化宿主；分支内 4.2–4.4 增强未发布，后续不再发布 |
 | **3.0** | `release/3.0` · 2026-11-14 冻结 | AI 工作记忆 + 每日工作闭环；已并入 5.0 的 work 插件 |
 | **2.0** | `release/2.0` · 2026-11-14 冻结 | AI 营销工作台；已并入 5.0 的 marketing 插件 |
 | **1.0（`v1.0.0`）** | `release/1.0` · 2026-11-14 冻结 | OpenClaw 管理基础版；已冻结归档 |
 
-> `master` 是默认分支，已于 2026-12-14 同步 `release/5.0` 快照；5.x 功能开发在 `release/5.0`，稳定后合入 `master`。2.0 / 3.0 / 4.x 只做归档。
+> `master` 是默认分支，已于 2026-12-27 同步 `release/5.0` 快照（`v5.2.3`）；5.x 功能开发在 `release/5.0`，稳定后合入 `master`。2.0 / 3.0 / 4.x 只做归档。
 
 ## 快速开始（开发者）
 
@@ -210,7 +210,7 @@ umi-claw/
 ```bash
 git clone https://github.com/bscwdg/umi-claw.git
 cd umi-claw
-git switch release/5.0       # 5.x 开发分支；只使用发布版请 git checkout v5.2.2
+git switch release/5.0       # 5.x 开发分支；只使用发布版请 git checkout v5.2.3
 
 npm install
 npm run dev
@@ -220,7 +220,7 @@ npm run typecheck:node
 npm run typecheck:web
 npm run typecheck:vue
 
-# 全量验收：144 个 run-all 单元（accept×138 + e2e×5 + smoke）
+# 全量验收：146 个 run-all 单元（accept×140 + e2e×5 + smoke）
 npm run accept
 
 # 构建
@@ -306,7 +306,7 @@ npm run build:win
 
 ## 贡献与反馈
 
-- **功能 PR 请提交到 `release/5.0`**；`master` 已同步 `release/5.0` 快照（`v5.2.2` + 9 个未发版代码提交），`release/4.0` 已于 2026-12-05 冻结，不再接收功能改动。
+- **功能 PR 请提交到 `release/5.0`**；`master` 已同步 `release/5.0` 快照（`v5.2.3`），`release/4.0` 已于 2026-12-05 冻结，不再接收功能改动。
 - 提交前在对应分支跑类型检查、`npm run accept` 与 `npm run check:boundary`；改插件 / IPC / 数据层时同步补 `test/*.accept.mjs` 断言。
 - Bug / 使用问题请附版本、分支、日志（`runtime-debug.log`）。
 

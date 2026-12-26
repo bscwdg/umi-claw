@@ -6,13 +6,30 @@
 
 ---
 
-## [未发布]（2026-12-13）
+## [5.2.3]（2026-12-27）
+
+> 多 Agent 接入与工作流观察、内容中心与配图增强、模型用量逐调用口径；启动 / 网关 / 渠道与界面可靠性修复。
+
+### 新增
+
+- **多 Agent 管理与协作工作台**：Agent 管理页新增名册、协作与直接对话（普通 Agent 走 OpenAI 流、ACP Agent 走 ACP runner；托管 Agent 的直接对话在主进程硬拒绝）。支持 DSH、Kimi、Claude Code、Codex、Qoder（国内版）、TRAE、Cline、CodeBuddy、WorkBuddy 等 ACP Agent 的检测与初始化，其中 Kimi / Qoder / TRAE / Cline / CodeBuddy 支持应用内一键安装；智谱 GLM 经 `glm-acp-agent` 社区桥接入（不支持 harness 初始化）。名册入列写入运行时 ACP 配置；ACP 工具权限请求接入全局审批弹窗（仅允许一次 / 拒绝）；WorkBuddy 使用独立 Agent 与自有账号登录隔离。
+- **工作流观察页**：只读实时观察 OpenClaw 会话 / 子代理，按任务链展示「最近任务 / 全部任务 / 全部会话」；从 transcript / 归档恢复已清理的 ACP 子会话；标记结果未达成、重试尝试与交付物接力；展示任务来源 / 推送渠道、结果汇总终点、对话分隔线与运行态流向动效；支持节点状态筛选、悬浮详情、撑满与日志折叠、历史日志回补。
+- **内容中心与配图**：口吻 / 场景、只出封面、一套图方案、参考图学风格、账号风格锁定、封面 A/B、质检评分与发布包；成稿排除商家电话 / 地址并做确定性脱敏。
+- **模型与接入**：模型预设快照更新到 2026-12-23 并更新默认服务商；Agent 接入向导统一；Kimi / Qoder / TRAE / Cline / CodeBuddy 支持应用内一键安装。
 
 ### 修复
 
 - **控制台「模型用量」口径与体验**：数据源从 `openclaw sessions list` 的会话累计改为本地 agent 库的逐调用 `usage`，`totalTokens = input + cacheRead + output`；压缩存储的转录行（`event_zstd`）与逐调用真实模型（`message.model`）都会计入；后台会话（心跳 / 定时任务）当天的消耗不再漏记，也不会再把会话历史累计整块算进某一天。
 - **加载与缓存**：默认缓存 30 分钟，卡片可选 5 / 15 / 30 / 60 分钟；重新进入控制台直接显示缓存、切换「按模型/按插件」或模型不再发请求；「刷新」才强制重新取数。读取本地库取代冷启动约 13–23 秒的 CLI 查询，不再依赖网关就绪。
 - **单日按时段展示**：当天（或自定义同一天）按小时分桶画 24 根柱，跨天范围仍按自然日堆叠；摘要行同时给出调用次数、缓存读占比、新输入与输出。
+- **界面**：弹窗遮罩点击不再关闭（防误触，关闭只走右上角 ✕ / 明确按钮 / Esc）；Toast 按类型与文案长度自动延长（显式 duration 须为正数）；日志页历史 / 实时去重并改为盒子内部滚动；实时日志可向右折叠并支持普通布局、折叠按钮移到标题行最右；配置页与模型选择弹窗迁移全局样式 token；ACP 帮助改为标题旁问号浮层，运行时失败横幅可关闭。
+- **启动 / 网关 / 渠道**：网关就绪按 `/ready` 核心状态判定；路由握手版本从已安装 OpenClaw 实时读取；首次初始化选择最新兼容 LTS Node，默认版本升 v26.15.1；便携 Node 低完整性时自动修复为 Medium，避免 DSH / ACP 写 profile 报 EPERM；适配 OpenClaw 2026.12.18 渠道插件受管目录与 junction 热修；插件安装互斥与多规则缺锚点诊断；模型默认元数据保留并拒绝旧 overlay / 旧远端回滚。
+- **Agent 接入**：OpenClaw 聊天 ACP Claude 读取用户 Claude settings；DSH 探针超时加固、诊断脱敏保根因；Kimi / TRAE 安装在 `Get-FileHash` 缺失环境用 PS5.1 .NET 兜底；WorkBuddy 登录自取消与 ACP 凭据指纹修复；兼容省略 `agents.entries` 的单 Agent 配置。
+
+### 工程
+
+- 新增 `agent-connect` / `agent-connect-ipc` 验收套件，扩充 agents / ui 套件；多 Agent ACP 批次 0–2 与工作流 A/B/C 阶段完成两次独立收口检查，后续增量按 §12.1 做对抗审查（记录见 `doc/PROGRESS-4.0.md`）。
+- 验收 146 套（accept×140 + e2e×5 + smoke），`node:test` 21 条另计；版本号 5.2.2 → 5.2.3；发布流水线构建 Windows / macOS / Linux 安装包。
 
 ---
 
