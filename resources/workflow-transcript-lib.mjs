@@ -13,6 +13,64 @@ const MAX_TASKS = 30
 const MAX_DERIVED_SESSIONS = 100
 const MAX_CHILDREN_PER_TASK = 50
 const MAX_TASK_GRAPH_CHARS = 200_000
+// 任务结果只做“结论级”判断：ACP harness 常以 status=ok 正常结束，但结果文本可能明确说目标
+// 没达成（例如 DSH 因工作区限制“文件未能创建”）。先剥离开头的告警行（如 Codex 诊断日志
+// 告警），成功结论（检查通过/已修复）优先于叙述中引用的失败词，失败词只认首尾的结论区域。
+const TASK_SUCCESS_RESULT_PATTERNS = [
+  /(?:所有|全部)?检查(?:结论)?[：:]?\s*(?:\*\*)?(?:通过|正常|无误)/,
+  /(?:审查|核对|验证|测试)(?:结论)?[：:]?\s*(?:\*\*)?(?:通过|正常|无误)/,
+  /(?:已经|已|并)(?:修复|修正|解决|处理)/,
+  /\btask (?:completed|finished) successfully\b/i,
+  /\b(?:all )?checks? (?:passed|succeeded)\b/i
+]
+const TASK_EXPLICIT_FAILURE_PATTERNS = [
+  /(?:任务|目标|检查|测试|验证|核对|审查)(?:结果)?[：:]?\s*(?:\*\*)?(?:没有?通过|没通过|未通过|不通过|失败|没达成|未达成|没完成|未完成)/,
+  /(?:未通过|不通过|失败|没通过|没有通过)(?:了)?(?:检查|测试|验证|核对|审查)/,
+  /(?:检查|审查|核对|验证|测试)(?:结论)?[：:]?\s*(?:\*\*)?(?:不通过|未通过|失败)/
+]
+const TASK_FAILURE_RESULT_PATTERNS = [
+  /(?:文件|文档|报告|内容)(?:仍然)?(?:未能|没能|无法|没有|未)(?:成功)?(?:创建|写入|保存|生成)/,
+  /(?:未能|没能|无法|未成功|不能|未)(?:成功)?(?:创建|写入|保存|生成)(?!任何)/,
+  /(?:创建|写入|保存|生成)失败/,
+  /未生成(?:报告|文件|内容)/,
+  /(?:写入|创建|保存)被拒绝|拒绝(?:写入|创建)/,
+  /\bpermission denied\b/i,
+  /\bcannot write\b/i,
+  /\bfailed to\s+(?:create|write|save|generate)\b/i,
+  /\bunable to\s+(?:create|write|save|generate)\b/i,
+  /\bcould not\s+(?:create|write|save|generate)\b/i,
+  /\bcouldn'?t\s+(?:create|write|save|generate)\b/i,
+  /\bcan'?t\s+(?:create|write|save|generate)\b/i,
+  /\b(?:file|document|report)\s+(?:was\s+)?not\s+(?:created|written|saved|generated)\b/i
+]
+const WORKFLOW_FILE_EXTENSIONS =
+  'md|markdown|mdx|txt|text|json|jsonl|jsonc|yaml|yml|csv|tsv|log|js|mjs|cjs|jsx|ts|mts|cts|tsx|vue|svelte|astro|py|sh|ps1|cmd|bat|html|htm|css|scss|sass|less|styl|pdf|docx?|xlsx?|pptx?|png|jpg|jpeg|gif|svg|zip|tar|gz|7z|ini|toml|xml|sql|db|env|lock'
+const WORKFLOW_FILE_TOKEN_PATTERN = new RegExp(
+  `[^\\s\`"'<>|，。；：、()（）【】\\[\\]{}]+\\.(?:${WORKFLOW_FILE_EXTENSIONS})`,
+  'gi'
+)
+const WORKFLOW_BROAD_PATH_PATTERN =
+  /(?:[A-Za-z]:[\\/]|\\\\|\/)[^\r\n`"'<>|*?，。；：、()（）【】]+?\.(?:md|markdown|mdx|txt|text|json|jsonl|jsonc|yaml|yml|csv|tsv|log|js|mjs|cjs|jsx|ts|mts|cts|tsx|vue|svelte|astro|py|sh|ps1|cmd|bat|html|htm|css|scss|sass|less|styl|pdf|docx?|xlsx?|pptx?|png|jpg|jpeg|gif|svg|zip|tar|gz|7z|ini|toml|xml|sql|db|env|lock)/gi
+const WORKFLOW_FILE_NAME_PATTERN = new RegExp(`\\.(?:${WORKFLOW_FILE_EXTENSIONS})$`, 'i')
+const TASK_RETRY_SIGNAL_PATTERN =
+  /(?:重试|重新|再试|再次|上次|重来|再执行|retry|try again|last time)/i
+const GENERIC_WORKFLOW_FILE_NAMES = new Set([
+  'readme.md',
+  'readme.txt',
+  'license.md',
+  'changelog.md',
+  'contributing.md',
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'tsconfig.json',
+  'index.js',
+  'index.ts',
+  'index.vue',
+  'main.ts',
+  'main.js'
+])
 
 function asRecord(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -627,6 +685,267 @@ function makeDerivedSession(parent, child) {
 }
 
 /**
+ * 运行状态 ≠ 任务结果：DSH 可能以 status=ok 正常结束，但结果文本明确说目标没达成
+ * （例如“文件未能创建，因此没有写入字节数”）。这个判断用于节点上的“未达成”标记与重试分组。
+ */
+function latestPatternMatchIndex(text, patterns) {
+  let latest = -1
+  for (const pattern of patterns) {
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`
+    const regex = new RegExp(pattern.source, flags)
+    for (const match of text.matchAll(regex)) {
+      if (match.index !== undefined) latest = Math.max(latest, match.index)
+    }
+  }
+  return latest
+}
+
+function maskQuotedTaskText(text) {
+  return asString(text).replace(/“[^”]*”|"[^"]*"|`[^`]*`/g, (match) => ' '.repeat(match.length))
+}
+
+function isTaskFailureReference(text, index, length) {
+  const before = text.slice(Math.max(0, index - 40), index)
+  const after = text.slice(index + length, index + length + 40)
+  const hasVerbBefore = /(?:修复|解决|处理|分析|定位|找到|排查|确认|已完成)/.test(before)
+  const hasVerbAfter = /(?:已经|已|并)(?:修复|解决|处理)/.test(after)
+  const hasReference =
+    /(?:问题|原因|根因|日志|报错|错误|分析|环境问题)/.test(after) ||
+    /是[^。；\n]{0,12}问题/.test(after)
+  return hasReference && (hasVerbBefore || hasVerbAfter)
+}
+
+function latestConclusiveFailureIndex(text, patterns) {
+  let latest = -1
+  for (const pattern of patterns) {
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`
+    const regex = new RegExp(pattern.source, flags)
+    for (const match of text.matchAll(regex)) {
+      if (match.index === undefined) continue
+      if (isTaskFailureReference(text, match.index, match[0].length)) continue
+      latest = Math.max(latest, match.index)
+    }
+  }
+  return latest
+}
+
+function classifyTaskOutcome(child) {
+  const status = normalizeCompletionStatus(child.completionStatus)
+  if (status !== 'done' && status !== 'unknown') return 'failed'
+  const result = asString(child.resultPreview).trim()
+  if (!result) return status === 'done' ? 'succeeded' : 'unknown'
+  // 成功结论只看引号外的内容；失败结论看完整内容（JSON/代码块里的失败也是失败），
+  // 但“已修复/已定位/分析 … 的问题/原因”里的失败词按引用而非本次结论处理。
+  const successIndex = latestPatternMatchIndex(
+    maskQuotedTaskText(result),
+    TASK_SUCCESS_RESULT_PATTERNS
+  )
+  const readOnlyReview = /只读(?:检查|审查|核对|验证|测试)完成|处于只读模式/.test(result)
+  const explicitFailureIndex = latestConclusiveFailureIndex(
+    result,
+    TASK_EXPLICIT_FAILURE_PATTERNS
+  )
+  const fileFailureIndex = readOnlyReview
+    ? -1
+    : latestConclusiveFailureIndex(result, TASK_FAILURE_RESULT_PATTERNS)
+  const failureIndex = Math.max(explicitFailureIndex, fileFailureIndex)
+  if (status === 'unknown') {
+    // 没有明确运行结论时，文本本身不是“成功”证据；只接受明确的失败结论。
+    return failureIndex >= 0 && (successIndex < 0 || failureIndex > successIndex)
+      ? 'failed'
+      : 'unknown'
+  }
+  if (failureIndex >= 0 && (successIndex < 0 || failureIndex > successIndex)) return 'failed'
+  return 'succeeded'
+}
+
+function childHarnessKey(child) {
+  return asString(child.harness) || asString(child.runtime)
+}
+
+function normalizeWorkflowTaskText(text) {
+  return asString(text)
+    .toLowerCase()
+    .replace(/[\s，。；：、,.!?;:()（）【】\[\]{}“”‘’"']/g, '')
+}
+
+function workflowTaskTextSimilarity(left, right) {
+  const a = asString(left).toLowerCase().replace(/\s+/g, '')
+  const b = asString(right).toLowerCase().replace(/\s+/g, '')
+  if (!a || !b) return 0
+  if (a === b) return 1
+  if (a.length < 3 || b.length < 3) return 0
+  const grams = (text) => {
+    const result = new Set()
+    for (let index = 0; index + 2 < text.length; index += 1) {
+      result.add(text.slice(index, index + 3))
+    }
+    return result
+  }
+  const leftGrams = grams(a)
+  const rightGrams = grams(b)
+  let overlap = 0
+  for (const gram of leftGrams) if (rightGrams.has(gram)) overlap += 1
+  return (2 * overlap) / (leftGrams.size + rightGrams.size)
+}
+
+function workflowFileName(token) {
+  return asString(token).split(/[\\/]/).pop() || ''
+}
+
+function workflowPathHasDirectory(token) {
+  const value = asString(token)
+  return /[\\/]/.test(value) || /^[A-Za-z]:/.test(value) || value.startsWith('\\\\')
+}
+
+function normalizeWorkflowPath(token) {
+  return asString(token).trim().replace(/[\\/]+/g, '\\').toLowerCase()
+}
+
+function commonWorkflowSuffix(left, right) {
+  let length = 0
+  while (
+    length < left.length &&
+    length < right.length &&
+    left[left.length - 1 - length] === right[right.length - 1 - length]
+  ) {
+    length += 1
+  }
+  return length > 0 ? left.slice(left.length - length) : ''
+}
+
+function workflowPathsMatch(left, right) {
+  const leftName = workflowFileName(left).toLowerCase()
+  const rightName = workflowFileName(right).toLowerCase()
+  if (!leftName || !rightName) return false
+  let namesMatch = leftName === rightName
+  if (
+    !namesMatch &&
+    (!workflowPathHasDirectory(left) || !workflowPathHasDirectory(right))
+  ) {
+    // 中文任务文案可能紧贴文件名（“已写入最近天气.md”/“请检查最近天气.md”），
+    // 两边都去掉全中文的多余前缀后若指向同一个带扩展名的文件名，则视为同一文件；
+    // 多出来的前缀含 ASCII 时（data.md vs a.md）不匹配。
+    const suffix = commonWorkflowSuffix(leftName, rightName)
+    if (suffix && WORKFLOW_FILE_NAME_PATTERN.test(suffix)) {
+      const leftPrefix = leftName.slice(0, leftName.length - suffix.length)
+      const rightPrefix = rightName.slice(0, rightName.length - suffix.length)
+      if (
+        /^[\u3400-\u9fff]*$/.test(leftPrefix) &&
+        /^[\u3400-\u9fff]*$/.test(rightPrefix)
+      ) {
+        namesMatch = true
+      }
+    }
+  }
+  if (!namesMatch) return false
+  if (!workflowPathHasDirectory(left) || !workflowPathHasDirectory(right)) return true
+  const leftPath = normalizeWorkflowPath(left)
+  const rightPath = normalizeWorkflowPath(right)
+  if (leftPath === rightPath) return true
+  // 结果文本里未加引号的空格路径可能只抽出后半段；同 basename 且尾部包含时仍视为同一文件。
+  return leftPath.includes(rightPath) || rightPath.includes(leftPath)
+}
+
+function extractWorkflowArtifacts(text) {
+  const source = asString(text)
+  const artifacts = new Map()
+  const add = (token) => {
+    const cleaned = asString(token)
+      .trim()
+      .replace(/^[\s`"'“”‘’（(【\[\]{}]+/, '')
+      .replace(/[\s`"'“”‘’）)】\]}。，；：、,;:!?！？]+$/, '')
+    if (!cleaned) return
+    const name = workflowFileName(cleaned)
+    if (!name || !WORKFLOW_FILE_NAME_PATTERN.test(name)) return
+    const key = normalizeWorkflowPath(cleaned)
+    if (!artifacts.has(key)) artifacts.set(key, cleaned)
+  }
+  for (const match of source.matchAll(/`([^`]+)`/g)) add(match[1])
+  for (const match of source.matchAll(/[“"]([^”"]+)[”"]/g)) add(match[1])
+  for (const match of source.matchAll(WORKFLOW_BROAD_PATH_PATTERN)) add(match[0])
+  for (const match of source.matchAll(WORKFLOW_FILE_TOKEN_PATTERN)) add(match[0])
+  return [...artifacts.values()]
+}
+
+function sharedWorkflowFile(leftText, rightText) {
+  const left = extractWorkflowArtifacts(leftText)
+  const right = extractWorkflowArtifacts(rightText)
+  let genericMatch = null
+  for (const leftArtifact of left) {
+    for (const rightArtifact of right) {
+      if (!workflowPathsMatch(leftArtifact, rightArtifact)) continue
+      const name = workflowFileName(leftArtifact).toLowerCase()
+      if (!GENERIC_WORKFLOW_FILE_NAMES.has(name)) return { name, generic: false }
+      if (!genericMatch) genericMatch = { name, generic: true }
+    }
+  }
+  return genericMatch
+}
+
+function isWorkflowRetryAttempt(previous, current) {
+  if (!previous || previous.outcome !== 'failed') return false
+  const previousHarness = childHarnessKey(previous)
+  if (!previousHarness || previousHarness !== childHarnessKey(current)) return false
+  const previousText = asString(previous.taskText)
+  const currentText = asString(current.taskText)
+  // 同 harness 的下一次派发不一定是重试：文本完全相同、带重试信号且措辞相近，
+  // 或共享非通用文件名且措辞相近，才合并为同一逻辑步骤的尝试。
+  if (!previousText || !currentText) return false
+  if (normalizeWorkflowTaskText(previousText) === normalizeWorkflowTaskText(currentText)) {
+    return true
+  }
+  const similarity = workflowTaskTextSimilarity(previousText, currentText)
+  if (
+    (TASK_RETRY_SIGNAL_PATTERN.test(previousText) || TASK_RETRY_SIGNAL_PATTERN.test(currentText)) &&
+    similarity >= 0.25
+  ) {
+    return true
+  }
+  const shared = sharedWorkflowFile(previousText, currentText)
+  return Boolean(shared && !shared.generic && similarity >= 0.5)
+}
+
+function matchWorkflowArtifact(sourceText, targetText) {
+  const targetArtifacts = extractWorkflowArtifacts(targetText)
+  if (!targetArtifacts.length) return ''
+  for (const sourceArtifact of extractWorkflowArtifacts(sourceText)) {
+    for (const targetArtifact of targetArtifacts) {
+      if (workflowPathsMatch(sourceArtifact, targetArtifact)) return sourceArtifact
+    }
+  }
+  return ''
+}
+
+/**
+ * 同一任务里：上一步失败、下一步同 harness → 合成同一步的尝试 2/3…；
+ * 只有上一步成功结果里的交付物路径被下一步提示引用时，才产生一条“任务接力”关系。
+ */
+function buildWorkflowHandoffs(children) {
+  const groups = new Map()
+  for (const child of children) {
+    const list = groups.get(child.logicalStep)
+    if (list) list.push(child)
+    else groups.set(child.logicalStep, [child])
+  }
+  const steps = [...groups.keys()].sort((left, right) => left - right)
+  const handoffs = []
+  for (let index = 0; index < steps.length - 1; index += 1) {
+    const fromGroup = groups.get(steps[index])
+    const toGroup = groups.get(steps[index + 1])
+    const source = [...fromGroup].reverse().find((child) => child.outcome === 'succeeded')
+    const target =
+      [...toGroup].reverse().find((child) => child.outcome === 'succeeded') || toGroup[0]
+    if (!source || !target) continue
+    const targetText = asString(target.taskText)
+    const artifact = matchWorkflowArtifact(source.resultPreview, targetText)
+    if (!artifact) continue
+    handoffs.push({ fromKey: source.key, toKey: target.key, artifact })
+  }
+  return handoffs
+}
+
+/**
  * 把各会话的任务列表合并成页面要的 task-graph：
  * - tasks 按 startedAt 倒序（最近任务在前）；
  * - 已被 cleanup:delete 删掉行、但父 transcript 有 spawn 记录的子会话 → derivedSessions；
@@ -649,8 +968,31 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
         live: liveByKey.has(child.key),
         derived: !liveByKey.has(child.key),
         returned: child.returned === true,
-        step: child.step
+        step: child.step,
+        outcome: classifyTaskOutcome(child)
       }))
+      let logicalStep = 0
+      let previousChild = null
+      for (const child of children) {
+        const isRetry = isWorkflowRetryAttempt(previousChild, child)
+        if (isRetry) {
+          child.logicalStep = previousChild.logicalStep
+          child.attempt = (previousChild.attempt || 1) + 1
+        } else {
+          logicalStep += 1
+          child.logicalStep = logicalStep
+          child.attempt = 1
+        }
+        previousChild = child
+      }
+      const attemptsByStep = new Map()
+      for (const child of children) {
+        attemptsByStep.set(child.logicalStep, (attemptsByStep.get(child.logicalStep) || 0) + 1)
+      }
+      for (const child of children) {
+        child.attemptCount = attemptsByStep.get(child.logicalStep) || 1
+      }
+      const handoffs = buildWorkflowHandoffs(children)
       tasks.push({
         id: task.id,
         sessionKey: task.sessionKey,
@@ -658,7 +1000,8 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
         ...(task.sessionId ? { sessionId: task.sessionId } : {}),
         text: task.text || '',
         ...(task.startedAt !== undefined ? { startedAt: task.startedAt } : {}),
-        children
+        children,
+        handoffs
       })
     }
   }
@@ -667,6 +1010,10 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
   let sizeBudget = 0
   for (const task of tasks) {
     const children = task.children.slice(0, MAX_CHILDREN_PER_TASK)
+    const keptChildKeys = new Set(children.map((child) => child.key))
+    const handoffs = (Array.isArray(task.handoffs) ? task.handoffs : []).filter(
+      (handoff) => keptChildKeys.has(handoff.fromKey) && keptChildKeys.has(handoff.toKey)
+    )
     const estimated =
       task.text.length +
       300 +
@@ -674,11 +1021,12 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
         (sum, child) =>
           sum + (child.taskText?.length ?? 0) + (child.resultPreview?.length ?? 0) + 300,
         0
-      )
+      ) +
+      handoffs.reduce((sum, handoff) => sum + (handoff.artifact?.length ?? 0) + 200, 0)
     if (keptTasks.length > 0 && sizeBudget + estimated > MAX_TASK_GRAPH_CHARS) break
     if (keptTasks.length >= MAX_TASKS) break
     sizeBudget += estimated
-    keptTasks.push({ ...task, children })
+    keptTasks.push({ ...task, children, handoffs })
   }
   const derivedByKey = new Map()
   for (const task of keptTasks) {
@@ -689,8 +1037,15 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
       derivedByKey.set(child.key, makeDerivedSession(parent, child))
     }
   }
-  return {
-    tasks: keptTasks,
-    derivedSessions: [...derivedByKey.values()].slice(0, MAX_DERIVED_SESSIONS)
-  }
+  const derivedSessions = [...derivedByKey.values()].slice(0, MAX_DERIVED_SESSIONS)
+  const availableKeys = new Set(liveByKey.keys())
+  for (const session of derivedSessions) availableKeys.add(session.key)
+  // derivedSessions 有上限；被截掉的节点在页面上不存在，不能再留下指向它们的接力线。
+  const tasksWithVisibleHandoffs = keptTasks.map((task) => {
+    const handoffs = task.handoffs.filter(
+      (handoff) => availableKeys.has(handoff.fromKey) && availableKeys.has(handoff.toKey)
+    )
+    return handoffs.length === task.handoffs.length ? task : { ...task, handoffs }
+  })
+  return { tasks: tasksWithVisibleHandoffs, derivedSessions }
 }

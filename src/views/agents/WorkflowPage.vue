@@ -62,7 +62,7 @@
           <div>
             <h2>实时流程图</h2>
             <p class="text-muted text-sm">
-              实线=派发派生，虚线=结果返回；点击节点查看详情
+              实线=派发，虚线=结果返回，点线=任务接力/交付物；点击节点查看详情
             </p>
           </div>
           <div class="workflow-card-tools">
@@ -71,7 +71,10 @@
               <span><i class="workflow-dot workflow-dot-done"></i>已完成</span>
               <span><i class="workflow-dot workflow-dot-idle"></i>待执行</span>
               <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
+              <span><i class="workflow-dot workflow-dot-warning"></i>结果未达成</span>
+              <span><i class="workflow-legend-line"></i>实线=派发</span>
               <span><i class="workflow-legend-line workflow-legend-line-return"></i>虚线=结果返回</span>
+              <span><i class="workflow-legend-line workflow-legend-line-handoff"></i>点线=任务接力</span>
             </div>
             <button
               type="button"
@@ -204,15 +207,37 @@
             >
               <defs>
                 <marker
+                  id="workflow-spawn-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto"
+                >
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--border)" />
+                </marker>
+                <marker
                   id="workflow-return-arrow"
                   viewBox="0 0 10 10"
                   refX="8"
                   refY="5"
                   markerWidth="6"
                   markerHeight="6"
-                  orient="auto-start-reverse"
+                  orient="auto"
                 >
                   <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--text-muted)" />
+                </marker>
+                <marker
+                  id="workflow-handoff-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto"
+                >
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--warning)" />
                 </marker>
               </defs>
               <path
@@ -220,6 +245,7 @@
                 :key="index"
                 class="workflow-edge"
                 :d="path"
+                marker-end="url(#workflow-spawn-arrow)"
               />
               <path
                 v-for="(path, index) in returnEdgePaths"
@@ -228,6 +254,24 @@
                 :d="path"
                 marker-end="url(#workflow-return-arrow)"
               />
+              <path
+                v-for="edge in handoffEdges"
+                :key="edge.key"
+                class="workflow-edge workflow-edge-handoff"
+                :d="edge.path"
+                marker-end="url(#workflow-handoff-arrow)"
+              >
+                <title>{{ edge.title }}</title>
+              </path>
+              <text
+                v-for="edge in handoffEdges"
+                :key="edge.key + '-label'"
+                class="workflow-edge-label"
+                :x="edge.x"
+                :y="edge.y"
+              >
+                {{ edge.label }}
+              </text>
             </svg>
             <div
               v-for="item in layout.nodes"
@@ -237,6 +281,7 @@
                 'workflow-node-active': nodeState(item.node.session) === 'active',
                 'workflow-node-done': nodeState(item.node.session) === 'done',
                 'workflow-node-error': nodeState(item.node.session) === 'error',
+                'workflow-node-outcome-failed': nodeOutcome(item.node.session) === 'failed',
                 'workflow-node-selected': item.node.session.key === selectedKey,
                 'workflow-node-context': !visibleSessions.some((session) => session.key === item.node.session.key)
               }"
@@ -284,7 +329,13 @@
               </div>
               <div class="workflow-node-meta">
                 <span v-if="nodeStep(item.node.session)" class="workflow-node-step">
-                  步骤 {{ nodeStep(item.node.session) }}
+                  {{ nodeStepLabel(item.node.session) }}
+                </span>
+                <span
+                  v-if="nodeOutcome(item.node.session) === 'failed'"
+                  class="workflow-node-outcome-badge"
+                >
+                  结果未达成
                 </span>
                 <span v-if="item.node.session.derived" class="workflow-node-derived">
                   已清理
@@ -326,6 +377,22 @@
             <div>
               <dt>模型</dt>
               <dd>{{ formatModel(hoveredSession) }}</dd>
+            </div>
+            <div v-if="nodeStep(hoveredSession)">
+              <dt>任务步骤</dt>
+              <dd>{{ nodeStepLabel(hoveredSession) }}</dd>
+            </div>
+            <div>
+              <dt>运行状态</dt>
+              <dd>{{ statusLabel(hoveredSession) }}</dd>
+            </div>
+            <div v-if="nodeOutcome(hoveredSession)">
+              <dt>任务结果</dt>
+              <dd>{{ outcomeLabel(hoveredSession) }}</dd>
+            </div>
+            <div v-if="handoffSummary(hoveredSession)">
+              <dt>交付物接力</dt>
+              <dd class="workflow-break">{{ handoffSummary(hoveredSession) }}</dd>
             </div>
             <div>
               <dt>最近活动</dt>
@@ -469,8 +536,12 @@
         <template v-if="selected">
           <dl class="workflow-fields">
             <div>
-              <dt>状态</dt>
+              <dt>运行状态</dt>
               <dd>{{ statusLabel(selected) }}</dd>
+            </div>
+            <div v-if="nodeOutcome(selected)">
+              <dt>任务结果</dt>
+              <dd>{{ outcomeLabel(selected) }}</dd>
             </div>
             <div>
               <dt>派生深度</dt>
@@ -491,9 +562,13 @@
             <div v-if="taskChildOf(selected.key)">
               <dt>任务步骤</dt>
               <dd>
-                {{ taskChildOf(selected.key)?.step }} ·
+                {{ nodeStepLabel(selected) }} ·
                 {{ taskChildOf(selected.key)?.returned ? '结果已返回' : '结果未返回' }}
               </dd>
+            </div>
+            <div v-if="handoffSummary(selected)">
+              <dt>交付物接力</dt>
+              <dd class="workflow-break">{{ handoffSummary(selected) }}</dd>
             </div>
             <div>
               <dt>更新时间</dt>
@@ -614,6 +689,7 @@ import type {
   WorkflowRouteStatusView,
   WorkflowTaskChildView,
   WorkflowTaskGraphView,
+  WorkflowTaskHandoffView,
   WorkflowTaskView
 } from '../../../electron/main/agents/workflow'
 
@@ -634,14 +710,17 @@ const NODE_HEIGHT = 132
 const COLUMN_GAP = 56
 const ROW_GAP = 14
 const PADDING = 16
+const HANDOFF_BEND = 34
+const HANDOFF_LANE_WIDTH = 280
 const FILTER_OPTIONS: Array<{
-  value: 'active' | 'done' | 'idle' | 'error'
+  value: 'active' | 'done' | 'idle' | 'error' | 'failed'
   label: string
 }> = [
   { value: 'active', label: '运行中' },
   { value: 'done', label: '已完成' },
   { value: 'idle', label: '待执行' },
-  { value: 'error', label: '异常' }
+  { value: 'error', label: '异常' },
+  { value: 'failed', label: '结果未达成' }
 ]
 
 const sessions = ref<WorkflowSessionView[]>([])
@@ -653,7 +732,7 @@ const historyInFlight = new Map<string, Promise<void>>()
 const agentInfo = ref<Record<string, WorkflowAgentInfo>>({})
 const acpAgentLabels = ref<Record<string, string>>({})
 const acpHarnessModels = ref<Record<string, { provider?: string; model?: string }>>({})
-const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error'>>(
+const stateFilter = ref<Array<'active' | 'done' | 'idle' | 'error' | 'failed'>>(
   FILTER_OPTIONS.map((option) => option.value)
 )
 const selectedKey = ref('')
@@ -698,6 +777,10 @@ const taskChildByKey = computed(() => {
   }
   return map
 })
+
+const handoffList = computed<WorkflowTaskHandoffView[]>(() =>
+  tasks.value.flatMap((task) => task.handoffs ?? [])
+)
 
 const activeTask = computed<WorkflowTaskView | null>(() => {
   if (taskFilter.value === 'all') return null
@@ -806,14 +889,66 @@ function taskChildOf(key: string): WorkflowTaskChildView | null {
   return taskChildByKey.value.get(key)?.child ?? null
 }
 function nodeStep(session: WorkflowSessionView): number {
-  return taskChildOf(session.key)?.step ?? 0
+  const child = taskChildOf(session.key)
+  if (!child) return 0
+  return child.logicalStep ?? child.step ?? 0
+}
+function nodeAttempt(session: WorkflowSessionView): number {
+  return taskChildOf(session.key)?.attempt ?? 1
+}
+function nodeAttemptCount(session: WorkflowSessionView): number {
+  return taskChildOf(session.key)?.attemptCount ?? 1
+}
+function nodeOutcome(session: WorkflowSessionView): string {
+  return taskChildOf(session.key)?.outcome ?? ''
+}
+function nodeStepLabel(session: WorkflowSessionView): string {
+  const step = nodeStep(session)
+  if (!step) return ''
+  const attempt = nodeAttempt(session)
+  const count = nodeAttemptCount(session)
+  return count > 1 ? `步骤 ${step} · 尝试 ${attempt}/${count}` : `步骤 ${step}`
+}
+function outcomeLabel(session: WorkflowSessionView): string {
+  const outcome = nodeOutcome(session)
+  if (outcome === 'failed') return '未达成'
+  if (outcome === 'succeeded') return '已达成'
+  if (outcome === 'unknown') return '未知'
+  return '—'
+}
+function workflowFileLabel(artifact?: string): string {
+  const name = (artifact || '').split(/[\\/]/).pop() || ''
+  return clipWorkflowLogText(name, 16)
+}
+function handoffSummary(session: WorkflowSessionView): string {
+  const parts: string[] = []
+  const sessionName = (key: string): string => {
+    const target = allGraphSessions.value.find((item) => item.key === key)
+    return target ? agentDisplayName(target) : key
+  }
+  for (const handoff of handoffList.value) {
+    if (handoff.fromKey === session.key) {
+      const file = handoff.artifact ? `（${workflowFileLabel(handoff.artifact)}）` : ''
+      parts.push(`→ ${sessionName(handoff.toKey)}${file}`)
+    } else if (handoff.toKey === session.key) {
+      const file = handoff.artifact ? `（${workflowFileLabel(handoff.artifact)}）` : ''
+      parts.push(`← ${sessionName(handoff.fromKey)}${file}`)
+    }
+  }
+  return parts.join('；')
 }
 function compareTaskChildren(leftKey: string, rightKey: string): number {
   const left = taskChildByKey.value.get(leftKey)
   const right = taskChildByKey.value.get(rightKey)
   const leftStarted = left?.task.startedAt ?? 0
   const rightStarted = right?.task.startedAt ?? 0
-  return leftStarted - rightStarted || (left?.child.step ?? 0) - (right?.child.step ?? 0)
+  return (
+    leftStarted - rightStarted ||
+    (left?.child.logicalStep ?? left?.child.step ?? 0) -
+      (right?.child.logicalStep ?? right?.child.step ?? 0) ||
+    (left?.child.attempt ?? 1) - (right?.child.attempt ?? 1) ||
+    (left?.child.step ?? 0) - (right?.child.step ?? 0)
+  )
 }
 function taskBannerSummary(task: WorkflowTaskView): string {
   if (!task.children.length) return '未派发子会话'
@@ -898,11 +1033,34 @@ const layout = computed(() => {
     x: PADDING + node.depth * (NODE_WIDTH + COLUMN_GAP),
     y: PADDING + index * (NODE_HEIGHT + ROW_GAP)
   }))
+  const positionedByKey = new Map(nodes.map((item) => [item.node.session.key, item]))
+  const centered = new Set<string>()
+  const visiting = new Set<string>()
+  const centerOverChildren = (item: PositionedNode): void => {
+    const key = item.node.session.key
+    if (centered.has(key) || visiting.has(key)) return
+    visiting.add(key)
+    const children = item.node.childKeys
+      .map((childKey) => positionedByKey.get(childKey))
+      .filter((child): child is PositionedNode => Boolean(child))
+    for (const child of children) centerOverChildren(child)
+    if (children.length >= 2) {
+      const ys = children.map((child) => child.y)
+      item.y = (Math.min(...ys) + Math.max(...ys)) / 2
+    }
+    visiting.delete(key)
+    centered.add(key)
+  }
+  for (const item of nodes) centerOverChildren(item)
+  const minY = nodes.length ? Math.min(...nodes.map((item) => item.y)) : PADDING
+  const maxY = nodes.length ? Math.max(...nodes.map((item) => item.y)) : PADDING
+  for (const item of nodes) item.y += PADDING - minY
   const maxDepth = nodes.reduce((max, item) => Math.max(max, item.node.depth), 0)
+  const handoffMargin = handoffList.value.length > 0 ? HANDOFF_LANE_WIDTH : 0
   return {
     nodes,
-    width: PADDING * 2 + (maxDepth + 1) * NODE_WIDTH + maxDepth * COLUMN_GAP,
-    height: PADDING * 2 + Math.max(1, nodes.length) * NODE_HEIGHT + Math.max(0, nodes.length - 1) * ROW_GAP
+    width: PADDING * 2 + (maxDepth + 1) * NODE_WIDTH + maxDepth * COLUMN_GAP + handoffMargin,
+    height: PADDING * 2 + (maxY - minY) + NODE_HEIGHT
   }
 })
 
@@ -942,6 +1100,40 @@ const returnEdgePaths = computed(() => {
     paths.push(`M ${x1} ${y1} C ${x1 - bend} ${y1}, ${x2 + bend} ${y2}, ${x2} ${y2}`)
   }
   return paths
+})
+
+const handoffEdges = computed(() => {
+  const edges: Array<{
+    key: string
+    path: string
+    label: string
+    title: string
+    x: number
+    y: number
+  }> = []
+  const nodeByKey = new Map(
+    layout.value.nodes.map((item) => [item.node.session.key, item])
+  )
+  for (const handoff of handoffList.value) {
+    const from = nodeByKey.get(handoff.fromKey)
+    const to = nodeByKey.get(handoff.toKey)
+    if (!from || !to || from === to) continue
+    const x1 = from.x + NODE_WIDTH
+    const y1 = from.y + NODE_HEIGHT / 2
+    const x2 = to.x + NODE_WIDTH
+    const y2 = to.y + NODE_HEIGHT / 2
+    const artifact = handoff.artifact || ''
+    const fileName = workflowFileLabel(artifact)
+    edges.push({
+      key: `${handoff.fromKey}->${handoff.toKey}`,
+      path: `M ${x1} ${y1} C ${x1 + HANDOFF_BEND} ${y1}, ${x2 + HANDOFF_BEND} ${y2}, ${x2} ${y2}`,
+      label: fileName ? `交付物：${fileName}` : '交付物',
+      title: artifact || '任务接力（交付物）',
+      x: Math.max(x1, x2) + HANDOFF_BEND * 0.75,
+      y: (y1 + y2) / 2
+    })
+  }
+  return edges
 })
 
 const STATUS_LABELS: Record<string, string> = {
@@ -993,12 +1185,13 @@ function isErrorStatus(status?: string): boolean {
   )
 }
 
-function nodeState(session: WorkflowSessionView): 'active' | 'done' | 'error' | 'idle' {
+function nodeState(session: WorkflowSessionView): 'active' | 'done' | 'error' | 'idle' | 'failed' {
   if (isErrorStatus(session.status)) return 'error'
   if (session.subagentRunState === 'interrupted' || session.subagentRunState === 'paused') {
     return 'idle'
   }
   if (isActive(session)) return 'active'
+  if (nodeOutcome(session) === 'failed') return 'failed'
   if (
     session.status === 'done' ||
     session.status === 'completed' ||
@@ -1117,7 +1310,7 @@ function latestActivityTitle(session: WorkflowSessionView): string {
 
 function nodeTooltip(session: WorkflowSessionView): string {
   const taskChild = taskChildOf(session.key)
-  return [
+  const lines = [
     `Agent：${agentDisplayName(session)}${agentDisplayMeta(session) ? `（${agentDisplayMeta(session)}）` : ''}`,
     `会话 Agent ID：${session.agentId}${session.ownerLabel ? ` · Owner：${session.ownerLabel}` : ''}`,
     `ACP harness：${
@@ -1125,11 +1318,20 @@ function nodeTooltip(session: WorkflowSessionView): string {
         ? [session.acp.agent, session.acp.backend, session.acp.mode].filter(Boolean).join(' · ')
         : '—'
     }`,
-    `状态：${statusLabel(session)}`,
-    `任务：${sessionTaskLabel(session)}`,
-    `任务步骤：${taskChild ? taskChild.step : '—'}`,
-    `子任务：${taskChild?.taskText || '—'}`,
-    `结果返回：${taskChild?.returned ? '已返回' : '未返回'}`,
+    `运行状态：${statusLabel(session)}`,
+    `任务：${sessionTaskLabel(session)}`
+  ]
+  if (taskChild) {
+    lines.push(
+      `任务结果：${outcomeLabel(session)}`,
+      `任务步骤：${nodeStepLabel(session)}`,
+      `子任务：${taskChild.taskText || '—'}`,
+      `结果返回：${taskChild.returned ? '已返回' : '未返回'}`
+    )
+  }
+  const handoff = handoffSummary(session)
+  if (handoff) lines.push(`交付物接力：${handoff}`)
+  lines.push(
     `最近活动：${latestActivityText(session)}`,
     `会话键：${session.key}`,
     `模型：${formatModel(session)}`,
@@ -1141,7 +1343,8 @@ function nodeTooltip(session: WorkflowSessionView): string {
         ? '当前筛选'
         : '父链上下文（不在当前筛选）'
     }`
-  ].join('\n')
+  )
+  return lines.join('\n')
 }
 
 function formatModel(session: WorkflowSessionView): string {

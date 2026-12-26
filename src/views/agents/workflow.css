@@ -223,6 +223,10 @@
   background: var(--danger);
 }
 
+.workflow-dot-warning {
+  background: var(--warning);
+}
+
 .workflow-legend-line {
   display: inline-block;
   width: var(--space-4);
@@ -232,6 +236,11 @@
 
 .workflow-legend-line-return {
   border-top-style: dashed;
+}
+
+.workflow-legend-line-handoff {
+  border-top-style: dotted;
+  border-top-color: var(--warning);
 }
 
 .workflow-more-badge {
@@ -320,6 +329,17 @@
   stroke-dasharray: 6 4;
 }
 
+.workflow-edge-handoff {
+  stroke: var(--warning);
+  stroke-dasharray: 2 5;
+}
+
+.workflow-edge-label {
+  fill: var(--warning);
+  font-size: var(--text-xs);
+  pointer-events: none;
+}
+
 .workflow-node {
   position: absolute;
   width: 240px;
@@ -367,6 +387,14 @@
 }
 
 .workflow-node-error {
+  border-color: var(--danger);
+}
+
+.workflow-node-outcome-failed {
+  border-color: var(--warning);
+}
+
+.workflow-node-error.workflow-node-outcome-failed {
   border-color: var(--danger);
 }
 
@@ -420,7 +448,8 @@
 }
 
 .workflow-node-step,
-.workflow-node-derived {
+.workflow-node-derived,
+.workflow-node-outcome-badge {
   flex: 0 0 auto;
   padding: 0 var(--space-1);
   border-radius: var(--radius-sm);
@@ -434,6 +463,20 @@
 .workflow-node-derived {
   color: var(--warning);
   border: 1px solid var(--warning);
+}
+
+.workflow-node-outcome-badge {
+  color: var(--warning);
+  background: var(--warning-muted);
+  border: 1px solid var(--warning-border);
+}
+
+.workflow-node.workflow-node-active {
+  border-color: var(--accent);
+}
+
+.workflow-node.workflow-node-selected {
+  border-color: var(--accent);
 }
 
 .workflow-node-agent-meta {

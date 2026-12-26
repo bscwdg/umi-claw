@@ -6603,3 +6603,40 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 首轮判**不建议提交**：P1-1 排队/交错 spawn 按最后一个任务归属（真实 0b3fcb36 的 6 个 child 被挂到后到任务 406615e9；属实的根因是只按 currentTask）→ 改为多遍解析 + run/parentId 链/childRunId 归属并补排队反例；P1-2 渠道消息无 provenance 不是任务（真实 `agent:main:main` 的微信/飞书消息被忽略）→ 增加 channel-user/transport 任务起点与 ACP 子会话负例/`:acp:` 护栏；P1-3 failed/timeout/无 block completion 默认 done（真实 892c/16bd）→ 保留 outcome/block、unknown，失败归一 error；P2-1 archive 仅 user 时历史看不到结果/失败 → 新增 `mergeArchivedChildMessages`；P2-2 测试缺口 → 补 WF11 反例与 WF13 接线断言；P3-2 payload 上限 → 收紧 caps/预算；P3-3 缓存/映射生命周期 → subscribe 刷新映射、eventCache 200；P3-4 marker/死 class/统计文案 → 已修。
 - 第二轮判**不建议提交**：P1 残留 announce 续跑先被 parentId 链映射到排队任务（真实 seq136/139 含 4/2 个属于 0b3fcb36 的 childRunId，链首个任务起点却是 406615e9；天气任务 2 个 child 正是由 announce 续跑发出）→ continuation run 不预映射，`findTaskForParentRun` 先 childRunId 子串（多 child 需同任务），续跑 parentRunId 不回退链；P2-1 outcome 覆盖 block 失败详情（真实 16bd 的 Authentication required 丢失）→ block 失败详情优先、合并 status+result、derived/历史均用 `completionDetailText`；P2-2 测试未锁链/announce → 补 announce+排队、channel 后任务、outcome+block 等用例。
 - 第三轮判**可提交**：独立在真实 183 条 transcript 上注入 announce spawn 复现，验证修复后归 A；用临时副本禁用链映射/回退旧优先级验证新用例会红；确认 16bd 失败详情、正文/归档合并、25 tasks / 14 derived / 36,055 bytes；随后 `completionStatus` 裁 512 小改经只读复核，分类/详情无误。接受残余：channel 初始 run 链固有限制、非 announce 续跑、explicit 会话、500 事件窗口、快照截断、默认最近任务语义、owner/token 口径、DB 句柄、标识符预算与升级路径测试小缺口（详见上节）。
+
+## 2026-12-26 · 工作流任务链：未达成/重试尝试/交付物接力与 main 垂直居中（用户补充）
+
+**用户反馈**：虚线代表什么、dsh 能不能调 codex、dsh→codex 有没有关联；两个 DeepSeek Harness 任务里有一个失败却看不出来，步骤 2 感觉应在步骤 1 下一级；有关联的节点希望有线并用不同线型区分、从节点另一侧返回并都带箭头；最后要求 main 放在三个子节点中间、并把方向不对的箭头改好。
+
+**实现**：
+
+- `resources/workflow-transcript-lib.mjs`：
+  - task child 增加 `outcome`（failed/succeeded/unknown）、`logicalStep`/`attempt`/`attemptCount`；失败判定只在 run status 之外从结果文本取“结论”，覆盖成功结论引用失败词、修复/分析宾语、引号/反引号/JSON 内失败、警告行、只读无写入、长结果中段等反例；无法确认的 unknown 不冒充成功。
+  - 同一步骤尝试：同 harness + 前一次未达成，且任务文本相同、或带明确重试信号、或共享非通用文件名/路径且相似，才合并；缺失文本、不同目录同名、README 等通用名不模糊合并。
+  - 交付物接力：源成功结果的路径在下一步任务提示中被引用才生成；路径按文件名边界 + 路径兼容比较，支持空格/引号/反引号/正反斜杠/UNC/中文括号/中文紧邻文件名/相对路径/`.vue`；源 taskText 的输入文件不作为交付物，目标 result 的否定句不计入。
+  - derivedSessions 截断后过滤指向不可见节点的 handoff，避免悬空边。
+- `electron/main/agents/workflow.ts`：映射新字段与 handoffs；logicalStep/attempt/attemptCount 夹到 ≤100、outcome 三值白名单、completionStatus 回到 64；handoff 端点按 children 校验。
+- `src/views/agents/WorkflowPage.vue` + `workflow.css`：
+  - 节点 chip 保持运行状态（已完成/错误等），另用独立「结果未达成」徽标；详情/悬浮同时显示运行状态与任务结果；筛选新增「结果未达成」，nodeState 将该类节点归入 failed；error/active/selected 的边框级联顺序修正。
+  - 两个 DSH 显示为「步骤 1 · 尝试 1/2」「步骤 1 · 尝试 2/2」，Codex 是「步骤 2」；不伪造 dsh#1→dsh#2 父子关系，也不额外画重试线。
+  - 成功的 dsh#2→codex 画右侧通道点线 + 「交付物：最近天气.md」标签 + 独立箭头；实线派发、虚线返回、点线接力统一箭头方向（marker `orient=auto`）；图例、详情、悬浮、aria-label 都有对应说明。
+  - 有 ≥2 个直接子节点时父节点垂直居中在子节点中间；三个子节点时 main 与中间子节点同高。
+  - 接力 lane 280、文件名 clip 16。
+- `test/agents.accept.mjs`：WF14 覆盖尝试分组/交付物，WF15 覆盖结果分类、重试信号、通用名/不同目录、路径形态和 no-handoff 反例，WF16 覆盖 host 边界；`test/ui.accept.mjs` U58 真挂载验证未达成徽标、尝试标签、点线/标签、状态分离、结果筛选、详情/悬浮/aria、main 与中间子节点同高。
+
+**验收**：
+
+- `typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52、`npm run build` 通过、`check:boundary` 全 0、`check:style-tokens` 通过。
+- `agents.accept` **72/72**（WF14/WF15/WF16 及既有 69 项）；`ui.accept` **57/57**（U58 新增；U56/U57 保持通过）。
+- live 验证（新 main 重启；OpenClaw 网关启动 711,948ms 后 ready）：工作流页默认近期天气任务显示 4 个节点；dsh#1 显示「结果未达成」独立徽标；3 条虚线返回边、1 条交付物点线、1 个「交付物：最近天气.md」标签；main 与三个子节点中间节点同高（top 均为 162px，第一/第三分别 16/308px）；markers 全部 `orient=auto`。真实任务结果：dsh#1 failed / dsh#2 succeeded，logicalStep/attempt 为步骤 1 尝试 1/2，codex 为步骤 2，handoff 从 dsh#2→codex，artifact 为桌面 `最近天气.md`。Codex 的 diagnostic warning 文本判 succeeded。
+
+**已知边界/未做**：
+
+- 结果是否达成本质是自由文本启发式；没有 ACP 结构化 outcome 时无法覆盖任意措辞。WF15 已加入多轮反例，但更罕见的自然语言仍可能误判；不把该类情况当作产品承诺，后续应让 ACP/harness 返回结构化任务结果。
+- 重试分组只覆盖同 harness + 前次未达成 + 文本相同/明确重试信号/共享非通用文件名；缺少这些证据的同事重试仍可能显示为两步。
+- 交接只读取源 result 的交付物并匹配目标 taskText；目标仅 result 提及路径、源只写在 taskText 的输入文件、目标否定句等不产生线。节点 meta 单行在 step + 未达成徽标 + 已清理 + Token 同时出现时可能截断最后的 Token/深度。
+- 仍按产品决定使用“步骤 1 尝试 1/2”而不是 dsh#1→dsh#2 真父子/重试线；真实会话父节点仍是 main。
+
+**对抗审查（§12.1，`workflow-attempt-review`，base `1af62c4`，scope 6 文件）**：
+
+- 第 1-3 轮分别发现结果分类误判/漏判、重试误并/漏并、引号掩码、失败主题当结论、warning 诊断、路径 basename 误连、README 通用名短路、handoff 目标 result 否定句/源 taskText 输入文件、host 边界、U58 假绿等；均已按反例修正并补 WF15/WF16/U58。第 3 轮后的最后一批修改（含 main 居中/箭头 auto）未再送下一轮独立复核；最后一条独立结论仍是“自由文本分类仍可构造反例”，因此该边界作为已知限制保留并在本节明示。真实天气任务和全部当前 WF15/WF16/U58 用例已通过；是否接受“不完美文本分类”作为产品边界，需后续产品/结构化 outcome 决策。

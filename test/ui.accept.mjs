@@ -5266,6 +5266,397 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
   return '工作流任务链（挂载行为）✓'
 })
 
+await r.check('U58', '工作流关联：未达成标记、尝试分组、交付物点线与箭头', async () => {
+  const wfSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'WorkflowPage.vue'), 'utf8')
+  const wfCss = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'workflow.css'), 'utf8')
+  assert(
+    wfSrc.includes('workflow-edge-handoff') &&
+      wfSrc.includes('marker-end="url(#workflow-handoff-arrow)"') &&
+      wfSrc.includes('workflow-edge-label'),
+    '交付物接力使用独立点线、标签和箭头'
+  )
+  assert(
+    wfSrc.includes('marker-end="url(#workflow-spawn-arrow)"') &&
+      wfSrc.includes('marker-end="url(#workflow-return-arrow)"'),
+    '派发与返回边都带方向箭头'
+  )
+  assert(
+    wfSrc.includes('workflow-node-outcome-badge') &&
+      wfSrc.includes('workflow-node-outcome-failed') &&
+      wfSrc.includes('nodeAttemptCount'),
+    '节点运行状态之外另挂未达成徽标，并显示尝试序号'
+  )
+  assert(
+    wfSrc.includes("value: 'failed'") &&
+      wfSrc.includes("label: '结果未达成'") &&
+      wfSrc.includes('handoffSummary'),
+    '未达成可筛选，且详情/悬浮可看到交付物接力'
+  )
+  assert(
+    wfSrc.includes('workflow-legend-line-handoff') &&
+      wfSrc.includes('点线=任务接力') &&
+      wfSrc.includes('结果未达成'),
+    '图例说明点线与未达成'
+  )
+  assert(
+    wfCss.includes('.workflow-edge-handoff') &&
+    wfCss.includes('.workflow-edge-label') &&
+      wfCss.includes('.workflow-node-outcome-badge') &&
+      wfCss.includes('.workflow-node-outcome-failed') &&
+      wfCss.includes('.workflow-node.workflow-node-active') &&
+      wfCss.includes('.workflow-node-error.workflow-node-outcome-failed') &&
+      wfCss.includes('.workflow-legend-line-handoff'),
+    '关联线/未达成样式'
+  )
+  const outcomeCssIndex = wfCss.indexOf('.workflow-node-outcome-failed')
+  const errorOutcomeCssIndex = wfCss.indexOf('.workflow-node-error.workflow-node-outcome-failed')
+  const activeCssIndex = wfCss.indexOf('.workflow-node.workflow-node-active')
+  const selectedCssIndex = wfCss.indexOf('.workflow-node.workflow-node-selected')
+  assert(
+    outcomeCssIndex >= 0 &&
+      errorOutcomeCssIndex > outcomeCssIndex &&
+      activeCssIndex > errorOutcomeCssIndex &&
+      selectedCssIndex > activeCssIndex,
+    'CSS 级联顺序：error / active / selected 不被未达成边框覆盖'
+  )
+
+  const emitted = []
+  const rosterFixture = {
+    agents: [
+      {
+        id: 'main',
+        name: '主 Agent',
+        isDefault: false,
+        isSystemAgent: true,
+        bindings: [],
+        allowAgents: []
+      }
+    ],
+    systemAgentId: 'main',
+    source: 'config',
+    warnings: []
+  }
+  const acpStatusFixture = {
+    agents: [
+      { id: 'dsh', label: 'DeepSeek Harness (DSH)' },
+      { id: 'codex', label: 'Codex' }
+    ]
+  }
+  const workflowApi = {
+    ...api,
+    agents: {
+      ...api.agents,
+      roster: async () => rosterFixture,
+      acp: {
+        ...api.agents.acp,
+        status: async () => acpStatusFixture
+      },
+      workflow: {
+        ...api.agents.workflow,
+        start: async () => ({ running: true, connected: true, connId: 'wf-assoc', lastError: '' }),
+        stop: async () => ({ running: false, connected: false, connId: '', lastError: '' }),
+        status: async () => ({ running: true, connected: true, connId: 'wf-assoc', lastError: '' }),
+        history: async (input) => ({ sessionKey: input.sessionKey, agentId: input.agentId, messages: [] }),
+        onEvent: (cb) => {
+          emitted.push(cb)
+          return () => {}
+        }
+      }
+    }
+  }
+  const bundle = compileVuePage('src/views/agents/WorkflowPage.vue', 'ui-workflow-association', {
+    routerStub: stubs.routerStub
+  })
+  const mod = await import(pathToFileURL(bundle).href)
+  const res = await mountPage(mod.default, { api: workflowApi, flush: 30 })
+  try {
+    assert(!res.mountError, '工作流关联页挂载无异常：' + (res.mountError?.message ?? ''))
+    const emit = (event) => emitted.forEach((cb) => cb(event))
+    const ticks = async (n = 6) => {
+      for (let i = 0; i < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    function* walk(node) {
+      if (!node) return
+      yield node
+      for (const child of node.children ?? []) yield* walk(child)
+    }
+    const textOf = (node) => [...walk(node)].map((item) => item.text ?? '').join('')
+    const classTokens = (node) => String(node?.props?.class ?? '').split(/\s+/).filter(Boolean)
+    const nodesByClass = (root, token) =>
+      [...walk(root)].filter((node) => classTokens(node).includes(token))
+    const failedKey = 'agent:main:acp:failed-dsh'
+    const liveKey = 'agent:main:acp:live-dsh'
+    const codexKey = 'agent:main:acp:codex'
+    const artifact = 'C:\\Users\\测试\\Desktop\\最近天气.md'
+
+    emit({
+      type: 'snapshot',
+      snapshot: {
+        sessions: [
+          {
+            agentId: 'main',
+            key: 'agent:main:root',
+            sessionId: 'sid-root',
+            label: '调度多 Agent',
+            status: 'active',
+            hasActiveRun: true,
+            updatedAt: 900
+          },
+          {
+            agentId: 'main',
+            key: liveKey,
+            sessionId: 'sid-live-dsh',
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            label: '重试写入',
+            status: 'done',
+            acp: { agent: 'dsh' },
+            updatedAt: 800
+          }
+        ],
+        totalCount: 2,
+        limitApplied: 2,
+        hasMore: false
+      }
+    })
+    await ticks()
+    emit({
+      type: 'task-graph',
+      graph: {
+        tasks: [
+          {
+            id: 'run-assoc',
+            sessionKey: 'agent:main:root',
+            agentId: 'main',
+            text: 'DSH 写天气后 Codex 检查',
+            startedAt: 700,
+            children: [
+              {
+                key: failedKey,
+                parentKey: 'agent:main:root',
+                step: 1,
+                logicalStep: 1,
+                attempt: 1,
+                attemptCount: 2,
+                outcome: 'failed',
+                harness: 'dsh',
+                runtime: 'acp',
+                taskText: '先写天气文档',
+                spawnedAt: 710,
+                completedAt: 720,
+                returned: true,
+                completionStatus: 'ok',
+                resultPreview: '文件未能创建，因此没有写入字节数。',
+                live: false,
+                derived: true
+              },
+              {
+                key: liveKey,
+                parentKey: 'agent:main:root',
+                step: 2,
+                logicalStep: 1,
+                attempt: 2,
+                attemptCount: 2,
+                outcome: 'succeeded',
+                harness: 'dsh',
+                runtime: 'acp',
+                taskText: '重试写天气文档',
+                spawnedAt: 730,
+                completedAt: 740,
+                returned: true,
+                completionStatus: 'ok',
+                resultPreview: `${artifact}，909 字节`,
+                live: true,
+                derived: false
+              },
+              {
+                key: codexKey,
+                parentKey: 'agent:main:root',
+                step: 3,
+                logicalStep: 2,
+                attempt: 1,
+                attemptCount: 1,
+                outcome: 'succeeded',
+                harness: 'codex',
+                runtime: 'acp',
+                taskText: `只读检查 ${artifact}`,
+                spawnedAt: 750,
+                completedAt: 760,
+                returned: true,
+                completionStatus: 'ok',
+                resultPreview: '检查通过',
+                live: false,
+                derived: true
+              }
+            ],
+            handoffs: [{ fromKey: liveKey, toKey: codexKey, artifact }]
+          }
+        ],
+        derivedSessions: [
+          {
+            agentId: 'main',
+            key: failedKey,
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            label: '先写天气文档',
+            status: 'done',
+            derived: true,
+            acp: { agent: 'dsh' },
+            lastAssistantMessage: {
+              text: '文件未能创建，因此没有写入字节数。',
+              timestamp: 720
+            },
+            updatedAt: 720
+          },
+          {
+            agentId: 'main',
+            key: codexKey,
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            label: '只读检查',
+            status: 'done',
+            derived: true,
+            acp: { agent: 'codex' },
+            lastAssistantMessage: { text: '检查通过', timestamp: 760 },
+            updatedAt: 760
+          }
+        ]
+      }
+    })
+    await ticks()
+    const html = serialize(res.root)
+    assert(
+      html.includes('步骤 1 · 尝试 1/2') &&
+        html.includes('步骤 1 · 尝试 2/2') &&
+        html.includes('步骤 2'),
+      '两次 DSH 显示为步骤 1 的尝试 1/2，Codex 是步骤 2'
+    )
+    assert(html.includes('点线=任务接力'), '图例显示任务接力')
+    assert(html.includes('交付物：最近天气.md'), '接力线标注交付物文件名')
+    assertEq(
+      nodesByClass(res.root, 'workflow-edge-handoff').length,
+      1,
+      '存在一条交付物接力线'
+    )
+    assertEq(nodesByClass(res.root, 'workflow-edge-label').length, 1, '存在一个接力线标签')
+    assertEq(
+      nodesByClass(res.root, 'workflow-node-outcome-badge').length,
+      1,
+      '未达成节点有独立结果徽标'
+    )
+    assertEq(
+      nodesByClass(res.root, 'workflow-node-outcome-failed').length,
+      1,
+      '未达成节点有独立边框样式'
+    )
+    const graphNodes = [...walk(res.root)].filter((node) =>
+      classTokens(node).includes('workflow-node')
+    )
+    const styleOf = (node) => {
+      const style = node?.props?.style
+      if (!style) return {}
+      if (typeof style === 'string') {
+        return Object.fromEntries(
+          style
+            .split(';')
+            .map((part) => part.split(':'))
+            .filter((parts) => parts.length >= 2)
+            .map(([name, ...value]) => [name.trim(), value.join(':').trim()])
+        )
+      }
+      return style
+    }
+    const topOf = (node) => Number.parseFloat(styleOf(node).top ?? '0') || 0
+    const failedNode = graphNodes
+      .find((node) => textOf(node).includes('先写天气文档'))
+    assert(failedNode, '找到未达成的 DSH 节点')
+    const failedStatus = [...walk(failedNode)].find((node) =>
+      classTokens(node).includes('workflow-node-status')
+    )
+    assert(failedStatus && textOf(failedStatus).trim() === '已完成', '运行状态仍显示已完成')
+    const failedBadge = [...walk(failedNode)].find((node) =>
+      classTokens(node).includes('workflow-node-outcome-badge')
+    )
+    assert(
+      failedBadge && textOf(failedBadge).includes('结果未达成'),
+      '任务结果显示结果未达成'
+    )
+    const liveNode = graphNodes.find((node) => textOf(node).includes('重试写入'))
+    assert(liveNode, '找到成功的 DSH 节点')
+    const codexNode = graphNodes.find((node) => textOf(node).includes('只读检查'))
+    const rootNode = graphNodes.find((node) => textOf(node).includes('调度多 Agent'))
+    assert(codexNode && rootNode, '找到 Codex 与 main 节点')
+    assert(
+      Math.abs(topOf(rootNode) - topOf(liveNode)) < 0.01 &&
+        topOf(failedNode) < topOf(liveNode) &&
+        topOf(liveNode) < topOf(codexNode),
+      'main 垂直居中在三个子节点的中间节点同高'
+    )
+    assert(
+      String(liveNode.props['aria-label'] ?? '').includes('交付物接力'),
+      '节点工具提示包含交付物接力'
+    )
+    liveNode.props.onClick()
+    await ticks()
+    const detailPanel = () =>
+      [...walk(res.root)].find(
+        (node) =>
+          classTokens(node).includes('workflow-detail') && textOf(node).includes('执行详情')
+      )
+    const liveDetail = serialize(detailPanel())
+    assert(
+      liveDetail.includes('交付物接力') && liveDetail.includes('Codex'),
+      '执行详情显示交付物接力目标'
+    )
+    failedNode.props.onClick()
+    await ticks()
+    const detailHtml = serialize(detailPanel())
+    assert(
+      detailHtml.includes('运行状态') &&
+        detailHtml.includes('任务结果') &&
+        detailHtml.includes('未达成'),
+      '详情区分运行状态与任务结果'
+    )
+    const onlyActiveBtn = [...walk(res.root)].find(
+      (node) => node.tag === 'button' && textOf(node).includes('只看运行中')
+    )
+    assert(onlyActiveBtn, '存在只看运行中按钮')
+    onlyActiveBtn.props.onClick()
+    await ticks()
+    assert(!serialize(res.root).includes('先写天气文档'), '只看运行中隐藏未达成节点')
+    const failedFilter = [...walk(res.root)].find(
+      (node) =>
+        node.tag === 'label' &&
+        classTokens(node).includes('workflow-filter-item') &&
+        textOf(node).includes('结果未达成')
+    )
+    assert(failedFilter, '存在结果未达成筛选')
+    const failedInput = [...walk(failedFilter)].find((node) => node.tag === 'input')
+    assert(failedInput, '结果未达成筛选有输入框')
+    failedInput.checked = true
+    const handler = failedInput.listeners?.change?.[0] ?? failedInput.props.onChange
+    assert(typeof handler === 'function', '结果未达成筛选绑定 change')
+    handler({ target: { checked: true, value: failedInput.props.value ?? 'failed' } })
+    await ticks()
+    const filteredHtml = serialize(res.root)
+    assert(filteredHtml.includes('先写天气文档'), '结果未达成筛选能显示未达成节点')
+    assert(!filteredHtml.includes('只读检查'), '结果未达成筛选隐藏成功节点')
+    const allStatesBtn = [...walk(res.root)].find(
+      (node) => node.tag === 'button' && textOf(node).includes('全选')
+    )
+    assert(allStatesBtn, '存在全选按钮')
+    allStatesBtn.props.onClick()
+    await ticks()
+    assert(serialize(res.root).includes('只读检查'), '全选恢复成功节点')
+  } finally {
+    res.app.unmount()
+  }
+  return '未达成/尝试分组/交付物接力（挂载行为）✓'
+})
+
 function buttonsInFooter(node, inside = false, out = []) {
   const cls = typeof node?.props?.class === 'string' ? node.props.class : ''
   const nowInside = inside || cls.split(/\s+/).includes('modal-footer')

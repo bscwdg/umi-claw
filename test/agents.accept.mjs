@@ -5661,6 +5661,630 @@ await r.check(
   }
 )
 
+await r.check('WF14', 'workflow 任务图：未达成结果、重试尝试分组与交付物接力', () => {
+  const parentKey = 'agent:main:dashboard:wf14'
+  const failedKey = 'agent:main:acp:wf14-dsh-failed'
+  const retryKey = 'agent:main:acp:wf14-dsh-retry'
+  const codexKey = 'agent:main:acp:wf14-codex'
+  const artifact = 'C:\\Users\\测试\\Desktop\\最近天气.md'
+  const parsedTask = {
+    sessionKey: parentKey,
+    agentId: 'main',
+    sessionId: 'sid-wf14',
+    tasks: [
+      {
+        id: 'run-wf14',
+        sessionKey: parentKey,
+        agentId: 'main',
+        text: '写天气文档后检查',
+        startedAt: 2000,
+        children: [
+          {
+            key: failedKey,
+            parentKey,
+            step: 1,
+            taskText: '请在桌面创建 最近天气.md',
+            runtime: 'acp',
+            harness: 'dsh',
+            runId: 'run-wf14-dsh-1',
+            returned: true,
+            completionStatus: 'ok',
+            spawnedAt: 2100,
+            completedAt: 2200,
+            resultPreview: '文件未能创建，因此没有写入字节数。'
+          },
+          {
+            key: retryKey,
+            parentKey,
+            step: 2,
+            taskText: '请在当前工作目录创建 最近天气.md',
+            runtime: 'acp',
+            harness: 'dsh',
+            runId: 'run-wf14-dsh-2',
+            returned: true,
+            completionStatus: 'ok',
+            spawnedAt: 2300,
+            completedAt: 2400,
+            resultPreview: `${artifact}，909 字节`
+          },
+          {
+            key: codexKey,
+            parentKey,
+            step: 3,
+            taskText: `请只读检查 \`${artifact}\` 的内容和日期。`,
+            runtime: 'acp',
+            harness: 'codex',
+            runId: 'run-wf14-codex',
+            returned: true,
+            completionStatus: 'ok',
+            spawnedAt: 2500,
+            completedAt: 2600,
+            resultPreview:
+              "Warning: Codex couldn't save diagnostic logs to its local database.\\n\\n检查通过，未写入任何文件。"
+          }
+        ]
+      },
+      {
+        id: 'run-wf14-separate',
+        sessionKey: parentKey,
+        agentId: 'main',
+        text: '两次成功的独立 DSH 任务',
+        startedAt: 1000,
+        children: [
+          {
+            key: 'agent:main:acp:wf14-separate-a',
+            parentKey,
+            step: 1,
+            taskText: '独立任务 A',
+            runtime: 'acp',
+            harness: 'dsh',
+            runId: 'run-wf14-separate-a',
+            returned: true,
+            completionStatus: 'ok',
+            spawnedAt: 1100,
+            completedAt: 1200,
+            resultPreview: '完成 A'
+          },
+          {
+            key: 'agent:main:acp:wf14-separate-b',
+            parentKey,
+            step: 2,
+            taskText: '独立任务 B',
+            runtime: 'acp',
+            harness: 'dsh',
+            runId: 'run-wf14-separate-b',
+            returned: true,
+            completionStatus: 'ok',
+            spawnedAt: 1300,
+            completedAt: 1400,
+            resultPreview: '完成 B'
+          }
+        ]
+      },
+      {
+        id: 'run-wf14-unrelated',
+        sessionKey: parentKey,
+        agentId: 'main',
+        text: '失败后改派另一个独立 DSH 任务',
+        startedAt: 500,
+        children: [
+          {
+            key: 'agent:main:acp:wf14-unrelated-a',
+            parentKey,
+            step: 1,
+            taskText: '查询北京天气',
+            runtime: 'acp',
+            harness: 'dsh',
+            runId: 'run-wf14-unrelated-a',
+            returned: true,
+            completionStatus: 'error',
+            spawnedAt: 510,
+            completedAt: 520,
+            resultPreview: 'ACP_TURN_FAILED'
+          },
+          {
+            key: 'agent:main:acp:wf14-unrelated-b',
+            parentKey,
+            step: 2,
+            taskText: '整理会议纪要',
+            runtime: 'acp',
+            harness: 'dsh',
+            runId: 'run-wf14-unrelated-b',
+            returned: true,
+            completionStatus: 'ok',
+            spawnedAt: 530,
+            completedAt: 540,
+            resultPreview: '完成'
+          }
+        ]
+      }
+    ]
+  }
+  const graph = buildWorkflowTaskGraph({
+    sessions: [{ key: parentKey, agentId: 'main', spawnDepth: 0 }],
+    parsed: [parsedTask]
+  })
+  const task = graph.tasks.find((candidate) => candidate.id === 'run-wf14')
+  const separate = graph.tasks.find((candidate) => candidate.id === 'run-wf14-separate')
+  const unrelated = graph.tasks.find((candidate) => candidate.id === 'run-wf14-unrelated')
+  assert(task, '任务图应包含 WF14 任务')
+  assert(separate, '任务图应包含独立 DSH 任务')
+  assert(unrelated, '任务图应包含失败后改派的 DSH 任务')
+  const [failed, retry, codex] = task.children
+  assertEq(failed.outcome, 'failed', 'status=ok 但结果文本明确未创建文件 → 任务结果未达成')
+  assertEq(retry.outcome, 'succeeded', '重试成功')
+  assertEq(codex.outcome, 'succeeded', 'Codex 告警文本不应误判为失败')
+  assertEq(failed.logicalStep, 1, '第一次失败属于步骤 1')
+  assertEq(failed.attempt, 1, '第一次失败是尝试 1')
+  assertEq(failed.attemptCount, 2, '步骤 1 共两次尝试')
+  assertEq(retry.logicalStep, 1, '同 harness 重试留在步骤 1')
+  assertEq(retry.attempt, 2, '重试是尝试 2')
+  assertEq(retry.attemptCount, 2, '重试尝试数')
+  assertEq(codex.logicalStep, 2, 'Codex 是下一步骤')
+  assertEq(codex.attempt, 1, 'Codex 是步骤 2 的第一次尝试')
+  assertEq(codex.attemptCount, 1, 'Codex 尝试数')
+  assertEq(task.handoffs.length, 1, '成功写入路径被下一步提示引用 → 一条交付物接力')
+  assertEq(task.handoffs[0].fromKey, retryKey, '接力从成功写入的 DSH 发出')
+  assertEq(task.handoffs[0].toKey, codexKey, '接力指向检查的 Codex')
+  assertEq(task.handoffs[0].artifact, artifact, '接力携带交付物路径')
+  assertEq(separate.children[0].logicalStep, 1, '成功的独立 DSH 不并入前一步')
+  assertEq(separate.children[1].logicalStep, 2, '成功的独立 DSH 是新步骤')
+  assertEq(separate.children[1].attempt, 1, '独立 DSH 是尝试 1')
+  assertEq(separate.handoffs.length, 0, '无交付物引用不产生接力')
+  assertEq(unrelated.children[0].outcome, 'failed', '失败任务结果')
+  assertEq(unrelated.children[1].logicalStep, 2, '同 harness 但事由不同，不应并成重试')
+  assertEq(unrelated.children[1].attempt, 1, '独立事由不是尝试 2')
+  const derivedFailed = graph.derivedSessions.find((session) => session.key === failedKey)
+  assert(derivedFailed, '未达成子会话应恢复为 derived 节点')
+  assertEq(derivedFailed.status, 'done', '运行状态仍是 done（由页面叠加任务结果未达成）')
+  assert(
+    derivedFailed.lastAssistantMessage?.text.includes('未能创建'),
+    '未达成结果文本应保留给节点展示'
+  )
+  return '未达成/尝试分组/交接 ✓'
+})
+
+await r.check('WF15', 'workflow 任务结果/重试/交接边界：成功语境、告警、路径形态与改述重试', () => {
+  const parentKey = 'agent:main:dashboard:wf15'
+  const classificationCases = [
+    ['success-review', 'done', '只读审查完成：仓库处于只读模式，无法写入任何文件，所有检查通过。', 'succeeded'],
+    ['repair-1', 'done', '排查完成，已修复“无法创建文件”的根因。', 'succeeded'],
+    ['repair-2', 'done', '已写入文件，创建失败的原因已修复。', 'succeeded'],
+    ['repair-3', 'done', '已确认写入失败日志中的问题并修复。', 'succeeded'],
+    ['repair-then-pass', 'done', '检查未通过，已修复后重新检查通过。', 'succeeded'],
+    ['partial-repair', 'done', '已修复部分问题，但目标未达成。', 'failed'],
+    ['readonly-no-create', 'done', '只读检查完成：没有创建或修改任何文件。', 'succeeded'],
+    ['readonly-no-generate', 'done', '只读检查完成：未生成任何文件，一切正常。', 'succeeded'],
+    ['readonly-no-write', 'done', '只读检查完成：没有写入任何文件，一切正常。', 'succeeded'],
+    ['failed-no-ability', 'done', '文件没能创建。', 'failed'],
+    ['failed-unsuccessful-create', 'done', '未成功创建文件', 'failed'],
+    ['repair-no-quote', 'done', '已修复文件未能创建的问题。', 'succeeded'],
+    ['repair-resolve', 'done', '已解决文件保存失败的问题。', 'succeeded'],
+    ['repair-after', 'done', '文件未能创建的问题已经修复。', 'succeeded'],
+    ['repair-no-quote-2', 'done', '排查完成，已修复无法创建文件的问题。', 'succeeded'],
+    [
+      'quoted-success-old',
+      'done',
+      '文件未能创建；日志里写着“检查通过”是上一次的结果。',
+      'failed'
+    ],
+    [
+      'warning-file-failure',
+      'done',
+      'Warning: 文件未能创建，因此没有写入字节数。',
+      'failed'
+    ],
+    [
+      'middle-failure',
+      'done',
+      `${'A'.repeat(300)}文件未能创建。${'B'.repeat(300)}完成`,
+      'failed'
+    ],
+    ['success-but-file-fail', 'done', '检查通过，但文件未能创建。', 'failed'],
+    ['repair-partial-file-fail', 'done', '已修复部分问题，但文件仍然未能创建。', 'failed'],
+    ['repair-partial-save-fail', 'done', '已修复部分问题，但保存失败。', 'failed'],
+    ['handled-first-write-fail', 'done', '已处理完第一步，但写入失败。', 'failed'],
+    ['repaired-still-file-fail', 'done', '已修复，文件仍未能创建。', 'failed'],
+    ['analyze-failure', 'done', '已完成任务失败原因分析。', 'succeeded'],
+    ['locate-root-cause', 'done', '已定位目标未达成的根因。', 'succeeded'],
+    ['found-cause', 'done', '已找到检查未通过的原因。', 'succeeded'],
+    ['repaired-check-failure', 'done', '已修复检查未通过的问题。', 'succeeded'],
+    ['repaired-leftover', 'done', '已修复任务失败留下的问题。', 'succeeded'],
+    ['troubleshoot-env', 'done', '排查完成：检查未通过是环境问题。', 'succeeded'],
+    ['quoted-failure', 'done', '`文件未能创建`', 'failed'],
+    ['double-quoted-failure', 'done', '"文件未能创建"', 'failed'],
+    ['json-failure', 'done', '{"message":"文件未能创建"}', 'failed'],
+    ['backtick-result-failure', 'done', '结果：`文件未能创建，因此没有写入字节数`', 'failed'],
+    ['english-backtick-failure', 'done', 'Result: `failed to create the file`', 'failed'],
+    ['check-not-passed', 'done', '检查没有通过。', 'failed'],
+    ['check-mei-passed', 'done', '检查没通过。', 'failed'],
+    ['not-passed-check', 'done', '未通过检查。', 'failed'],
+    ['goal-not-met', 'done', '目标没达成。', 'failed'],
+    ['task-not-done', 'done', '任务没完成。', 'failed'],
+    ['check-result-fail', 'done', '检查结果：不通过。', 'failed'],
+    ['test-result-fail', 'done', '测试结果：失败。', 'failed'],
+    ['verify-result-fail', 'done', '验证结果：未通过。', 'failed'],
+    ['unsuccessful-create', 'done', '未能成功创建文件', 'failed'],
+    ['readonly-cannot-write', 'done', '只读检查完成：处于只读模式，无法写入任何文件。', 'succeeded'],
+    [
+      'diagnostic-warning-failure',
+      'done',
+      'Warning: failed to write diagnostic logs and 文件未能创建。',
+      'failed'
+    ],
+    [
+      'warning-1',
+      'done',
+      "Warning: Codex couldn't write diagnostic logs to disk.\n检查通过。",
+      'succeeded'
+    ],
+    [
+      'warning-2',
+      'done',
+      'Warning: failed to write diagnostic log file; task completed successfully.',
+      'succeeded'
+    ],
+    ['failed-file', 'done', '文件未能创建，因此没有写入字节数。', 'failed'],
+    ['denied', 'done', 'Permission denied: cannot write file', 'failed'],
+    ['rejected', 'done', '写入被拒绝', 'failed'],
+    ['not-created', 'done', '文件没有成功创建', 'failed'],
+    ['save-failed', 'done', '文件保存失败，未生成报告。', 'failed'],
+    ['task-failed', 'done', '任务失败：目标未达成', 'failed'],
+    ['unknown-failed', 'unknown', '任务失败：目标未达成', 'failed'],
+    ['unknown-text', 'unknown', '任务正常完成', 'unknown'],
+    ['reported-not-created', 'done', '已完成，但文件未能创建。', 'failed'],
+    ['done-empty', 'done', '', 'succeeded'],
+    ['unknown-empty', 'unknown', '', 'unknown']
+  ]
+  const classificationTasks = classificationCases.map(
+    ([id, status, result, expected], index) => ({
+      id: `wf15-classify-${id}`,
+      sessionKey: parentKey,
+      agentId: 'main',
+      text: id,
+      startedAt: 3000 - index,
+      children: [
+        {
+          key: `agent:main:acp:wf15-classify-${id}`,
+          parentKey,
+          step: 1,
+          taskText: id,
+          runtime: 'acp',
+          harness: 'dsh',
+          returned: true,
+          completionStatus: status,
+          ...(result ? { resultPreview: result } : {})
+        }
+      ],
+      expected
+    })
+  )
+  const retryCases = [
+    ['missing-first', '', '补写文件', false],
+    ['missing-second', '请创建 最近天气.md', '', false],
+    [
+      'diff-implicit',
+      '请帮我检查一下这个文件的内容是否正确并给出结论',
+      '请帮我检查一下那个文件的内容是否完整并给出结论',
+      false
+    ],
+    [
+      'diff-files',
+      '请把 fileA.txt 的内容复制到 outA.txt',
+      '请把 fileB.txt 的内容复制到 outB.txt',
+      false
+    ],
+    [
+      'different-dirs',
+      '把 C:\\projectA\\README.md 里的错别字修正一下',
+      '把 C:\\projectB\\README.md 里的错别字修正一下',
+      false
+    ],
+    ['same-file-different-task', '读取 README.md 并总结', '翻译 README.md 为英文', false],
+    ['stock', '请分析股票报告', '请分析股票报告并给出投资建议', false],
+    [
+      'rephrase-same-file',
+      '请在桌面创建 最近天气.md',
+      '上次没有创建成功。请改用工作区目录创建 最近天气.md，并写入今天的天气数据。',
+      true
+    ],
+    [
+      'same-prompt',
+      '只回复 ACP-OK，不要读写或修改任何文件。',
+      '只回复 ACP-OK，不要读写或修改任何文件。',
+      true
+    ],
+    ['fail-topic-login-pay', '检查登录失败的原因', '检查支付失败的原因', false],
+    ['fail-topic-repair', '修复登录失败的问题', '修复支付失败的问题', false],
+    ['fail-topic-logs', '检查构建失败日志', '检查部署失败日志', false],
+    ['fail-topic-analysis', '分析测试失败原因', '分析性能测试失败原因', false],
+    [
+      'shared-nongeneric-after-generic',
+      '请同时更新 README.md 和 report.md 的内容并保持一致',
+      '请同时更新 README.md 和 report.md 的内容并保持格式一致',
+      true
+    ],
+    ['retry-no-file', '查询北京天气', '上次查询失败，请重新查询北京天气', true]
+  ]
+  const retryTasks = retryCases.map(([id, first, second], index) => ({
+    id: `wf15-retry-${id}`,
+    sessionKey: parentKey,
+    agentId: 'main',
+    text: id,
+    startedAt: 2000 - index,
+    children: [
+      {
+        key: `agent:main:acp:wf15-retry-${id}-1`,
+        parentKey,
+        step: 1,
+        ...(first ? { taskText: first } : {}),
+        runtime: 'acp',
+        harness: 'dsh',
+        returned: true,
+        completionStatus: 'error',
+        resultPreview: 'ACP_TURN_FAILED'
+      },
+      {
+        key: `agent:main:acp:wf15-retry-${id}-2`,
+        parentKey,
+        step: 2,
+        ...(second ? { taskText: second } : {}),
+        runtime: 'acp',
+        harness: 'dsh',
+        returned: true,
+        completionStatus: 'ok',
+        resultPreview: '完成'
+      }
+    ],
+    expectedGrouped: retryCases[index][3]
+  }))
+  const pathCases = [
+    [
+      'space-quoted',
+      '已写入“C:\\Users\\Test User\\Desktop\\report.md”，12 字节',
+      '请只读检查 report.md',
+      'report.md'
+    ],
+    [
+      'space-unquoted',
+      '已写入 C:\\Users\\Test User\\Desktop\\report.md，12 字节',
+      '请只读检查 report.md',
+      'report.md'
+    ],
+    [
+      'forward',
+      '已写入 C:/Users/测试/Desktop/report.md，12 字节',
+      '请只读检查 report.md',
+      'report.md'
+    ],
+    [
+      'unc',
+      '已写入 \\\\server\\share\\report.md，12 字节',
+      '请只读检查 report.md',
+      'report.md'
+    ],
+    [
+      'chinese-paren',
+      '已写入（C:\\Users\\测试\\Desktop\\report.md）',
+      '请只读检查 report.md',
+      'report.md'
+    ],
+    ['relative', '已写入 最近天气.md，909 字节', '请检查最近天气.md', '最近天气.md'],
+    [
+      'vue',
+      '已写入 src\\views\\agents\\WorkflowPage.vue',
+      '请只读检查 WorkflowPage.vue',
+      'WorkflowPage.vue'
+    ],
+    [
+      'source-cjk-prefix',
+      '已写入最近天气.md，909 字节',
+      '请检查最近天气.md',
+      '最近天气.md'
+    ],
+    [
+      'dot-dir-space',
+      '已写入 C:\\Users\\John.Doe Space\\Desktop\\report.md，12 字节',
+      '请检查 report.md',
+      'report.md'
+    ]
+  ]
+  const pathTasks = pathCases.map(([id, result, target], index) => ({
+    id: `wf15-path-${id}`,
+    sessionKey: parentKey,
+    agentId: 'main',
+    text: id,
+    startedAt: 1000 - index,
+    children: [
+      {
+        key: `agent:main:acp:wf15-path-${id}-1`,
+        parentKey,
+        step: 1,
+        taskText: '写文件',
+        runtime: 'acp',
+        harness: 'dsh',
+        returned: true,
+        completionStatus: 'ok',
+        resultPreview: result
+      },
+      {
+        key: `agent:main:acp:wf15-path-${id}-2`,
+        parentKey,
+        step: 2,
+        taskText: target,
+        runtime: 'acp',
+        harness: 'codex',
+        returned: true,
+        completionStatus: 'ok',
+        resultPreview: '通过'
+      }
+    ],
+    expectedFile: pathCases[index][3]
+  }))
+  const noHandoffCases = [
+    ['substring', '已写入 C:\\x\\a.md', '请检查 data.md', '通过', '写文件'],
+    [
+      'different-dirs',
+      '已写入 C:\\projectA\\report.md',
+      '请检查 D:\\projectB\\report.md',
+      '通过',
+      '写文件'
+    ],
+    ['target-result-negation', '已写入 C:\\x\\report.md', '请检查内容', '未涉及 report.md', '写文件'],
+    ['source-tasktext-input', '已完成', '请检查 input.csv', '通过', '请读取 input.csv 后写报告']
+  ]
+  const noHandoffTasks = noHandoffCases.map(
+    ([id, sourceResult, target, targetResult, sourceTaskText], index) => ({
+      id: `wf15-no-handoff-${id}`,
+      sessionKey: parentKey,
+      agentId: 'main',
+      text: id,
+      startedAt: 500 - index,
+      children: [
+        {
+          key: `agent:main:acp:wf15-no-handoff-${id}-1`,
+          parentKey,
+          step: 1,
+          taskText: sourceTaskText,
+          runtime: 'acp',
+          harness: 'dsh',
+          returned: true,
+          completionStatus: 'ok',
+          resultPreview: sourceResult
+        },
+        {
+          key: `agent:main:acp:wf15-no-handoff-${id}-2`,
+          parentKey,
+          step: 2,
+          taskText: target,
+          runtime: 'acp',
+          harness: 'codex',
+          returned: true,
+          completionStatus: 'ok',
+          resultPreview: targetResult
+        }
+      ]
+    })
+  )
+  const graphFor = (tasks) =>
+    buildWorkflowTaskGraph({
+      sessions: [{ key: parentKey, agentId: 'main', spawnDepth: 0 }],
+      parsed: [
+        {
+          sessionKey: parentKey,
+          agentId: 'main',
+          sessionId: 'sid-wf15',
+          tasks
+        }
+      ]
+    })
+  const classificationGraphs = []
+  for (let index = 0; index < classificationTasks.length; index += 20) {
+    classificationGraphs.push(graphFor(classificationTasks.slice(index, index + 20)))
+  }
+  const classificationResults = new Map()
+  for (const graph of classificationGraphs) {
+    for (const task of graph.tasks) classificationResults.set(task.id, task)
+  }
+  const behaviorGraph = graphFor([...retryTasks, ...pathTasks, ...noHandoffTasks])
+  for (const task of classificationTasks) {
+    const kept = classificationResults.get(task.id)
+    assert(kept, `分类任务 ${task.id} 应保留`)
+    assertEq(kept.children[0].outcome, task.expected, `${task.id} 任务结果`)
+  }
+  for (const task of retryTasks) {
+    const kept = behaviorGraph.tasks.find((candidate) => candidate.id === task.id)
+    assert(kept, `重试任务 ${task.id} 应保留`)
+    const second = kept.children[1]
+    assertEq(
+      second.logicalStep,
+      task.expectedGrouped ? 1 : 2,
+      `${task.id} 是否并入同一步骤`
+    )
+    assertEq(second.attempt, task.expectedGrouped ? 2 : 1, `${task.id} 尝试序号`)
+  }
+  for (const task of pathTasks) {
+    const kept = behaviorGraph.tasks.find((candidate) => candidate.id === task.id)
+    assert(kept, `路径任务 ${task.id} 应保留`)
+    assertEq(kept.handoffs.length, 1, `${task.id} 应推断一条交接`)
+    assert(
+      String(kept.handoffs[0]?.artifact ?? '').endsWith(task.expectedFile),
+      `${task.id} 交接应包含文件名 ${task.expectedFile}`
+    )
+  }
+  for (const task of noHandoffTasks) {
+    const kept = behaviorGraph.tasks.find((candidate) => candidate.id === task.id)
+    assert(kept, `负例任务 ${task.id} 应保留`)
+    assertEq(kept.handoffs.length, 0, `${task.id} 不应产生交接`)
+  }
+  return '结果/重试/路径边界 ✓'
+})
+
+await r.check('WF16', 'workflow.ts：host 白名单边界（尝试/结果夹取、handoff 端点过滤）', () => {
+  const childKey = 'agent:main:acp:cap'
+  const mapped = mods.workflow.mapWorkflowTaskGraph({
+    tasks: [
+      {
+        id: 'run-host-cap',
+        sessionKey: 'agent:main:root',
+        agentId: 'main',
+        text: 'cap',
+        children: [
+          {
+            key: childKey,
+            parentKey: 'agent:main:root',
+            step: 9999,
+            logicalStep: 9999,
+            attempt: 9999,
+            attemptCount: 1000000,
+            outcome: 'bogus',
+            taskText: 'cap',
+            runtime: 'acp',
+            harness: 'dsh',
+            returned: true,
+            completionStatus: 'x'.repeat(100),
+            live: false,
+            derived: true
+          },
+          {
+            key: 'agent:main:acp:cap2',
+            parentKey: 'agent:main:root',
+            step: 9999,
+            attempt: 9999,
+            attemptCount: 1000000,
+            outcome: 'succeeded',
+            taskText: 'cap2',
+            runtime: 'acp',
+            harness: 'dsh',
+            returned: true,
+            completionStatus: 'ok',
+            live: false,
+            derived: true
+          }
+        ],
+        handoffs: [
+          {
+            fromKey: childKey,
+            toKey: 'agent:main:acp:missing',
+            artifact: 'C:\\x\\report.md'
+          }
+        ]
+      }
+    ],
+    derivedSessions: []
+  })
+  const task = mapped.tasks[0]
+  assertEq(task.children.length, 2, 'host 保留两个子节点')
+  assertEq(task.children[0].logicalStep, 100, 'logicalStep 上限')
+  assertEq(task.children[0].attempt, 100, 'attempt 上限')
+  assertEq(task.children[0].attemptCount, 100, 'attemptCount 上限')
+  assertEq(task.children[0].outcome, undefined, '非法 outcome 被丢弃')
+  assertEq(task.children[0].completionStatus?.length, 64, 'completionStatus 回到 64 上限')
+  assertEq(task.children[1].logicalStep, 100, '缺 logicalStep 时 fallback step 也夹取')
+  assertEq(task.handoffs.length, 0, 'handoff 端点不在 children 中时被过滤')
+  return 'host 边界 ✓'
+})
+
 await r.check('WF12', 'workflow-transcript-reader：只读 agent DB 读取 transcript 与已删子会话归档', () => {
   const dir = mkdtempSync(join(tmpdir(), 'umi-workflow-transcript-'))
   const configDir = join(dir, '.openclaw')
@@ -5840,6 +6464,7 @@ await r.check('WF13', 'workflowRoute：task-graph 事件与 derived 子会话归
       })}\n`
     )
     const derivedKey = 'agent:main:acp:deleted'
+    const codexKey = 'agent:main:acp:codex'
     child.stdout.emit(
       'data',
       `${JSON.stringify({
@@ -5857,6 +6482,10 @@ await r.check('WF13', 'workflowRoute：task-graph 事件与 derived 子会话归
                   key: derivedKey,
                   parentKey: 'agent:main:root',
                   step: 1,
+                  logicalStep: 1,
+                  attempt: 1,
+                  attemptCount: 2,
+                  outcome: 'failed',
                   harness: 'dsh',
                   runtime: 'acp',
                   taskText: '写天气',
@@ -5865,6 +6494,30 @@ await r.check('WF13', 'workflowRoute：task-graph 事件与 derived 子会话归
                   resultPreview: '完成',
                   live: false,
                   derived: true
+                },
+                {
+                  key: codexKey,
+                  parentKey: 'agent:main:root',
+                  step: 2,
+                  logicalStep: 2,
+                  attempt: 1,
+                  attemptCount: 1,
+                  outcome: 'succeeded',
+                  harness: 'codex',
+                  runtime: 'acp',
+                  taskText: '检查',
+                  returned: true,
+                  completionStatus: 'ok',
+                  resultPreview: '通过',
+                  live: false,
+                  derived: true
+                }
+              ],
+              handoffs: [
+                {
+                  fromKey: derivedKey,
+                  toKey: codexKey,
+                  artifact: 'C:\\Users\\测试\\Desktop\\最近天气.md'
                 }
               ]
             }
@@ -5882,6 +6535,19 @@ await r.check('WF13', 'workflowRoute：task-graph 事件与 derived 子会话归
               acp: { agent: 'dsh' },
               lastAssistantMessage: { text: '完成', timestamp: 2 },
               updatedAt: 2
+            },
+            {
+              agentId: 'main',
+              key: codexKey,
+              parentSessionKey: 'agent:main:root',
+              spawnedBy: 'agent:main:root',
+              spawnDepth: 1,
+              label: '检查',
+              status: 'done',
+              derived: true,
+              acp: { agent: 'codex' },
+              lastAssistantMessage: { text: '通过', timestamp: 3 },
+              updatedAt: 3
             }
           ]
         }
@@ -5891,7 +6557,15 @@ await r.check('WF13', 'workflowRoute：task-graph 事件与 derived 子会话归
     assert(graphEvent, '转发 task-graph 事件')
     assertEq(graphEvent.graph.tasks.length, 1, '任务列表白名单映射')
     assertEq(graphEvent.graph.tasks[0].children[0].step, 1, '子任务步骤')
-    assertEq(graphEvent.graph.derivedSessions.length, 1, 'derived 行白名单映射')
+    assertEq(graphEvent.graph.tasks[0].children[0].logicalStep, 1, '逻辑步骤白名单映射')
+    assertEq(graphEvent.graph.tasks[0].children[0].attempt, 1, '尝试序号白名单映射')
+    assertEq(graphEvent.graph.tasks[0].children[0].attemptCount, 2, '尝试总数白名单映射')
+    assertEq(graphEvent.graph.tasks[0].children[0].outcome, 'failed', '任务结果白名单映射')
+    assertEq(graphEvent.graph.tasks[0].children[1].logicalStep, 2, '下一步骤映射')
+    assertEq(graphEvent.graph.tasks[0].handoffs.length, 1, '交接关系白名单映射')
+    assertEq(graphEvent.graph.tasks[0].handoffs[0].fromKey, derivedKey, '交接源映射')
+    assertEq(graphEvent.graph.tasks[0].handoffs[0].toKey, codexKey, '交接目标映射')
+    assertEq(graphEvent.graph.derivedSessions.length, 2, 'derived 行白名单映射')
     assertEq(graphEvent.graph.derivedSessions[0].derived, true, 'derived 标记透出')
     const pending = route.history({ sessionKey: derivedKey, agentId: 'main' })
     const historyLine = JSON.parse(

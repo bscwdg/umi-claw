@@ -91,6 +91,14 @@ export interface WorkflowTaskChildView {
   key: string
   parentKey: string
   step: number
+  /** 任务内逻辑步骤（重试尝试共享同一步）；缺省回退 spawn 顺序 step */
+  logicalStep?: number
+  /** 同一逻辑步骤内的尝试序号（1 起） */
+  attempt?: number
+  /** 同一逻辑步骤的总尝试数 */
+  attemptCount?: number
+  /** 运行状态之外的“任务结果”：failed/succeeded/unknown */
+  outcome?: string
   runId?: string
   parentRunId?: string
   harness?: string
@@ -106,6 +114,12 @@ export interface WorkflowTaskChildView {
   derived: boolean
 }
 
+export interface WorkflowTaskHandoffView {
+  fromKey: string
+  toKey: string
+  artifact?: string
+}
+
 export interface WorkflowTaskView {
   id: string
   sessionKey: string
@@ -114,6 +128,7 @@ export interface WorkflowTaskView {
   text: string
   startedAt?: number
   children: WorkflowTaskChildView[]
+  handoffs: WorkflowTaskHandoffView[]
 }
 
 export interface WorkflowTaskGraphView {
@@ -377,6 +392,30 @@ function mapWorkflowTaskChild(
   const stepValue = asFiniteNumber(record.step)
   const step =
     stepValue !== undefined && stepValue >= 1 ? Math.floor(stepValue) : index + 1
+  const logicalStepValue = asFiniteNumber(record.logicalStep)
+  const logicalStep = Math.min(
+    100,
+    logicalStepValue !== undefined && logicalStepValue >= 1
+      ? Math.floor(logicalStepValue)
+      : step
+  )
+  const attemptValue = asFiniteNumber(record.attempt)
+  const attempt =
+    attemptValue !== undefined && attemptValue >= 1
+      ? Math.min(100, Math.floor(attemptValue))
+      : 1
+  const attemptCountValue = asFiniteNumber(record.attemptCount)
+  const attemptCount = Math.min(
+    100,
+    Math.max(
+      attempt,
+      attemptCountValue !== undefined && attemptCountValue >= 1
+        ? Math.floor(attemptCountValue)
+        : 1
+    )
+  )
+  const outcomeRaw = asString(record.outcome) || ''
+  const outcome = ['failed', 'succeeded', 'unknown'].includes(outcomeRaw) ? outcomeRaw : ''
   const taskText = asString(record.taskText)
   const runId = asString(record.runId)
   const parentRunId = asString(record.parentRunId)
@@ -391,6 +430,10 @@ function mapWorkflowTaskChild(
     key,
     parentKey,
     step,
+    logicalStep,
+    attempt,
+    attemptCount,
+    ...(outcome ? { outcome: outcome.slice(0, 32) } : {}),
     ...(runId ? { runId: runId.slice(0, 200) } : {}),
     ...(parentRunId ? { parentRunId: parentRunId.slice(0, 200) } : {}),
     ...(harness ? { harness: harness.slice(0, 64) } : {}),
@@ -420,6 +463,23 @@ function mapWorkflowTask(raw: unknown): WorkflowTaskView | null {
     .slice(0, 100)
     .map((child, index) => mapWorkflowTaskChild(child, index, sessionKey))
     .filter((child): child is WorkflowTaskChildView => child !== null)
+  const childKeys = new Set(children.map((child) => child.key))
+  const handoffs = (Array.isArray(record.handoffs) ? record.handoffs : [])
+    .slice(0, 100)
+    .map((rawHandoff) => {
+      const handoff = asRecord(rawHandoff)
+      if (!handoff) return null
+      const fromKey = asString(handoff.fromKey)
+      const toKey = asString(handoff.toKey)
+      if (!fromKey || !toKey || !childKeys.has(fromKey) || !childKeys.has(toKey)) return null
+      const artifact = asString(handoff.artifact)
+      return {
+        fromKey,
+        toKey,
+        ...(artifact ? { artifact: clipWorkflowText(artifact, 1000) } : {})
+      }
+    })
+    .filter((handoff): handoff is WorkflowTaskHandoffView => handoff !== null)
   return {
     id: id.slice(0, 200),
     sessionKey: sessionKey.slice(0, 512),
@@ -427,7 +487,8 @@ function mapWorkflowTask(raw: unknown): WorkflowTaskView | null {
     ...(sessionId ? { sessionId: sessionId.slice(0, 256) } : {}),
     text: clipWorkflowText(asString(record.text), 2000),
     ...(startedAt !== undefined ? { startedAt } : {}),
-    children
+    children,
+    handoffs
   }
 }
 
