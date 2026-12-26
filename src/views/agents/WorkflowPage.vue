@@ -48,7 +48,13 @@
       </div>
     </div>
 
-    <div class="workflow-main-grid" :class="{ 'workflow-main-grid-expanded': expanded }">
+    <div
+      class="workflow-main-grid"
+      :class="{
+        'workflow-main-grid-expanded': expanded,
+        'workflow-logs-collapsed': expanded && logsCollapsed
+      }"
+    >
       <section class="card workflow-graph-card">
         <div class="workflow-card-head">
           <div>
@@ -288,65 +294,109 @@
         </div>
       </section>
 
-      <section class="card workflow-logs">
-        <div class="workflow-card-head">
-          <div>
-            <h2>实时日志</h2>
-            <p class="text-muted text-sm">
-              来自 session.message 实时事件与 chat.history 历史回补（按会话保留最近
-              {{ WORKFLOW_LOG_LIMIT_PER_SESSION }} 条，全局最多 {{ WORKFLOW_LOG_LIMIT_TOTAL }} 条）
-            </p>
+      <section
+        class="card workflow-logs"
+        :class="{ 'workflow-logs-folded': expanded && logsCollapsed }"
+      >
+        <button
+          v-if="logsCollapsed"
+          type="button"
+          class="workflow-logs-expand"
+          aria-label="展开日志"
+          title="展开日志"
+          @click="toggleLogsCollapsed"
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+            <path
+              d="M10 3.5 6.5 7l3.5 3.5M6 3.5 2.5 7 6 10.5"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>日志</span>
+        </button>
+        <template v-if="!logsCollapsed">
+          <div class="workflow-card-head">
+            <div>
+              <h2>实时日志</h2>
+              <p class="text-muted text-sm">
+                来自 session.message 实时事件与 chat.history 历史回补（按会话保留最近
+                {{ WORKFLOW_LOG_LIMIT_PER_SESSION }} 条，全局最多 {{ WORKFLOW_LOG_LIMIT_TOTAL }} 条）
+              </p>
+            </div>
+            <div class="workflow-card-tools">
+              <div class="workflow-log-tools" role="group" aria-label="日志范围">
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="{ 'workflow-log-scope-active': logScope === 'all' }"
+                  :aria-pressed="logScope === 'all'"
+                  @click="logScope = 'all'"
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="{ 'workflow-log-scope-active': logScope === 'session' }"
+                  :aria-pressed="logScope === 'session'"
+                  :disabled="!selected"
+                  @click="logScope = 'session'"
+                >
+                  当前会话
+                </button>
+              </div>
+              <button
+                v-if="expanded"
+                type="button"
+                class="btn btn-sm btn-icon"
+                aria-label="向右折叠日志"
+                title="向右折叠日志"
+                @click="toggleLogsCollapsed"
+              >
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 3.5 7.5 7 4 10.5M8 3.5 11.5 7 8 10.5"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
           </div>
-          <div class="workflow-log-tools" role="group" aria-label="日志范围">
-            <button
-              type="button"
-              class="btn btn-sm"
-              :class="{ 'workflow-log-scope-active': logScope === 'all' }"
-              :aria-pressed="logScope === 'all'"
-              @click="logScope = 'all'"
+          <p v-if="historyLoadingSelected" class="text-muted text-sm workflow-log-status">
+            正在读取历史日志…
+          </p>
+          <p v-else-if="historyErrorSelected" class="text-muted text-sm workflow-log-status">
+            历史日志读取失败：{{ historyErrorSelected }}
+          </p>
+          <p v-if="!visibleLogs.length" class="text-muted text-sm workflow-log-empty">
+            {{ logEmptyText }}
+          </p>
+          <ol v-else ref="logListRef" class="workflow-log-list">
+            <li
+              v-for="(entry, index) in visibleLogs"
+              :key="logEntryKey(entry, index)"
+              class="workflow-log-item"
             >
-              全部
-            </button>
-            <button
-              type="button"
-              class="btn btn-sm"
-              :class="{ 'workflow-log-scope-active': logScope === 'session' }"
-              :aria-pressed="logScope === 'session'"
-              :disabled="!selected"
-              @click="logScope = 'session'"
-            >
-              当前会话
-            </button>
-          </div>
-        </div>
-        <p v-if="historyLoadingSelected" class="text-muted text-sm workflow-log-status">
-          正在读取历史日志…
-        </p>
-        <p v-else-if="historyErrorSelected" class="text-muted text-sm workflow-log-status">
-          历史日志读取失败：{{ historyErrorSelected }}
-        </p>
-        <p v-if="!visibleLogs.length" class="text-muted text-sm workflow-log-empty">
-          {{ logEmptyText }}
-        </p>
-        <ol v-else ref="logListRef" class="workflow-log-list">
-          <li
-            v-for="(entry, index) in visibleLogs"
-            :key="logEntryKey(entry, index)"
-            class="workflow-log-item"
-          >
-            <span class="workflow-log-time">{{ formatTime(entry.at) }}</span>
-            <span class="workflow-log-role">{{ roleLabel(entry.role) }}</span>
-            <span class="workflow-log-agent">{{ entry.agentId || '未知 Agent' }}</span>
-            <span
-              v-if="logScope === 'all'"
-              class="workflow-log-session"
-              :title="entry.sessionKey"
-            >
-              {{ logSessionLabel(entry.sessionKey) }}
-            </span>
-            <span class="workflow-log-text">{{ entry.text }}</span>
-          </li>
-        </ol>
+              <span class="workflow-log-time">{{ formatTime(entry.at) }}</span>
+              <span class="workflow-log-role">{{ roleLabel(entry.role) }}</span>
+              <span class="workflow-log-agent">{{ entry.agentId || '未知 Agent' }}</span>
+              <span
+                v-if="logScope === 'all'"
+                class="workflow-log-session"
+                :title="entry.sessionKey"
+              >
+                {{ logSessionLabel(entry.sessionKey) }}
+              </span>
+              <span class="workflow-log-text">{{ entry.text }}</span>
+            </li>
+          </ol>
+        </template>
       </section>
     </div>
 
@@ -542,6 +592,7 @@ const snapshotTotal = ref(0)
 const snapshotLimit = ref<number | null>(null)
 const routeStatus = ref<WorkflowRouteStatusView | null>(null)
 const expanded = ref(false)
+const logsCollapsed = ref(false)
 const logListRef = ref<HTMLOListElement | null>(null)
 let workflowCleanup: (() => void) | null = null
 let focusedElement: HTMLElement | null = null
@@ -1053,6 +1104,10 @@ function toggleExpanded(): void {
   expanded.value = !expanded.value
 }
 
+function toggleLogsCollapsed(): void {
+  logsCollapsed.value = !logsCollapsed.value
+}
+
 function handleExpandedKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || !expanded.value) return
   event.preventDefault()
@@ -1118,6 +1173,7 @@ function applyBackgroundScrollLock(locked: boolean): void {
 
 watch(expanded, (value) => {
   applyBackgroundScrollLock(value)
+  if (!value) logsCollapsed.value = false
 })
 
 watch(selectedKey, (key) => {

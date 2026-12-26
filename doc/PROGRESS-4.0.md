@@ -6534,3 +6534,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（§12.1，`workflow-review-b`，base `3772858`，scope 3 文件）**：
 
 - 首轮判**可提交**（无 P0/P1/P2）。P3 处置：PROGRESS 验收把 vue 写成 0 错（属实→改为 node/web 0 错、vue 45<52）；U56 未覆盖 DSH 不回退主模型与无 harness 模型回退（属实→补断言并把 Codex 改为无模型 fixture）；harness.model/provider 纯空白（属实→trim 后不入模型表）；ACP status 仅挂载加载/失败不重试/迟到更新、非标准 ACP key 且缺 `acp` 元数据、Agent 工作台 sessions 表另一条数据路径均登记为残余；复核确认可提交。
+
+## 2026-12-26 · 全屏实时流程图：右侧日志向右折叠
+
+**用户反馈**：实时流程图放大全屏时，右边日志可以向右折叠。
+
+**实现**：
+
+- `src/views/agents/WorkflowPage.vue` 新增 `logsCollapsed` 状态（仅撑满时生效，退出撑满自动复位）；`workflow-main-grid` 在撑满态叠加 `workflow-logs-collapsed`。日志头部新增「向右折叠日志」图标按钮（仅 `expanded` 时显示）；折叠后日志卡变窄轨，仅显示带左向箭头的「日志」展开按钮（`aria-label="展开日志"`），日志正文/范围按钮隐藏；点击展开恢复双栏。
+- `src/views/agents/workflow.css`：撑满态折叠列改为 `minmax(0, 1fr) var(--space-10)`（40px 窄轨），日志卡折叠态去掉 padding；窄屏（≤1100px）撑满态在折叠时也保持「流程图 + 40px 右侧轨」，不再落成上下两行；展开按钮登记为按钮级例外 `.workflow-logs-expand`（整轨 40px、`height:100%`，不走 `.btn` 尺寸档），同时加入 U38 `BUTTON_LIGHT_CONTROLS` 允许名单并在 `docs/ui-style-guide.md` §3.9 登记。
+- 测试 U56：未撑满时无折叠按钮；撑满后出现「向右折叠日志」；点击后主区/日志卡折叠、日志标题与「全部」按钮隐藏、窄轨有「展开日志」；点击展开恢复双栏、标题与范围按钮；再次折叠后 Esc 退出撑满同时还原日志折叠态。静态锁 `toggleLogsCollapsed`/折叠类/窄轨 CSS；U38 按登记允许名单识别展开按钮。
+
+**验收**：`typecheck:web` 0 错、`typecheck:vue` 45<52；`ui.accept` 55/55；`npm run build` 通过；`check:boundary` 全 0；`check:style-tokens` 通过。
+
+**live 验证**（现有 dev 实例 HMR 后）：撑满时主区列宽 `1178.66px + 693.33px`，折叠后 `1832px + 40px`（图宽由 1179→1832、日志宽 693→40），展开后恢复原双栏；退出撑满恢复普通布局。`logsCollapsed` 在 Esc/还原后复位。
+
+**未做/后续**：折叠态没有持久化（页面重挂载/退出撑满后恢复展开）；折叠仅在全屏提供入口，普通布局保持双栏；无滑动动画；折叠会销毁/重建日志列表，展开后滚动位置从顶部开始且不自动滚到底（实时日志可读性后续可优化）；折叠/展开时未做键盘焦点转移和 `aria-expanded`/`aria-controls`（全屏既有无焦点陷阱）；窄屏折叠布局、点击标题「还原流程图」复位折叠态仅由 CSS/静态/live 验证（U56 行为断言覆盖 Esc 复位）。展开按钮作为登记的轻量控件保留 `--text-sm` 字号和 `focus-visible` inset 焦点环（live 验证 13px/整轨高度）。
+
+**对抗审查（§12.1，`workflow-review-b`，base `71f8d0c`，scope 5 文件含 `docs/ui-style-guide.md`）**：
+
+- 首轮判**不可提交**（功能行为正确、无 P0/P1）：P2 U38 按钮门禁假绿——展开按钮挂 `.btn` 却在外部 CSS 把高度/内边距改成 100%/0，U38 只扫 `.vue` 无法发现（属实→去掉 `.btn`，将 `workflow-logs-expand` 正式加入 `BUTTON_LIGHT_CONTROLS` 允许名单，并在 `docs/ui-style-guide.md` §3.9 登记为 40px 窄轨、`height:100%`、无 padding、不走 `.btn` 尺寸档的按钮级例外；PROGRESS 的“通过按钮尺寸门禁”表述同步改为登记例外）。
+- P3 处置：PROGRESS 验收口径 vue 写成 0 错（属实→改为 web 0、vue 45<52）；折叠态日志标题隐藏/展开恢复测试缺口（属实→U56 补断言）；SFC 模板缩进噪声（已整理）；去掉 `.btn` 后字体/焦点继承（属实→补 `font-size: var(--text-sm)` 与 inset focus ring，live 验证 13px/整轨高度）；窄屏与「还原流程图」复位仅 CSS/静态/live 验证、焦点/aria/滚动位置丢失登记为残余。复核确认可提交。
