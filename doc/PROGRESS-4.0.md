@@ -6577,3 +6577,29 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 - 首轮判**可提交**（无 P0/P1/P2）；普通/全屏/窄屏布局、折叠状态跨撑满切换保留、标题行位置、U38 登记例外均成立，U56 真覆盖普通折叠/展开、全屏折叠/展开、退出撑满保留并在普通布局展开。
 - P3 处置：按钮例外文案仍写「工作流全屏日志折叠轨/全屏专用」（属实→`docs/ui-style-guide.md` 与 U56 注释改为普通/全屏）；标题行最右断言仅证按钮在标题行内（属实→U56 补 h2 之后顺序断言与标题行 `justify-content: space-between` 静态锁）；普通折叠→进入全屏的保持、点击标题「还原流程图」退出、窄屏折叠仅 live/静态（登记）；键盘焦点/aria、日志滚动位置仍登记残余。
+
+## 2026-12-26 · 工作流任务链：从 transcript/归档恢复已清理 ACP 子会话（最近任务 + 虚线返回边）
+
+**用户反馈**：派 main 通过 ACP 用 dsh 写桌面天气 md、再让 codex 检查，完成后工作流里只剩 main，看不到整条任务闭环（只看到 main→dsh，后面旧节点混在一起）。核查确认：OpenClaw 没有任务级 traceId；任务只能用父会话 + 用户消息 runId 派生；ACP 子会话 spawn 用了 `cleanup:"delete"`，完成后 `session_nodes` / `acp_sessions` / `subagent_runs` 行删除，只剩父 transcript 的 `sessions_spawn` 嵌套事件、completion 消息和 `session_transcript_archives` 归档；截图里残留的 Codex/DSH 是更早遗留会话。用户拍板：默认最近/当前任务、可切全部；加虚线返回边；同意只读本地 transcript/归档。
+
+**实现**：
+
+- 新增 `resources/workflow-transcript-lib.mjs`（纯解析）：任务边界 = `provenance.kind=external_user` 或渠道入站消息（`channel-user:` / 无 provenance 带 `transport`）；ACP 子会话（`:acp:`）不因 transport 被当成任务起点；run→task 先按任务消息 idempotencyKey/runId，再按 assistant/nested-tool 的 `parentId` 链，announce/requester-settle 续跑不预写链映射；spawn 归属优先级 = childRunId 子串（announce 多 child 必须全部同任务）→ initial run→parentId 链→currentTask；completion 保留 `outcome`、block `status`/结果、批量 `Already delivered child results`，失败详情优先、unknown 不默认 done。另有 `buildWorkflowTaskGraph`（live/derived 去重、任务倒序、上限/预算）、`parseArchiveJsonl`、`mergeArchivedChildMessages`（归档仅 user 时补 completion 结果/失败详情）。
+- 新增 `resources/workflow-transcript-reader.mjs`：state DB `agent_databases` → agent DB；只读 `node:sqlite` 读取最近 500 条 `transcript_events`（zstd 解码）与 `session_transcript_archives`（zstd）；eventCache 上限 200、subscribe 刷新映射；缺失表/DB/解码失败 fail-open。
+- `resources/workflow-route.mjs`：维护 liveSessions；snapshot/会话事件后 debounce 250ms 重建 task-graph，仅在变化时发 `task-graph`；snapshot/reset/offline/close/shutdown 清理；derived 历史读归档 + completion 合并，不走 Gateway `chat.history`。
+- `electron/main/agents/workflow.ts`：新增 `WorkflowTaskChildView`/`WorkflowTaskView`/`WorkflowTaskGraphView`、`derived` 字段、`task-graph` 事件与 `mapWorkflowTaskGraph` 白名单/裁剪；`electron/main/services/workflowRoute.ts` 增加 derived 白名单（task-graph 注入，reset/snapshot/offline/close/stop 清理）并接入 task-graph 与 derived history。
+- `src/views/agents/WorkflowPage.vue` + `workflow.css`：任务下拉（最近/全部/具体任务）、当前/选中任务摘要（派发/已返回数量）、任务 scope（父+祖先+任务子节点+后代）、节点步骤与“已清理”标记、虚线返回边（marker/legend）、归档日志、默认最近任务、owner/状态/选中回退；未知状态中文标签；统计/owner 只算实时会话、历史见节点。
+
+**验收**：
+
+- `typecheck:node`/`typecheck:web` 0 错、`typecheck:vue` 45<52；`npm run build` 通过；`check:boundary` 全 0；`check:style-tokens` 通过。
+- `test/agents.accept.mjs` **69/69**（新增 WF11 任务链解析、WF12 transcript/归档只读 reader、WF13 路由 task-graph + derived history；含排队交错、announce 续跑、channel 任务 + ACP negative、outcome+block 失败详情、unknown、archive 缺 assistant 合并等反例）；`test/ui.accept.mjs` **56/56**（新增 U57 真挂载：默认最近任务、步骤/已清理节点、虚线返回边、归档日志、全部/具体任务切换）。
+- 真实数据/网关：`agent:main:main` 6 tasks（2 webchat + 4 channel）；dashboard 5 tasks；`0b3fcb36` 6 child / `406615e9` 0；天气任务 `1e435c23` 3 child（dsh×2 + codex）；16bd `completionStatus=error: Authentication required | ACP_TURN_FAILED`、derived `error`、lastAssistantMessage 含详情；892c outcome failed → `error`；无 outcome/block 的 7997/e133/2b9c 为 `unknown`。真实 route：25 tasks / 14 derived，task-graph **36,055 bytes**。
+
+**未做/后续（已接受边界）**：真实 Electron 页面重启后的肉眼 UI 冒烟未做（主进程/route 代码变更需重启应用；route 已用真实网关验证，页面由 U57 真挂载覆盖）；默认最近任务=全局最新用户消息，后续无子会话消息会把上一链从默认视图隐藏（可下拉选回）；只读最近 500 事件、不解析 reset 归档；>100 live sessions 时快照截断可能把仍存活 child 标为已清理；explicit 会话的无 provenance 用户消息不算任务；channel 初始 run 只靠 parentId 链（若下一任务先于 assistant 首个事件到达，可能与排队消息错挂）；非 announce 续跑仍可能经链挂到排队任务；owner/Token 统计仍只算实时会话；derived DB 句柄缓存到 close；task-graph 预算未计入 child key/runId/parentRunId（真实值有界，completionStatus 已裁 512）。
+
+**对抗审查（§12.1，`workflow-task-review`，base `464a13f`，scope 9 文件）**：
+
+- 首轮判**不建议提交**：P1-1 排队/交错 spawn 按最后一个任务归属（真实 0b3fcb36 的 6 个 child 被挂到后到任务 406615e9；属实的根因是只按 currentTask）→ 改为多遍解析 + run/parentId 链/childRunId 归属并补排队反例；P1-2 渠道消息无 provenance 不是任务（真实 `agent:main:main` 的微信/飞书消息被忽略）→ 增加 channel-user/transport 任务起点与 ACP 子会话负例/`:acp:` 护栏；P1-3 failed/timeout/无 block completion 默认 done（真实 892c/16bd）→ 保留 outcome/block、unknown，失败归一 error；P2-1 archive 仅 user 时历史看不到结果/失败 → 新增 `mergeArchivedChildMessages`；P2-2 测试缺口 → 补 WF11 反例与 WF13 接线断言；P3-2 payload 上限 → 收紧 caps/预算；P3-3 缓存/映射生命周期 → subscribe 刷新映射、eventCache 200；P3-4 marker/死 class/统计文案 → 已修。
+- 第二轮判**不建议提交**：P1 残留 announce 续跑先被 parentId 链映射到排队任务（真实 seq136/139 含 4/2 个属于 0b3fcb36 的 childRunId，链首个任务起点却是 406615e9；天气任务 2 个 child 正是由 announce 续跑发出）→ continuation run 不预映射，`findTaskForParentRun` 先 childRunId 子串（多 child 需同任务），续跑 parentRunId 不回退链；P2-1 outcome 覆盖 block 失败详情（真实 16bd 的 Authentication required 丢失）→ block 失败详情优先、合并 status+result、derived/历史均用 `completionDetailText`；P2-2 测试未锁链/announce → 补 announce+排队、channel 后任务、outcome+block 等用例。
+- 第三轮判**可提交**：独立在真实 183 条 transcript 上注入 announce spawn 复现，验证修复后归 A；用临时副本禁用链映射/回退旧优先级验证新用例会红；确认 16bd 失败详情、正文/归档合并、25 tasks / 14 derived / 36,055 bytes；随后 `completionStatus` 裁 512 小改经只读复核，分类/详情无误。接受残余：channel 初始 run 链固有限制、非 announce 续跑、explicit 会话、500 事件窗口、快照截断、默认最近任务语义、owner/token 口径、DB 句柄、标识符预算与升级路径测试小缺口（详见上节）。

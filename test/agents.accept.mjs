@@ -12,6 +12,7 @@ import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { zstdCompressSync } from 'node:zlib'
 import {
   Recorder,
   assert,
@@ -118,6 +119,20 @@ const acpMetaModule = await import(
   pathToFileURL(join(repoRoot, 'resources', 'workflow-acp-meta.mjs')).href
 )
 const { createAcpMetaReader } = acpMetaModule
+const transcriptLib = await import(
+  pathToFileURL(join(repoRoot, 'resources', 'workflow-transcript-lib.mjs')).href
+)
+const transcriptReaderModule = await import(
+  pathToFileURL(join(repoRoot, 'resources', 'workflow-transcript-reader.mjs')).href
+)
+const { createTranscriptReader } = transcriptReaderModule
+const {
+  buildWorkflowTaskGraph,
+  extractSessionTasks,
+  mergeArchivedChildMessages,
+  parseArchiveJsonl,
+  parseSubagentCompletionBlocks
+} = transcriptLib
 const {
   classifyWorkflowEvent,
   sanitizeWorkflowEvent,
@@ -4930,6 +4945,998 @@ await r.check('WF10', 'workflow-acp-meta：只读 state DB acp_sessions 补 ACP 
     rmSync(dir, { recursive: true, force: true })
   }
   return 'ACP state DB 读取 ✓'
+})
+
+await r.check(
+  'WF11',
+  'transcript 任务链：外部用户边界、sessions_spawn、completion 批量匹配、已清理子会话派生',
+  () => {
+    const parentKey = 'agent:main:dashboard:parent'
+    const transcriptEvent = (message, timestamp = 100) =>
+      JSON.stringify({ type: 'message', timestamp, message })
+    const userEvent = (text, runId, timestamp) =>
+      transcriptEvent(
+        {
+          role: 'user',
+          content: text,
+          timestamp,
+          idempotencyKey: `${runId}:user`,
+          provenance: { kind: 'external_user' }
+        },
+        timestamp
+      )
+    const spawnEvent = (childKey, childRun, options = {}) => {
+      const {
+        harness = 'dsh',
+        task = '写天气文档',
+        taskRunId = 'run-parent-1',
+        timestamp = 200
+      } = options
+      return transcriptEvent(
+        {
+          role: 'custom',
+          customType: 'openclaw.nested-tool.v1',
+          content: '',
+          timestamp,
+          details: {
+            toolName: 'sessions_spawn',
+            runId: taskRunId,
+            timestamp,
+            input: { runtime: 'acp', agentId: harness, cleanup: 'delete', task },
+            result: {
+              details: { status: 'accepted', childSessionKey: childKey, runId: childRun }
+            }
+          }
+        },
+        timestamp
+      )
+    }
+    const block = (task, status, result) =>
+      `Child task:\n<prompt-data>\n${task}\n</prompt-data>\nstatus: ${status}\nChild result:\n<prompt-data>\n${result}\n</prompt-data>`
+    const completionEvent = (completions, blocks, textPrefix = '', timestamp = 300) =>
+      transcriptEvent(
+        {
+          role: 'user',
+          timestamp,
+          content: `${textPrefix}Child completion results:\n\n${blocks
+            .map((item, index) => `${index + 1}. ${item}`)
+            .join('\n\n')}`,
+          __openclaw: { subagentCompletions: completions }
+        },
+        timestamp
+      )
+    const rawEvent = (id, parentId, message, timestamp = 300) =>
+      JSON.stringify({ type: 'message', id, parentId, timestamp, message })
+    const childA = 'agent:main:acp:child-a'
+    const childB = 'agent:main:acp:child-b'
+    const childC = 'agent:main:acp:child-c'
+    const events = [
+      userEvent('通过 acp 用 dsh 写天气，然后 codex 检查', 'run-parent-1', 1000),
+      spawnEvent(childA, 'run-child-a', {
+        harness: 'dsh',
+        task: '写天气文档',
+        timestamp: 1100
+      }),
+      spawnEvent(childB, 'run-child-b', {
+        harness: 'codex',
+        task: '检查文档',
+        timestamp: 1200
+      }),
+      completionEvent(
+        [{ runId: 'run-child-a', sessionKey: childA }],
+        [block('写天气文档', 'ok', '已写入 909 字节')],
+        '',
+        1300
+      ),
+      completionEvent(
+        [{ runId: 'run-child-b', sessionKey: childB }],
+        [block('检查文档', 'ok', '检查通过')],
+        '',
+        1400
+      ),
+      userEvent('第二个任务', 'run-parent-2', 2000),
+      spawnEvent(childC, 'run-child-c', {
+        harness: 'dsh',
+        task: '第二个任务的子任务',
+        taskRunId: 'run-parent-2',
+        timestamp: 2100
+      })
+    ]
+    const transcribed = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-parent',
+      events
+    })
+    assertEq(transcribed.tasks.length, 2, '只按 external_user 用户消息切任务')
+    const first = transcribed.tasks[0]
+    assertEq(first.id, 'run-parent-1', '任务号取用户消息 idempotencyKey 的 runId')
+    assertEq(first.children.length, 2, '第一个任务两个 ACP 子会话')
+    assertEq(first.children[0].step, 1, 'spawn 顺序作为步骤 1')
+    assertEq(first.children[1].step, 2, 'spawn 顺序作为步骤 2')
+    assertEq(first.children[0].harness, 'dsh', 'ACP harness 来自 spawn.input.agentId')
+    assertEq(first.children[1].harness, 'codex', '第二个 ACP harness')
+    assertEq(first.children[0].returned, true, 'completion 匹配到子 run')
+    assertEq(first.children[0].completionStatus, 'ok', '完成状态 ok')
+    assertEq(first.children[0].resultPreview, '已写入 909 字节', '完成结果文本')
+    assertEq(first.children[1].resultPreview, '检查通过', '第二个结果文本')
+    assertEq(transcribed.tasks[1].id, 'run-parent-2', '第二个任务边界')
+    assertEq(transcribed.tasks[1].children.length, 1, '第二个任务只含自己的子会话')
+
+    // 批量 completion 会把已投递结果列在文本里；后到的消息不得用空结果覆盖已有结果
+    const batchEvents = [
+      userEvent('批量', 'run-batch', 3000),
+      spawnEvent(childA, 'run-batch-a', { timestamp: 3100 }),
+      spawnEvent(childB, 'run-batch-b', { timestamp: 3200 }),
+      spawnEvent(childC, 'run-batch-c', { timestamp: 3300 }),
+      completionEvent(
+        [{ runId: 'run-batch-a', sessionKey: childA }],
+        [block('写天气文档', 'ok', 'A-result')],
+        '',
+        3400
+      ),
+      completionEvent(
+        [{ runId: 'run-batch-c', sessionKey: childC }],
+        [block('写天气文档', 'ok', 'C-result')],
+        '',
+        3500
+      ),
+      completionEvent(
+        [
+          { runId: 'run-batch-a', sessionKey: childA },
+          { runId: 'run-batch-b', sessionKey: childB },
+          { runId: 'run-batch-c', sessionKey: childC }
+        ],
+        [block('写天气文档', 'ok', 'B-result')],
+        'Already delivered child results (not repeated): run-batch-a, run-batch-c.\n',
+        3600
+      )
+    ]
+    const batch = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-batch',
+      events: batchEvents
+    })
+    const batchChildren = batch.tasks[0].children
+    assertEq(batchChildren[0].resultPreview, 'A-result', '已投递结果不被后续批次覆盖')
+    assertEq(batchChildren[1].resultPreview, 'B-result', '批量块按已投递列表剔除后匹配')
+    assertEq(batchChildren[2].resultPreview, 'C-result', '已投递结果 C 保留')
+    assert(
+      batchChildren.every((child) => child.returned === true),
+      'completion 数组里出现的子 run 都标为已返回'
+    )
+
+    // 排队消息交错：spawn 按 details.runId（parentRunId）归到产生它的任务，不按最后一条用户消息
+    const queuedEvents = [
+      userEvent('任务 A', 'run-queued-a', 4000),
+      userEvent('任务 B（排队）', 'run-queued-b', 4100),
+      spawnEvent('agent:main:acp:queued-child-a', 'run-queued-child-a', {
+        taskRunId: 'run-queued-a',
+        timestamp: 4200
+      }),
+      spawnEvent('agent:main:acp:queued-child-b', 'run-queued-child-b', {
+        taskRunId: 'run-queued-b',
+        timestamp: 4300
+      })
+    ]
+    const queued = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-queued',
+      events: queuedEvents
+    })
+    assertEq(queued.tasks.length, 2, '排队消息仍是两个任务')
+    assertDeepEq(
+      queued.tasks[0].children.map((child) => child.key),
+      ['agent:main:acp:queued-child-a'],
+      'spawn 按 parentRunId 归到任务 A，不挂到后到的任务 B'
+    )
+    assertDeepEq(
+      queued.tasks[1].children.map((child) => child.key),
+      ['agent:main:acp:queued-child-b'],
+      '任务 B 只含自己 run 的 spawn'
+    )
+
+    // 渠道用户消息没有 provenance；ACP 子会话的 user 消息同样没有 provenance，必须区分
+    const channelKey = 'agent:main:acp:channel-child'
+    const channelIdempotency = 'channel-user:v1:deadbeef'
+    const channelEvents = [
+      JSON.stringify({
+        type: 'message',
+        id: 'evt-channel',
+        parentId: null,
+        timestamp: 5000,
+        message: {
+          role: 'user',
+          content: '渠道任务',
+          timestamp: 5000,
+          idempotencyKey: channelIdempotency,
+          __openclaw: {
+            senderIsOwner: false,
+            transport: { channel: 'openclaw-weixin', messageId: 'm-1' },
+            requesterOrigin: { sessionKey: 'agent:main:main' }
+          }
+        }
+      }),
+      JSON.stringify({
+        type: 'custom_message',
+        id: 'evt-system',
+        parentId: 'evt-channel',
+        timestamp: 5000,
+        customType: 'openclaw.system-prompt',
+        content: 'system'
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'evt-run',
+        parentId: 'evt-system',
+        timestamp: 5100,
+        message: {
+          role: 'assistant',
+          content: 'ok',
+          timestamp: 5100,
+          __openclaw: { runId: 'run-channel-1' }
+        }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'evt-acp-child-user',
+        parentId: 'evt-run',
+        timestamp: 5200,
+        message: {
+          role: 'user',
+          content: '只回复 ACP-OK',
+          timestamp: 5200,
+          idempotencyKey: 'run-acp-child:user',
+          __openclaw: {
+            senderIsOwner: true,
+            requesterOrigin: { sessionKey: 'agent:main:main' }
+          }
+        }
+      }),
+      spawnEvent(channelKey, 'run-channel-child', {
+        taskRunId: 'run-channel-1',
+        timestamp: 5300
+      })
+    ]
+    const channel = extractSessionTasks({
+      sessionKey: 'agent:main:main',
+      agentId: 'main',
+      sessionId: 'sid-channel',
+      events: channelEvents
+    })
+    assertEq(channel.tasks.length, 1, '只有渠道消息是任务；ACP 子会话 user 消息不算')
+    assertEq(channel.tasks[0].id, channelIdempotency, '渠道任务号取 channel-user idempotencyKey')
+    assertEq(channel.tasks[0].text, '渠道任务', '渠道任务文本')
+    assertEq(channel.tasks[0].children.length, 1, '渠道任务 spawn 归属')
+    assertEq(channel.tasks[0].children[0].key, channelKey, '渠道任务子会话')
+    assertEq(
+      channel.tasks[0].children[0].parentRunId,
+      'run-channel-1',
+      '渠道消息初始 run 通过 parentId 链识别'
+    )
+
+    // 排队任务 B 之后，A 的 announce 续跑里再 spawn：childRunId 子串优先于 parentId 链
+    const announceA = 'run-announce-a'
+    const queuedChildA = 'agent:main:acp:queued-announce-child-a'
+    const queuedChildD = 'agent:main:acp:queued-announce-child-d'
+    const announceRun = `announce:requester-settle:main:${parentKey}:run-announce-child-a:yield-1`
+    const announceEvents = [
+      rawEvent(
+        'evt-ann-a',
+        null,
+        {
+          role: 'user',
+          content: '任务 A',
+          timestamp: 7000,
+          idempotencyKey: `${announceA}:user`,
+          provenance: { kind: 'external_user' }
+        },
+        7000
+      ),
+      rawEvent(
+        'evt-ann-b',
+        'evt-ann-a',
+        {
+          role: 'user',
+          content: '任务 B（排队）',
+          timestamp: 7001,
+          idempotencyKey: 'run-announce-b:user',
+          provenance: { kind: 'external_user' }
+        },
+        7001
+      ),
+      spawnEvent(queuedChildA, 'run-announce-child-a', {
+        taskRunId: announceA,
+        timestamp: 7002
+      }),
+      rawEvent(
+        'evt-ann-assistant',
+        'evt-ann-b',
+        {
+          role: 'assistant',
+          content: '',
+          timestamp: 7003,
+          __openclaw: { runId: announceRun }
+        },
+        7003
+      ),
+      spawnEvent(queuedChildD, 'run-announce-child-d', {
+        taskRunId: announceRun,
+        timestamp: 7004
+      })
+    ]
+    const announced = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-announce',
+      events: announceEvents
+    })
+    assertDeepEq(
+      announced.tasks[0].children.map((child) => child.key),
+      [queuedChildA, queuedChildD],
+      'announce 续跑的 spawn 按 childRunId 归回任务 A'
+    )
+    assertDeepEq(
+      announced.tasks[1].children.map((child) => child.key),
+      [],
+      '排队任务 B 不吞掉 A 的续跑 spawn'
+    )
+
+    // 渠道任务 A 后面又来任务 B：A 的 run 仍要经 parentId 链归到 A（不能靠 currentTask 兜底）
+    const chainChannelId = 'channel-user:v1:chain'
+    const chainChannelKey = 'agent:main:acp:chain-channel-child'
+    const chainEvents = [
+      rawEvent(
+        'evt-chain-a',
+        null,
+        {
+          role: 'user',
+          content: '渠道任务 A',
+          timestamp: 7100,
+          idempotencyKey: chainChannelId,
+          __openclaw: {
+            senderIsOwner: false,
+            transport: { channel: 'openclaw-weixin', messageId: 'm-chain' },
+            requesterOrigin: { sessionKey: 'agent:main:main' }
+          }
+        },
+        7100
+      ),
+      rawEvent(
+        'evt-chain-assistant',
+        'evt-chain-a',
+        {
+          role: 'assistant',
+          content: 'ok',
+          timestamp: 7101,
+          __openclaw: { runId: 'run-chain-channel' }
+        },
+        7101
+      ),
+      rawEvent(
+        'evt-chain-b',
+        'evt-chain-assistant',
+        {
+          role: 'user',
+          content: '任务 B',
+          timestamp: 7102,
+          idempotencyKey: 'run-chain-b:user',
+          provenance: { kind: 'external_user' }
+        },
+        7102
+      ),
+      spawnEvent(chainChannelKey, 'run-chain-channel-child', {
+        taskRunId: 'run-chain-channel',
+        timestamp: 7103
+      })
+    ]
+    const chain = extractSessionTasks({
+      sessionKey: 'agent:main:main',
+      agentId: 'main',
+      sessionId: 'sid-chain',
+      events: chainEvents
+    })
+    assertEq(chain.tasks.length, 2, '渠道任务 A 与后到任务 B 是两个任务')
+    assertEq(chain.tasks[0].id, chainChannelId, '渠道任务 A 的 id')
+    assertDeepEq(
+      chain.tasks[0].children.map((child) => child.key),
+      [chainChannelKey],
+      '渠道任务 A 的初始 run 经 parentId 链映射后仍归 A'
+    )
+    assertDeepEq(
+      chain.tasks[1].children.map((child) => child.key),
+      [],
+      '后到任务 B 不吞掉渠道任务 A 的 spawn'
+    )
+    const acpTransportGuard = extractSessionTasks({
+      sessionKey: 'agent:main:acp:guard-child',
+      agentId: 'main',
+      sessionId: 'sid-acp-guard',
+      events: [
+        rawEvent(
+          'evt-acp-guard',
+          null,
+          {
+            role: 'user',
+            content: '带 transport 的 ACP 子会话 user 消息',
+            timestamp: 7200,
+            idempotencyKey: 'channel-user:v1:guard',
+            __openclaw: {
+              transport: { channel: 'openclaw-weixin', messageId: 'm-guard' }
+            }
+          },
+          7200
+        )
+      ]
+    })
+    assertEq(
+      acpTransportGuard.tasks.length,
+      0,
+      'ACP 子会话即使带 transport 也不作为任务起点'
+    )
+
+    // 失败/超时 completion 不能默认 done；无 block 时 outcome 也要保留
+    const failedKey = 'agent:main:acp:failed-child'
+    const failed = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-failed',
+      events: [
+        userEvent('失败任务', 'run-fail', 6000),
+        spawnEvent(failedKey, 'run-fail-child', { taskRunId: 'run-fail', timestamp: 6100 }),
+        transcriptEvent(
+          {
+            role: 'user',
+            content: 'Continue the OpenClaw runtime event.',
+            timestamp: 6200,
+            __openclaw: {
+              subagentCompletions: [
+                { runId: 'run-fail-child', sessionKey: failedKey, outcome: 'failed' }
+              ]
+            }
+          },
+          6200
+        )
+      ]
+    })
+    assertEq(failed.tasks[0].children[0].completionStatus, 'failed', '保留 completion.outcome')
+    const failedGraph = buildWorkflowTaskGraph({
+      sessions: [{ key: parentKey, agentId: 'main', spawnDepth: 0 }],
+      parsed: [failed]
+    })
+    assertEq(
+      failedGraph.derivedSessions[0]?.status,
+      'error',
+      'outcome=failed 的 derived 节点状态为错误'
+    )
+    const errorBlock = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-error-block',
+      events: [
+        userEvent('错误块任务', 'run-error-block', 6300),
+        spawnEvent('agent:main:acp:error-block-child', 'run-error-block-child', {
+          taskRunId: 'run-error-block',
+          timestamp: 6400
+        }),
+        completionEvent(
+          [{ runId: 'run-error-block-child', sessionKey: 'agent:main:acp:error-block-child' }],
+          [block('写天气文档', 'error: Authentication required', '(no output)')],
+          '',
+          6500
+        )
+      ]
+    })
+    assertEq(
+      errorBlock.tasks[0].children[0].completionStatus,
+      'error: Authentication required',
+      'block 的 error: 前缀状态保留'
+    )
+    const errorBlockGraph = buildWorkflowTaskGraph({
+      sessions: [{ key: parentKey, agentId: 'main', spawnDepth: 0 }],
+      parsed: [errorBlock]
+    })
+    assertEq(
+      errorBlockGraph.derivedSessions[0]?.status,
+      'error',
+      'block 的 error: 前缀归一为错误状态'
+    )
+    const unknownBlock = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-unknown',
+      events: [
+        userEvent('未知任务', 'run-unknown', 6600),
+        spawnEvent('agent:main:acp:unknown-child', 'run-unknown-child', {
+          taskRunId: 'run-unknown',
+          timestamp: 6700
+        }),
+        transcriptEvent(
+          {
+            role: 'user',
+            content: 'Continue the OpenClaw runtime event.',
+            timestamp: 6800,
+            __openclaw: {
+              subagentCompletions: [
+                { runId: 'run-unknown-child', sessionKey: 'agent:main:acp:unknown-child' }
+              ]
+            }
+          },
+          6800
+        )
+      ]
+    })
+    const unknownGraph = buildWorkflowTaskGraph({
+      sessions: [{ key: parentKey, agentId: 'main', spawnDepth: 0 }],
+      parsed: [unknownBlock]
+    })
+    assertEq(
+      unknownGraph.derivedSessions[0]?.status,
+      'unknown',
+      '没有 outcome/block 时状态为 unknown，不默认 done'
+    )
+
+    assertDeepEq(
+      parseSubagentCompletionBlocks('Child task:\n<prompt-data>\n任务\n</prompt-data>\nstatus: ok\nChild result:\n<prompt-data>\n结果\n</prompt-data>')[0],
+      { task: '任务', status: 'ok', result: '结果' },
+      '完成块解析 status/result'
+    )
+    const archive = parseArchiveJsonl(
+      [
+        JSON.stringify({ type: 'session', id: 'sid-archive' }),
+        JSON.stringify({ type: 'message', message: { role: 'user', content: '任务' } }),
+        JSON.stringify({
+          type: 'message',
+          message: { role: 'assistant', content: [{ type: 'text', text: '结果' }] }
+        })
+      ].join('\n')
+    )
+    assertEq(archive.sessionId, 'sid-archive', '归档 session 行 id')
+    assertEq(archive.messages.length, 2, '归档 message 行转换')
+    assertEq(archive.messages[1].content[0].text, '结果', '归档内容保留')
+    const userOnlyArchive = [
+      JSON.stringify({ type: 'session', id: 'sid-user-only' }),
+      JSON.stringify({ type: 'message', message: { role: 'user', content: '任务' } })
+    ].join('\n')
+    const mergedArchive = mergeArchivedChildMessages({
+      archiveJsonl: userOnlyArchive,
+      taskChild: {
+        taskText: '任务',
+        resultPreview: '失败原因',
+        completedAt: 123
+      }
+    })
+    assertEq(mergedArchive.messages.length, 2, '仅 user 的归档补 assistant 结果')
+    assertEq(mergedArchive.messages[1].role, 'assistant', '补出的消息角色')
+    assertEq(mergedArchive.messages[1].content, '失败原因', '补出的结果文本')
+    const mergedNoArchive = mergeArchivedChildMessages({
+      archiveJsonl: '',
+      taskChild: {
+        taskText: '任务',
+        resultPreview: '结果',
+        spawnedAt: 10,
+        completedAt: 20
+      }
+    })
+    assertEq(mergedNoArchive.messages.length, 2, '无归档时合成 user + assistant')
+    assertEq(mergedNoArchive.messages[0].role, 'user', '合成任务消息')
+    assertEq(mergedNoArchive.messages[1].role, 'assistant', '合成结果消息')
+    const mergedStatusOnly = mergeArchivedChildMessages({
+      archiveJsonl: userOnlyArchive,
+      taskChild: {
+        taskText: '任务',
+        completionStatus: 'failed',
+        completedAt: 123
+      }
+    })
+    assert(
+      mergedStatusOnly.messages[1].content.includes('failed'),
+      '无结果文本时用 completionStatus 补失败状态'
+    )
+
+    // 真实 16bd 形状：outcome=failed 与 block error:... 同时存在，必须保留 block 失败详情
+    const outcomeBlockKey = 'agent:main:acp:outcome-block-child'
+    const outcomeBlockStatus = 'error: Authentication required | ACP_TURN_FAILED'
+    const outcomeBlock = extractSessionTasks({
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-outcome-block',
+      events: [
+        userEvent('outcome+block', 'run-outcome-block', 7300),
+        spawnEvent(outcomeBlockKey, 'run-outcome-block-child', {
+          taskRunId: 'run-outcome-block',
+          timestamp: 7400
+        }),
+        transcriptEvent(
+          {
+            role: 'user',
+            content: `Child completion results:\n\n1. ${block('写天气文档', outcomeBlockStatus, '(no output)')}`,
+            timestamp: 7500,
+            __openclaw: {
+              subagentCompletions: [
+                {
+                  runId: 'run-outcome-block-child',
+                  sessionKey: outcomeBlockKey,
+                  outcome: 'failed'
+                }
+              ]
+            }
+          },
+          7500
+        )
+      ]
+    })
+    const outcomeBlockChild = outcomeBlock.tasks[0].children[0]
+    assertEq(
+      outcomeBlockChild.completionStatus,
+      outcomeBlockStatus,
+      'outcome 失败与 block 失败同时存在时保留 block 详情'
+    )
+    const outcomeBlockGraph = buildWorkflowTaskGraph({
+      sessions: [{ key: parentKey, agentId: 'main', spawnDepth: 0 }],
+      parsed: [outcomeBlock]
+    })
+    const outcomeBlockDerived = outcomeBlockGraph.derivedSessions[0]
+    assertEq(outcomeBlockDerived.status, 'error', 'outcome+block 的 derived 状态为错误')
+    assert(
+      outcomeBlockDerived.lastAssistantMessage?.text.includes('Authentication required') &&
+        outcomeBlockDerived.lastAssistantMessage?.text.includes('(no output)'),
+      'derived 节点最近结果保留 block 失败原因与原始输出'
+    )
+    const outcomeBlockHistory = mergeArchivedChildMessages({
+      archiveJsonl: userOnlyArchive,
+      taskChild: outcomeBlockChild
+    })
+    assert(
+      outcomeBlockHistory.messages[1].content.includes('Authentication required'),
+      '归档只有 user 时历史仍能看到 block 失败详情'
+    )
+
+    const liveChildKey = 'agent:main:acp:live-child'
+    const parsedTask = {
+      sessionKey: parentKey,
+      agentId: 'main',
+      sessionId: 'sid-parent',
+      tasks: [
+        {
+          id: 'run-parent-1',
+          sessionKey: parentKey,
+          agentId: 'main',
+          text: '任务',
+          startedAt: 1000,
+          children: [
+            {
+              key: liveChildKey,
+              parentKey,
+              step: 1,
+              taskText: '实时子会话',
+              runtime: 'acp',
+              harness: 'dsh',
+              runId: 'run-live',
+              returned: true,
+              completionStatus: 'ok',
+              spawnedAt: 1100,
+              completedAt: 1200
+            },
+            {
+              key: childA,
+              parentKey,
+              step: 2,
+              taskText: '已清理子会话',
+              runtime: 'acp',
+              harness: 'codex',
+              runId: 'run-child-a',
+              returned: true,
+              completionStatus: 'ok',
+              spawnedAt: 1150,
+              completedAt: 1300,
+              resultPreview: '检查通过'
+            }
+          ]
+        }
+      ]
+    }
+    const graph = buildWorkflowTaskGraph({
+      sessions: [
+        { key: parentKey, agentId: 'main', spawnDepth: 0 },
+        { key: liveChildKey, agentId: 'main', spawnDepth: 1 }
+      ],
+      parsed: [parsedTask]
+    })
+    assertEq(graph.tasks[0].children[0].live, true, '仍在直播快照里的子会话不生成 derived')
+    assertEq(graph.tasks[0].children[1].derived, true, '缺失行的子会话标为 derived')
+    assertEq(graph.derivedSessions.length, 1, '只派生缺失的那个子会话')
+    const derived = graph.derivedSessions[0]
+    assertEq(derived.key, childA, 'derived 节点使用 childSessionKey')
+    assertEq(derived.parentSessionKey, parentKey, 'derived 节点挂回父会话')
+    assertEq(derived.derived, true, 'derived 标记')
+    assertEq(derived.acp?.agent, 'codex', 'derived ACP harness')
+    assertEq(derived.label, '已清理子会话', 'derived 节点任务文本')
+    assertEq(derived.status, 'done', '完成状态归一为 done')
+    assertEq(derived.lastAssistantMessage?.text, '检查通过', 'derived 节点最近结果')
+    assertEq(derived.spawnDepth, 1, 'derived 节点深度')
+    return 'transcript 任务链 ✓'
+  }
+)
+
+await r.check('WF12', 'workflow-transcript-reader：只读 agent DB 读取 transcript 与已删子会话归档', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'umi-workflow-transcript-'))
+  const configDir = join(dir, '.openclaw')
+  const stateDir = join(configDir, 'state')
+  const agentDir = join(configDir, 'agents', 'main', 'agent')
+  mkdirSync(stateDir, { recursive: true })
+  mkdirSync(agentDir, { recursive: true })
+  const statePath = join(stateDir, 'openclaw.sqlite')
+  const agentPath = join(agentDir, 'openclaw-agent.sqlite')
+  let reader = null
+  try {
+    const stateDb = new DatabaseSync(statePath)
+    try {
+      stateDb.exec(
+        'create table agent_databases (agent_id text primary key, path text not null, schema_version integer, last_seen_at integer)'
+      )
+      stateDb
+        .prepare(
+          'insert into agent_databases (agent_id, path, schema_version, last_seen_at) values (?, ?, ?, ?)'
+        )
+        .run('main', 'agents\\main\\agent\\openclaw-agent.sqlite', 48, 1)
+    } finally {
+      stateDb.close()
+    }
+    const plainEvent = JSON.stringify({
+      type: 'message',
+      message: { role: 'user', content: 'plain' }
+    })
+    const zstdEvent = JSON.stringify({
+      type: 'message',
+      message: { role: 'assistant', content: 'zstd' }
+    })
+    const archiveJsonl = [
+      JSON.stringify({ type: 'session', id: 'sid-deleted' }),
+      JSON.stringify({ type: 'message', message: { role: 'user', content: '历史任务' } }),
+      JSON.stringify({
+        type: 'message',
+        message: { role: 'assistant', content: [{ type: 'text', text: '历史结果' }] }
+      })
+    ].join('\n')
+    const agentDb = new DatabaseSync(agentPath)
+    try {
+      agentDb.exec(
+        'create table session_nodes (session_key text primary key, current_session_id text)'
+      )
+      agentDb.exec(
+        'create table transcript_events (session_id text, seq integer, event_json text, event_zstd blob)'
+      )
+      agentDb.exec(
+        'create table session_transcript_archives (session_id text, session_key text, reason text, encoding text, archive_blob blob, created_at integer)'
+      )
+      agentDb
+        .prepare('insert into session_nodes (session_key, current_session_id) values (?, ?)')
+        .run('agent:main:parent', 'sid-1')
+      agentDb
+        .prepare(
+          'insert into transcript_events (session_id, seq, event_json, event_zstd) values (?, ?, ?, ?)'
+        )
+        .run('sid-1', 1, plainEvent, null)
+      agentDb
+        .prepare(
+          'insert into transcript_events (session_id, seq, event_json, event_zstd) values (?, ?, ?, ?)'
+        )
+        .run('sid-1', 2, null, zstdCompressSync(Buffer.from(zstdEvent)))
+      agentDb
+        .prepare(
+          'insert into session_transcript_archives (session_id, session_key, reason, encoding, archive_blob, created_at) values (?, ?, ?, ?, ?, ?)'
+        )
+        .run(
+          'sid-deleted',
+          'agent:main:acp:deleted',
+          'deleted',
+          'zstd',
+          zstdCompressSync(Buffer.from(archiveJsonl)),
+          1
+        )
+    } finally {
+      agentDb.close()
+    }
+    reader = createTranscriptReader(statePath)
+    const transcript = reader.readSessionTranscript({
+      sessionKey: 'agent:main:parent',
+      agentId: 'main',
+      sessionId: 'sid-1'
+    })
+    assertEq(transcript.sessionId, 'sid-1', '读取当前 transcript sessionId')
+    assertEq(transcript.maxSeq, 2, 'maxSeq')
+    assertEq(transcript.events.length, 2, '读取两条事件')
+    assertEq(JSON.parse(transcript.events[0]).message.content, 'plain', '明文 event_json')
+    assertEq(JSON.parse(transcript.events[1]).message.content, 'zstd', 'zstd event_zstd 解码')
+    const byKey = reader.readSessionTranscript({
+      sessionKey: 'agent:main:parent',
+      agentId: 'main'
+    })
+    assertEq(byKey.sessionId, 'sid-1', '缺 sessionId 时按 session_nodes 查')
+    assertEq(byKey.events.length, 2, '按 sessionKey 回退读取')
+    const archive = reader.readArchive({
+      agentId: 'main',
+      sessionKey: 'agent:main:acp:deleted'
+    })
+    assertEq(archive?.sessionId, 'sid-deleted', '归档 sessionId')
+    const archiveParsed = parseArchiveJsonl(archive?.jsonl)
+    assertEq(archiveParsed.messages.length, 2, '归档消息解析')
+    assertEq(archiveParsed.messages[1].content[0].text, '历史结果', '归档内容解码')
+    const updatedDb = new DatabaseSync(agentPath)
+    try {
+      updatedDb
+        .prepare(
+          'insert into transcript_events (session_id, seq, event_json, event_zstd) values (?, ?, ?, ?)'
+        )
+        .run(
+          'sid-1',
+          3,
+          JSON.stringify({ type: 'message', message: { role: 'user', content: 'new' } }),
+          null
+        )
+    } finally {
+      updatedDb.close()
+    }
+    const updated = reader.readSessionTranscript({
+      sessionKey: 'agent:main:parent',
+      agentId: 'main',
+      sessionId: 'sid-1'
+    })
+    assertEq(updated.maxSeq, 3, '同一会话新增事件后缓存失效')
+    assertEq(updated.events.length, 3, '重新读到新增事件')
+    const missing = createTranscriptReader(join(dir, 'missing-state.sqlite'))
+    assertEq(
+      missing.readSessionTranscript({
+        sessionKey: 'agent:main:parent',
+        agentId: 'main',
+        sessionId: 'sid-1'
+      }).events.length,
+      0,
+      'state/agent DB 缺失时 fail-open'
+    )
+    assertEq(
+      missing.readArchive({ agentId: 'main', sessionKey: 'agent:main:acp:deleted' }),
+      null,
+      '归档缺失返回 null'
+    )
+    missing.close()
+  } finally {
+    reader?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return 'transcript/归档只读 reader ✓'
+})
+
+await r.check('WF13', 'workflowRoute：task-graph 事件与 derived 子会话归档历史', async () => {
+  const child = fakeChild()
+  const events = []
+  const route = createWorkflowRoute({
+    nodePath: () => 'C:/fake-node',
+    scriptPath: () => 'C:/resources/workflow-route.mjs',
+    gatewayUrl: () => 'ws://127.0.0.1:3213',
+    gatewayToken: () => 't',
+    openClawPackageJson: () => 'C:/openclaw/package.json',
+    spawn: () => child,
+    restartDelayMs: 5,
+    historyTimeoutMs: 20,
+    onEvent: (event) => events.push(event)
+  })
+  try {
+    route.start()
+    child.stdout.emit('data', `${JSON.stringify({ type: 'reset' })}\n`)
+    child.stdout.emit('data', `${JSON.stringify({ type: 'ready', connId: 'c1' })}\n`)
+    child.stdout.emit(
+      'data',
+      `${JSON.stringify({
+        type: 'snapshot',
+        payload: {
+          list: {
+            sessions: [{ agentId: 'main', key: 'agent:main:root', sessionId: 'sess-root' }]
+          }
+        }
+      })}\n`
+    )
+    const derivedKey = 'agent:main:acp:deleted'
+    child.stdout.emit(
+      'data',
+      `${JSON.stringify({
+        type: 'task-graph',
+        payload: {
+          tasks: [
+            {
+              id: 'run-1',
+              sessionKey: 'agent:main:root',
+              agentId: 'main',
+              text: '写天气后检查',
+              startedAt: 1,
+              children: [
+                {
+                  key: derivedKey,
+                  parentKey: 'agent:main:root',
+                  step: 1,
+                  harness: 'dsh',
+                  runtime: 'acp',
+                  taskText: '写天气',
+                  returned: true,
+                  completionStatus: 'ok',
+                  resultPreview: '完成',
+                  live: false,
+                  derived: true
+                }
+              ]
+            }
+          ],
+          derivedSessions: [
+            {
+              agentId: 'main',
+              key: derivedKey,
+              parentSessionKey: 'agent:main:root',
+              spawnedBy: 'agent:main:root',
+              spawnDepth: 1,
+              label: '写天气',
+              status: 'done',
+              derived: true,
+              acp: { agent: 'dsh' },
+              lastAssistantMessage: { text: '完成', timestamp: 2 },
+              updatedAt: 2
+            }
+          ]
+        }
+      })}\n`
+    )
+    const graphEvent = events.find((event) => event.type === 'task-graph')
+    assert(graphEvent, '转发 task-graph 事件')
+    assertEq(graphEvent.graph.tasks.length, 1, '任务列表白名单映射')
+    assertEq(graphEvent.graph.tasks[0].children[0].step, 1, '子任务步骤')
+    assertEq(graphEvent.graph.derivedSessions.length, 1, 'derived 行白名单映射')
+    assertEq(graphEvent.graph.derivedSessions[0].derived, true, 'derived 标记透出')
+    const pending = route.history({ sessionKey: derivedKey, agentId: 'main' })
+    const historyLine = JSON.parse(
+      child.writes.filter((line) => line.includes('"history"')).at(-1)
+    )
+    assertEq(historyLine.type, 'history', 'derived 历史走 history 控制行')
+    assertEq(historyLine.agentId, 'main', 'derived 历史带 agentId')
+    child.stdout.emit(
+      'data',
+      `${JSON.stringify({
+        type: 'history',
+        requestId: historyLine.requestId,
+        ok: true,
+        payload: {
+          sessionKey: derivedKey,
+          agentId: 'main',
+          sessionId: 'sid-deleted',
+          messages: [{ role: 'assistant', text: '归档结果', at: 1, messageId: 'h1' }]
+        }
+      })}\n`
+    )
+    const history = await pending
+    assertEq(history.messages[0].text, '归档结果', 'derived 归档历史返回')
+    const unknown = await route
+      .history({ sessionKey: 'agent:main:acp:unknown' })
+      .catch((error) => error)
+    assertEq(unknown.code, 'NOT_FOUND', '非 derived 且不在快照的会话仍拒绝')
+    child.stdout.emit('data', `${JSON.stringify({ type: 'reset' })}\n`)
+    const afterReset = await route
+      .history({ sessionKey: derivedKey })
+      .catch((error) => error)
+    assertEq(afterReset.code, 'NOT_FOUND', 'reset 后 derived 白名单清空')
+  } finally {
+    route.stop()
+  }
+  const routeSource = readFileSync(
+    join(repoRoot, 'resources', 'workflow-route.mjs'),
+    'utf8'
+  )
+  assert(
+    routeSource.includes('mergeArchivedChildMessages') &&
+      routeSource.includes('transcriptReader.readArchive'),
+    'route 的 derived 历史走归档 + completion 结果合并'
+  )
+  return '任务链事件与 derived 历史 ✓'
 })
 
 await r.check('AC5', '0C 声明式目录与 patch 纯函数：旧 workbuddy 精确清理、configured 命令保留、probeAgent/allowedAgents 与 extraDirs 检测', () => {

@@ -23,6 +23,8 @@ export interface WorkflowSessionView extends AgentSessionView {
   lastAssistantMessage?: WorkflowLastAssistantMessageView
   /** 会话生命周期版本（/clear 可能保留 sessionId 但改变 lifecycleRevision，日志去重需要） */
   lifecycleRevision?: string
+  /** 已清理的 ACP 子会话由父 transcript/归档恢复（不是 Gateway 实时行） */
+  derived?: boolean
 }
 
 export interface WorkflowAcpMetaView {
@@ -85,6 +87,40 @@ export interface WorkflowSessionHistoryView {
   nextOffset?: number
 }
 
+export interface WorkflowTaskChildView {
+  key: string
+  parentKey: string
+  step: number
+  runId?: string
+  parentRunId?: string
+  harness?: string
+  runtime?: string
+  cleanup?: string
+  taskText?: string
+  spawnedAt?: number
+  returned: boolean
+  completionStatus?: string
+  completedAt?: number
+  resultPreview?: string
+  live: boolean
+  derived: boolean
+}
+
+export interface WorkflowTaskView {
+  id: string
+  sessionKey: string
+  agentId?: string
+  sessionId?: string
+  text: string
+  startedAt?: number
+  children: WorkflowTaskChildView[]
+}
+
+export interface WorkflowTaskGraphView {
+  tasks: WorkflowTaskView[]
+  derivedSessions: WorkflowSessionView[]
+}
+
 export type WorkflowEventView =
   | { type: 'ready'; connId: string }
   | { type: 'offline' }
@@ -92,6 +128,7 @@ export type WorkflowEventView =
   | { type: 'snapshot'; snapshot: WorkflowSnapshotView }
   | { type: 'session-changed'; change: WorkflowSessionChangedView }
   | { type: 'session-message'; message: WorkflowMessageView }
+  | { type: 'task-graph'; graph: WorkflowTaskGraphView }
   | { type: 'error'; message: string }
 
 export interface WorkflowRouteStatusView {
@@ -157,6 +194,7 @@ function readSessionExtras(raw: unknown, base: AgentSessionView): WorkflowSessio
   }
   const lifecycleRevision = asString(record.lifecycleRevision)
   if (lifecycleRevision) view.lifecycleRevision = lifecycleRevision.slice(0, 128)
+  if (record.derived === true) view.derived = true
   return view
 }
 
@@ -324,4 +362,86 @@ export function mapWorkflowHistory(payload: unknown): WorkflowSessionHistoryView
     ...(root.hasMore === true ? { hasMore: true } : {}),
     ...(nextOffset !== undefined ? { nextOffset } : {})
   }
+}
+
+function mapWorkflowTaskChild(
+  raw: unknown,
+  index: number,
+  fallbackParentKey: string
+): WorkflowTaskChildView | null {
+  const record = asRecord(raw)
+  if (!record) return null
+  const key = asString(record.key)
+  const parentKey = asString(record.parentKey) || fallbackParentKey
+  if (!key || !parentKey) return null
+  const stepValue = asFiniteNumber(record.step)
+  const step =
+    stepValue !== undefined && stepValue >= 1 ? Math.floor(stepValue) : index + 1
+  const taskText = asString(record.taskText)
+  const runId = asString(record.runId)
+  const parentRunId = asString(record.parentRunId)
+  const harness = asString(record.harness)
+  const runtime = asString(record.runtime)
+  const cleanup = asString(record.cleanup)
+  const completionStatus = asString(record.completionStatus)
+  const spawnedAt = asFiniteNumber(record.spawnedAt)
+  const completedAt = asFiniteNumber(record.completedAt)
+  const resultPreview = asString(record.resultPreview)
+  return {
+    key,
+    parentKey,
+    step,
+    ...(runId ? { runId: runId.slice(0, 200) } : {}),
+    ...(parentRunId ? { parentRunId: parentRunId.slice(0, 200) } : {}),
+    ...(harness ? { harness: harness.slice(0, 64) } : {}),
+    ...(runtime ? { runtime: runtime.slice(0, 32) } : {}),
+    ...(cleanup ? { cleanup: cleanup.slice(0, 32) } : {}),
+    ...(taskText ? { taskText: clipWorkflowText(taskText, 2000) } : {}),
+    ...(spawnedAt !== undefined ? { spawnedAt } : {}),
+    returned: record.returned === true,
+    ...(completionStatus ? { completionStatus: completionStatus.slice(0, 64) } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    ...(resultPreview ? { resultPreview: clipWorkflowText(resultPreview, 2000) } : {}),
+    live: record.live === true,
+    derived: record.derived === true
+  }
+}
+
+function mapWorkflowTask(raw: unknown): WorkflowTaskView | null {
+  const record = asRecord(raw)
+  if (!record) return null
+  const id = asString(record.id)
+  const sessionKey = asString(record.sessionKey)
+  if (!id || !sessionKey) return null
+  const agentId = asString(record.agentId)
+  const sessionId = asString(record.sessionId)
+  const startedAt = asFiniteNumber(record.startedAt)
+  const children = (Array.isArray(record.children) ? record.children : [])
+    .slice(0, 100)
+    .map((child, index) => mapWorkflowTaskChild(child, index, sessionKey))
+    .filter((child): child is WorkflowTaskChildView => child !== null)
+  return {
+    id: id.slice(0, 200),
+    sessionKey: sessionKey.slice(0, 512),
+    ...(agentId ? { agentId: agentId.slice(0, 128) } : {}),
+    ...(sessionId ? { sessionId: sessionId.slice(0, 256) } : {}),
+    text: clipWorkflowText(asString(record.text), 2000),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    children
+  }
+}
+
+/** 任务链事件：任务列表 + 由 transcript 恢复的已清理子会话行（host 侧再白名单裁剪） */
+export function mapWorkflowTaskGraph(payload: unknown): WorkflowTaskGraphView {
+  const root = asRecord(payload) ?? {}
+  const tasks = (Array.isArray(root.tasks) ? root.tasks : [])
+    .slice(0, 50)
+    .map(mapWorkflowTask)
+    .filter((task): task is WorkflowTaskView => task !== null)
+  const derivedSessions = (Array.isArray(root.derivedSessions) ? root.derivedSessions : [])
+    .slice(0, 200)
+    .map(mapWorkflowSession)
+    .filter((session): session is WorkflowSessionView => session !== null)
+    .map((session) => ({ ...session, derived: true }))
+  return { tasks, derivedSessions }
 }

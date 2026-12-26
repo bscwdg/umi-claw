@@ -13,6 +13,7 @@ import {
   mapWorkflowHistory,
   mapWorkflowMessage,
   mapWorkflowSnapshot,
+  mapWorkflowTaskGraph,
   parseWorkflowHistoryRequest,
   type WorkflowEventView,
   type WorkflowRouteStatusView,
@@ -51,6 +52,11 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     string,
     { agentId?: string; sessionId?: string; lifecycleRevision?: string }
   >()
+  /** transcript 恢复的已清理子会话：允许本地归档历史，不来自 Gateway 快照 */
+  const derivedSessions = new Map<
+    string,
+    { agentId?: string; sessionId?: string; lifecycleRevision?: string }
+  >()
   const historyRequests = new Map<
     string,
     {
@@ -86,6 +92,18 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     const sessionId = session.sessionId ?? previous?.sessionId
     const lifecycleRevision = session.lifecycleRevision ?? previous?.lifecycleRevision
     knownSessions.set(session.key, {
+      ...(agentId ? { agentId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(lifecycleRevision ? { lifecycleRevision } : {})
+    })
+  }
+
+  function rememberDerivedSession(session: WorkflowSessionView): void {
+    const previous = derivedSessions.get(session.key)
+    const agentId = session.agentId ?? previous?.agentId
+    const sessionId = session.sessionId ?? previous?.sessionId
+    const lifecycleRevision = session.lifecycleRevision ?? previous?.lifecycleRevision
+    derivedSessions.set(session.key, {
       ...(agentId ? { agentId } : {}),
       ...(sessionId ? { sessionId } : {}),
       ...(lifecycleRevision ? { lifecycleRevision } : {})
@@ -166,6 +184,7 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
       connId = ''
       child = null
       knownSessions.clear()
+      derivedSessions.clear()
       rejectHistoryRequests(
         new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流路由已断开')
       )
@@ -211,6 +230,7 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
       connected = false
       connId = ''
       knownSessions.clear()
+      derivedSessions.clear()
       rejectHistoryRequests(
         new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察已断开')
       )
@@ -219,6 +239,7 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     }
     if (type === 'reset') {
       knownSessions.clear()
+      derivedSessions.clear()
       rejectHistoryRequests(
         new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流连接已重置')
       )
@@ -233,14 +254,30 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     if (type === 'snapshot') {
       const snapshot = mapWorkflowSnapshot(message.payload)
       knownSessions.clear()
+      derivedSessions.clear()
       for (const session of snapshot.sessions) rememberSession(session)
       emitEvent({ type: 'snapshot', snapshot })
       return
     }
+    if (type === 'task-graph') {
+      const graph = mapWorkflowTaskGraph(message.payload)
+      derivedSessions.clear()
+      for (const session of graph.derivedSessions) {
+        if (!knownSessions.has(session.key)) rememberDerivedSession(session)
+      }
+      emitEvent({ type: 'task-graph', graph })
+      return
+    }
     if (type === 'session-changed') {
       const change = mapWorkflowChanged(message.payload)
-      for (const row of change.rows) rememberSession(row)
-      if (change.deletedKey) knownSessions.delete(change.deletedKey)
+      for (const row of change.rows) {
+        rememberSession(row)
+        derivedSessions.delete(row.key)
+      }
+      if (change.deletedKey) {
+        knownSessions.delete(change.deletedKey)
+        derivedSessions.delete(change.deletedKey)
+      }
       emitEvent({ type: 'session-changed', change })
       return
     }
@@ -301,7 +338,8 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
         new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察尚未连接网关')
       )
     }
-    const known = knownSessions.get(request.sessionKey)
+    const known =
+      knownSessions.get(request.sessionKey) ?? derivedSessions.get(request.sessionKey)
     if (!known) {
       return Promise.reject(
         new AppError(ERROR_CODES.NOT_FOUND, '会话不在当前工作流快照中')
@@ -384,6 +422,7 @@ export function createWorkflowRoute(deps: WorkflowRouteDeps) {
     connected = false
     connId = ''
     knownSessions.clear()
+    derivedSessions.clear()
     rejectHistoryRequests(
       new AppError(ERROR_CODES.OPENCLAW_NOT_READY, '工作流观察已停止')
     )

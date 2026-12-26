@@ -37,7 +37,9 @@
       <div class="card workflow-stat">
         <span class="text-sm text-muted">子代理会话</span>
         <strong class="workflow-stat-value">{{ stats.subagents }}</strong>
-        <span class="text-muted text-sm workflow-stat-sub">按当前筛选：来自 sessions 元数据</span>
+        <span class="text-muted text-sm workflow-stat-sub">
+          按当前筛选：实时会话元数据（已清理历史见节点）
+        </span>
       </div>
       <div class="card workflow-stat">
         <span class="text-sm text-muted">Token 消耗</span>
@@ -59,7 +61,9 @@
         <div class="workflow-card-head">
           <div>
             <h2>实时流程图</h2>
-            <p class="text-muted text-sm">连线表示父子 / 子代理派生关系；点击节点查看详情</p>
+            <p class="text-muted text-sm">
+              实线=派发派生，虚线=结果返回；点击节点查看详情
+            </p>
           </div>
           <div class="workflow-card-tools">
             <div class="workflow-legend" aria-label="节点状态图例">
@@ -67,6 +71,7 @@
               <span><i class="workflow-dot workflow-dot-done"></i>已完成</span>
               <span><i class="workflow-dot workflow-dot-idle"></i>待执行</span>
               <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
+              <span><i class="workflow-legend-line workflow-legend-line-return"></i>虚线=结果返回</span>
             </div>
             <button
               type="button"
@@ -104,15 +109,32 @@
             <span>{{ option.label }}</span>
           </label>
           <span class="text-muted text-sm">
-            显示 {{ filteredSessions.length }} / {{ sessions.length }}
-            <template v-if="contextSessions.length > filteredSessions.length">
-              （含父上下文 {{ contextSessions.length - filteredSessions.length }}）
+            显示 {{ visibleSessions.length }} / {{ taskScopedSessions.length }}
+            <template v-if="derivedVisibleCount > 0">
+              （含已清理子会话 {{ derivedVisibleCount }}）
+            </template>
+            <template v-if="contextSessions.length > visibleSessions.length">
+              （含父上下文 {{ contextSessions.length - visibleSessions.length }}）
             </template>
           </span>
           <button type="button" class="btn btn-sm" @click="selectAllStates">全选</button>
           <button type="button" class="btn btn-sm" @click="selectOnlyActiveStates">
             只看运行中
           </button>
+          <label class="workflow-task-filter">
+            <span class="text-muted text-sm">任务</span>
+            <select
+              v-model="taskFilter"
+              class="form-select form-select-sm workflow-task-select"
+              aria-label="任务筛选"
+            >
+              <option value="recent">最近任务</option>
+              <option value="all">全部任务</option>
+              <option v-for="task in tasks" :key="task.id" :value="task.id">
+                {{ taskOptionLabel(task) }}
+              </option>
+            </select>
+          </label>
           <label class="workflow-owner-filter">
             <span class="text-muted text-sm">Owner</span>
             <select v-model="ownerFilter" class="form-select form-select-sm">
@@ -122,6 +144,19 @@
               </option>
             </select>
           </label>
+        </div>
+        <div
+          v-if="activeTask"
+          class="workflow-task-banner"
+          :aria-label="taskFilter === 'recent' ? '当前任务' : '选中任务'"
+        >
+          <span class="workflow-task-banner-label">
+            {{ taskFilter === 'recent' ? '当前任务' : '选中任务' }}
+          </span>
+          <span class="workflow-task-banner-text" :title="activeTask.text">
+            {{ activeTask.text || '未命名任务' }}
+          </span>
+          <span class="workflow-task-banner-meta">{{ taskBannerSummary(activeTask) }}</span>
         </div>
         <div v-if="ownerGroups.length" class="workflow-owner-groups" aria-label="按 Owner 分组">
           <button
@@ -152,7 +187,7 @@
           <p class="empty-title">暂无会话数据</p>
           <p class="empty-desc">等待 Gateway 的 sessions.subscribe 快照；请确认网关已启动。</p>
         </div>
-        <div v-else-if="!filteredSessions.length" class="workflow-empty">
+        <div v-else-if="!visibleSessions.length" class="workflow-empty">
           <p class="empty-title">当前筛选没有会话</p>
           <p class="empty-desc">可勾选其他状态、点「全选」或等待会话状态变化。</p>
         </div>
@@ -167,11 +202,31 @@
               :height="layout.height"
               aria-hidden="true"
             >
+              <defs>
+                <marker
+                  id="workflow-return-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--text-muted)" />
+                </marker>
+              </defs>
               <path
                 v-for="(path, index) in edgePaths"
                 :key="index"
                 class="workflow-edge"
                 :d="path"
+              />
+              <path
+                v-for="(path, index) in returnEdgePaths"
+                :key="'return-' + index"
+                class="workflow-edge workflow-edge-return"
+                :d="path"
+                marker-end="url(#workflow-return-arrow)"
               />
             </svg>
             <div
@@ -183,7 +238,7 @@
                 'workflow-node-done': nodeState(item.node.session) === 'done',
                 'workflow-node-error': nodeState(item.node.session) === 'error',
                 'workflow-node-selected': item.node.session.key === selectedKey,
-                'workflow-node-context': !filteredSessions.some((session) => session.key === item.node.session.key)
+                'workflow-node-context': !visibleSessions.some((session) => session.key === item.node.session.key)
               }"
               :style="{ left: item.x + 'px', top: item.y + 'px' }"
               :aria-label="nodeTooltip(item.node.session)"
@@ -228,7 +283,16 @@
                 </span>
               </div>
               <div class="workflow-node-meta">
-                {{ formatTokens(item.node.session.totalTokens) }} Token · 深度 {{ item.node.depth }}
+                <span v-if="nodeStep(item.node.session)" class="workflow-node-step">
+                  步骤 {{ nodeStep(item.node.session) }}
+                </span>
+                <span v-if="item.node.session.derived" class="workflow-node-derived">
+                  已清理
+                </span>
+                <span>
+                  {{ formatTokens(item.node.session.totalTokens) }} Token · 深度
+                  {{ item.node.depth }}
+                </span>
               </div>
             </div>
           </div>
@@ -341,7 +405,7 @@
             </div>
             <div class="workflow-logs-sub-row">
               <p class="text-muted text-sm">
-                来自 session.message 实时事件与 chat.history 历史回补（按会话保留最近
+                来自 session.message 实时事件、chat.history 与已清理子会话归档（按会话保留最近
                 {{ WORKFLOW_LOG_LIMIT_PER_SESSION }} 条，全局最多 {{ WORKFLOW_LOG_LIMIT_TOTAL }} 条）
               </p>
               <div class="workflow-log-tools" role="group" aria-label="日志范围">
@@ -419,6 +483,17 @@
             <div>
               <dt>子代理角色</dt>
               <dd>{{ selected.subagentRole || '—' }}</dd>
+            </div>
+            <div v-if="selected.derived">
+              <dt>节点来源</dt>
+              <dd>已清理子会话（由父会话 transcript / 归档恢复）</dd>
+            </div>
+            <div v-if="taskChildOf(selected.key)">
+              <dt>任务步骤</dt>
+              <dd>
+                {{ taskChildOf(selected.key)?.step }} ·
+                {{ taskChildOf(selected.key)?.returned ? '结果已返回' : '结果未返回' }}
+              </dd>
             </div>
             <div>
               <dt>更新时间</dt>
@@ -536,7 +611,10 @@ import type {
   WorkflowMessageView,
   WorkflowSessionView,
   WorkflowSnapshotView,
-  WorkflowRouteStatusView
+  WorkflowRouteStatusView,
+  WorkflowTaskChildView,
+  WorkflowTaskGraphView,
+  WorkflowTaskView
 } from '../../../electron/main/agents/workflow'
 
 interface PositionedNode {
@@ -600,19 +678,100 @@ let previousContentOverflow = ''
 let scrollLockElement: HTMLElement | null = null
 
 const ownerFilter = ref('')
+const taskFilter = ref('recent')
+const tasks = ref<WorkflowTaskView[]>([])
+const derivedSessions = ref<WorkflowSessionView[]>([])
+
+const allGraphSessions = computed<WorkflowSessionView[]>(() => {
+  const byKey = new Map<string, WorkflowSessionView>()
+  for (const session of derivedSessions.value) byKey.set(session.key, session)
+  for (const session of sessions.value) byKey.set(session.key, session)
+  return [...byKey.values()]
+})
+
+const taskChildByKey = computed(() => {
+  const map = new Map<string, { task: WorkflowTaskView; child: WorkflowTaskChildView }>()
+  for (const task of tasks.value) {
+    for (const child of task.children) {
+      if (!map.has(child.key)) map.set(child.key, { task, child })
+    }
+  }
+  return map
+})
+
+const activeTask = computed<WorkflowTaskView | null>(() => {
+  if (taskFilter.value === 'all') return null
+  if (taskFilter.value === 'recent') return tasks.value[0] ?? null
+  return tasks.value.find((task) => task.id === taskFilter.value) ?? tasks.value[0] ?? null
+})
+
+const taskScopedSessions = computed<WorkflowSessionView[]>(() => {
+  const task = activeTask.value
+  if (!task) return allGraphSessions.value
+  const byKey = new Map(allGraphSessions.value.map((session) => [session.key, session]))
+  const childrenByParent = new Map<string, string[]>()
+  for (const session of allGraphSessions.value) {
+    const parent = session.parentSessionKey || session.spawnedBy
+    if (!parent || parent === session.key) continue
+    const list = childrenByParent.get(parent)
+    if (list) list.push(session.key)
+    else childrenByParent.set(parent, [session.key])
+  }
+  const scope = new Set<string>()
+  let current = byKey.get(task.sessionKey)
+  const seen = new Set<string>()
+  while (current && !seen.has(current.key)) {
+    scope.add(current.key)
+    seen.add(current.key)
+    const parent = current.parentSessionKey || current.spawnedBy
+    current = parent ? byKey.get(parent) : undefined
+  }
+  const addDescendants = (key: string): void => {
+    for (const childKey of childrenByParent.get(key) ?? []) {
+      if (scope.has(childKey)) continue
+      scope.add(childKey)
+      addDescendants(childKey)
+    }
+  }
+  for (const child of task.children) {
+    if (!byKey.has(child.key)) continue
+    scope.add(child.key)
+    addDescendants(child.key)
+  }
+  return allGraphSessions.value.filter((session) => scope.has(session.key))
+})
+
+const taskScopedLiveSessions = computed(() =>
+  taskScopedSessions.value.filter((session) => session.derived !== true)
+)
 const filteredSessions = computed(() =>
-  sessions.value.filter(
+  taskScopedLiveSessions.value.filter(
     (session) =>
       stateFilter.value.includes(nodeState(session)) &&
       (!ownerFilter.value || (session.agentId || session.ownerId || 'unknown') === ownerFilter.value)
   )
+)
+const filteredDerivedSessions = computed(() =>
+  taskScopedSessions.value.filter(
+    (session) =>
+      session.derived === true &&
+      stateFilter.value.includes(nodeState(session)) &&
+      (!ownerFilter.value || (session.agentId || session.ownerId || 'unknown') === ownerFilter.value)
+  )
+)
+const visibleSessions = computed(() => [
+  ...filteredSessions.value,
+  ...filteredDerivedSessions.value
+])
+const derivedVisibleCount = computed(
+  () => visibleSessions.value.filter((session) => session.derived === true).length
 )
 /** Owner 分组概览（按当前状态筛选后的会话）；点击分组可按归属 Agent 过滤 */
 const ownerGroups = computed<WorkflowOwnerGroup<WorkflowSessionView>[]>(() =>
   groupSessionsByOwner(filteredSessions.value)
 )
 const ownerOptions = computed(() =>
-  groupSessionsByOwner(sessions.value).map((group) => ({
+  groupSessionsByOwner(taskScopedLiveSessions.value).map((group) => ({
     id: group.ownerId,
     label: group.ownerLabel || group.ownerId
   }))
@@ -625,9 +784,9 @@ function selectOwner(id: string): void {
 }
 // 过滤只筛“展示的节点”，但把被过滤父链作为上下文节点保留，避免子代理被画成根、连线丢失
 const contextSessions = computed(() => {
-  const included = new Map(filteredSessions.value.map((session) => [session.key, session]))
-  const byKey = new Map(sessions.value.map((session) => [session.key, session]))
-  for (const session of filteredSessions.value) {
+  const included = new Map(visibleSessions.value.map((session) => [session.key, session]))
+  const byKey = new Map(taskScopedSessions.value.map((session) => [session.key, session]))
+  for (const session of visibleSessions.value) {
     let parentKey = session.parentSessionKey || session.spawnedBy
     const seen = new Set<string>()
     while (parentKey && !included.has(parentKey) && !seen.has(parentKey)) {
@@ -638,10 +797,34 @@ const contextSessions = computed(() => {
       parentKey = parent.parentSessionKey || parent.spawnedBy
     }
   }
-  return sessions.value.filter((session) => included.has(session.key))
+  return taskScopedSessions.value.filter((session) => included.has(session.key))
 })
 const forest = computed(() => buildWorkflowForest(contextSessions.value))
 const stats = computed(() => summarizeWorkflow(filteredSessions.value))
+
+function taskChildOf(key: string): WorkflowTaskChildView | null {
+  return taskChildByKey.value.get(key)?.child ?? null
+}
+function nodeStep(session: WorkflowSessionView): number {
+  return taskChildOf(session.key)?.step ?? 0
+}
+function compareTaskChildren(leftKey: string, rightKey: string): number {
+  const left = taskChildByKey.value.get(leftKey)
+  const right = taskChildByKey.value.get(rightKey)
+  const leftStarted = left?.task.startedAt ?? 0
+  const rightStarted = right?.task.startedAt ?? 0
+  return leftStarted - rightStarted || (left?.child.step ?? 0) - (right?.child.step ?? 0)
+}
+function taskBannerSummary(task: WorkflowTaskView): string {
+  if (!task.children.length) return '未派发子会话'
+  const returned = task.children.filter((child) => child.returned).length
+  return `派发 ${task.children.length} 个子会话 · 已返回 ${returned} 个结果`
+}
+function taskOptionLabel(task: WorkflowTaskView): string {
+  const text = clipWorkflowLogText((task.text || '未命名任务').replace(/\s+/g, ' '), 48)
+  if (task.startedAt === undefined) return text
+  return `${formatTime(task.startedAt)} ${text}`
+}
 const selected = computed(
   () => contextSessions.value.find((session) => session.key === selectedKey.value) ?? null
 )
@@ -678,8 +861,8 @@ const hoveredSession = computed(
 const currentSession = computed(
   () =>
     selected.value ??
-    filteredSessions.value.find((session) => isActive(session)) ??
-    filteredSessions.value[0] ??
+    visibleSessions.value.find((session) => isActive(session)) ??
+    visibleSessions.value[0] ??
     null
 )
 const currentAgentLabel = computed(() =>
@@ -706,7 +889,7 @@ const layout = computed(() => {
     if (!node || visited.has(key)) return
     visited.add(key)
     ordered.push(node)
-    for (const childKey of node.childKeys) visit(childKey)
+    for (const childKey of [...node.childKeys].sort(compareTaskChildren)) visit(childKey)
   }
   for (const rootKey of forest.value.roots) visit(rootKey)
   for (const node of forest.value.nodes) visit(node.session.key)
@@ -740,6 +923,27 @@ const edgePaths = computed(() => {
   return paths
 })
 
+const returnEdgePaths = computed(() => {
+  const paths: string[] = []
+  for (const item of layout.value.nodes) {
+    const parentKey = item.node.parentKey
+    if (!parentKey) continue
+    const child = taskChildOf(item.node.session.key)
+    if (!child?.returned) continue
+    const parent = layout.value.nodes.find(
+      (candidate) => candidate.node.session.key === parentKey
+    )
+    if (!parent) continue
+    const x1 = item.x
+    const y1 = item.y + NODE_HEIGHT * 0.68
+    const x2 = parent.x + NODE_WIDTH
+    const y2 = parent.y + NODE_HEIGHT * 0.68
+    const bend = Math.max(24, Math.abs(x1 - x2) / 2)
+    paths.push(`M ${x1} ${y1} C ${x1 - bend} ${y1}, ${x2 + bend} ${y2}, ${x2} ${y2}`)
+  }
+  return paths
+})
+
 const STATUS_LABELS: Record<string, string> = {
   active: '活跃',
   running: '运行中',
@@ -754,7 +958,8 @@ const STATUS_LABELS: Record<string, string> = {
   completed: '已完成',
   paused: '已暂停',
   interrupted: '已中断',
-  historical: '历史'
+  historical: '历史',
+  unknown: '状态未知'
 }
 
 const roleLabelMap: Record<string, string> = {
@@ -911,6 +1116,7 @@ function latestActivityTitle(session: WorkflowSessionView): string {
 }
 
 function nodeTooltip(session: WorkflowSessionView): string {
+  const taskChild = taskChildOf(session.key)
   return [
     `Agent：${agentDisplayName(session)}${agentDisplayMeta(session) ? `（${agentDisplayMeta(session)}）` : ''}`,
     `会话 Agent ID：${session.agentId}${session.ownerLabel ? ` · Owner：${session.ownerLabel}` : ''}`,
@@ -921,6 +1127,9 @@ function nodeTooltip(session: WorkflowSessionView): string {
     }`,
     `状态：${statusLabel(session)}`,
     `任务：${sessionTaskLabel(session)}`,
+    `任务步骤：${taskChild ? taskChild.step : '—'}`,
+    `子任务：${taskChild?.taskText || '—'}`,
+    `结果返回：${taskChild?.returned ? '已返回' : '未返回'}`,
     `最近活动：${latestActivityText(session)}`,
     `会话键：${session.key}`,
     `模型：${formatModel(session)}`,
@@ -928,7 +1137,7 @@ function nodeTooltip(session: WorkflowSessionView): string {
     `父会话：${session.parentSessionKey || session.spawnedBy || '—'}`,
     `派生深度：${session.spawnDepth ?? 0}`,
     `上下文：${
-      filteredSessions.value.some((item) => item.key === session.key)
+      visibleSessions.value.some((item) => item.key === session.key)
         ? '当前筛选'
         : '父链上下文（不在当前筛选）'
     }`
@@ -1083,7 +1292,9 @@ function selectOnlyActiveStates(): void {
 function selectNode(key: string): void {
   selectedKey.value = key
   logScope.value = 'session'
-  const session = sessions.value.find((item) => item.key === key)
+  const session =
+    contextSessions.value.find((item) => item.key === key) ??
+    allGraphSessions.value.find((item) => item.key === key)
   if (session) void loadSessionHistory(session)
 }
 
@@ -1095,7 +1306,7 @@ function logEntryKey(entry: WorkflowLogEntry, index: number): string {
 
 function logSessionLabel(key: string): string {
   if (!key || key === WORKFLOW_LOG_UNKNOWN_SESSION) return '未知会话'
-  const session = sessions.value.find((item) => item.key === key)
+  const session = allGraphSessions.value.find((item) => item.key === key)
   return session ? sessionTaskLabel(session) : key
 }
 
@@ -1130,8 +1341,8 @@ function selectFirstIfNeeded(): void {
     return
   }
   selectedKey.value =
-    filteredSessions.value.find((session) => isActive(session))?.key ??
-    filteredSessions.value[0]?.key ??
+    visibleSessions.value.find((session) => isActive(session))?.key ??
+    visibleSessions.value[0]?.key ??
     contextSessions.value[0]?.key ??
     ''
 }
@@ -1146,6 +1357,36 @@ watch(
     selectFirstIfNeeded()
   }
 )
+
+watch(taskFilter, () => {
+  ownerFilter.value = ''
+  cancelHideHover()
+  hoveredKey.value = ''
+  focusedKey.value = ''
+  focusedElement = null
+  selectFirstIfNeeded()
+})
+
+watch(
+  () => activeTask.value?.id ?? '',
+  (next, previous) => {
+    if (!next || next === previous) return
+    ownerFilter.value = ''
+    cancelHideHover()
+    hoveredKey.value = ''
+    focusedKey.value = ''
+    focusedElement = null
+    selectFirstIfNeeded()
+  }
+)
+
+watch(tasks, (nextTasks, previousTasks) => {
+  if (taskFilter.value === 'recent' || taskFilter.value === 'all') return
+  if (!nextTasks.length && (previousTasks?.length ?? 0) > 0) return
+  if (!nextTasks.some((task) => task.id === taskFilter.value)) {
+    taskFilter.value = 'recent'
+  }
+})
 
 /** 真实滚动容器是 App 的 .content（html/body/#app 本来就 overflow:hidden）；两处都锁并恢复 */
 function applyBackgroundScrollLock(locked: boolean): void {
@@ -1176,15 +1417,26 @@ watch(expanded, (value) => {
 
 watch(selectedKey, (key) => {
   if (!key) return
-  const session = sessions.value.find((item) => item.key === key)
+  const session =
+    allGraphSessions.value.find((item) => item.key === key) ??
+    contextSessions.value.find((item) => item.key === key)
   if (session) void loadSessionHistory(session)
 })
 
 function applySnapshot(snapshot: WorkflowSnapshotView): void {
   sessions.value = snapshot.sessions
+  derivedSessions.value = []
+  tasks.value = []
   snapshotHasMore.value = snapshot.hasMore
   snapshotTotal.value = snapshot.totalCount
   snapshotLimit.value = snapshot.limitApplied
+  pruneHoverState()
+  selectFirstIfNeeded()
+}
+
+function applyTaskGraph(graph: WorkflowTaskGraphView): void {
+  tasks.value = graph.tasks
+  derivedSessions.value = graph.derivedSessions
   pruneHoverState()
   selectFirstIfNeeded()
 }
@@ -1309,6 +1561,9 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
   if (event.type === 'reset') {
     connection.value = 'connecting'
     sessions.value = []
+    derivedSessions.value = []
+    tasks.value = []
+    taskFilter.value = 'recent'
     selectedKey.value = ''
     logScope.value = 'all'
     historyLoaded.clear()
@@ -1327,6 +1582,10 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
     connection.value = 'online'
     error.value = ''
     applySnapshot(event.snapshot)
+    return
+  }
+  if (event.type === 'task-graph') {
+    applyTaskGraph(event.graph)
     return
   }
   if (event.type === 'session-changed') {

@@ -6,6 +6,7 @@
 //
 // 边界：
 //   - 只读：只调用 connect / sessions.subscribe / chat.history，不调用任何写 RPC；不触发 Workboard dispatch；
+//     另只读本机 OpenClaw state DB 的 ACP 元数据与 agent transcript/归档来恢复已清理子会话；
 //   - token 只经环境变量传入，不落盘、不打印；stdout 只输出分类后的 JSON 控制行；
 //   - 断线自动重连（1s→2s→5s→10s→30s）；stdin 关闭即退出；
 //   - 订阅响应前到达的 session 事件先入队，快照发出后再补发，避免丢事件/乱序覆盖。
@@ -18,6 +19,12 @@ import {
   sanitizeWorkflowSnapshot
 } from './workflow-route-lib.mjs'
 import { createAcpMetaReader } from './workflow-acp-meta.mjs'
+import {
+  buildWorkflowTaskGraph,
+  extractSessionTasks,
+  mergeArchivedChildMessages
+} from './workflow-transcript-lib.mjs'
+import { createTranscriptReader } from './workflow-transcript-reader.mjs'
 import { resolveGatewayClientVersion } from './gateway-client-version.mjs'
 
 const url = process.env.UMI_WORKFLOW_GATEWAY_URL || 'ws://127.0.0.1:3213'
@@ -37,12 +44,23 @@ const HISTORY_PARAMS = {
   toolResultMaxChars: 1000,
   maxBytes: 262144
 }
+const TRANSCRIPT_EVENT_LIMIT = 500
+const TASK_GRAPH_REBUILD_DELAY_MS = 250
 
 // 网关会话行（2026.12.18 的 GatewaySessionRow/SessionRowSchema）不暴露 ACP harness；
 // acp_sessions 在 OpenClaw state DB 里，session_key 是 @acp:v1:<base64(JSON 数组)>。
 // 只读该表，读不到/旧版本没有表时 fail-open，工作流照常显示（只是没有 harness 标签）。
 const acpMetaReader = createAcpMetaReader(process.env.UMI_WORKFLOW_ACP_DB_PATH || '')
 let acpMetaBySession = new Map()
+const transcriptReader = createTranscriptReader(
+  process.env.UMI_WORKFLOW_ACP_DB_PATH || ''
+)
+const liveSessions = new Map()
+const parsedSessionTasks = new Map()
+const derivedSessionByKey = new Map()
+const taskChildByKey = new Map()
+let lastTaskGraphJson = ''
+let taskGraphTimer = null
 
 function refreshAcpMeta() {
   acpMetaBySession = acpMetaReader.refresh()
@@ -70,6 +88,111 @@ function emit(message) {
     process.stdout.write(`${JSON.stringify(message)}\n`)
   } catch {
     shutdown()
+  }
+}
+
+function resetTaskGraphState() {
+  if (taskGraphTimer) {
+    clearTimeout(taskGraphTimer)
+    taskGraphTimer = null
+  }
+  liveSessions.clear()
+  parsedSessionTasks.clear()
+  derivedSessionByKey.clear()
+  taskChildByKey.clear()
+  lastTaskGraphJson = ''
+}
+
+function applyLiveChange(type, payload) {
+  if (type !== 'session-changed') return
+  const rows = [
+    payload.session,
+    ...(Array.isArray(payload.ancestorSessions) ? payload.ancestorSessions : [])
+  ]
+  for (const row of rows) {
+    if (row && typeof row.key === 'string' && row.agentId) liveSessions.set(row.key, row)
+  }
+  const key =
+    typeof payload.sessionKey === 'string'
+      ? payload.sessionKey
+      : typeof payload.key === 'string'
+        ? payload.key
+        : ''
+  if (payload.reason === 'delete' && key) liveSessions.delete(key)
+}
+
+function scheduleTaskGraph() {
+  if (!snapshotReady || closed || taskGraphTimer) return
+  taskGraphTimer = setTimeout(() => {
+    taskGraphTimer = null
+    if (!closed && snapshotReady) rebuildTaskGraph()
+  }, TASK_GRAPH_REBUILD_DELAY_MS)
+}
+
+function rebuildTaskGraph() {
+  if (closed) return
+  try {
+    const sessions = [...liveSessions.values()]
+    const liveKeys = new Set()
+    const parsed = []
+    for (const session of sessions) {
+      if (!session || typeof session.key !== 'string' || !session.agentId) continue
+      liveKeys.add(session.key)
+      const transcript = transcriptReader.readSessionTranscript({
+        sessionKey: session.key,
+        agentId: session.agentId,
+        sessionId: session.sessionId,
+        limit: TRANSCRIPT_EVENT_LIMIT
+      })
+      if (!transcript.sessionId || !transcript.events.length) {
+        parsedSessionTasks.delete(session.key)
+        continue
+      }
+      const cached = parsedSessionTasks.get(session.key)
+      let sessionTasks
+      if (
+        cached &&
+        cached.sessionId === transcript.sessionId &&
+        cached.maxSeq === transcript.maxSeq
+      ) {
+        sessionTasks = cached.parsed
+      } else {
+        sessionTasks = extractSessionTasks({
+          sessionKey: session.key,
+          agentId: session.agentId,
+          sessionId: transcript.sessionId,
+          events: transcript.events
+        })
+        parsedSessionTasks.set(session.key, {
+          sessionId: transcript.sessionId,
+          maxSeq: transcript.maxSeq,
+          parsed: sessionTasks
+        })
+      }
+      parsed.push(sessionTasks)
+    }
+    for (const key of [...parsedSessionTasks.keys()]) {
+      if (!liveKeys.has(key)) parsedSessionTasks.delete(key)
+    }
+    const graph = buildWorkflowTaskGraph({ sessions, parsed })
+    derivedSessionByKey.clear()
+    for (const session of graph.derivedSessions) {
+      if (session && typeof session.key === 'string') {
+        derivedSessionByKey.set(session.key, session)
+      }
+    }
+    taskChildByKey.clear()
+    for (const task of graph.tasks) {
+      for (const child of task.children) {
+        if (!taskChildByKey.has(child.key)) taskChildByKey.set(child.key, child)
+      }
+    }
+    const serialized = JSON.stringify(graph)
+    if (serialized === lastTaskGraphJson) return
+    lastTaskGraphJson = serialized
+    emit({ type: 'task-graph', payload: graph })
+  } catch {
+    /* transcript/归档恢复失败不影响实时会话图（fail-open） */
   }
 }
 
@@ -108,6 +231,27 @@ async function requestHistory(message) {
     return
   }
   const agentId = typeof message.agentId === 'string' ? message.agentId.trim() : ''
+  const derived = derivedSessionByKey.get(sessionKey)
+  if (derived) {
+    const derivedAgentId = agentId || (typeof derived.agentId === 'string' ? derived.agentId : '')
+    const archive = transcriptReader.readArchive({
+      agentId: derivedAgentId,
+      sessionKey
+    })
+    const merged = mergeArchivedChildMessages({
+      archiveJsonl: archive?.jsonl || '',
+      taskChild: taskChildByKey.get(sessionKey)
+    })
+    const payload = sanitizeWorkflowHistory(
+      {
+        ...(archive?.sessionId ? { sessionId: archive.sessionId } : {}),
+        messages: merged.messages
+      },
+      { sessionKey, ...(derivedAgentId ? { agentId: derivedAgentId } : {}) }
+    )
+    emit({ type: 'history', requestId, ok: true, payload })
+    return
+  }
   try {
     const result = await send(
       'chat.history',
@@ -163,13 +307,18 @@ function handleEvent(data) {
       }
     }
   }
+  applyLiveChange(classified.type, sanitized)
   forwardEvent(classified.type, sanitized)
+  if (classified.type === 'session-changed' || classified.type === 'session-message') {
+    scheduleTaskGraph()
+  }
 }
 
 async function subscribe() {
   const seq = ++subscribeSeq
   snapshotReady = false
   eventQueue = []
+  resetTaskGraphState()
   if (subscribeRetryTimer) {
     clearTimeout(subscribeRetryTimer)
     subscribeRetryTimer = null
@@ -178,14 +327,25 @@ async function subscribe() {
     const result = await send('sessions.subscribe', LIST_PARAMS, 30000)
     if (seq !== subscribeSeq) return
     refreshAcpMeta()
+    transcriptReader.refreshAgentDatabases()
     const snapshot = sanitizeWorkflowSnapshot(result ?? {})
     snapshot.list.sessions = snapshot.list.sessions.map((row) => enrichRow(row))
+    liveSessions.clear()
+    for (const row of snapshot.list.sessions) {
+      if (row && typeof row.key === 'string' && row.agentId) {
+        liveSessions.set(row.key, row)
+      }
+    }
     emit({ type: 'snapshot', payload: snapshot })
     snapshotReady = true
     reconnectIndex = 0
     const queued = eventQueue
     eventQueue = []
-    for (const item of queued) emit(item)
+    for (const item of queued) {
+      applyLiveChange(item.type, item.payload)
+      emit(item)
+    }
+    rebuildTaskGraph()
   } catch (error) {
     if (seq !== subscribeSeq) return
     emit({
@@ -248,6 +408,7 @@ function handleConnectResponse(data) {
   snapshotReady = false
   eventQueue = []
   reconnectIndex = 0
+  resetTaskGraphState()
   emit({ type: 'reset' })
   emit({ type: 'ready', connId })
   void subscribe()
@@ -283,6 +444,7 @@ function open() {
     connId = ''
     snapshotReady = false
     eventQueue = []
+    resetTaskGraphState()
     if (subscribeRetryTimer) {
       clearTimeout(subscribeRetryTimer)
       subscribeRetryTimer = null
@@ -334,12 +496,17 @@ process.stdin.on('close', () => shutdown())
 function shutdown() {
   if (closed) return
   closed = true
+  if (taskGraphTimer) {
+    clearTimeout(taskGraphTimer)
+    taskGraphTimer = null
+  }
   try {
     ws?.close()
   } catch {
     // ignore
   }
   acpMetaReader.close()
+  transcriptReader.close()
   process.exit(0)
 }
 

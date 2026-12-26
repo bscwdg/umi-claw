@@ -4878,6 +4878,394 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
   return '实时工作流可读性（挂载行为）✓'
 })
 
+await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理节点、虚线返回边、归档日志与全部任务切换', async () => {
+  const wfSrc = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'WorkflowPage.vue'), 'utf8')
+  const wfCss = readFileSync(join(repoRoot, 'src', 'views', 'agents', 'workflow.css'), 'utf8')
+  assert(wfSrc.includes('workflow-task-filter') && wfSrc.includes('v-model="taskFilter"'), '任务筛选下拉')
+  assert(wfSrc.includes('最近任务') && wfSrc.includes('全部任务'), '任务筛选含最近/全部选项')
+  assert(wfSrc.includes('workflow-task-banner') && wfSrc.includes('taskBannerSummary'), '当前任务摘要条')
+  assert(
+    wfSrc.includes('workflow-edge-return') &&
+      wfSrc.includes('marker-end="url(#workflow-return-arrow)"'),
+    '返回结果虚线边与箭头'
+  )
+  assert(
+    wfSrc.includes('workflow-node-step') &&
+      wfSrc.includes('workflow-node-derived') &&
+      wfSrc.includes('已清理') &&
+      wfSrc.includes('nodeStep'),
+    '节点显示任务步骤与已清理标记'
+  )
+  assert(
+    wfSrc.includes('applyTaskGraph') && wfSrc.includes("event.type === 'task-graph'"),
+    '页面消费 task-graph 事件'
+  )
+  assert(
+    wfCss.includes('.workflow-edge-return') &&
+      wfCss.includes('.workflow-task-banner') &&
+      wfCss.includes('.workflow-node-step') &&
+      wfCss.includes('.workflow-task-filter'),
+    '任务链样式'
+  )
+
+  const emitted = []
+  const rosterFixture = {
+    agents: [
+      {
+        id: 'main',
+        name: '主 Agent',
+        isDefault: false,
+        isSystemAgent: true,
+        bindings: [],
+        allowAgents: []
+      }
+    ],
+    systemAgentId: 'main',
+    source: 'config',
+    warnings: []
+  }
+  const acpStatusFixture = {
+    agents: [
+      {
+        id: 'dsh',
+        label: 'DeepSeek Harness (DSH)',
+        harness: { provider: 'deepseek-account', model: 'deepseek-flash' }
+      },
+      { id: 'codex', label: 'Codex' }
+    ]
+  }
+  const historyCalls = []
+  const workflowApi = {
+    ...api,
+    agents: {
+      ...api.agents,
+      roster: async () => rosterFixture,
+      acp: {
+        ...api.agents.acp,
+        status: async () => acpStatusFixture
+      },
+      workflow: {
+        ...api.agents.workflow,
+        start: async () => ({ running: true, connected: true, connId: 'wf-task', lastError: '' }),
+        stop: async () => ({ running: false, connected: false, connId: '', lastError: '' }),
+        status: async () => ({ running: true, connected: true, connId: 'wf-task', lastError: '' }),
+        history: async (input) => {
+          historyCalls.push(input)
+          if (input.sessionKey === 'agent:main:acp:gone-codex') {
+            return {
+              sessionKey: input.sessionKey,
+              agentId: input.agentId,
+              sessionId: 'sid-codex-archive',
+              messages: [
+                {
+                  key: input.sessionKey,
+                  agentId: input.agentId,
+                  role: 'assistant',
+                  text: '归档：检查通过',
+                  at: 760,
+                  messageId: 'archive-1'
+                }
+              ]
+            }
+          }
+          return { sessionKey: input.sessionKey, agentId: input.agentId, messages: [] }
+        },
+        onEvent: (cb) => {
+          emitted.push(cb)
+          return () => {}
+        }
+      }
+    }
+  }
+  const bundle = compileVuePage('src/views/agents/WorkflowPage.vue', 'ui-workflow-task-chain', {
+    routerStub: stubs.routerStub
+  })
+  const mod = await import(pathToFileURL(bundle).href)
+  const res = await mountPage(mod.default, { api: workflowApi, flush: 30 })
+  try {
+    assert(!res.mountError, '工作流任务链页挂载无异常：' + (res.mountError?.message ?? ''))
+    assertEq(emitted.length, 1, '页面订阅工作流事件')
+    const emit = (event) => emitted.forEach((cb) => cb(event))
+    const ticks = async (n = 6) => {
+      for (let i = 0; i < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    function* walk(node) {
+      if (!node) return
+      yield node
+      for (const child of node.children ?? []) yield* walk(child)
+    }
+    const textOf = (node) => [...walk(node)].map((item) => item.text ?? '').join('')
+    const classTokens = (node) => String(node?.props?.class ?? '').split(/\s+/).filter(Boolean)
+    const nodesByClass = (root, token) =>
+      [...walk(root)].filter((node) => classTokens(node).includes(token))
+
+    emit({
+      type: 'snapshot',
+      snapshot: {
+        sessions: [
+          {
+            agentId: 'main',
+            key: 'agent:main:root',
+            sessionId: 'sid-root',
+            label: '调度多 Agent',
+            status: 'active',
+            hasActiveRun: true,
+            totalTokens: 500,
+            updatedAt: 900
+          },
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:live-dsh',
+            sessionId: 'sid-live-dsh',
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            label: '写入桌面文档',
+            status: 'done',
+            acp: { agent: 'dsh' },
+            updatedAt: 800
+          },
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:running',
+            sessionId: 'sid-running',
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            label: '重试写入',
+            status: 'running',
+            hasActiveRun: true,
+            acp: { agent: 'dsh' },
+            updatedAt: 850
+          },
+          {
+            agentId: 'ops',
+            key: 'agent:ops:other',
+            sessionId: 'sid-other',
+            label: '无关任务',
+            status: 'active',
+            hasActiveRun: true,
+            updatedAt: 700
+          },
+          {
+            agentId: 'ops',
+            key: 'agent:ops:acp:other',
+            sessionId: 'sid-other-child',
+            parentSessionKey: 'agent:ops:other',
+            spawnedBy: 'agent:ops:other',
+            spawnDepth: 1,
+            label: '无关子会话',
+            status: 'running',
+            hasActiveRun: true,
+            acp: { agent: 'codex' },
+            updatedAt: 710
+          }
+        ],
+        totalCount: 5,
+        limitApplied: 5,
+        hasMore: false
+      }
+    })
+    await ticks()
+    emit({
+      type: 'task-graph',
+      graph: {
+        tasks: [
+          {
+            id: 'run-task-1',
+            sessionKey: 'agent:main:root',
+            agentId: 'main',
+            text: '通过 ACP 使用 dsh 创建天气文档，再让 codex 检查',
+            startedAt: 700,
+            children: [
+              {
+                key: 'agent:main:acp:live-dsh',
+                parentKey: 'agent:main:root',
+                step: 1,
+                harness: 'dsh',
+                runtime: 'acp',
+                taskText: '写入桌面文档',
+                spawnedAt: 710,
+                completedAt: 720,
+                returned: true,
+                completionStatus: 'ok',
+                resultPreview: '已写入 909 字节',
+                live: true,
+                derived: false
+              },
+              {
+                key: 'agent:main:acp:running',
+                parentKey: 'agent:main:root',
+                step: 2,
+                harness: 'dsh',
+                runtime: 'acp',
+                taskText: '重试写入',
+                spawnedAt: 730,
+                returned: false,
+                live: true,
+                derived: false
+              },
+              {
+                key: 'agent:main:acp:gone-codex',
+                parentKey: 'agent:main:root',
+                step: 3,
+                harness: 'codex',
+                runtime: 'acp',
+                taskText: '只读检查文档',
+                spawnedAt: 740,
+                completedAt: 750,
+                returned: true,
+                completionStatus: 'ok',
+                resultPreview: '检查通过',
+                live: false,
+                derived: true
+              }
+            ]
+          },
+          {
+            id: 'run-task-2',
+            sessionKey: 'agent:main:root',
+            agentId: 'main',
+            text: '旧任务：测试 ACP 可用',
+            startedAt: 100,
+            children: [
+              {
+                key: 'agent:main:acp:old-gone',
+                parentKey: 'agent:main:root',
+                step: 1,
+                harness: 'dsh',
+                runtime: 'acp',
+                taskText: '旧任务子会话',
+                spawnedAt: 110,
+                returned: true,
+                completionStatus: 'ok',
+                resultPreview: '旧结果',
+                live: false,
+                derived: true
+              }
+            ]
+          }
+        ],
+        derivedSessions: [
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:gone-codex',
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            label: '只读检查文档',
+            status: 'done',
+            derived: true,
+            acp: { agent: 'codex' },
+            lastAssistantMessage: { text: '检查通过', timestamp: 750 },
+            updatedAt: 750
+          },
+          {
+            agentId: 'main',
+            key: 'agent:main:acp:old-gone',
+            parentSessionKey: 'agent:main:root',
+            spawnedBy: 'agent:main:root',
+            spawnDepth: 1,
+            label: '旧任务子会话',
+            status: 'done',
+            derived: true,
+            acp: { agent: 'dsh' },
+            lastAssistantMessage: { text: '旧结果', timestamp: 120 },
+            updatedAt: 120
+          }
+        ]
+      }
+    })
+    await ticks()
+    const recentHtml = serialize(res.root)
+    assert(recentHtml.includes('通过 ACP 使用 dsh 创建天气文档'), '当前任务摘要显示任务文本')
+    assert(
+      recentHtml.includes('派发 3 个子会话') && recentHtml.includes('已返回 2 个结果'),
+      '当前任务摘要显示派发/返回数量'
+    )
+    assert(
+      recentHtml.includes('写入桌面文档') &&
+        recentHtml.includes('只读检查文档') &&
+        recentHtml.includes('已清理'),
+      '默认最近任务下展示实时与已清理子节点'
+    )
+    assert(
+      !recentHtml.includes('旧任务子会话') && !recentHtml.includes('无关任务'),
+      '默认最近任务隐藏旧任务与无关会话'
+    )
+    assert(
+      recentHtml.includes('步骤 1') && recentHtml.includes('步骤 3'),
+      '节点显示任务步骤'
+    )
+    const returnPaths = nodesByClass(res.root, 'workflow-edge-return')
+    assertEq(returnPaths.length, 2, '只有已返回的子会话有虚线返回边')
+    assertEq(nodesByClass(res.root, 'workflow-node').length, 4, '当前任务图只含主节点与 3 个子节点')
+    const derivedNode = [...walk(res.root)]
+      .filter((node) => classTokens(node).includes('workflow-node'))
+      .find((node) => textOf(node).includes('只读检查文档'))
+    assert(derivedNode, '找到已清理的 Codex 节点')
+    derivedNode.props.onClick()
+    await ticks()
+    assert(
+      historyCalls.some(
+        (call) =>
+          call.sessionKey === 'agent:main:acp:gone-codex' && call.agentId === 'main'
+      ),
+      '点击已清理节点请求归档历史'
+    )
+    const logsPanel = [...walk(res.root)].find((node) =>
+      classTokens(node).includes('workflow-logs')
+    )
+    assert(logsPanel, '找到日志面板')
+    assert(
+      serialize(logsPanel).includes('归档：检查通过'),
+      '已清理节点日志面板显示归档消息'
+    )
+
+    const selectNodes = [...walk(res.root)].filter((node) => node.tag === 'select')
+    const taskSelect = selectNodes.find((node) => {
+      const options = (node.children ?? []).filter((child) => child.tag === 'option')
+      return options.some((option) => textOf(option).includes('全部任务'))
+    })
+    assert(taskSelect, '找到任务筛选下拉')
+    const fireTaskSelect = (label) => {
+      const options = (taskSelect.children ?? []).filter((child) => child.tag === 'option')
+      const target = options.find((option) => textOf(option).includes(label))
+      assert(target, `任务下拉缺选项「${label}」`)
+      for (const option of options) option.selected = false
+      target.selected = true
+      const handler = taskSelect.listeners?.change?.[0] ?? taskSelect.props.onChange
+      assert(typeof handler === 'function', '任务下拉绑定 change 处理器')
+      handler({ target: taskSelect })
+    }
+    fireTaskSelect('全部任务')
+    await ticks()
+    const allHtml = serialize(res.root)
+    assert(
+      allHtml.includes('旧任务子会话') &&
+        allHtml.includes('无关任务') &&
+        allHtml.includes('无关子会话'),
+      '切到全部任务后旧任务与无关会话重新出现'
+    )
+    assert(!allHtml.includes('当前任务'), '全部任务不显示当前任务摘要条')
+    fireTaskSelect('旧任务：测试 ACP 可用')
+    await ticks()
+    const oldTaskHtml = serialize(res.root)
+    assert(
+      oldTaskHtml.includes('旧任务子会话') &&
+        !oldTaskHtml.includes('只读检查文档') &&
+        !oldTaskHtml.includes('无关任务'),
+      '选择具体任务只展示该任务链'
+    )
+    fireTaskSelect('最近任务')
+    await ticks()
+    assert(serialize(res.root).includes('只读检查文档'), '切回最近任务恢复当前任务链')
+  } finally {
+    res.app.unmount()
+  }
+  return '工作流任务链（挂载行为）✓'
+})
+
 function buttonsInFooter(node, inside = false, out = []) {
   const cls = typeof node?.props?.class === 'string' ? node.props.class : ''
   const nowInside = inside || cls.split(/\s+/).includes('modal-footer')
