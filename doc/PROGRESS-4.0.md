@@ -6640,3 +6640,67 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查（§12.1，`workflow-attempt-review`，base `1af62c4`，scope 6 文件）**：
 
 - 第 1-3 轮分别发现结果分类误判/漏判、重试误并/漏并、引号掩码、失败主题当结论、warning 诊断、路径 basename 误连、README 通用名短路、handoff 目标 result 否定句/源 taskText 输入文件、host 边界、U58 假绿等；均已按反例修正并补 WF15/WF16/U58。第 3 轮后的最后一批修改（含 main 居中/箭头 auto）未再送下一轮独立复核；最后一条独立结论仍是“自由文本分类仍可构造反例”，因此该边界作为已知限制保留并在本节明示。真实天气任务和全部当前 WF15/WF16/U58 用例已通过；是否接受“不完美文本分类”作为产品边界，需后续产品/结构化 outcome 决策。
+
+## 2026-12-26 · 工作流任务视图：任务节点、结果汇总、来源/推送渠道与运行态动效
+
+**背景**：工作流页原先只以真实会话为节点，任务链视图里任务本身只是一个下拉项，子任务结果没有统一落点，也看不出消息来自哪个渠道、又推送到了哪里；本次把任务本身画成图上的节点，补结果汇总终点与渠道来源/推送盒，并让运行中的派发/返回/接力方向通过动效可读。
+
+**实现**：
+
+- `resources/workflow-transcript-lib.mjs`：任务起点消息读取来源渠道（`__openclaw.transport.channel` / `requesterOrigin.messageProvider`，账号取 `requesterOrigin.accountId` / `account`）写入 `sourceChannel`；推送渠道从 `outbound-delivery:cron-direct-delivery:...` 的 `idempotencyKey` 解码，并从 `message` / `dispatch_action id=message` 的 send 工具调用补 `channel` / `accountId`，按 runId 或 key 中完整段精确匹配的任务 id 归属到任务；`extractSessionTasks` 汇总会话级入站/推送渠道，`buildWorkflowTaskGraph` 输出 `channels`（按 sessionKey/channel/accountId/direction 去重，上限 200，且与任务共用 `MAX_TASK_GRAPH_CHARS` 预算）及任务级 `sourceChannel` / `outboundChannels`（上限 8）。
+- `electron/main/agents/workflow.ts`：新增 `WorkflowChannelRefView` / `WorkflowSessionChannelView` / `WorkflowChannelDirection`；`WorkflowTaskView` 补 `sourceChannel` / `outboundChannels`，`WorkflowTaskGraphView` 补 `channels`；白名单校验方向，字段夹取（channel 64、accountId 128、sessionKey 512、任务推送渠道最多 8、会话渠道最多 400）；渠道/账号走 `clipWorkflowField`，清掉控制字符与 bidi 字符并按码点裁剪（不拆分代理对）。
+- `src/views/agents/WorkflowPage.vue` + `workflow.css`：
+  - 任务视图新增合成任务根节点（`task:<id>`）：显示任务内容、子会话数与“已返回 n/m”，节点不参与点击/悬停；顶部统计只算实时会话（`statsSessions` 排除任务根节点与 derived 历史）。
+  - 任务筛选拆为「最近任务 / 全部任务 / 全部会话」：全部任务按任务节点展示所有任务；全部会话回到真实会话 + 会话级渠道。
+  - 每个派发过子任务的父会话右侧新增「结果汇总」终点盒（已返回/总数、全部返回/返回中），返回边改指向终点；任务节点的汇总盒分母取完整 `task.children`，状态筛选只影响可见节点、不改变任务进度；单任务视图的渠道只取当前任务，不混入同会话其他任务，也不回退到会话级渠道。
+  - 根节点左侧画来源渠道盒、右侧画推送渠道盒（内部 `webchat` / `openclaw-control-ui` / `dashboard` 不画）；图例补「虚线=渠道消息」，渠道连线用 accent 虚线并带箭头。
+  - 布局改为按行递归摆放（单子节点父子同行、多子节点父节点居中）；全部任务/全部会话在每个根（含渠道盒）组之间画分隔线；渠道堆叠超出画布顶部时整体下移，避免首个根的多渠道被滚动容器裁切；派发/返回/交接/渠道边统一用带水平直线段的正交曲线，箭头方向与线一致；运行中边叠加流动虚线层，运行中节点/等待中的汇总盒有动效，离线或 `prefers-reduced-motion` 时暂停/关闭（活动流动边上限 48）。
+  - 节点尺寸调整为 264×152；步骤/结果/已清理徽标与 Token/深度拆成两行，Token 行只出现在真实会话子节点。
+- `test/agents.accept.mjs`：WF11 补来源/推送渠道（cron-direct-delivery key + message 工具）、task-graph 透出、`job-1` 不误挂 `job-10` 的完整段匹配反例与渠道预算断言；WF16 补渠道方向/长度夹取、任务渠道上限与 bidi/零宽控制字符清理；WF7 同步“统计按当前筛选口径”的静态断言为 `summarizeWorkflow(statsSessions.value)`（任务根节点与 derived 不参与统计）。
+- `test/ui.accept.mjs`：U56 补流程图卡片头部（撑满按钮在标题行最右、图例在下一排）；U57 补结果汇总盒、渠道盒/渠道边、全部任务/全部会话切换、分隔线、单子节点同行、动效类与离线暂停，并补“子代理会话统计不含 derived”“只看运行中筛选后汇总盒仍显示 2/3”“4 个推送渠道不越出画布顶部”行为断言；U58 同步任务视图节点标题、接力线水平收尾与汇总盒进度断言。
+
+**验收**：
+
+- `typecheck:node` / `typecheck:web` 0 错、`typecheck:vue` 45<52；`npm run build` 通过；`check:boundary` 全 0；`check:style-tokens` 通过。
+- `test/agents.accept.mjs` **72/72**、`test/ui.accept.mjs` **57/57**（首轮 agents 因 WF7 仍断言旧 `summarizeWorkflow(filteredSessions.value)` 失败，已按新统计口径更新断言后重跑通过）。
+
+**已知边界/未做**：
+
+- 渠道识别只覆盖当前 OpenClaw transcript 的既有形态（入站 `transport.channel` / `requesterOrigin.messageProvider`；出站 cron-direct-delivery key 与 `message` / `dispatch_action id=message` 的 send 工具调用），其他推送通道不显示；内部 Web 控制台渠道刻意隐藏。
+- 渠道盒只画在每个根节点上，非根会话的渠道不单独展示；任务节点的状态/进度由父/子会话状态推导，不是 ACP 结构化任务结果，合成任务节点本身不可交互。
+- 渠道解析目前由合成 fixture 覆盖，未取得真实网关 transcript 样本逐字段核对（`requesterOrigin.messageProvider`、`dispatch_action id=message` 与 cron-direct key 的真实形态待真实样本回归）；`message` 工具调用只按出现记录为“推送至”，不结合 `toolResult` 的成功/失败。
+- 出站 key 的任务归属只按完整 `:` 段匹配任务 id；任务 id 含冒号时只有 key 把整个 id 作为单段（可经百分号编码）才可能命中，纯子串/拆段匹配不支持；渠道预算与任务列表一致，至少保留第一条渠道（允许预算最多超出这一条）。
+- 任务视图里真实父会话节点被合成任务节点取代：任务节点不可点击，查看父会话详情/按父会话筛日志需切到「全部会话」后点击真实父会话；后续可给任务节点补「打开父会话」入口，本轮登记为已接受边界。
+- 「全部任务」的分隔线按任务根分组（不是按源会话去重归并）；活动节点动效没有数量上限（只有流动边 48 条上限），超大图性能未测。
+- 全部会话下若某真实父会话的子节点全部被状态筛选隐藏，父会话节点仍可见但不会渲染结果汇总盒（只影响显示，不影响计数）；WF7 仍以静态字符串锁为主，`ownerFilter` 的口径由 U57 的统计断言间接覆盖，未单独做 owner 筛选行为断言。
+- 动效在离线或 `prefers-reduced-motion` 下停用；活动流动边超过 48 条时截断；本次未重启应用做真实网关 live 冒烟，页面行为由 U57/U58 真挂载覆盖。
+
+**对抗审查（§12.1，独立只读子代理 `review-workflow-ui`，base `99dff49`，scope 7 文件，工作树冻结）**：
+
+- 首轮 P2-1 统计口径与派生会话不一致（属实→`statsSessions` 排除 `derived`，U57 增加「子代理会话」统计行为断言）。
+- 首轮 P2-2 汇总盒分母只按可见节点、与任务横幅矛盾（属实→任务节点改用完整 `task.children`，U57 增加「只看运行中」筛选后仍显示 2/3 的断言）。
+- 首轮 P2-3 多渠道堆叠超出画布顶部（属实→布局把渠道盒纳入顶部边界并整体下移，U57 增加 4 个推送渠道不越界的断言）。
+- 首轮 P2-4 父会话节点被合成任务节点取代、详情入口丢失（属实→登记为已接受边界，见上；切到全部会话可点击真实父会话）。
+- 首轮 P3-5 WF7 静态锁覆盖不全（属实→保留静态锁并补 U57 行为断言，PROGRESS 口径同步）；P3-6 渠道字段绕过不可见字符清理（属实→新增 `clipWorkflowField`，WF16 补 bidi/零宽断言）；P3-7 出站 key 子串回退可误挂（属实→改为完整段匹配，WF11 补 `job-1`/`job-10` 反例）；P3-9 渠道未计入图预算（属实→加入任务估算并对会话渠道按剩余预算截断，WF11 补预算用例）；P3-8 无真实样本、`message` 工具调用不结合 `toolResult`、P3-10 分隔线按任务根与节点动效无上限（属实→登记边界）。
+- 第二轮复核确认 P2-1、P2-2（任务节点）与 P2-3 的修复；同时指出「全部会话下真实父会话的汇总盒仍按可见子节点」同类残留（属实→新增 `taskChildStatsBySession`，全部会话按该会话全部任务的 children 统计，U57 补「全部会话 + 只看运行中」3/4 断言）、`clipWorkflowField` 未清换行/制表（属实→已清并补 WF16 断言）、含冒号任务 id 的完整段匹配与预算至少保留第一条（属实→登记边界）、「全部任务」分隔线按任务根而非源会话分组（属实→明确按任务链分组保留，已登记）。修复后再次以新快照送同一审查员复核。
+- 最终复核结论：**可提交**（独立只读 `review-workflow-ui`，base `99dff49`）；剩余 P3（全子会话被筛选隐藏时父会话不渲染汇总盒、WF7 静态锁未单独覆盖 ownerFilter）已登记，不阻塞。
+
+## 2026-12-27 · 验收计数文档同步与 5.2.3 版本推进
+
+**背景**：5.2.2 之后新增 `agent-connect` / `agent-connect-ipc` 两个验收套件，实际为 141 个 `.accept.mjs`、run-all `ACCEPT` 140 项 + e2e×5 + smoke = 146 套，但 AGENTS / README / ARCHITECTURE / RUNBOOK 仍写 144 套（ACCEPT 138、文件 139），三处启动验收也按旧数字锁着文档字符串。本次发布前同步：
+
+- 文档：AGENTS（含五处计数与 2026-12-25 新增套件说明）、README、`doc/ARCHITECTURE.md`、`doc/RUNBOOK-4.0.md` 统一到 146/140/141。
+- 断言：`test/startup-gateway-config.accept.mjs` / `test/startup-lifecycle.accept.mjs` / `test/startup-tray.accept.mjs` 的 H4/L4/T6 文档计数断言改为 146/140/141（原断言只比对了文档中的旧字符串，新增套件后文档已与实测不符）。
+- 验收：`typecheck:node` / `typecheck:web` 0 错、`typecheck:vue` 45<52；`npm run build` 通过；`check:boundary` 全 0；`check:style-tokens` 通过；`startup-gateway-config` 5/5、`startup-lifecycle` 4/4、`startup-tray` 7/7；**最终树（第二轮审查修复后）**全量 `npm run accept`（`TEMP/TMP=C:\Temp`、`UMI_ALLOW_PACKAGE_SKIP=1`，2026-12-27）**146 套全部通过（accept×140 + e2e×5 + smoke）**，exit 0，141 份 `accept-result-*.json` failed=0（全量跑完后仅清理 `resources/workflow-transcript-lib.mjs` 一处注释尾随空格，无行为变化）。
+- 版本：`package.json` / `package-lock.json` 5.2.2 → 5.2.3；README 版本徽标 / 当前版本 / 版本表 / 快速开始 / 贡献段与 `doc/ARCHITECTURE.md`、`doc/PLAN-5.0-EXTENSIBILITY.md` 状态同步到 5.2.3；CHANGELOG 把 `[未发布]` 收口为 `[5.2.3]`；README 同步记录 master 已于 2026-12-27 快进到 release/5.0（`v5.2.3`）。
+- 发布：提交后用本机代理推送 `origin release/5.0` 与 annotated tag `v5.2.3`，由 Release 流水线执行 verify（全量 accept）与 Windows / macOS / Linux 安装包构建（`--publish=onTag`）；tag 的 verify 通过后把 `master` fast-forward 到同一提交并推送 `origin master`。
+
+**对抗审查（§12.1，独立只读子代理 `review-release-docs`，base `99dff49`，scope 12 文件）**：
+
+- P2-1 CHANGELOG 把不支持一键安装的 Agent 也说成可一键安装（属实→收窄为 Kimi / Qoder / TRAE / Cline / CodeBuddy 可一键安装，智谱注明经 `glm-acp-agent` 社区桥且无 harness 初始化）。
+- P2-2「多 Agent ACP 批次与工作流批次完成两次独立收口检查」覆盖不到最终树（属实→收窄为 ACP 批次 0–2 与工作流 A/B/C 阶段，后续增量写 §12.1 审查记录）。
+- P2-3 发布/同步日期与实际执行时间不一致、PROGRESS 未写 release/5.0 与 master 推送步骤（属实→版本/README/PLAN/CHANGELOG 改为 2026-12-27，PROGRESS 补 push 顺序；master 在 tag verify 通过后快进并推送）。
+- P3-1 RUNBOOK 常用命令仍保留 138 旧口径（属实→更新为 2026-12-27 实测 146 套）；P3-2 CHANGELOG 缺验收总数（属实→补 146 套 = accept×140 + e2e×5 + smoke）。
+- 审查时的「全量 146 未跑完」证据缺口已补齐：2026-12-27 最终树全量 `npm run accept` 以 exit 0 结束，141 份 `accept-result-*.json` failed=0。
+- 第二轮复核指出 00:20 的全量结果不覆盖之后修改的最终树（属实→已在第二轮代码修复后重跑全量 `npm run accept`，146 套 exit 0，141 份 JSON failed=0，记录见上）、README/PLAN 的 master 同步表述早于 tag verify（属实→按「tag verify 通过后 master 才 ff + push」执行，PROGRESS 发布步骤已写明）。
+- 最终复核结论：**可提交**（独立只读 `review-release-docs`）；剩余 P3 为发布完成态表述（master 同步 / 5.2.3 已发布在 tag 提交中先行陈述，按 tag verify 通过后 ff + push master 执行），已接受。

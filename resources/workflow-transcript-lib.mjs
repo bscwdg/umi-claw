@@ -13,6 +13,7 @@ const MAX_TASKS = 30
 const MAX_DERIVED_SESSIONS = 100
 const MAX_CHILDREN_PER_TASK = 50
 const MAX_TASK_GRAPH_CHARS = 200_000
+const MAX_SESSION_CHANNELS = 200
 // 任务结果只做“结论级”判断：ACP harness 常以 status=ok 正常结束，但结果文本可能明确说目标
 // 没达成（例如 DSH 因工作区限制“文件未能创建”）。先剥离开头的告警行（如 Codex 诊断日志
 // 告警），成功结论（检查通过/已修复）优先于叙述中引用的失败词，失败词只认首尾的结论区域。
@@ -113,6 +114,87 @@ function readContentText(content) {
     if (text) parts.push(text)
   }
   return parts.join('\n')
+}
+
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function channelKey(ref) {
+  return `${ref.channel}\u0000${ref.accountId ?? ''}`
+}
+
+/**
+ * 任务来源渠道：渠道入站消息把渠道放在 __openclaw.transport.channel，
+ * webchat 等控制台消息放在 requesterOrigin.messageProvider。
+ */
+function readInboundChannel(message) {
+  const openclaw = asRecord(message?.__openclaw)
+  const transport = asRecord(openclaw.transport)
+  const requesterOrigin = asRecord(openclaw.requesterOrigin)
+  const channel = asString(transport.channel) || asString(requesterOrigin.messageProvider)
+  if (!channel) return null
+  const accountId =
+    asString(requesterOrigin.accountId) || asString(requesterOrigin.account)
+  return {
+    channel: clipText(channel, 64),
+    ...(accountId ? { accountId: clipText(accountId, 128) } : {})
+  }
+}
+
+/**
+ * 推送渠道：OpenClaw 的 outbound-delivery 记录写在 assistant 消息的 idempotencyKey。
+ * 定时任务直推的 key 带渠道/账号/收件人；message-tool 推送的 key 只有工具 id，
+ * 渠道由 readOutboundToolChannels 从 message 工具调用里补。
+ */
+function readOutboundChannel(message) {
+  const idempotencyKey = asString(message?.idempotencyKey)
+  if (!idempotencyKey.startsWith('outbound-delivery:cron-direct-delivery:')) return null
+  const matched =
+    /^outbound-delivery:cron-direct-delivery:v1:cron:[^:]+:[^:]+:([^:]+)(?::([^:]*))?/.exec(
+      idempotencyKey
+    )
+  if (!matched) return null
+  const channel = clipText(safeDecode(matched[1] || ''), 64)
+  if (!channel) return null
+  const accountId = clipText(safeDecode(matched[2] || ''), 128)
+  return {
+    channel,
+    ...(accountId ? { accountId } : {})
+  }
+}
+
+/** message 工具（或 dispatch_action id=message）的 send 调用带 channel/accountId ——
+ *  message-tool 的 outbound-delivery key 不带渠道，目标渠道要从这里补。 */
+function readOutboundToolChannels(message) {
+  const content = Array.isArray(message?.content) ? message.content : []
+  const channels = []
+  for (const part of content) {
+    if (!part || typeof part !== 'object' || Array.isArray(part)) continue
+    if (asString(part.type) !== 'toolCall') continue
+    const name = asString(part.name)
+    let args = asRecord(part.arguments)
+    if (name === 'dispatch_action') {
+      if (asString(args.id) !== 'message') continue
+      args = asRecord(args.args)
+    } else if (name !== 'message') {
+      continue
+    }
+    const action = asString(args.action)
+    if (action && action !== 'send') continue
+    const channel = asString(args.channel)
+    if (!channel) continue
+    const accountId = asString(args.accountId)
+    channels.push({
+      channel: clipText(channel, 64),
+      ...(accountId ? { accountId: clipText(accountId, 128) } : {})
+    })
+  }
+  return channels
 }
 
 function parseEvent(raw) {
@@ -385,6 +467,7 @@ export function extractSessionTasks({ sessionKey, agentId, sessionId, events }) 
   }
 
   const tasks = []
+  const channels = { inbound: new Map(), outbound: new Map() }
   const taskRecordById = new Map()
   const taskRecordByStartEventId = new Map()
   const taskRecordByStartMessageId = new Map()
@@ -396,6 +479,10 @@ export function extractSessionTasks({ sessionKey, agentId, sessionId, events }) 
   for (const record of records) {
     if (record.event.type !== 'message' || !record.message) continue
     if (!isTaskStartMessage(record.message, sessionKey)) continue
+    const inboundChannel = readInboundChannel(record.message)
+    if (inboundChannel) {
+      channels.inbound.set(channelKey(inboundChannel), inboundChannel)
+    }
     const id = taskIdOf(record.message, record.eventId, record.index)
     let taskRecord = taskRecordById.get(id)
     if (!taskRecord) {
@@ -413,6 +500,7 @@ export function extractSessionTasks({ sessionKey, agentId, sessionId, events }) 
           : toMs(record.event.timestamp) !== undefined
             ? { startedAt: toMs(record.event.timestamp) }
             : {}),
+        ...(inboundChannel ? { sourceChannel: inboundChannel } : {}),
         children: []
       }
       taskRecord = { task }
@@ -562,7 +650,61 @@ export function extractSessionTasks({ sessionKey, agentId, sessionId, events }) 
     }
   }
 
-  return { sessionKey, agentId, sessionId, tasks }
+  for (const record of records) {
+    if (!record.message) continue
+    const outboundChannelsForRecord = []
+    const outboundChannel = readOutboundChannel(record.message)
+    if (outboundChannel) {
+      outboundChannelsForRecord.push(outboundChannel)
+    }
+    for (const toolChannel of readOutboundToolChannels(record.message)) {
+      outboundChannelsForRecord.push(toolChannel)
+    }
+    if (!outboundChannelsForRecord.length) continue
+    let taskRecord = null
+    const runId = runIdOfMessage(record.message)
+    if (runId) taskRecord = runToTask.get(runId) || null
+    if (!taskRecord) {
+      const deliveryKey = asString(record.message.idempotencyKey)
+      if (deliveryKey.startsWith('outbound-delivery:')) {
+        const candidateId = deliveryKey
+          .slice('outbound-delivery:'.length)
+          .split(':')[0]
+        taskRecord = taskRecordById.get(candidateId) || null
+        if (!taskRecord) {
+          const deliverySegments = deliveryKey.split(':').map(safeDecode)
+          for (const [id, candidate] of taskRecordById) {
+            if (id && deliverySegments.includes(id)) {
+              taskRecord = candidate
+              break
+            }
+          }
+        }
+      }
+    }
+    for (const outbound of outboundChannelsForRecord) {
+      channels.outbound.set(channelKey(outbound), outbound)
+      if (!taskRecord) continue
+      const task = taskRecord.task
+      const list = Array.isArray(task.outboundChannels)
+        ? task.outboundChannels
+        : (task.outboundChannels = [])
+      if (!list.some((item) => channelKey(item) === channelKey(outbound))) {
+        list.push({ ...outbound })
+      }
+    }
+  }
+
+  return {
+    sessionKey,
+    agentId,
+    sessionId,
+    tasks,
+    channels: {
+      inbound: [...channels.inbound.values()],
+      outbound: [...channels.outbound.values()]
+    }
+  }
 }
 
 /** 归档 transcript JSONL（OpenClaw session_transcript_archives）→ 消息数组 */
@@ -958,8 +1100,34 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
       .map((session) => [session.key, session])
   )
   const tasks = []
+  const sessionChannels = []
+  const seenChannelKeys = new Set()
+  const pushSessionChannel = (sessionKey, direction, ref) => {
+    const key = asString(sessionKey)
+    const channel = asString(ref?.channel)
+    if (!key || !channel || sessionChannels.length >= MAX_SESSION_CHANNELS) return
+    const accountId = asString(ref?.accountId)
+    const dedupe = `${key}\u0000${direction}\u0000${channel}\u0000${accountId}`
+    if (seenChannelKeys.has(dedupe)) return
+    seenChannelKeys.add(dedupe)
+    sessionChannels.push({
+      sessionKey: key,
+      channel: clipText(channel, 64),
+      ...(accountId ? { accountId: clipText(accountId, 128) } : {}),
+      direction
+    })
+  }
   for (const entry of Array.isArray(parsed) ? parsed : []) {
-    if (!entry || !Array.isArray(entry.tasks)) continue
+    if (!entry) continue
+    const entryChannels = asRecord(entry.channels)
+    const entrySessionKey =
+      asString(entry.sessionKey) || asString(entry.tasks?.[0]?.sessionKey)
+    for (const direction of ['in', 'out']) {
+      const list = direction === 'in' ? entryChannels.inbound : entryChannels.outbound
+      if (!Array.isArray(list)) continue
+      for (const ref of list) pushSessionChannel(entrySessionKey, direction, ref)
+    }
+    if (!Array.isArray(entry.tasks)) continue
     for (const task of entry.tasks) {
       const parent = liveByKey.get(task.sessionKey) || null
       const children = (Array.isArray(task.children) ? task.children : []).map((child) => ({
@@ -1000,6 +1168,10 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
         ...(task.sessionId ? { sessionId: task.sessionId } : {}),
         text: task.text || '',
         ...(task.startedAt !== undefined ? { startedAt: task.startedAt } : {}),
+        ...(task.sourceChannel ? { sourceChannel: task.sourceChannel } : {}),
+        ...(Array.isArray(task.outboundChannels) && task.outboundChannels.length
+          ? { outboundChannels: task.outboundChannels.slice(0, 8) }
+          : {}),
         children,
         handoffs
       })
@@ -1017,6 +1189,13 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
     const estimated =
       task.text.length +
       300 +
+      (task.sourceChannel?.channel.length ?? 0) +
+      (task.sourceChannel?.accountId?.length ?? 0) +
+      (task.outboundChannels ?? []).reduce(
+        (sum, channel) =>
+          sum + (channel.channel?.length ?? 0) + (channel.accountId?.length ?? 0) + 80,
+        0
+      ) +
       children.reduce(
         (sum, child) =>
           sum + (child.taskText?.length ?? 0) + (child.resultPreview?.length ?? 0) + 300,
@@ -1047,5 +1226,19 @@ export function buildWorkflowTaskGraph({ sessions, parsed }) {
     )
     return handoffs.length === task.handoffs.length ? task : { ...task, handoffs }
   })
-  return { tasks: tasksWithVisibleHandoffs, derivedSessions }
+  // 渠道也会进 task-graph 载荷；沿用同一字符预算，避免 200 条渠道绕过 MAX_TASK_GRAPH_CHARS。
+  const keptChannels = []
+  let channelBudget = Math.max(0, MAX_TASK_GRAPH_CHARS - sizeBudget)
+  // 与任务列表策略一致：预算再紧也至少保留第一条，允许预算最多超出这一条。
+  for (const channel of sessionChannels) {
+    const estimated =
+      channel.sessionKey.length +
+      channel.channel.length +
+      (channel.accountId?.length ?? 0) +
+      120
+    if (keptChannels.length > 0 && channelBudget < estimated) break
+    keptChannels.push(channel)
+    channelBudget -= estimated
+  }
+  return { tasks: tasksWithVisibleHandoffs, derivedSessions, channels: keptChannels }
 }

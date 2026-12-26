@@ -4,7 +4,10 @@
   V1 只显示流程图、日志、Token 与节点详情，不做自定义 DAG 编辑器，不使用 Workboard dispatch。
 -->
 <template>
-  <div class="page-container workflow-page">
+  <div
+    class="page-container workflow-page"
+    :class="{ 'workflow-motion-paused': connection !== 'online' }"
+  >
     <header class="page-head">
       <div>
         <h1>实时工作流观察</h1>
@@ -59,22 +62,12 @@
     >
       <section class="card workflow-graph-card">
         <div class="workflow-card-head">
-          <div>
-            <h2>实时流程图</h2>
-            <p class="text-muted text-sm">
-              实线=派发，虚线=结果返回，点线=任务接力/交付物；点击节点查看详情
-            </p>
-          </div>
-          <div class="workflow-card-tools">
-            <div class="workflow-legend" aria-label="节点状态图例">
-              <span><i class="workflow-dot workflow-dot-active"></i>运行中</span>
-              <span><i class="workflow-dot workflow-dot-done"></i>已完成</span>
-              <span><i class="workflow-dot workflow-dot-idle"></i>待执行</span>
-              <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
-              <span><i class="workflow-dot workflow-dot-warning"></i>结果未达成</span>
-              <span><i class="workflow-legend-line"></i>实线=派发</span>
-              <span><i class="workflow-legend-line workflow-legend-line-return"></i>虚线=结果返回</span>
-              <span><i class="workflow-legend-line workflow-legend-line-handoff"></i>点线=任务接力</span>
+          <div class="workflow-card-head-top">
+            <div>
+              <h2>实时流程图</h2>
+              <p class="text-muted text-sm">
+                实线=派发，虚线=结果返回，点线=任务接力/交付物；点击节点查看详情
+              </p>
             </div>
             <button
               type="button"
@@ -104,6 +97,19 @@
               </svg>
             </button>
           </div>
+          <div class="workflow-card-tools">
+            <div class="workflow-legend" aria-label="节点状态图例">
+              <span><i class="workflow-dot workflow-dot-active"></i>运行中</span>
+              <span><i class="workflow-dot workflow-dot-done"></i>已完成</span>
+              <span><i class="workflow-dot workflow-dot-idle"></i>待执行</span>
+              <span><i class="workflow-dot workflow-dot-error"></i>异常</span>
+              <span><i class="workflow-dot workflow-dot-warning"></i>结果未达成</span>
+              <span><i class="workflow-legend-line"></i>实线=派发</span>
+              <span><i class="workflow-legend-line workflow-legend-line-return"></i>虚线=结果返回</span>
+              <span><i class="workflow-legend-line workflow-legend-line-handoff"></i>点线=任务接力</span>
+              <span><i class="workflow-legend-line workflow-legend-line-channel"></i>虚线=渠道消息</span>
+            </div>
+          </div>
         </div>
         <div class="workflow-filter-row" role="group" aria-label="流程状态筛选">
           <span class="text-muted text-sm">筛选</span>
@@ -132,7 +138,8 @@
               aria-label="任务筛选"
             >
               <option value="recent">最近任务</option>
-              <option value="all">全部任务</option>
+              <option value="all-tasks">全部任务</option>
+              <option value="all">全部会话</option>
               <option v-for="task in tasks" :key="task.id" :value="task.id">
                 {{ taskOptionLabel(task) }}
               </option>
@@ -171,7 +178,7 @@
               'workflow-owner-chip-active': ownerFilter === group.ownerId,
               'workflow-owner-chip-busy': ownerGroupActive(group) > 0
             }"
-            :title="`按 Owner ${group.ownerLabel || group.ownerId} 过滤（${group.sessions.length} 个会话）`"
+            :title="`按 Owner ${group.ownerLabel || group.ownerId} 过滤（${group.sessions.length} 个节点）`"
             @click="selectOwner(group.ownerId)"
           >
             <span class="workflow-owner-chip-name">{{ group.ownerLabel || group.ownerId }}</span>
@@ -199,6 +206,13 @@
             class="workflow-canvas"
             :style="{ width: layout.width + 'px', height: layout.height + 'px' }"
           >
+            <div
+              v-for="separator in layout.separators"
+              :key="separator.key"
+              class="workflow-separator"
+              :style="{ top: separator.y + 'px' }"
+              aria-hidden="true"
+            ></div>
             <svg
               class="workflow-edges"
               :width="layout.width"
@@ -239,19 +253,30 @@
                 >
                   <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--warning)" />
                 </marker>
+                <marker
+                  id="workflow-channel-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto"
+                >
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)" />
+                </marker>
               </defs>
               <path
-                v-for="(path, index) in edgePaths"
-                :key="index"
+                v-for="edge in edgePaths"
+                :key="edge.key"
                 class="workflow-edge"
-                :d="path"
+                :d="edge.path"
                 marker-end="url(#workflow-spawn-arrow)"
               />
               <path
-                v-for="(path, index) in returnEdgePaths"
-                :key="'return-' + index"
+                v-for="edge in returnEdgePaths"
+                :key="'return-' + edge.key"
                 class="workflow-edge workflow-edge-return"
-                :d="path"
+                :d="edge.path"
                 marker-end="url(#workflow-return-arrow)"
               />
               <path
@@ -263,6 +288,13 @@
               >
                 <title>{{ edge.title }}</title>
               </path>
+              <path
+                v-for="edge in activeFlowEdges"
+                :key="edge.key"
+                class="workflow-edge-flow"
+                :class="'workflow-edge-flow-' + edge.kind"
+                :d="edge.path"
+              />
               <text
                 v-for="edge in handoffEdges"
                 :key="edge.key + '-label'"
@@ -272,12 +304,20 @@
               >
                 {{ edge.label }}
               </text>
+              <path
+                v-for="(path, index) in layout.channelEdgePaths"
+                :key="'channel-' + index"
+                class="workflow-edge workflow-edge-channel"
+                :d="path"
+                marker-end="url(#workflow-channel-arrow)"
+              />
             </svg>
             <div
               v-for="item in layout.nodes"
               :key="item.node.session.key"
               class="workflow-node"
               :class="{
+                'workflow-node-task-root': isTaskNodeKey(item.node.session.key),
                 'workflow-node-active': nodeState(item.node.session) === 'active',
                 'workflow-node-done': nodeState(item.node.session) === 'done',
                 'workflow-node-error': nodeState(item.node.session) === 'error',
@@ -287,9 +327,13 @@
               }"
               :style="{ left: item.x + 'px', top: item.y + 'px' }"
               :aria-label="nodeTooltip(item.node.session)"
-              :aria-pressed="item.node.session.key === selectedKey"
-              role="button"
-              tabindex="0"
+              :aria-pressed="
+                isTaskNodeKey(item.node.session.key)
+                  ? undefined
+                  : item.node.session.key === selectedKey
+              "
+              :role="isTaskNodeKey(item.node.session.key) ? 'note' : 'button'"
+              :tabindex="isTaskNodeKey(item.node.session.key) ? undefined : 0"
               @mouseenter="showHover(item.node.session.key, $event)"
               @mouseleave="scheduleHideHover"
               @focus="focusNode(item.node.session.key, $event)"
@@ -319,15 +363,35 @@
                 </span>
               </div>
               <div class="workflow-node-task" :title="item.node.session.key">
-                任务：{{ sessionTaskLabel(item.node.session) }}
+                {{ nodeHeading(item.node.session) }}
               </div>
-              <div class="workflow-node-activity" :title="latestActivityTitle(item.node.session)">
+              <div
+                v-if="isTaskNodeKey(item.node.session.key)"
+                class="workflow-node-activity workflow-node-task-progress"
+              >
+                <span class="workflow-node-activity-label">子会话</span>
+                <span class="workflow-node-activity-text">
+                  {{ taskNodeProgressLabel(item.node.session) }}
+                </span>
+              </div>
+              <div
+                v-else
+                class="workflow-node-activity"
+                :title="latestActivityTitle(item.node.session)"
+              >
                 <span class="workflow-node-activity-label">最新</span>
                 <span class="workflow-node-activity-text">
                   {{ latestActivityText(item.node.session) }}
                 </span>
               </div>
-              <div class="workflow-node-meta">
+              <div
+                v-if="
+                  nodeStep(item.node.session) ||
+                  nodeOutcome(item.node.session) === 'failed' ||
+                  item.node.session.derived
+                "
+                class="workflow-node-meta workflow-node-meta-badges"
+              >
                 <span v-if="nodeStep(item.node.session)" class="workflow-node-step">
                   {{ nodeStepLabel(item.node.session) }}
                 </span>
@@ -340,11 +404,64 @@
                 <span v-if="item.node.session.derived" class="workflow-node-derived">
                   已清理
                 </span>
+              </div>
+              <div
+                v-if="!isTaskNodeKey(item.node.session.key)"
+                class="workflow-node-meta workflow-node-meta-tokens"
+              >
                 <span>
                   {{ formatTokens(item.node.session.totalTokens) }} Token · 深度
                   {{ item.node.depth }}
                 </span>
               </div>
+            </div>
+            <div
+              v-for="terminal in layout.terminals"
+              :key="'terminal:' + terminal.parentKey"
+              class="workflow-terminal"
+              :class="{ 'workflow-terminal-waiting': !terminal.allReturned }"
+              :style="{ left: terminal.x + 'px', top: terminal.y + 'px' }"
+              :title="terminalTitle(terminal)"
+              role="note"
+            >
+              <div class="workflow-terminal-head">
+                <strong class="workflow-terminal-agent">
+                  {{ agentDisplayName(terminal.session) }} · 结果汇总
+                </strong>
+                <span class="workflow-terminal-badge">
+                  {{ terminal.allReturned ? '全部返回' : '返回中' }}
+                </span>
+              </div>
+              <div class="workflow-terminal-count">
+                已返回 {{ terminal.returned }} / {{ terminal.total }}
+              </div>
+              <div class="workflow-terminal-hint">子任务结果汇总到此处</div>
+            </div>
+            <div
+              v-for="channel in layout.channels"
+              :key="channel.key"
+              class="workflow-channel-node"
+              :class="
+                channel.direction === 'in'
+                  ? 'workflow-channel-node-source'
+                  : 'workflow-channel-node-push'
+              "
+              :style="{ left: channel.x + 'px', top: channel.y + 'px' }"
+              :title="channelNodeTitle(channel)"
+              role="note"
+            >
+              <strong class="workflow-channel-label">{{ channel.label }}</strong>
+              <span class="workflow-channel-direction">
+                {{
+                  channel.scope === 'session'
+                    ? channel.direction === 'in'
+                      ? '会话来源'
+                      : '会话推送'
+                    : channel.direction === 'in'
+                      ? '来自'
+                      : '推送至'
+                }}
+              </span>
             </div>
           </div>
         </div>
@@ -687,6 +804,8 @@ import type {
   WorkflowSessionView,
   WorkflowSnapshotView,
   WorkflowRouteStatusView,
+  WorkflowSessionChannelView,
+  WorkflowChannelRefView,
   WorkflowTaskChildView,
   WorkflowTaskGraphView,
   WorkflowTaskHandoffView,
@@ -695,8 +814,45 @@ import type {
 
 interface PositionedNode {
   node: WorkflowGraphNode<WorkflowSessionView>
+  rootKey: string
   x: number
   y: number
+}
+
+interface PositionedTerminal {
+  parentKey: string
+  session: WorkflowSessionView
+  x: number
+  y: number
+  returned: number
+  total: number
+  allReturned: boolean
+}
+
+interface PositionedChannel {
+  key: string
+  rootKey: string
+  direction: 'in' | 'out'
+  scope: 'task' | 'session'
+  channel: string
+  accountId?: string
+  label: string
+  x: number
+  y: number
+}
+
+interface DisplayChannel {
+  key: string
+  channel: string
+  accountId?: string
+  label: string
+  direction: 'in' | 'out'
+}
+
+interface TaskNodeMeta {
+  task: WorkflowTaskView
+  status: string
+  outcome: string
 }
 
 interface WorkflowAgentInfo {
@@ -705,13 +861,93 @@ interface WorkflowAgentInfo {
   isSystemAgent?: boolean
 }
 
-const NODE_WIDTH = 240
-const NODE_HEIGHT = 132
+const NODE_WIDTH = 264
+const NODE_HEIGHT = 152
 const COLUMN_GAP = 56
 const ROW_GAP = 14
 const PADDING = 16
 const HANDOFF_BEND = 34
+const EDGE_STUB = 14
+const EDGE_BEND = 26
 const HANDOFF_LANE_WIDTH = 280
+const CHANNEL_WIDTH = 168
+const CHANNEL_HEIGHT = 44
+const CHANNEL_GAP = 8
+const MAX_ACTIVE_FLOW_EDGES = 48
+const TASK_NODE_PREFIX = 'task:'
+function taskNodeKey(taskId: string): string {
+  return `${TASK_NODE_PREFIX}${taskId}`
+}
+function isTaskNodeKey(key: string): boolean {
+  return key.startsWith(TASK_NODE_PREFIX)
+}
+const CHANNEL_LABELS: Record<string, string> = {
+  'openclaw-weixin': '微信',
+  weixin: '微信',
+  wechat: '微信',
+  feishu: '飞书',
+  lark: '飞书',
+  qqbot: 'QQ',
+  qq: 'QQ',
+  telegram: 'Telegram',
+  discord: 'Discord',
+  slack: 'Slack',
+  whatsapp: 'WhatsApp'
+}
+// 「全部任务」里大量会话来自 Umi Claw 自己的 Web 控制台；它不是用户配置的消息渠道，
+// 不画渠道盒，避免每个对话组都多一个「Web 控制台」盒。
+const INTERNAL_CHANNEL_IDS = new Set(['webchat', 'openclaw-control-ui', 'dashboard'])
+
+function makeDisplayChannel(
+  direction: 'in' | 'out',
+  item: WorkflowChannelRefView
+): DisplayChannel | null {
+  if (!item.channel || INTERNAL_CHANNEL_IDS.has(item.channel)) return null
+  return {
+    key: `${direction}:${item.channel}:${item.accountId ?? ''}`,
+    channel: item.channel,
+    ...(item.accountId ? { accountId: item.accountId } : {}),
+    label: CHANNEL_LABELS[item.channel] ?? item.channel,
+    direction
+  }
+}
+
+function addDisplayChannel(
+  bySession: Map<string, { inbound: DisplayChannel[]; outbound: DisplayChannel[] }>,
+  sessionKey: string,
+  direction: 'in' | 'out',
+  item: WorkflowChannelRefView
+): void {
+  const channel = makeDisplayChannel(direction, item)
+  if (!channel) return
+  let entry = bySession.get(sessionKey)
+  if (!entry) {
+    entry = { inbound: [], outbound: [] }
+    bySession.set(sessionKey, entry)
+  }
+  const target = direction === 'in' ? entry.inbound : entry.outbound
+  if (target.some((candidate) => candidate.key === channel.key)) return
+  target.push(channel)
+}
+
+function taskDisplayChannels(task: WorkflowTaskView): {
+  inbound: DisplayChannel[]
+  outbound: DisplayChannel[]
+} {
+  const inbound: DisplayChannel[] = []
+  if (task.sourceChannel) {
+    const source = makeDisplayChannel('in', task.sourceChannel)
+    if (source) inbound.push(source)
+  }
+  const outbound: DisplayChannel[] = []
+  for (const ref of task.outboundChannels ?? []) {
+    const channel = makeDisplayChannel('out', ref)
+    if (!channel || outbound.some((item) => item.key === channel.key)) continue
+    outbound.push(channel)
+  }
+  return { inbound, outbound }
+}
+
 const FILTER_OPTIONS: Array<{
   value: 'active' | 'done' | 'idle' | 'error' | 'failed'
   label: string
@@ -760,6 +996,7 @@ const ownerFilter = ref('')
 const taskFilter = ref('recent')
 const tasks = ref<WorkflowTaskView[]>([])
 const derivedSessions = ref<WorkflowSessionView[]>([])
+const sessionChannels = ref<WorkflowSessionChannelView[]>([])
 
 const allGraphSessions = computed<WorkflowSessionView[]>(() => {
   const byKey = new Map<string, WorkflowSessionView>()
@@ -782,15 +1019,81 @@ const handoffList = computed<WorkflowTaskHandoffView[]>(() =>
   tasks.value.flatMap((task) => task.handoffs ?? [])
 )
 
+const sessionDisplayChannels = computed(() => {
+  const bySession = new Map<string, { inbound: DisplayChannel[]; outbound: DisplayChannel[] }>()
+  for (const item of sessionChannels.value) {
+    addDisplayChannel(bySession, item.sessionKey, item.direction, item)
+  }
+  return bySession
+})
+
 const activeTask = computed<WorkflowTaskView | null>(() => {
-  if (taskFilter.value === 'all') return null
+  if (taskFilter.value === 'all' || taskFilter.value === 'all-tasks') return null
   if (taskFilter.value === 'recent') return tasks.value[0] ?? null
   return tasks.value.find((task) => task.id === taskFilter.value) ?? tasks.value[0] ?? null
 })
 
-const taskScopedSessions = computed<WorkflowSessionView[]>(() => {
-  const task = activeTask.value
-  if (!task) return allGraphSessions.value
+const taskViewTasks = computed<WorkflowTaskView[]>(() => {
+  if (taskFilter.value === 'all') return []
+  if (taskFilter.value === 'all-tasks') return tasks.value
+  return activeTask.value ? [activeTask.value] : []
+})
+
+const latestTaskBySession = computed(() => {
+  const map = new Map<string, WorkflowTaskView>()
+  for (const task of tasks.value) {
+    const current = map.get(task.sessionKey)
+    if (!current || (task.startedAt ?? 0) > (current.startedAt ?? 0)) {
+      map.set(task.sessionKey, task)
+    }
+  }
+  return map
+})
+
+// 全部会话下父会话是真实节点（没有合成任务节点）；汇总盒仍按该会话全部任务的完整
+// children 统计，避免状态筛选把未返回子任务从分母里隐藏。
+const taskChildStatsBySession = computed(() => {
+  const map = new Map<string, { returned: number; total: number }>()
+  for (const task of tasks.value) {
+    if (!task.children.length) continue
+    const stats = map.get(task.sessionKey) ?? { returned: 0, total: 0 }
+    stats.total += task.children.length
+    stats.returned += task.children.filter((child) => child.returned).length
+    map.set(task.sessionKey, stats)
+  }
+  return map
+})
+
+// 任务视图的标题/状态取任务本身和子会话，不再拿会话级最新消息/来源冒充。
+// 状态是当前数据可推导的最佳值：子会话 active > 最新任务所属会话 active > 子会话全返回完成。
+const taskNodeMetaByKey = computed(() => {
+  const map = new Map<string, TaskNodeMeta>()
+  const sessionsByKey = new Map(allGraphSessions.value.map((session) => [session.key, session]))
+  for (const task of tasks.value) {
+    const parent = sessionsByKey.get(task.sessionKey)
+    const directChildren = task.children
+      .map((child) => sessionsByKey.get(child.key))
+      .filter((session): session is WorkflowSessionView => session !== undefined)
+    const childError = directChildren.some((session) => isErrorStatus(session.status))
+    const childActive = directChildren.some((session) => isActive(session))
+    const allReturned = task.children.length > 0 && task.children.every((child) => child.returned)
+    const isLatest = latestTaskBySession.value.get(task.sessionKey)?.id === task.id
+    const parentActive = parent ? isActive(parent) : false
+    let status = 'done'
+    if (parent && isLatest && isErrorStatus(parent.status)) status = parent.status ?? 'error'
+    else if (childError) status = 'error'
+    else if (childActive) status = 'active'
+    else if (parentActive && isLatest) status = 'active'
+    else if (allReturned) status = 'done'
+    else if (task.children.length > 0) status = 'idle'
+    const outcome = 'unknown'
+    map.set(taskNodeKey(task.id), { task, status, outcome })
+  }
+  return map
+})
+
+const taskViewSessions = computed<WorkflowSessionView[]>(() => {
+  if (!taskViewTasks.value.length) return []
   const byKey = new Map(allGraphSessions.value.map((session) => [session.key, session]))
   const childrenByParent = new Map<string, string[]>()
   for (const session of allGraphSessions.value) {
@@ -800,29 +1103,63 @@ const taskScopedSessions = computed<WorkflowSessionView[]>(() => {
     if (list) list.push(session.key)
     else childrenByParent.set(parent, [session.key])
   }
-  const scope = new Set<string>()
-  let current = byKey.get(task.sessionKey)
-  const seen = new Set<string>()
-  while (current && !seen.has(current.key)) {
-    scope.add(current.key)
-    seen.add(current.key)
-    const parent = current.parentSessionKey || current.spawnedBy
-    current = parent ? byKey.get(parent) : undefined
-  }
-  const addDescendants = (key: string): void => {
-    for (const childKey of childrenByParent.get(key) ?? []) {
-      if (scope.has(childKey)) continue
-      scope.add(childKey)
-      addDescendants(childKey)
+  const used = new Set<string>()
+  const result: WorkflowSessionView[] = []
+  for (const task of taskViewTasks.value) {
+    const key = taskNodeKey(task.id)
+    const parent = byKey.get(task.sessionKey)
+    const meta = taskNodeMetaByKey.value.get(key)
+    result.push({
+      key,
+      agentId: task.agentId || parent?.agentId || 'unknown',
+      label: task.text || '未命名任务',
+      status: meta?.status ?? 'done',
+      ...(task.startedAt !== undefined ? { updatedAt: task.startedAt } : {}),
+      ...(task.sessionId ? { sessionId: task.sessionId } : {}),
+      ...(parent?.ownerId ? { ownerId: parent.ownerId } : {}),
+      ...(parent?.ownerLabel ? { ownerLabel: parent.ownerLabel } : {}),
+      ...(parent?.ownerType ? { ownerType: parent.ownerType } : {})
+    })
+    for (const child of task.children) {
+      if (used.has(child.key)) continue
+      const session = byKey.get(child.key)
+      if (!session) continue
+      used.add(child.key)
+      result.push({ ...session, parentSessionKey: key, spawnedBy: key })
+      const queue = [child.key]
+      while (queue.length) {
+        const parentKey = queue.shift() as string
+        for (const childKey of childrenByParent.get(parentKey) ?? []) {
+          if (used.has(childKey)) continue
+          const descendant = byKey.get(childKey)
+          if (!descendant) continue
+          used.add(childKey)
+          result.push(descendant)
+          queue.push(childKey)
+        }
+      }
     }
   }
-  for (const child of task.children) {
-    if (!byKey.has(child.key)) continue
-    scope.add(child.key)
-    addDescendants(child.key)
-  }
-  return allGraphSessions.value.filter((session) => scope.has(session.key))
+  return result
 })
+
+const taskGraphActive = computed(() => taskViewTasks.value.length > 0)
+
+const displayChannelsBySession = computed(() => {
+  if (!taskGraphActive.value) return sessionDisplayChannels.value
+  const bySession = new Map<string, { inbound: DisplayChannel[]; outbound: DisplayChannel[] }>()
+  for (const task of taskViewTasks.value) {
+    const channels = taskDisplayChannels(task)
+    if (channels.inbound.length || channels.outbound.length) {
+      bySession.set(taskNodeKey(task.id), channels)
+    }
+  }
+  return bySession
+})
+
+const taskScopedSessions = computed<WorkflowSessionView[]>(() =>
+  taskGraphActive.value ? taskViewSessions.value : allGraphSessions.value
+)
 
 const taskScopedLiveSessions = computed(() =>
   taskScopedSessions.value.filter((session) => session.derived !== true)
@@ -846,6 +1183,22 @@ const visibleSessions = computed(() => [
   ...filteredSessions.value,
   ...filteredDerivedSessions.value
 ])
+// 任务节点是任务视图的合成根节点；顶部统计按真实实时会话去重，派生历史不重复计入。
+const statsSessions = computed(() => {
+  if (!taskGraphActive.value) return filteredSessions.value
+  const keys = new Set<string>()
+  for (const session of taskViewSessions.value) {
+    if (isTaskNodeKey(session.key) || session.derived === true) continue
+    keys.add(session.key)
+  }
+  for (const task of taskViewTasks.value) keys.add(task.sessionKey)
+  return allGraphSessions.value.filter(
+    (session) =>
+      keys.has(session.key) &&
+      stateFilter.value.includes(nodeState(session)) &&
+      (!ownerFilter.value || (session.agentId || session.ownerId || 'unknown') === ownerFilter.value)
+  )
+})
 const derivedVisibleCount = computed(
   () => visibleSessions.value.filter((session) => session.derived === true).length
 )
@@ -883,7 +1236,7 @@ const contextSessions = computed(() => {
   return taskScopedSessions.value.filter((session) => included.has(session.key))
 })
 const forest = computed(() => buildWorkflowForest(contextSessions.value))
-const stats = computed(() => summarizeWorkflow(filteredSessions.value))
+const stats = computed(() => summarizeWorkflow(statsSessions.value))
 
 function taskChildOf(key: string): WorkflowTaskChildView | null {
   return taskChildByKey.value.get(key)?.child ?? null
@@ -900,6 +1253,8 @@ function nodeAttemptCount(session: WorkflowSessionView): number {
   return taskChildOf(session.key)?.attemptCount ?? 1
 }
 function nodeOutcome(session: WorkflowSessionView): string {
+  const taskMeta = taskNodeMetaByKey.value.get(session.key)
+  if (taskMeta) return taskMeta.outcome
   return taskChildOf(session.key)?.outcome ?? ''
 }
 function nodeStepLabel(session: WorkflowSessionView): string {
@@ -955,6 +1310,16 @@ function taskBannerSummary(task: WorkflowTaskView): string {
   const returned = task.children.filter((child) => child.returned).length
   return `派发 ${task.children.length} 个子会话 · 已返回 ${returned} 个结果`
 }
+function terminalTitle(terminal: PositionedTerminal): string {
+  return `${agentDisplayName(terminal.session)} 的子任务结果汇总：已返回 ${terminal.returned}/${terminal.total}`
+}
+function channelNodeTitle(channel: PositionedChannel): string {
+  const direction = channel.direction === 'in' ? '消息来自' : '推送至'
+  const scope = channel.scope === 'session' ? '会话内' : '任务'
+  const account = channel.accountId ? ` · 账号 ${channel.accountId}` : ''
+  const suffix = channel.scope === 'session' ? '（会话汇总）' : ''
+  return `${scope}${direction} ${channel.label}（${channel.channel}${account}）${suffix}`
+}
 function taskOptionLabel(task: WorkflowTaskView): string {
   const text = clipWorkflowLogText((task.text || '未命名任务').replace(/\s+/g, ' '), 48)
   if (task.startedAt === undefined) return text
@@ -993,13 +1358,21 @@ const activeHoverKey = computed(() => hoveredKey.value || focusedKey.value)
 const hoveredSession = computed(
   () => contextSessions.value.find((session) => session.key === activeHoverKey.value) ?? null
 )
-const currentSession = computed(
-  () =>
-    selected.value ??
-    visibleSessions.value.find((session) => isActive(session)) ??
-    visibleSessions.value[0] ??
-    null
-)
+const currentSession = computed(() => {
+  if (selected.value) return selected.value
+  const activeSession = visibleSessions.value.find(
+    (session) => !isTaskNodeKey(session.key) && isActive(session)
+  )
+  if (activeSession) return activeSession
+  const realSession = visibleSessions.value.find((session) => !isTaskNodeKey(session.key))
+  if (realSession) return realSession
+  const task = activeTask.value ?? (taskGraphActive.value ? taskViewTasks.value[0] : null)
+  if (task) {
+    const parent = allGraphSessions.value.find((session) => session.key === task.sessionKey)
+    if (parent) return parent
+  }
+  return visibleSessions.value[0] ?? null
+})
 const currentAgentLabel = computed(() =>
   currentSession.value ? agentDisplayName(currentSession.value) : '—'
 )
@@ -1017,55 +1390,272 @@ const connectionText = computed(() => {
 
 const layout = computed(() => {
   const byKey = new Map(forest.value.nodes.map((node) => [node.session.key, node]))
-  const ordered: WorkflowGraphNode<WorkflowSessionView>[] = []
+  const rootChannelEntries = forest.value.roots.flatMap((key) => {
+    const channels = displayChannelsBySession.value.get(key)
+    return channels ? [{ key, channels }] : []
+  })
+  const hasSourceChannels = rootChannelEntries.some(
+    (entry) => entry.channels.inbound.length > 0
+  )
+  const hasPushChannels = rootChannelEntries.some(
+    (entry) => entry.channels.outbound.length > 0
+  )
+  const sourceOffset = hasSourceChannels ? CHANNEL_WIDTH + COLUMN_GAP : 0
+  const ordered: Array<{ node: WorkflowGraphNode<WorkflowSessionView>; rootKey: string }> = []
+  const rows = new Map<string, number>()
   const visited = new Set<string>()
-  const visit = (key: string): void => {
+  // y 以「行」为单位递归摆放：只有一个子节点时父子同行（直接占一排）；
+  // 多个子节点时各自子树依次向下排，父节点取首尾子节点的中间行。
+  const visit = (
+    key: string,
+    rootKey: string,
+    startRow: number
+  ): { row: number; height: number } | null => {
     const node = byKey.get(key)
-    if (!node || visited.has(key)) return
+    if (!node || visited.has(key)) return null
     visited.add(key)
-    ordered.push(node)
-    for (const childKey of [...node.childKeys].sort(compareTaskChildren)) visit(childKey)
+    ordered.push({ node, rootKey })
+    const childResults: Array<{ row: number; height: number }> = []
+    let cursor = startRow
+    for (const childKey of [...node.childKeys].sort(compareTaskChildren)) {
+      const childResult = visit(childKey, rootKey, cursor)
+      if (!childResult) continue
+      childResults.push(childResult)
+      cursor += childResult.height
+    }
+    let result: { row: number; height: number }
+    if (!childResults.length) {
+      result = { row: startRow, height: 1 }
+    } else if (childResults.length === 1) {
+      result = { row: childResults[0].row, height: childResults[0].height }
+    } else {
+      const first = childResults[0]
+      const last = childResults[childResults.length - 1]
+      result = { row: (first.row + last.row) / 2, height: cursor - startRow }
+    }
+    rows.set(node.session.key, result.row)
+    return result
   }
-  for (const rootKey of forest.value.roots) visit(rootKey)
-  for (const node of forest.value.nodes) visit(node.session.key)
-  const nodes: PositionedNode[] = ordered.map((node, index) => ({
-    node,
-    x: PADDING + node.depth * (NODE_WIDTH + COLUMN_GAP),
-    y: PADDING + index * (NODE_HEIGHT + ROW_GAP)
+  let cursorRow = 0
+  for (const rootKey of forest.value.roots) {
+    const result = visit(rootKey, rootKey, cursorRow)
+    if (result) cursorRow += result.height
+  }
+  for (const node of forest.value.nodes) {
+    if (visited.has(node.session.key)) continue
+    const result = visit(node.session.key, node.session.key, cursorRow)
+    if (result) cursorRow += result.height
+  }
+  const nodes: PositionedNode[] = ordered.map((item) => ({
+    node: item.node,
+    rootKey: item.rootKey,
+    x: PADDING + sourceOffset + item.node.depth * (NODE_WIDTH + COLUMN_GAP),
+    y: PADDING + (rows.get(item.node.session.key) ?? 0) * (NODE_HEIGHT + ROW_GAP)
   }))
   const positionedByKey = new Map(nodes.map((item) => [item.node.session.key, item]))
-  const centered = new Set<string>()
-  const visiting = new Set<string>()
-  const centerOverChildren = (item: PositionedNode): void => {
-    const key = item.node.session.key
-    if (centered.has(key) || visiting.has(key)) return
-    visiting.add(key)
-    const children = item.node.childKeys
-      .map((childKey) => positionedByKey.get(childKey))
-      .filter((child): child is PositionedNode => Boolean(child))
-    for (const child of children) centerOverChildren(child)
-    if (children.length >= 2) {
-      const ys = children.map((child) => child.y)
-      item.y = (Math.min(...ys) + Math.max(...ys)) / 2
-    }
-    visiting.delete(key)
-    centered.add(key)
-  }
-  for (const item of nodes) centerOverChildren(item)
   const minY = nodes.length ? Math.min(...nodes.map((item) => item.y)) : PADDING
-  const maxY = nodes.length ? Math.max(...nodes.map((item) => item.y)) : PADDING
   for (const item of nodes) item.y += PADDING - minY
   const maxDepth = nodes.reduce((max, item) => Math.max(max, item.node.depth), 0)
   const handoffMargin = handoffList.value.length > 0 ? HANDOFF_LANE_WIDTH : 0
+  const terminalX =
+    PADDING + sourceOffset + (maxDepth + 1) * (NODE_WIDTH + COLUMN_GAP) + handoffMargin
+  // 结果汇总终点：每个派发过子任务的会话一个，固定放在最右侧新列，默认与父节点同高；
+  // 多个终点撞到同一高度时依次下移，避免互相遮挡。
+  const childStats = new Map<string, { returned: number; total: number }>()
+  for (const item of nodes) {
+    const taskChild = taskChildOf(item.node.session.key)
+    const parentKey = item.node.parentKey
+    if (!taskChild || !parentKey || !positionedByKey.has(parentKey)) continue
+    const stats = childStats.get(parentKey) ?? { returned: 0, total: 0 }
+    stats.total += 1
+    if (taskChild.returned) stats.returned += 1
+    childStats.set(parentKey, stats)
+  }
+  const terminals: PositionedTerminal[] = []
+  let nextTerminalY = Number.NEGATIVE_INFINITY
+  const terminalParents = nodes
+    .filter((item) => {
+      const taskMeta = taskNodeMetaByKey.value.get(item.node.session.key)
+      return taskMeta ? taskMeta.task.children.length > 0 : childStats.has(item.node.session.key)
+    })
+    .sort((left, right) => left.y - right.y)
+  for (const item of terminalParents) {
+    const taskMeta = taskNodeMetaByKey.value.get(item.node.session.key)
+    // 任务节点的进度/返回数由完整 task.children 决定，筛选只影响节点是否可见，
+    // 不能把“筛掉的未返回子会话”从分母里删掉，否则横幅与汇总盒会给出矛盾结论。
+    const stats = taskMeta
+      ? {
+          returned: taskMeta.task.children.filter((child) => child.returned).length,
+          total: taskMeta.task.children.length
+        }
+      : taskChildStatsBySession.value.get(item.node.session.key) ??
+        childStats.get(item.node.session.key)
+    if (!stats) continue
+    const y = Math.max(item.y, nextTerminalY)
+    nextTerminalY = y + NODE_HEIGHT + ROW_GAP
+    terminals.push({
+      parentKey: item.node.session.key,
+      session: item.node.session,
+      x: terminalX,
+      y,
+      returned: stats.returned,
+      total: stats.total,
+      allReturned: stats.returned >= stats.total
+    })
+  }
+  const terminalsByParent = new Map(
+    terminals.map((terminal) => [terminal.parentKey, terminal])
+  )
+  const treeRightEdge =
+    PADDING + sourceOffset + maxDepth * (NODE_WIDTH + COLUMN_GAP) + NODE_WIDTH
+  const contentRight = terminals.length ? terminalX + NODE_WIDTH : treeRightEdge + handoffMargin
+  const pushX = contentRight + COLUMN_GAP
+  const channels: PositionedChannel[] = []
+  for (const entry of rootChannelEntries) {
+    const rootNode = positionedByKey.get(entry.key)
+    if (!rootNode) continue
+    const placeStack = (refs: DisplayChannel[], direction: 'in' | 'out', x: number): void => {
+      if (!refs.length) return
+      const totalHeight = refs.length * CHANNEL_HEIGHT + (refs.length - 1) * CHANNEL_GAP
+      const startY = rootNode.y + NODE_HEIGHT / 2 - totalHeight / 2
+      refs.forEach((ref, index) => {
+        channels.push({
+          key: `${entry.key}|${direction}|${ref.channel}|${ref.accountId ?? ''}`,
+          rootKey: entry.key,
+          direction,
+          scope: taskGraphActive.value ? 'task' : 'session',
+          channel: ref.channel,
+          ...(ref.accountId ? { accountId: ref.accountId } : {}),
+          label: ref.label,
+          x,
+          y: startY + index * (CHANNEL_HEIGHT + CHANNEL_GAP)
+        })
+      })
+    }
+    placeStack(entry.channels.inbound, 'in', PADDING)
+    placeStack(entry.channels.outbound, 'out', pushX)
+  }
+  // 多条同方向渠道会把渠道盒堆到根节点上方；顶部边界要同时容纳渠道盒，
+  // 否则第一个根节点（y=PADDING）的多渠道会在滚动容器顶部被裁掉。
+  const minTop = Math.min(
+    PADDING,
+    ...nodes.map((item) => item.y),
+    ...terminals.map((item) => item.y),
+    ...channels.map((item) => item.y)
+  )
+  if (minTop < PADDING) {
+    const offset = PADDING - minTop
+    for (const item of nodes) item.y += offset
+    for (const terminal of terminals) terminal.y += offset
+    for (const channel of channels) channel.y += offset
+  }
+  const channelEdgePaths: string[] = []
+  for (const channel of channels) {
+    const rootNode = positionedByKey.get(channel.rootKey)
+    if (!rootNode) continue
+    if (channel.direction === 'in') {
+      channelEdgePaths.push(
+        routedEdgePath(
+          channel.x + CHANNEL_WIDTH,
+          channel.y + CHANNEL_HEIGHT / 2,
+          rootNode.x,
+          rootNode.y + NODE_HEIGHT / 2,
+          1,
+          1
+        )
+      )
+    } else {
+      const rootTerminal = terminalsByParent.get(channel.rootKey)
+      const startX = rootTerminal ? rootTerminal.x + NODE_WIDTH : rootNode.x + NODE_WIDTH
+      const startY = (rootTerminal ? rootTerminal.y : rootNode.y) + NODE_HEIGHT / 2
+      channelEdgePaths.push(
+        routedEdgePath(
+          startX,
+          startY,
+          channel.x,
+          channel.y + CHANNEL_HEIGHT / 2,
+          1,
+          1
+        )
+      )
+    }
+  }
+  const bottom = Math.max(
+    PADDING,
+    ...nodes.map((item) => item.y + NODE_HEIGHT),
+    ...terminals.map((item) => item.y + NODE_HEIGHT),
+    ...channels.map((item) => item.y + CHANNEL_HEIGHT)
+  )
+  const baseWidth = terminals.length
+    ? terminalX + NODE_WIDTH + PADDING
+    : treeRightEdge + handoffMargin + PADDING
+  const width = hasPushChannels ? pushX + CHANNEL_WIDTH + PADDING : baseWidth
+  // 全部任务视图会同时出现多个根会话；在每个根会话（含其子节点与汇总盒）之间
+  // 画一条虚线，避免不同对话的节点在垂直方向连成一片、看不出归属。
+  const groupBounds = new Map<string, { minY: number; maxY: number }>()
+  const includeY = (rootKey: string, y: number, height = NODE_HEIGHT): void => {
+    const bounds = groupBounds.get(rootKey)
+    if (bounds) {
+      bounds.minY = Math.min(bounds.minY, y)
+      bounds.maxY = Math.max(bounds.maxY, y + height)
+    } else {
+      groupBounds.set(rootKey, { minY: y, maxY: y + height })
+    }
+  }
+  for (const item of nodes) includeY(item.rootKey, item.y)
+  for (const terminal of terminals) {
+    const parent = positionedByKey.get(terminal.parentKey)
+    includeY(parent?.rootKey ?? terminal.parentKey, terminal.y)
+  }
+  for (const channel of channels) {
+    includeY(channel.rootKey, channel.y, CHANNEL_HEIGHT)
+  }
+  const rootBounds = [...groupBounds.entries()].sort(
+    (left, right) => left[1].minY - right[1].minY
+  )
+  const separators: Array<{ key: string; y: number }> = []
+  for (let index = 1; index < rootBounds.length; index += 1) {
+    const previous = rootBounds[index - 1]
+    const next = rootBounds[index]
+    const gap = next[1].minY - previous[1].maxY
+    if (gap < 6) continue
+    separators.push({
+      key: `${previous[0]}->${next[0]}`,
+      y: previous[1].maxY + gap / 2
+    })
+  }
   return {
     nodes,
-    width: PADDING * 2 + (maxDepth + 1) * NODE_WIDTH + maxDepth * COLUMN_GAP + handoffMargin,
-    height: PADDING * 2 + (maxY - minY) + NODE_HEIGHT
+    terminals,
+    channels,
+    channelEdgePaths,
+    separators,
+    width,
+    height: bottom + PADDING
   }
 })
 
+/** 水平进出节点的正交感曲线：两端各留一段水平直线，保证箭头与线同一方向 */
+function routedEdgePath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  startDir: 1 | -1,
+  endDir: 1 | -1,
+  bend?: number
+): string {
+  const stub = Math.min(EDGE_STUB, Math.abs(x2 - x1))
+  const startX = x1 + startDir * stub
+  const endX = x2 - endDir * stub
+  const curve = bend ?? Math.max(EDGE_BEND, Math.abs(endX - startX) / 2)
+  return `M ${x1} ${y1} H ${startX} C ${startX + startDir * curve} ${y1}, ${
+    endX - endDir * curve
+  } ${y2}, ${endX} ${y2} H ${x2}`
+}
+
 const edgePaths = computed(() => {
-  const paths: string[] = []
+  const paths: Array<{ key: string; path: string; active: boolean }> = []
   for (const item of layout.value.nodes) {
     const parentKey = item.node.parentKey
     if (!parentKey) continue
@@ -1075,29 +1665,36 @@ const edgePaths = computed(() => {
     const y1 = parent.y + NODE_HEIGHT / 2
     const x2 = item.x
     const y2 = item.y + NODE_HEIGHT / 2
-    const bend = Math.max(24, (x2 - x1) / 2)
-    paths.push(`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`)
+    paths.push({
+      key: `${parentKey}->${item.node.session.key}`,
+      path: routedEdgePath(x1, y1, x2, y2, 1, 1),
+      active: nodeState(item.node.session) === 'active'
+    })
   }
   return paths
 })
 
 const returnEdgePaths = computed(() => {
-  const paths: string[] = []
+  const paths: Array<{ key: string; path: string; active: boolean }> = []
+  const terminalsByParent = new Map(
+    layout.value.terminals.map((terminal) => [terminal.parentKey, terminal])
+  )
   for (const item of layout.value.nodes) {
     const parentKey = item.node.parentKey
     if (!parentKey) continue
     const child = taskChildOf(item.node.session.key)
     if (!child?.returned) continue
-    const parent = layout.value.nodes.find(
-      (candidate) => candidate.node.session.key === parentKey
-    )
-    if (!parent) continue
-    const x1 = item.x
+    const terminal = terminalsByParent.get(parentKey)
+    if (!terminal) continue
+    const x1 = item.x + NODE_WIDTH
     const y1 = item.y + NODE_HEIGHT * 0.68
-    const x2 = parent.x + NODE_WIDTH
-    const y2 = parent.y + NODE_HEIGHT * 0.68
-    const bend = Math.max(24, Math.abs(x1 - x2) / 2)
-    paths.push(`M ${x1} ${y1} C ${x1 - bend} ${y1}, ${x2 + bend} ${y2}, ${x2} ${y2}`)
+    const x2 = terminal.x
+    const y2 = terminal.y + NODE_HEIGHT / 2
+    paths.push({
+      key: `${item.node.session.key}->${parentKey}`,
+      path: routedEdgePath(x1, y1, x2, y2, 1, 1),
+      active: !terminal.allReturned || nodeState(terminal.session) === 'active'
+    })
   }
   return paths
 })
@@ -1110,6 +1707,7 @@ const handoffEdges = computed(() => {
     title: string
     x: number
     y: number
+    active: boolean
   }> = []
   const nodeByKey = new Map(
     layout.value.nodes.map((item) => [item.node.session.key, item])
@@ -1126,15 +1724,36 @@ const handoffEdges = computed(() => {
     const fileName = workflowFileLabel(artifact)
     edges.push({
       key: `${handoff.fromKey}->${handoff.toKey}`,
-      path: `M ${x1} ${y1} C ${x1 + HANDOFF_BEND} ${y1}, ${x2 + HANDOFF_BEND} ${y2}, ${x2} ${y2}`,
+      path: routedEdgePath(x1, y1, x2, y2, 1, -1, HANDOFF_BEND),
       label: fileName ? `交付物：${fileName}` : '交付物',
       title: artifact || '任务接力（交付物）',
       x: Math.max(x1, x2) + HANDOFF_BEND * 0.75,
-      y: (y1 + y2) / 2
+      y: (y1 + y2) / 2,
+      active: nodeState(to.node.session) === 'active'
     })
   }
   return edges
 })
+
+const activeFlowEdges = computed(() =>
+  [
+    ...edgePaths.value.filter((edge) => edge.active).map((edge) => ({
+      key: `spawn:${edge.key}`,
+      kind: 'spawn',
+      path: edge.path
+    })),
+    ...returnEdgePaths.value.filter((edge) => edge.active).map((edge) => ({
+      key: `return:${edge.key}`,
+      kind: 'return',
+      path: edge.path
+    })),
+    ...handoffEdges.value.filter((edge) => edge.active).map((edge) => ({
+      key: `handoff:${edge.key}`,
+      kind: 'handoff',
+      path: edge.path
+    }))
+  ].slice(0, MAX_ACTIVE_FLOW_EDGES)
+)
 
 const STATUS_LABELS: Record<string, string> = {
   active: '活跃',
@@ -1215,6 +1834,26 @@ function statusLabel(session: WorkflowSessionView): string {
 
 function sessionTaskLabel(session: WorkflowSessionView): string {
   return session.label || session.displayName || session.derivedTitle || '未命名会话'
+}
+
+function nodeHeading(session: WorkflowSessionView): string {
+  if (isTaskNodeKey(session.key)) return `任务：${sessionTaskLabel(session)}`
+  const child = taskChildOf(session.key)
+  if (taskGraphActive.value) {
+    if (child) return `子任务：${child.taskText || sessionTaskLabel(session)}`
+    return `会话：${sessionTaskLabel(session)}`
+  }
+  const label =
+    session.label || session.displayName || child?.taskText || session.derivedTitle || '未命名会话'
+  return `会话：${label}`
+}
+
+function taskNodeProgressLabel(session: WorkflowSessionView): string {
+  const task = taskNodeMetaByKey.value.get(session.key)?.task
+  if (!task) return ''
+  if (!task.children.length) return '未派发'
+  const returned = task.children.filter((child) => child.returned).length
+  return `已返回 ${returned}/${task.children.length}`
 }
 
 function agentDisplayName(session: WorkflowSessionView | null): string {
@@ -1309,6 +1948,34 @@ function latestActivityTitle(session: WorkflowSessionView): string {
 }
 
 function nodeTooltip(session: WorkflowSessionView): string {
+  const taskMeta = taskNodeMetaByKey.value.get(session.key)
+  if (taskMeta) {
+    const task = taskMeta.task
+    const returned = task.children.filter((child) => child.returned).length
+    const source = task.sourceChannel
+      ? `${CHANNEL_LABELS[task.sourceChannel.channel] ?? task.sourceChannel.channel}${
+          task.sourceChannel.accountId ? `（${task.sourceChannel.accountId}）` : ''
+        }`
+      : '—'
+    const outbound = (task.outboundChannels ?? [])
+      .map(
+        (channel) =>
+          `${CHANNEL_LABELS[channel.channel] ?? channel.channel}${
+            channel.accountId ? `（${channel.accountId}）` : ''
+          }`
+      )
+      .join('、')
+    return [
+      `Agent：${agentDisplayName(session)}`,
+      `任务：${task.text || '未命名任务'}`,
+      `任务状态：${statusLabel(session)}`,
+      `子会话：${task.children.length}，已返回 ${returned}`,
+      `任务来源：${source}`,
+      `任务推送：${outbound || '—'}`,
+      `任务 ID：${task.id}`,
+      `所属会话：${task.sessionKey}`
+    ].join('\n')
+  }
   const taskChild = taskChildOf(session.key)
   const lines = [
     `Agent：${agentDisplayName(session)}${agentDisplayMeta(session) ? `（${agentDisplayMeta(session)}）` : ''}`,
@@ -1319,7 +1986,7 @@ function nodeTooltip(session: WorkflowSessionView): string {
         : '—'
     }`,
     `运行状态：${statusLabel(session)}`,
-    `任务：${sessionTaskLabel(session)}`
+    `会话：${sessionTaskLabel(session)}`
   ]
   if (taskChild) {
     lines.push(
@@ -1468,12 +2135,14 @@ function placeHoverCard(el: HTMLElement): void {
 }
 
 function showHover(key: string, event: MouseEvent): void {
+  if (isTaskNodeKey(key)) return
   cancelHideHover()
   hoveredKey.value = key
   placeHoverCard(event.currentTarget as HTMLElement)
 }
 
 function focusNode(key: string, event: FocusEvent): void {
+  if (isTaskNodeKey(key)) return
   focusedKey.value = key
   focusedElement = event.currentTarget as HTMLElement
   placeHoverCard(focusedElement)
@@ -1493,6 +2162,7 @@ function selectOnlyActiveStates(): void {
 }
 
 function selectNode(key: string): void {
+  if (isTaskNodeKey(key)) return
   selectedKey.value = key
   logScope.value = 'session'
   const session =
@@ -1544,9 +2214,9 @@ function selectFirstIfNeeded(): void {
     return
   }
   selectedKey.value =
-    visibleSessions.value.find((session) => isActive(session))?.key ??
-    visibleSessions.value[0]?.key ??
-    contextSessions.value[0]?.key ??
+    visibleSessions.value.find((session) => !isTaskNodeKey(session.key) && isActive(session))?.key ??
+    visibleSessions.value.find((session) => !isTaskNodeKey(session.key))?.key ??
+    contextSessions.value.find((session) => !isTaskNodeKey(session.key))?.key ??
     ''
 }
 
@@ -1584,7 +2254,13 @@ watch(
 )
 
 watch(tasks, (nextTasks, previousTasks) => {
-  if (taskFilter.value === 'recent' || taskFilter.value === 'all') return
+  if (
+    taskFilter.value === 'recent' ||
+    taskFilter.value === 'all' ||
+    taskFilter.value === 'all-tasks'
+  ) {
+    return
+  }
   if (!nextTasks.length && (previousTasks?.length ?? 0) > 0) return
   if (!nextTasks.some((task) => task.id === taskFilter.value)) {
     taskFilter.value = 'recent'
@@ -1630,6 +2306,7 @@ function applySnapshot(snapshot: WorkflowSnapshotView): void {
   sessions.value = snapshot.sessions
   derivedSessions.value = []
   tasks.value = []
+  sessionChannels.value = []
   snapshotHasMore.value = snapshot.hasMore
   snapshotTotal.value = snapshot.totalCount
   snapshotLimit.value = snapshot.limitApplied
@@ -1640,6 +2317,7 @@ function applySnapshot(snapshot: WorkflowSnapshotView): void {
 function applyTaskGraph(graph: WorkflowTaskGraphView): void {
   tasks.value = graph.tasks
   derivedSessions.value = graph.derivedSessions
+  sessionChannels.value = graph.channels ?? []
   pruneHoverState()
   selectFirstIfNeeded()
 }
@@ -1766,6 +2444,7 @@ function handleWorkflowEvent(event: WorkflowEventView): void {
     sessions.value = []
     derivedSessions.value = []
     tasks.value = []
+    sessionChannels.value = []
     taskFilter.value = 'recent'
     selectedKey.value = ''
     logScope.value = 'all'

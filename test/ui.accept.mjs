@@ -4055,6 +4055,12 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
     '实时流程图标题栏有撑满/还原图标按钮'
   )
   assert(
+    wfSrc.includes('workflow-card-head-top') &&
+      wfCss.includes('.workflow-card-head-top') &&
+      /\.workflow-card-head-top\s*\{[^}]*justify-content:\s*space-between/s.test(wfCss),
+    '流程图撑满按钮独占标题行最右'
+  )
+  assert(
     wfSrc.includes('handleExpandedKeydown') && wfSrc.includes("event.key !== 'Escape'"),
     'Esc 可退出撑满'
   )
@@ -4434,7 +4440,10 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       '非 ACP 节点仍显示会话模型'
     )
     assert(snapshotHtml.includes('主 Agent') && snapshotHtml.includes('协调者'), '节点显示名册名称与协调者标记')
-    assert(snapshotHtml.includes('任务：修复登录页 ACP 鉴权'), '无 label 时用 derivedTitle 显示任务')
+    assert(
+      snapshotHtml.includes('会话：修复登录页 ACP 鉴权'),
+      '无 label 时用 derivedTitle 显示会话标题'
+    )
     assert(snapshotHtml.includes('等待执行测试'), '无日志时用 lastAssistantMessage 显示最近活动')
     assert(
       snapshotHtml.includes('新的用户指令') && !snapshotHtml.includes('旧的助手输出'),
@@ -4691,6 +4700,24 @@ await r.check('U56', '实时工作流可读性：撑满应用、按会话日志�
       )
     const expandBtn = findButton('撑满应用')
     assert(expandBtn, '找到撑满应用图标按钮')
+    const graphCard = [...walk(res.root)].find((node) =>
+      classTokens(node).includes('workflow-graph-card')
+    )
+    const headTop = [...walk(graphCard)].find((node) =>
+      classTokens(node).includes('workflow-card-head-top')
+    )
+    const headTools = [...walk(graphCard)].find((node) =>
+      classTokens(node).includes('workflow-card-tools')
+    )
+    assert(
+      graphCard &&
+        headTop &&
+        [...walk(headTop)].some((node) => node.tag === 'h2') &&
+        findButton('撑满应用', headTop) &&
+        headTools &&
+        ![...walk(headTools)].some((node) => node.tag === 'button'),
+      '流程图撑满按钮位于第一排最右，图例在下一排'
+    )
     const logsTitleRow = [...walk(findLogsPanel())].find((node) =>
       classTokens(node).includes('workflow-logs-title-row')
     )
@@ -4907,6 +4934,55 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
       wfCss.includes('.workflow-task-filter'),
     '任务链样式'
   )
+  assert(
+    wfSrc.includes('workflow-terminal') &&
+      wfSrc.includes('结果汇总') &&
+      wfSrc.includes('workflow-node-meta-badges') &&
+      wfSrc.includes('workflow-node-meta-tokens'),
+    '结果汇总终点盒与两行页脚'
+  )
+  assert(
+    wfCss.includes('.workflow-terminal') &&
+      wfCss.includes('.workflow-node-meta-tokens') &&
+      /\.workflow-node-meta\s*\{[^}]*flex-wrap:\s*wrap/s.test(wfCss),
+    '终点盒样式与页脚换行'
+  )
+  assert(
+    wfSrc.includes('workflow-separator') &&
+      wfSrc.includes('layout.separators') &&
+      wfCss.includes('.workflow-separator') &&
+      /\.workflow-separator\s*\{[^}]*border-top:\s*1px\s+dashed/s.test(wfCss),
+    '全部任务视图的对话分隔线使用虚线样式'
+  )
+  assert(
+    /\.workflow-canvas\s*\{[^}]*min-width:\s*100%/s.test(wfCss) &&
+      /\.workflow-separator\s*\{[^}]*left:\s*var\(--space-4\)[^}]*right:\s*var\(--space-4\)/s.test(
+        wfCss
+      ),
+    '对话分隔线撑满画布宽度'
+  )
+  assert(
+    wfSrc.includes('layout.channels') &&
+      wfSrc.includes('workflow-channel-node') &&
+      wfSrc.includes('workflow-edge-channel') &&
+      wfSrc.includes('workflow-channel-arrow') &&
+      wfCss.includes('.workflow-channel-node') &&
+      wfCss.includes('.workflow-edge-channel') &&
+      wfCss.includes('.workflow-legend-line-channel'),
+    '渠道来源/推送盒与渠道连线'
+  )
+  assert(
+    wfSrc.includes('activeFlowEdges') &&
+      wfSrc.includes('workflow-edge-flow') &&
+      wfSrc.includes('workflow-motion-paused') &&
+      wfCss.includes('@keyframes workflow-edge-flow') &&
+      wfCss.includes('@keyframes workflow-node-glow') &&
+      wfCss.includes('@keyframes workflow-node-scan') &&
+      wfCss.includes('@keyframes workflow-terminal-waiting') &&
+      wfCss.includes('prefers-reduced-motion: reduce') &&
+      wfCss.includes('.workflow-motion-paused'),
+    '运行节点/连线动效与离线、减弱动效降级'
+  )
 
   const emitted = []
   const rosterFixture = {
@@ -4998,6 +5074,21 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
     const classTokens = (node) => String(node?.props?.class ?? '').split(/\s+/).filter(Boolean)
     const nodesByClass = (root, token) =>
       [...walk(root)].filter((node) => classTokens(node).includes(token))
+    const styleOf = (node) => {
+      const style = node?.props?.style
+      if (!style) return {}
+      if (typeof style === 'string') {
+        return Object.fromEntries(
+          style
+            .split(';')
+            .map((part) => part.split(':'))
+            .filter((parts) => parts.length >= 2)
+            .map(([name, ...value]) => [name.trim(), value.join(':').trim()])
+        )
+      }
+      return style
+    }
+    const topOf = (node) => Number.parseFloat(styleOf(node).top ?? '0') || 0
 
     emit({
       type: 'snapshot',
@@ -5077,6 +5168,8 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
             agentId: 'main',
             text: '通过 ACP 使用 dsh 创建天气文档，再让 codex 检查',
             startedAt: 700,
+            sourceChannel: { channel: 'openclaw-weixin', accountId: 'wx-main' },
+            outboundChannels: [{ channel: 'feishu', accountId: 'acct-feishu' }],
             children: [
               {
                 key: 'agent:main:acp:live-dsh',
@@ -5173,6 +5266,30 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
             lastAssistantMessage: { text: '旧结果', timestamp: 120 },
             updatedAt: 120
           }
+        ],
+        channels: [
+          {
+            sessionKey: 'agent:main:root',
+            channel: 'openclaw-weixin',
+            accountId: 'wx-main',
+            direction: 'in'
+          },
+          {
+            sessionKey: 'agent:main:root',
+            channel: 'webchat',
+            direction: 'in'
+          },
+          {
+            sessionKey: 'agent:main:root',
+            channel: 'feishu',
+            accountId: 'default',
+            direction: 'in'
+          },
+          {
+            sessionKey: 'agent:main:root',
+            channel: 'feishu',
+            direction: 'out'
+          }
         ]
       }
     })
@@ -5200,6 +5317,113 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
     const returnPaths = nodesByClass(res.root, 'workflow-edge-return')
     assertEq(returnPaths.length, 2, '只有已返回的子会话有虚线返回边')
     assertEq(nodesByClass(res.root, 'workflow-node').length, 4, '当前任务图只含主节点与 3 个子节点')
+    assertEq(
+      nodesByClass(res.root, 'workflow-terminal').length,
+      1,
+      '当前任务图有 1 个结果汇总终点盒'
+    )
+    const terminalNode = nodesByClass(res.root, 'workflow-terminal')[0]
+    assert(
+      textOf(terminalNode).includes('结果汇总') &&
+        textOf(terminalNode).includes('已返回 2 / 3'),
+      '结果汇总终点盒显示返回进度'
+    )
+    const subagentStat = nodesByClass(res.root, 'workflow-stat').find((node) =>
+      textOf(node).includes('子代理会话')
+    )
+    assert(subagentStat, '找到子代理会话统计卡')
+    const subagentValue = [...walk(subagentStat)].find((node) =>
+      classTokens(node).includes('workflow-stat-value')
+    )
+    assertEq(textOf(subagentValue), '2', '任务视图统计不重复计入已清理派生会话')
+    const onlyActiveButton = [...walk(res.root)].find(
+      (node) => node.tag === 'button' && textOf(node).includes('只看运行中')
+    )
+    assert(onlyActiveButton, 'U57 找到只看运行中按钮')
+    onlyActiveButton.props.onClick()
+    await ticks()
+    const filteredTerminal = nodesByClass(res.root, 'workflow-terminal')[0]
+    assert(
+      filteredTerminal && textOf(filteredTerminal).includes('已返回 2 / 3'),
+      '筛选隐藏未返回子会话后汇总盒仍按完整任务显示进度'
+    )
+    const selectAllButton = [...walk(res.root)].find(
+      (node) => node.tag === 'button' && textOf(node).includes('全选')
+    )
+    assert(selectAllButton, 'U57 找到全选按钮')
+    selectAllButton.props.onClick()
+    await ticks()
+    assertEq(
+      nodesByClass(res.root, 'workflow-channel-node').length,
+      2,
+      '根会话按来源/推送渠道各画一个渠道盒'
+    )
+    const channelNodes = nodesByClass(res.root, 'workflow-channel-node')
+    const channelText = channelNodes.map((node) => textOf(node)).join(' ')
+    assert(
+      channelText.includes('微信') &&
+        channelText.includes('来自') &&
+        channelText.includes('飞书') &&
+        channelText.includes('推送至') &&
+        !channelText.includes('webchat'),
+      '渠道盒显示来源与推送渠道，Web 控制台不作为消息渠道'
+    )
+    const channelTitles = channelNodes.map((node) => String(node.props.title ?? ''))
+    assert(
+      channelTitles.some((title) => title.startsWith('任务消息来自 微信')) &&
+        !channelTitles.some((title) => title.startsWith('任务消息来自 飞书')),
+      '单任务视图来源只取当前任务，不混入同会话其它任务的来源'
+    )
+    const channelEdges = nodesByClass(res.root, 'workflow-edge-channel')
+    assertEq(channelEdges.length, 2, '来源/推送渠道各有一条渠道连线')
+    assert(
+      channelEdges.every((node) => /\sH\s+-?[\d.]+\s*$/.test(String(node.props.d ?? ''))),
+      '渠道连线以水平直线段收尾'
+    )
+    assertEq(
+      nodesByClass(res.root, 'workflow-separator').length,
+      0,
+      '单个任务视图只有一条对话链，不画分隔线'
+    )
+    assertEq(
+      nodesByClass(res.root, 'workflow-node-active').length,
+      2,
+      '运行中节点带 active 动效类'
+    )
+    assertEq(
+      nodesByClass(res.root, 'workflow-edge-flow').length,
+      3,
+      '仅运行中节点与返回中的连线渲染流动层'
+    )
+    assertEq(
+      nodesByClass(res.root, 'workflow-terminal-waiting').length,
+      1,
+      '未全部返回的汇总盒带等待动效类'
+    )
+    assertEq(
+      nodesByClass(res.root, 'workflow-node-meta-tokens').length,
+      3,
+      'Token/深度行只出现在真实会话子节点，任务根节点不冒充会话 Token'
+    )
+    assertEq(
+      nodesByClass(res.root, 'workflow-node-meta-badges').length,
+      3,
+      '步骤/结果/已清理徽标位于独立一行'
+    )
+    const spawnPaths = [...walk(res.root)].filter(
+      (node) =>
+        classTokens(node).includes('workflow-edge') &&
+        !classTokens(node).includes('workflow-edge-return') &&
+        !classTokens(node).includes('workflow-edge-handoff') &&
+        !classTokens(node).includes('workflow-edge-channel')
+    )
+    assertEq(spawnPaths.length, 3, '当前任务有 3 条派发边')
+    assert(
+      [...spawnPaths, ...returnPaths].every((node) =>
+        /\sH\s+-?[\d.]+\s*$/.test(String(node.props.d ?? ''))
+      ),
+      '派发/返回边都以水平直线段收尾，箭头方向与线一致'
+    )
     const derivedNode = [...walk(res.root)]
       .filter((node) => classTokens(node).includes('workflow-node'))
       .find((node) => textOf(node).includes('只读检查文档'))
@@ -5238,16 +5462,83 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
       assert(typeof handler === 'function', '任务下拉绑定 change 处理器')
       handler({ target: taskSelect })
     }
-    fireTaskSelect('全部任务')
+    fireTaskSelect('全部会话')
     await ticks()
     const allHtml = serialize(res.root)
     assert(
       allHtml.includes('旧任务子会话') &&
         allHtml.includes('无关任务') &&
         allHtml.includes('无关子会话'),
-      '切到全部任务后旧任务与无关会话重新出现'
+      '切到全部会话后旧任务与无关会话重新出现'
     )
-    assert(!allHtml.includes('当前任务'), '全部任务不显示当前任务摘要条')
+    const separators = nodesByClass(res.root, 'workflow-separator')
+    assertEq(separators.length, 1, '全部会话下两个对话根之间画一条虚线分隔')
+    assert(
+      separators.every(
+        (node) => node.tag === 'div' && Number.isFinite(topOf(node)) && topOf(node) > 0
+      ),
+      '对话分隔线为横向 div，落在对话组之间'
+    )
+    const allNodes = [...walk(res.root)].filter((node) =>
+      classTokens(node).includes('workflow-node')
+    )
+    const singleParent = allNodes.find((node) => textOf(node).includes('无关任务'))
+    const singleChild = allNodes.find((node) => textOf(node).includes('无关子会话'))
+    assert(singleParent && singleChild, '找到只有一个子节点的会话')
+    assert(
+      Math.abs(topOf(singleParent) - topOf(singleChild)) < 0.01,
+      '只有一个子节点时父子节点放在同一排'
+    )
+    assert(!allHtml.includes('当前任务'), '全部会话不显示当前任务摘要条')
+    const sessionChannelNodes = nodesByClass(res.root, 'workflow-channel-node')
+    assert(
+      sessionChannelNodes.length > 0 &&
+        sessionChannelNodes.every((node) => textOf(node).includes('会话')),
+      '全部会话的渠道盒明确标注为会话级'
+    )
+    const allSessionsOnlyActive = [...walk(res.root)].find(
+      (node) => node.tag === 'button' && textOf(node).includes('只看运行中')
+    )
+    assert(allSessionsOnlyActive, '全部会话下找到只看运行中按钮')
+    allSessionsOnlyActive.props.onClick()
+    await ticks()
+    const allSessionsTerminal = nodesByClass(res.root, 'workflow-terminal')[0]
+    assert(
+      allSessionsTerminal && textOf(allSessionsTerminal).includes('已返回 3 / 4'),
+      '全部会话下真实父会话汇总盒按该会话全部任务统计'
+    )
+    const allSessionsSelectAll = [...walk(res.root)].find(
+      (node) => node.tag === 'button' && textOf(node).includes('全选')
+    )
+    assert(allSessionsSelectAll, '全部会话下找到全选按钮')
+    allSessionsSelectAll.props.onClick()
+    await ticks()
+    fireTaskSelect('全部任务')
+    await ticks()
+    const allTasksHtml = serialize(res.root)
+    assert(
+      allTasksHtml.includes('通过 ACP 使用 dsh 创建天气文档') &&
+        allTasksHtml.includes('旧任务：测试 ACP 可用') &&
+        !allTasksHtml.includes('无关任务'),
+      '全部任务按任务节点展示所有任务，不混入没有用户任务的会话'
+    )
+    const taskHeadings = nodesByClass(res.root, 'workflow-node-task').map((node) => textOf(node))
+    assert(
+      taskHeadings.some((text) => text.includes('任务：通过 ACP 使用 dsh')) &&
+        taskHeadings.some((text) => text.includes('任务：旧任务：测试 ACP 可用')) &&
+        !taskHeadings.some((text) => text.includes('调度多 Agent')),
+      '全部任务节点标题使用任务内容而不是会话标题'
+    )
+    const allTaskChannelNodes = nodesByClass(res.root, 'workflow-channel-node')
+    const allTaskTitles = allTaskChannelNodes.map((node) => String(node.props.title ?? ''))
+    assertEq(allTaskChannelNodes.length, 2, '全部任务按各任务自己的渠道画盒')
+    assert(
+      allTaskTitles.every((title) => title.startsWith('任务')) &&
+        allTaskTitles.some((title) => title.startsWith('任务消息来自 微信')) &&
+        !allTaskTitles.some((title) => title.startsWith('任务消息来自 飞书')),
+      '全部任务渠道盒按任务区分来源/推送，不混入会话汇总'
+    )
+    assert(allTasksHtml.includes('子任务：重试写入'), '任务视图子会话显示子任务内容')
     fireTaskSelect('旧任务：测试 ACP 可用')
     await ticks()
     const oldTaskHtml = serialize(res.root)
@@ -5257,9 +5548,51 @@ await r.check('U57', '工作流任务链：默认最近任务、步骤/已清理
         !oldTaskHtml.includes('无关任务'),
       '选择具体任务只展示该任务链'
     )
+    assertEq(
+      nodesByClass(res.root, 'workflow-channel-node').length,
+      0,
+      '具体任务没有任务级渠道时不回退到会话级渠道'
+    )
     fireTaskSelect('最近任务')
     await ticks()
     assert(serialize(res.root).includes('只读检查文档'), '切回最近任务恢复当前任务链')
+    emit({
+      type: 'task-graph',
+      graph: {
+        tasks: [
+          {
+            id: 'run-many-channels',
+            sessionKey: 'agent:main:root',
+            agentId: 'main',
+            text: '多渠道路由',
+            startedAt: 999,
+            outboundChannels: [
+              { channel: 'feishu', accountId: 'a1' },
+              { channel: 'weixin', accountId: 'a2' },
+              { channel: 'qqbot', accountId: 'a3' },
+              { channel: 'telegram', accountId: 'a4' }
+            ],
+            children: [],
+            handoffs: []
+          }
+        ],
+        derivedSessions: [],
+        channels: []
+      }
+    })
+    await ticks()
+    const manyChannelNodes = nodesByClass(res.root, 'workflow-channel-node')
+    assertEq(manyChannelNodes.length, 4, '四个推送渠道画四个渠道盒')
+    assert(
+      manyChannelNodes.every((node) => topOf(node) >= 16),
+      '多渠道路由盒不被画布顶部裁切'
+    )
+    emit({ type: 'offline' })
+    await ticks()
+    assert(
+      nodesByClass(res.root, 'workflow-motion-paused').length === 1,
+      '断开连接后暂停运行动效'
+    )
   } finally {
     res.app.unmount()
   }
@@ -5541,6 +5874,17 @@ await r.check('U58', '工作流关联：未达成标记、尝试分组、交付�
       1,
       '存在一条交付物接力线'
     )
+    assert(
+      nodesByClass(res.root, 'workflow-edge-handoff').every((node) =>
+        /\sH\s+-?[\d.]+\s*$/.test(String(node.props.d ?? ''))
+      ),
+      '接力点线也以水平段收尾'
+    )
+    assertEq(nodesByClass(res.root, 'workflow-terminal').length, 1, '关联图有结果汇总终点盒')
+    assert(
+      textOf(nodesByClass(res.root, 'workflow-terminal')[0]).includes('已返回 3 / 3'),
+      '全部返回时终点盒显示 3/3'
+    )
     assertEq(nodesByClass(res.root, 'workflow-edge-label').length, 1, '存在一个接力线标签')
     assertEq(
       nodesByClass(res.root, 'workflow-node-outcome-badge').length,
@@ -5584,10 +5928,10 @@ await r.check('U58', '工作流关联：未达成标记、尝试分组、交付�
       failedBadge && textOf(failedBadge).includes('结果未达成'),
       '任务结果显示结果未达成'
     )
-    const liveNode = graphNodes.find((node) => textOf(node).includes('重试写入'))
+    const liveNode = graphNodes.find((node) => textOf(node).includes('重试写天气文档'))
     assert(liveNode, '找到成功的 DSH 节点')
     const codexNode = graphNodes.find((node) => textOf(node).includes('只读检查'))
-    const rootNode = graphNodes.find((node) => textOf(node).includes('调度多 Agent'))
+    const rootNode = graphNodes.find((node) => textOf(node).includes('DSH 写天气后 Codex 检查'))
     assert(codexNode && rootNode, '找到 Codex 与 main 节点')
     assert(
       Math.abs(topOf(rootNode) - topOf(liveNode)) < 0.01 &&

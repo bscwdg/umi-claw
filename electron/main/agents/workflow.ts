@@ -120,6 +120,11 @@ export interface WorkflowTaskHandoffView {
   artifact?: string
 }
 
+export interface WorkflowChannelRefView {
+  channel: string
+  accountId?: string
+}
+
 export interface WorkflowTaskView {
   id: string
   sessionKey: string
@@ -127,6 +132,8 @@ export interface WorkflowTaskView {
   sessionId?: string
   text: string
   startedAt?: number
+  sourceChannel?: WorkflowChannelRefView
+  outboundChannels?: WorkflowChannelRefView[]
   children: WorkflowTaskChildView[]
   handoffs: WorkflowTaskHandoffView[]
 }
@@ -134,6 +141,16 @@ export interface WorkflowTaskView {
 export interface WorkflowTaskGraphView {
   tasks: WorkflowTaskView[]
   derivedSessions: WorkflowSessionView[]
+  channels: WorkflowSessionChannelView[]
+}
+
+export type WorkflowChannelDirection = 'in' | 'out'
+
+export interface WorkflowSessionChannelView {
+  sessionKey: string
+  channel: string
+  accountId?: string
+  direction: WorkflowChannelDirection
 }
 
 export type WorkflowEventView =
@@ -164,6 +181,15 @@ export function clipWorkflowText(value: unknown, max = 2000): string {
   const points = Array.from(text)
   if (points.length <= max) return text
   return `${points.slice(0, max).join('')}…`
+}
+
+/** 渠道名/账号等单行标识：清掉控制与 bidi 字符，按码点裁剪且不补省略号 */
+export function clipWorkflowField(value: unknown, max: number): string {
+  const text = String(value ?? '')
+    .replace(FORBIDDEN, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+  return Array.from(text).slice(0, max).join('')
 }
 
 function readSessionExtras(raw: unknown, base: AgentSessionView): WorkflowSessionView {
@@ -450,6 +476,21 @@ function mapWorkflowTaskChild(
   }
 }
 
+function mapWorkflowChannelRef(raw: unknown): WorkflowChannelRefView | null {
+  const record = asRecord(raw)
+  if (!record) return null
+  const channel = asString(record.channel)
+  if (!channel) return null
+  const accountId = asString(record.accountId)
+  const cleanChannel = clipWorkflowField(channel, 64)
+  if (!cleanChannel) return null
+  const cleanAccountId = accountId ? clipWorkflowField(accountId, 128) : ''
+  return {
+    channel: cleanChannel,
+    ...(cleanAccountId ? { accountId: cleanAccountId } : {})
+  }
+}
+
 function mapWorkflowTask(raw: unknown): WorkflowTaskView | null {
   const record = asRecord(raw)
   if (!record) return null
@@ -459,6 +500,12 @@ function mapWorkflowTask(raw: unknown): WorkflowTaskView | null {
   const agentId = asString(record.agentId)
   const sessionId = asString(record.sessionId)
   const startedAt = asFiniteNumber(record.startedAt)
+  const sourceChannel = mapWorkflowChannelRef(record.sourceChannel)
+  const outboundChannels = (Array.isArray(record.outboundChannels) ? record.outboundChannels : [])
+    .slice(0, 32)
+    .map(mapWorkflowChannelRef)
+    .filter((channel): channel is WorkflowChannelRefView => channel !== null)
+    .slice(0, 8)
   const children = (Array.isArray(record.children) ? record.children : [])
     .slice(0, 100)
     .map((child, index) => mapWorkflowTaskChild(child, index, sessionKey))
@@ -487,6 +534,8 @@ function mapWorkflowTask(raw: unknown): WorkflowTaskView | null {
     ...(sessionId ? { sessionId: sessionId.slice(0, 256) } : {}),
     text: clipWorkflowText(asString(record.text), 2000),
     ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(sourceChannel ? { sourceChannel } : {}),
+    ...(outboundChannels.length ? { outboundChannels } : {}),
     children,
     handoffs
   }
@@ -504,5 +553,25 @@ export function mapWorkflowTaskGraph(payload: unknown): WorkflowTaskGraphView {
     .map(mapWorkflowSession)
     .filter((session): session is WorkflowSessionView => session !== null)
     .map((session) => ({ ...session, derived: true }))
-  return { tasks, derivedSessions }
+  const channels = (Array.isArray(root.channels) ? root.channels : [])
+    .slice(0, 400)
+    .map((raw) => {
+      const record = asRecord(raw)
+      if (!record) return null
+      const sessionKey = asString(record.sessionKey)
+      const channel = asString(record.channel)
+      const direction = asString(record.direction)
+      const cleanChannel = clipWorkflowField(channel, 64)
+      if (!sessionKey || !cleanChannel || (direction !== 'in' && direction !== 'out')) return null
+      const accountId = asString(record.accountId)
+      const cleanAccountId = accountId ? clipWorkflowField(accountId, 128) : ''
+      return {
+        sessionKey: sessionKey.slice(0, 512),
+        channel: cleanChannel,
+        ...(cleanAccountId ? { accountId: cleanAccountId } : {}),
+        direction
+      } satisfies WorkflowSessionChannelView
+    })
+    .filter((item): item is WorkflowSessionChannelView => item !== null)
+  return { tasks, derivedSessions, channels }
 }

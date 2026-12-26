@@ -4562,7 +4562,13 @@ await r.check('WF7', '静态锁：工作流路由/页面接线 + 不使用 Workb
   assert(page.includes('workflow.onEvent'), '页面订阅实时事件')
   assert(page.includes('session-message') || page.includes('session.message'), '页面展示消息日志')
   assert(page.includes('contextSessions'), '筛选保留父链上下文节点')
-  assert(page.includes('summarizeWorkflow(filteredSessions.value)'), '统计按当前筛选口径')
+  assert(
+    page.includes('summarizeWorkflow(statsSessions.value)') &&
+      page.includes(
+        'if (isTaskNodeKey(session.key) || session.derived === true) continue'
+      ),
+    '统计按当前筛选口径（任务视图排除合成任务根节点与已清理派生会话）'
+  )
   assert(page.includes('hoveredKey.value || focusedKey.value'), 'hover 优先于 focus，避免卡片内容/位置错位')
   assert(page.includes('role="group"') && page.includes('selectAllStates'), '筛选区可访问性与全选入口')
   assert(page.includes('aria-pressed'), '节点选中态暴露给读屏')
@@ -5198,6 +5204,44 @@ await r.check(
       spawnEvent(channelKey, 'run-channel-child', {
         taskRunId: 'run-channel-1',
         timestamp: 5300
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'evt-outbound',
+        parentId: 'evt-run',
+        timestamp: 5400,
+        message: {
+          role: 'assistant',
+          content: '推送内容',
+          timestamp: 5400,
+          idempotencyKey:
+            'outbound-delivery:cron-direct-delivery:v1:cron:job-1:5400:feishu:acct-1:user%40im::0'
+        }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'evt-message-tool',
+        parentId: 'evt-run',
+        timestamp: 5500,
+        message: {
+          role: 'assistant',
+          timestamp: 5500,
+          __openclaw: { runId: 'run-channel-1' },
+          content: [
+            {
+              type: 'toolCall',
+              id: 'call-1',
+              name: 'message',
+              arguments: {
+                action: 'send',
+                channel: 'qqbot',
+                accountId: 'qq-1',
+                target: 'group:g1',
+                message: 'hi'
+              }
+            }
+          ]
+        }
       })
     ]
     const channel = extractSessionTasks({
@@ -5215,6 +5259,115 @@ await r.check(
       channel.tasks[0].children[0].parentRunId,
       'run-channel-1',
       '渠道消息初始 run 通过 parentId 链识别'
+    )
+    assertDeepEq(
+      channel.tasks[0].sourceChannel,
+      { channel: 'openclaw-weixin' },
+      '任务自身记录来源渠道'
+    )
+    assertDeepEq(
+      channel.tasks[0].outboundChannels,
+      [{ channel: 'qqbot', accountId: 'qq-1' }],
+      '任务自身记录推送渠道（按 run 归属）'
+    )
+    assertEq(channel.channels.inbound.length, 1, '提取入站渠道')
+    assertEq(channel.channels.inbound[0].channel, 'openclaw-weixin', '入站渠道 id')
+    assertDeepEq(
+      channel.channels.outbound
+        .map((item) => `${item.channel}:${item.accountId ?? ''}`)
+        .sort(),
+      ['feishu:acct-1', 'qqbot:qq-1'],
+      '提取直推 key 与 message 工具推送的渠道'
+    )
+    const channelGraph = buildWorkflowTaskGraph({
+      sessions: [{ key: 'agent:main:main', agentId: 'main', spawnDepth: 0 }],
+      parsed: [channel]
+    })
+    assertDeepEq(
+      channelGraph.channels
+        .map((item) => `${item.direction}:${item.channel}:${item.accountId ?? ''}`)
+        .sort(),
+      ['in:openclaw-weixin:', 'out:feishu:acct-1', 'out:qqbot:qq-1'],
+      'task-graph 透出会话入站/推送渠道'
+    )
+    assertDeepEq(
+      channelGraph.tasks[0].sourceChannel,
+      { channel: 'openclaw-weixin' },
+      'task-graph 透出任务来源渠道'
+    )
+    assertDeepEq(
+      channelGraph.tasks[0].outboundChannels,
+      [{ channel: 'qqbot', accountId: 'qq-1' }],
+      'task-graph 透出任务推送渠道'
+    )
+
+    const prefixTask = extractSessionTasks({
+      sessionKey: 'agent:main:main',
+      agentId: 'main',
+      sessionId: 'sid-prefix',
+      events: [
+        JSON.stringify({
+          type: 'message',
+          id: 'evt-prefix-user',
+          parentId: null,
+          timestamp: 6000,
+          message: {
+            role: 'user',
+            content: '前缀任务',
+            timestamp: 6000,
+            idempotencyKey: 'job-1',
+            provenance: { kind: 'external_user' },
+            __openclaw: { senderIsOwner: true, transport: { channel: 'weixin' } }
+          }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'evt-prefix-out',
+          parentId: 'evt-prefix-user',
+          timestamp: 6100,
+          message: {
+            role: 'assistant',
+            content: '推送内容',
+            timestamp: 6100,
+            idempotencyKey:
+              'outbound-delivery:cron-direct-delivery:v1:cron:job-10:6100:feishu:acct:user%40im::0'
+          }
+        })
+      ]
+    })
+    assert(
+      prefixTask.tasks[0] && !prefixTask.tasks[0].outboundChannels,
+      '出站 key 只按完整段匹配任务 id，job-1 不挂到 job-10'
+    )
+    assertEq(prefixTask.channels.outbound.length, 1, '未归属任务的推送仍保留会话级渠道')
+
+    const budgetGraph = buildWorkflowTaskGraph({
+      sessions: [{ key: 'agent:main:main', agentId: 'main', spawnDepth: 0 }],
+      parsed: [
+        {
+          sessionKey: 'agent:main:main',
+          channels: {
+            inbound: Array.from({ length: 200 }, (_, index) => ({
+              channel: 'weixin',
+              accountId: `${'a'.repeat(128)}-${index}`
+            })),
+            outbound: []
+          },
+          tasks: Array.from({ length: 30 }, (_, index) => ({
+            id: `budget-${index}`,
+            sessionKey: 'agent:main:main',
+            agentId: 'main',
+            text: 'x'.repeat(6000),
+            children: [],
+            handoffs: []
+          }))
+        }
+      ]
+    })
+    assertEq(budgetGraph.tasks.length, 30, '预算测试保留 30 个任务')
+    assert(
+      budgetGraph.channels.length > 0 && budgetGraph.channels.length < 200,
+      '渠道与任务共用 MAX_TASK_GRAPH_CHARS 预算（超额渠道被截断）'
     )
 
     // 排队任务 B 之后，A 的 announce 续跑里再 spawn：childRunId 子串优先于 parentId 链
@@ -6282,6 +6435,86 @@ await r.check('WF16', 'workflow.ts：host 白名单边界（尝试/结果夹取�
   assertEq(task.children[0].completionStatus?.length, 64, 'completionStatus 回到 64 上限')
   assertEq(task.children[1].logicalStep, 100, '缺 logicalStep 时 fallback step 也夹取')
   assertEq(task.handoffs.length, 0, 'handoff 端点不在 children 中时被过滤')
+  const mappedChannels = mods.workflow.mapWorkflowTaskGraph({
+    tasks: [],
+    derivedSessions: [],
+    channels: [
+      { sessionKey: 'agent:main:root', channel: 'feishu', accountId: 'acct', direction: 'out' },
+      { sessionKey: '', channel: 'feishu', direction: 'in' },
+      { sessionKey: 'agent:main:root', channel: '', direction: 'in' },
+      { sessionKey: 'agent:main:root', channel: 'qqbot', direction: 'sideways' },
+      { sessionKey: 'agent:main:root', channel: 'weixin', direction: 'in' }
+    ]
+  }).channels
+  assertEq(mappedChannels.length, 2, 'host 只保留合法渠道')
+  assertEq(mappedChannels[0].direction, 'out', '推送渠道方向')
+  assertEq(mappedChannels[1].channel, 'weixin', '入站渠道保留')
+  const sanitizedChannel = mods.workflow.mapWorkflowTaskGraph({
+    tasks: [],
+    derivedSessions: [],
+    channels: [
+      {
+        sessionKey: 'agent:main:root',
+        channel: 'fei\u202eshu\u200b\n\t',
+        accountId: 'acct\u202e',
+        direction: 'in'
+      }
+    ]
+  }).channels[0]
+  assert(
+    sanitizedChannel &&
+      !/[\u200b-\u200f\u202a-\u202e]/.test(
+        `${sanitizedChannel.channel}${sanitizedChannel.accountId ?? ''}`
+      ) &&
+      !/[\r\n\t]/.test(`${sanitizedChannel.channel}${sanitizedChannel.accountId ?? ''}`),
+    '渠道字段清理 bidi / 零宽 / 换行制表控制字符'
+  )
+  const clippedChannel = mods.workflow.mapWorkflowTaskGraph({
+    tasks: [],
+    derivedSessions: [],
+    channels: [
+      {
+        sessionKey: 's'.repeat(600),
+        channel: 'c'.repeat(80),
+        accountId: 'a'.repeat(200),
+        direction: 'in'
+      }
+    ]
+  }).channels[0]
+  assertEq(clippedChannel.sessionKey.length, 512, '渠道 sessionKey 上限 512')
+  assertEq(clippedChannel.channel.length, 64, '渠道名上限 64')
+  assertEq(clippedChannel.accountId.length, 128, '渠道账号上限 128')
+  const mappedTaskChannels = mods.workflow.mapWorkflowTaskGraph({
+    tasks: [
+      {
+        id: 'run-task-channels',
+        sessionKey: 'agent:main:root',
+        text: 'channels',
+        sourceChannel: { channel: 'weixin', accountId: 'a'.repeat(200) },
+        outboundChannels: [
+          { channel: '' },
+          ...Array.from({ length: 9 }, (_, index) => ({
+            channel: 'feishu',
+            accountId: `acct-${index}`
+          }))
+        ],
+        children: [],
+        handoffs: []
+      }
+    ],
+    derivedSessions: []
+  }).tasks[0]
+  assertEq(mappedTaskChannels.sourceChannel?.channel, 'weixin', 'host 保留任务来源渠道')
+  assertEq(
+    mappedTaskChannels.sourceChannel?.accountId?.length,
+    128,
+    '任务来源账号夹到 128'
+  )
+  assertEq(mappedTaskChannels.outboundChannels?.length, 8, '任务推送渠道上限 8')
+  assert(
+    mappedTaskChannels.outboundChannels?.every((channel) => channel.channel === 'feishu'),
+    '任务推送渠道丢弃空渠道并保留合法项'
+  )
   return 'host 边界 ✓'
 })
 
