@@ -29,11 +29,12 @@
 
 ## 它是什么
 
-Umi Claw 在 OpenClaw 网关之上叠了四层能力，共用一个桌面壳：
+Umi Claw 在 OpenClaw 网关之上叠了五层能力，共用一个桌面壳：
 
 | 方向 | 内容 |
 | --- | --- |
 | **OpenClaw 管理** | 一键启动 / 停止 / 重启、网关状态与启动阶段、模型与渠道、技能、终端、日志、Obsidian 知识库、数据目录、U 盘便携 |
+| **多 Agent** | Agent 管理 / 协作工作台 / 直接对话；DSH、Kimi、Claude Code、Codex、Qoder、TRAE、Cline、CodeBuddy、WorkBuddy 等 ACP Agent 接入；只读工作流观察（任务链 / 渠道 / 交付物接力） |
 | **AI 工作台** | 营销：商家大脑 / 商家资料库 / AI 顾问 / 内容中心 / 热点雷达 / 提示词管理；办公：新的一天 / 工作记录 / 日报周报 / 工作问答 / 工具箱 / 工作资料库 / 到点提醒 |
 | **大肥鱼** | 会聊天、有关系、有记忆、有自己生活、每天写日记的 AI 角色；桌宠（当前暂下线）、表情包、语音条、主动消息、人格包与备份（默认关闭） |
 | **插件生态** | 官方内置插件 + 受控第三方 `.umi-plugin`；Ed25519 签名、TOFU 信任、`utilityProcess` 独立进程、权限授权、更新 / 回滚 / 卸载、审计与 Kill Switch |
@@ -84,6 +85,7 @@ umi-claw/
 │   │   ├── database/            # schema / migration / db-worker 客户端
 │   │   ├── ipc/host/            # 宿主 IPC 通道
 │   │   ├── claw/                # clawManager 拆出的纯模块（reclaim / doctor / gatewayRuntime / skills / …）
+│   │   ├── agents/              # 多 Agent：名册 / ACP harness / 直接对话 / 工作流路由
 │   │   ├── character/           # 大肥鱼宿主模块（桌宠 / 关系 / 生活 / 日记 / 主动消息）
 │   │   ├── fish/voice/          # TTS / SILK / 克隆 / 外部 TTS
 │   │   └── clawManager.ts / configManager.ts / downloadManager.ts / channelManager.ts / …
@@ -130,6 +132,14 @@ umi-claw/
 - Obsidian 知识库：本地向量索引 + MCP 工具，回答先查笔记、命中可回原文核对；embedding 支持云端或本地模型。
 - 便携模式、国内镜像加速、数据目录可选、诊断包导出。
 - 环境初始化：可按按需更新node以及OpenClaw的版本。
+
+### 多 Agent 与工作流
+
+- **Agent 管理**：支持接入 DSH、Kimi、Claude Code、Codex、Qoder（国内版）、TRAE（国内版）、Cline、CodeBuddy、WorkBuddy 等 ACP Agent，完成命令检测与名册入列；支持 harness 的 Agent 可初始化 ACP 启动配置，其中 Kimi / Qoder / TRAE / Cline / CodeBuddy 支持应用内一键安装；智谱 GLM 经 `glm-acp-agent` 社区桥接入（不支持 harness 初始化）。
+- **协作与对话**：Agent 管理页管理 Agent 的角色、协作关系与系统默认；协作工作台提供任务板、会话与子代理；支持直接对话（普通 Agent 走 OpenAI 流式，ACP Agent 走 ACP runner）。
+- **权限与登录隔离**：ACP 工具权限请求接入全局审批弹窗（仅允许一次 / 拒绝）；WorkBuddy 使用独立 Agent 与自有账号登录隔离。
+- **工作流观察**：只读实时查看 OpenClaw 会话与子代理；按任务链展示「最近任务 / 全部任务 / 全部会话」，恢复已清理的 ACP 子会话，并显示结果是否达成、重试尝试、交付物接力、任务来源 / 推送渠道、结果汇总终点及运行态动效；支持按会话查看日志与历史回补。
+- 实现与审查记录见 [施工日志](doc/PROGRESS-4.0.md)。
 
 ### AI 工作台
 
@@ -195,7 +205,7 @@ umi-claw/
 
 | 版本 | 分支 / 状态 | 定位 |
 | --- | --- | --- |
-| **5.0（最新 `v5.2.3`）** | `master`（默认分支，已同步） / `release/5.0`（开发与发布） | 受控第三方插件 + 大肥鱼 + 营销 / 办公工作台 |
+| **5.0（最新 `v5.2.3`）** | `master`（默认分支，已同步） / `release/5.0`（开发与发布） | 受控第三方插件 + 多 Agent + 大肥鱼 + 营销 / 办公工作台 |
 | **4.x（`v4.1.0`）** | `release/4.0` · **已于 2026-12-05 冻结归档** | 插件化宿主；分支内 4.2–4.4 增强未发布，后续不再发布 |
 | **3.0** | `release/3.0` · 2026-11-14 冻结 | AI 工作记忆 + 每日工作闭环；已并入 5.0 的 work 插件 |
 | **2.0** | `release/2.0` · 2026-11-14 冻结 | AI 营销工作台；已并入 5.0 的 marketing 插件 |

@@ -6704,3 +6704,8 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 审查时的「全量 146 未跑完」证据缺口已补齐：2026-12-27 最终树全量 `npm run accept` 以 exit 0 结束，141 份 `accept-result-*.json` failed=0。
 - 第二轮复核指出 00:20 的全量结果不覆盖之后修改的最终树（属实→已在第二轮代码修复后重跑全量 `npm run accept`，146 套 exit 0，141 份 JSON failed=0，记录见上）、README/PLAN 的 master 同步表述早于 tag verify（属实→按「tag verify 通过后 master 才 ff + push」执行，PROGRESS 发布步骤已写明）。
 - 最终复核结论：**可提交**（独立只读 `review-release-docs`）；剩余 P3 为发布完成态表述（master 同步 / 5.2.3 已发布在 tag 提交中先行陈述，按 tag verify 通过后 ff + push master 执行），已接受。
+
+## 2026-12-27 · README 补充多 Agent 与工作流内容
+
+- 「四层能力」改为「五层能力」，能力表新增「多 Agent」一行；新增「多 Agent 与工作流」小节，覆盖 Agent 管理 / ACP Agent 接入与一键安装范围、协作与直接对话、审批与 WorkBuddy 登录隔离、工作流观察（任务链 / 渠道 / 交付物接力 / 日志回补）。
+- 架构目录树补 `electron/main/agents/`；版本与分支表的 5.0 定位补「多 Agent」。本次仅改文档，不改代码与版本号。
