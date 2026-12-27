@@ -13,9 +13,8 @@
 // src/character/art/CodexPetCanvas.vue —— Codex V1/V2 宠物包图集播放
 //
 // V1 9 行动作 / V2 11 行（额外 9/10 行是 16 个顺时针朝向）。行为仍由本宿主的 Companion
-// 仲裁：动作名映射到 Codex 标准行；没有对应动作时回退 idle。当前只播放 9 行标准动作：
-// PetWindow 主体是 CSS `drag-region`，Electron 不向 renderer 投递主体 pointermove，朝向
-// 跟随等窗口物理批次解除 drag-region 后再由指针驱动（纯映射函数已留并有测试）。
+// 仲裁：动作名映射到 Codex 标准行；没有对应动作时回退 idle。PetWindow 已改为自定义
+// 指针拖拽（不再使用 CSS drag-region），V2 的 9/10 朝向行在 idle 时跟随窗口内指针。
 //
 // 图集由用户本机导入，不随安装包分发；许可与权利由导入者确认。
 
@@ -27,6 +26,8 @@ import {
   codexAnimationForAction,
   codexExpectedDimensions,
   codexFrameAt,
+  codexLookCell,
+  codexLookDegrees,
   type CodexPetVersion
 } from '../pet/codex'
 
@@ -65,6 +66,8 @@ let reducedMotion = false
 let motionQuery: MediaQueryList | null = null
 let lastBubbleRevision = 0
 let lastState: PetBehaviorState
+let lookDegrees: number | null = null
+let lookUntil = 0
 const brain = new Companion()
 
 function disposeBitmap(): void {
@@ -149,8 +152,21 @@ function draw(now: number): void {
   if (!canvas || !ctx || !bitmap) return
   const version = props.pack.spriteVersionNumber
   const animation = codexAnimationForAction(lastState.action, version)
-  const row = animation.row
-  const col = codexFrameAt(animation, Date.now() - lastState.started, reducedMotion)
+  let row = animation.row
+  let col = codexFrameAt(animation, Date.now() - lastState.started, reducedMotion)
+  if (
+    !reducedMotion &&
+    version === 2 &&
+    lastState.action === 'idle' &&
+    lookDegrees !== null &&
+    Date.now() <= lookUntil
+  ) {
+    const look = codexLookCell(lookDegrees, version)
+    if (look) {
+      row = look.row
+      col = look.col
+    }
+  }
   ctx.clearRect(0, 0, 600, 600)
   ctx.save()
   // 图集是 192x208 的整格角色；等比放进 600 逻辑画布，避免裁切头顶/尾巴。
@@ -172,6 +188,24 @@ function draw(now: number): void {
 function onMotionPreferenceChange(): void {
   reducedMotion = motionQuery?.matches ?? false
   nextFrameAt = 0
+  if (reducedMotion) clearLook()
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!props.active || props.pack.spriteVersionNumber !== 2) return
+  const canvas = canvasEl.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  const dx = event.clientX - (rect.left + rect.width / 2)
+  const dy = event.clientY - (rect.top + rect.height / 2)
+  const degrees = codexLookDegrees(dx, dy, Math.max(16, rect.width * 0.08))
+  lookDegrees = degrees
+  lookUntil = degrees === null ? 0 : Date.now() + 1400
+}
+
+function clearLook(): void {
+  lookDegrees = null
+  lookUntil = 0
 }
 
 function onVisibilityChange(): void {
@@ -215,6 +249,8 @@ onMounted(async () => {
   motionQuery.addEventListener?.('change', onMotionPreferenceChange)
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('resize', resizeCanvas)
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('blur', clearLook)
   resizeCanvas()
   lastState = brain.snapshot()
   await loadPackImage()
@@ -227,6 +263,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   motionQuery?.removeEventListener('change', onMotionPreferenceChange)
   window.removeEventListener('resize', resizeCanvas)
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('blur', clearLook)
   disposeBitmap()
   ctx = null
 })

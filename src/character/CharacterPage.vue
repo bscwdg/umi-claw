@@ -770,7 +770,7 @@
         </div>
         <p v-if="!petPackList.length" class="hint">
           还没有导入 Codex 宠物包。它的动画行包括待机、左右移动、挥手、跳跃、失败、等待、运行与审查；
-          V2 还带 16 个朝向行（当前只播放 9 行标准动作，朝向跟随待窗口物理批次接入）。
+          V2 还带 16 个朝向行，待机时鼠标在桌宠窗口内移动会短暂跟随。
         </p>
         <div v-else class="pet-pack-list">
           <div v-for="pack in petPackList" :key="pack.id" class="pet-pack-row">

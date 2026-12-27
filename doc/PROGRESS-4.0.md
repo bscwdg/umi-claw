@@ -6757,7 +6757,7 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 - 新增 `electron/main/character/petPack.ts`（纯 Node）：校验 `pet.json`（id 白名单、去路径穿越/Windows 设备名/尾点、`spriteVersionNumber` 1/2、`displayName`/`description` 夹紧、UTF-8 BOM），解析 PNG/WebP 头部并按版本校验 1536×1872（V1，8×9）或 1536×2288（V2，8×11）、单格 192×208，图集 ≤20MB、manifest ≤64KB；拒绝 SVG/JPEG、重复 id、符号链接/junction 读写与越界路径。存 `<dataDir>/character/pet-packs/<id>/`，导入先写临时目录再原子改名，清单归一化保存；同 id 不覆盖；下次导入回收 10 分钟以上的 `.import-*` 崩溃残留。
 - 新增 `FISH_KEYS.petPack`（`fish:v2:petPack`）保存活动 id；`character:pet:pack:list|import|remove|select|active` 五通道。主窗 preload 暴露导入/列表/启用/关闭/删除/当前包；桌宠 preload 只暴露只读 `active`。IPC 用原生对话框选择「宠物包文件夹」或「pet.json」，导入后自动启用。五通道（含 active 读取）在 wiring 内共享一条串行队列，防止 remove/select 交错把新启用的 KV 清掉。删除全部时通过纯 Node helper（`petUserData.ts`）清 `pet-packs/`、旧 `pet-appearance/` 与两处 KV，再广播桌宠；`reset('all')` 仍只清 KV（不清理用户文件，删除全部才是文件清理语义），A24 直接造目录验证该 helper。
-- `src/character/pet/codex.ts`：9 行动作（idle / runningRight / runningLeft / waving / jumping / failed / waiting / running / review）的帧数/时长表、动作映射、V2 16 朝向格与死区角度；帧时长取自 Codex V2 官方动画行表（idle `280/110/110/140/140/320`，running-left/right `120×7+220`，waving `140/140/140/280`，jumping `140×4+280`，failed `140×7+240`，waiting `150×5+260`，running `120×5+220`，review `150×5+280`；V1 复用）。`src/character/art/CodexPetCanvas.vue` 用 Canvas 播放，带 Companion 行为/气泡、60fps 时间片、减少动效、active/visibility 暂停。**本批只播放 9 行标准动作**：纯朝向映射函数与测试已就绪，但 PetWindow 主体仍是 CSS `drag-region`，Electron 会吞掉真实主体的 pointermove，故 V2 朝向跟随未启用，等窗口物理批次接入。
+- `src/character/pet/codex.ts`：9 行动作（idle / runningRight / runningLeft / waving / jumping / failed / waiting / running / review）的帧数/时长表、动作映射、V2 16 朝向格与死区角度；帧时长取自 Codex V2 官方动画行表（idle `280/110/110/140/140/320`，running-left/right `120×7+220`，waving `140/140/140/280`，jumping `140×4+280`，failed `140×7+240`，waiting `150×5+260`，running `120×5+220`，review `150×5+280`；V1 复用）。`src/character/art/CodexPetCanvas.vue` 用 Canvas 播放，带 Companion 行为/气泡、60fps 时间片、减少动效、active/visibility 暂停。**本批只播放 9 行标准动作**：纯朝向映射函数与测试已就绪，但 PetWindow 主体仍是 CSS `drag-region`，Electron 会吞掉真实主体的 pointermove，故 V2 朝向跟随未启用，等窗口物理批次接入（后续窗口物理条目已解除 CSS drag-region 并启用 V2 朝向跟随）。
 - `PetWindow.vue` 接入宠物包并明确视觉优先级：**情绪/六态槽位图 → 活动 Codex 宠物包 → 旧版整体形象 → 内置动画**；宠物包失败时按旧版整体图/内置动画回退。宠物包有效时内置动画不预加载，保留 219MiB 内存优化目标；槽位图仍可覆盖宠物包。`reset` 事件（含删除全部在渠道 CLI 阶段失败的路径）会重新读取当前形象/宠物包。
 - 角色页「桌宠形象」增加 Codex 动画宠物包区域：导入文件夹/导入 pet.json、启用、关闭宠物包、确认删除；说明本地存储、许可自证、V1/V2 尺寸与显示优先级。删除全部/reset 事件后刷新形象与宠物包列表，避免继续显示已删包/「已启用」。README、使用指南、PLAN 与 resources/character/NOTICE 同步。
 - 验收：`character-appearance` 增 A19（清单/尺寸/路径/来源文件/重复 id/BOM/Windows 设备名/临时目录残留/真实 VP8 有损 WebP）、A20（存储/列表/当前包/删除/20MB/文件损坏/ junction 回退）、A21（帧表/朝向/采样/原型键）、A22（通道/preload/UI/精确清理接线）、A23（PetWindow 优先级、失败/删除活动包/reset 回退）、A24（删除全部 helper 行为级目录/KV/scope 隔离）；`character.core` C84/C103 补通道与 KV 清理；`character.redteam` R8 通道全表；`character-compliance` C5 用户目录；`ui` U63（导入自动启用/取消/启用/关闭/确认删除/重置刷新）。新增 `test/fixtures/CodexPetStub.mjs` 与 `test/fixtures/codex-vp8-1536x1872.webp`。
@@ -6766,14 +6766,43 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 - `typecheck:node` / `typecheck:web` / `typecheck:vue`（43<52）通过；`npm run build` 通过；`check:boundary`、`check:style-tokens` 通过。
 - `character-appearance` **24/24**、`character.core` **117/117**、`character.redteam` **11/11**、`character-compliance` **9/9**、`ui` **62/62**；相邻回归 `character-state` 7/7、`character-usage` 9/9、`character.voice` 9/9、`character-pack` 24/24、`character-content` 20/20、`sticker` 17/17、`startup-app-protocol` 5/5。
-- 真机临时 app（Pillow 生成的真实无损 V2 WebP 包，1536×2288）：主窗 `pack.list()` 返回 `runtime-codex`，`select()` 后桌宠页出现 `canvas.codex-pet-canvas` 且内置 canvas 不存在；间隔取像素校验和发生变化（动画在跑）。**CDP 合成 pointermove 虽可在旧构建切出 `r9 c0`，但真实鼠标下主体被 CSS drag-region 吞掉，故本批不把 V2 朝向跟随作为交付能力**（CodexPetCanvas 已停止消费指针事件）。`character.safety.deleteData('all')` 因本机渠道 CLI 读取失败按既有设计中止并回 warning，KV 已被 store.reset 清空，但目录清理/广播不可达；重新启用后桌宠显示内置动画，不能据此宣称真机已完成宠物包目录清理（目录清理行为由 A24 的 helper 测试覆盖）。
+- 真机临时 app（Pillow 生成的真实无损 V2 WebP 包，1536×2288）：主窗 `pack.list()` 返回 `runtime-codex`，`select()` 后桌宠页出现 `canvas.codex-pet-canvas` 且内置 canvas 不存在；间隔取像素校验和发生变化（动画在跑）。**CDP 合成 pointermove 虽可在旧构建切出 `r9 c0`，但真实鼠标下主体被 CSS drag-region 吞掉，故本批不把 V2 朝向跟随作为交付能力**（CodexPetCanvas 已停止消费指针事件）。`character.safety.deleteData('all')` 因本机渠道 CLI 读取失败按既有设计中止并回 warning，KV 已被 store.reset 清空；helper 的目录清理与 onCleared 广播不可达，manager 的 reset 事件仍会广播并触发桌宠重读。重新启用后桌宠显示内置动画，不能据此宣称真机已完成宠物包目录清理（目录清理行为由 A24 的 helper 测试覆盖）。
 
 **已知边界/未做**：
 
-- 窗口拖拽/落下/回弹/自动散步/窗口边缘等完整物理、全局指针仍未接入；Codex V2 朝向跟随因此尚未启用（主体 CSS drag-region 会吞 pointermove），当前只播放 9 行标准动作。后续窗口物理批次继续。
+- 窗口拖拽/落下/回弹/自动散步/窗口边缘等完整物理、全局指针仍未接入；Codex V2 朝向跟随因此尚未启用（主体 CSS drag-region 会吞 pointermove），当前只播放 9 行标准动作。后续窗口物理批次继续（后续条目已接入拖拽/落下/自动散步并启用 V2 朝向跟随）。
 - 20MB 图集经 `active` 作为 dataUrl 一次性经 IPC 下发并按 appearance 事件重载；尚未做图集懒加载/分片；损坏的包目录不会出现在列表里，也无法从 UI 删除（隐藏而非可修复），用户仍可在删除全部时清理。
 - 宠物包不进入现有整包备份/导出（与旧版自定义形象同口径），只存本机；不支持 zip/URL 导入、每包预览图、每包自定义帧时长（V1 沿用 V2 的 9 行帧时长）。
 - `spritesheetPath` 只接受同目录 basename（当前 Codex 模板与指南校验器默认 root 的 `spritesheet.webp/.png`）；官方文档提到的子目录相对路径未支持，后续按兼容需求扩展。
 - 导入只校验清单、文件头与尺寸，不做完整像素解码；截断但头部合法的图集会被导入/list 接受，渲染端 `<img>` 解码失败后回退（与 A20 的坏图集回退同路径），界面不伪称已验证可解码。
 - 验收边界：A22 是 wiring 源码锁（真实 wiring→IPC 链由真机 list/select 与 U63 stub 间接覆盖）；A24 只测 helper，渠道 CLI/agent 失败的整链仍按既有设计保留文件；真实 `CodexPetCanvas` 的图片解码/卸载没有 Node 组件级测试（A23 用 `CodexPetStub`，A19 验真实 VP8 文件头与导入）。
 - 本批未跑全量 `npm run accept`、未跑 electron-builder；删除全部的渠道 CLI 失败路径按既有设计中止并保留文件（含 pet-packs），KV 已重置；该路径无自动化行为测试。
+
+## 2026-12-28 · 桌宠窗口拖拽/落下回弹/自动散步物理
+
+**背景**：上一批 Codex 宠物包因 PetWindow 主体仍是 CSS `drag-region`，真实 pointermove 被 Electron 吞掉；本批把拖拽改为渲染端自定义指针处理，并补上重力/回弹/落地/自动散步；同时解除 V2 朝向跟随的 deferral。
+
+**实现**：
+
+- 移除 PetWindow 的 `drag-region`（保留 `no-drag` 标记给按钮/气泡），用 pointer capture 实现主体拖拽：`screenX - clientX` 求窗口原点、拖动期间按 30ms 间隔合并 move、松手前 120ms 采样求速度；松手先强制对齐最终目标再读取所在屏工作区。点击按钮/气泡不启动拖拽。新增 `src/character/pet/windowPhysics.ts` 纯函数：重力 2600px/s²、回弹 0.36、高速落地防穿透、顶边轻反弹、左右工作区夹取、散步 72px/s、2.6–5.2s、边界停下、地面下方上甩保留速度、`dt` 截断；自动散步间隔 60–110s，交互（摸/喂/收起/拖拽）清计时，落地后重排，文档隐藏时清计时、可见后恢复。挂载/设置/可见性变化时窗口先贴地（解决初始 24px 留白、旧存档、尺寸/工作区变化后自动散步门槛永假）；用户互动清计时。物理动作优先级 75，低于摸/喂互动(80/100)，不会吞互动动作与气泡。静态图/旧版整体图也能散步（无行走动画，窗口贴地移动）。
+- `PetWindowController` 新增 `getMetrics()`（当前 bounds + 所在屏 workArea）与 `moveTo(x,y)`（清 `programmaticTarget` 后 `setPosition`，让 move 事件走用户移动 dirty/800ms 防抖落库，并夹到所有显示器并集）；复用 `character:window:pet` 的 `metrics`/`move` 动作，不新增 IPC 通道；**只有桌宠 preload** 暴露类型化的 `window.metrics/move`，主窗 preload 不扩大权限面。不扩大 A10/readonly 桌面 preload 对形象写能力的限制。
+- `CodexPetCanvas` 恢复 V2 look 行消费（真实 pointer 事件现在能到达主体）；`codex.ts` 纯映射保持；`A21` 继续锁纯函数。
+- 验收：`character-appearance` 增 A25（物理纯函数，含 dt/矮工作区/地面下上甩）、A26（控制器 metrics/moveTo 落库与显示器并集夹取）、A27（PetWindow 指针 down/move/up 真实 handler 链、no-drag 类存在）、A28（60–110s 自动散步定时、贴地移动、用户点摸后停下）、A29（默认 696 非贴地启动先落地再定时）、A30（设置同步后按新尺寸/工作区落地）、A31（散步中改尺寸停旧动作重新落地）、A32（快速跨屏松手先对齐最终目标）、A33（物理优先级不吞摸/喂互动）；A12 增静态锁（无 `drag-region`、物理函数接入、仅桌宠 preload 暴露、Codex pointer 监听、触摸手势禁用）。测试桩 `PetCanvasStub`/`CodexPetStub` 增 expose 方法，`pet-electron-stub` 增 `getBounds/setPosition/getDisplayMatching`。README、使用指南、PLAN 同步。
+
+**验收**：
+
+- `character-appearance` **33/33**、`character.core` **117/117**、`character.redteam` **11/11**、`character-compliance` **9/9**、`ui` **62/62**；typecheck node/web/vue（43<52）、`npm run build`、`check:boundary`、`check:style-tokens` 通过（最终构建后）。
+- 真机最终构建（临时 app，1920×1050 workArea、窗口 280×330、V2 runtime-codex；另复制独立数据目录并删除 `fish:v2:pet` 测默认位置）：系统级鼠标真正按下/拖动/松开（非 CDP 合成）使窗口 x=960；松手后 y 从 367 经 514/708/681/657/679/715 回弹到 720；KV 最终落盘 x=702,y=720。清空位置后启动的 metrics y=720（A15 默认 696 被贴地收敛；A29/A30 行为测试覆盖默认/尺寸/工作区贴地）。落地后自动散步触发，y 保持 720；真实光标移到窗口上方后桌面截图显示 `r9 c0` 朝向格（V2 look 生效）。
+- 相邻回归（本批后重跑）：character-state 7/7、character-usage 9/9、character.voice 9/9、character-pack 24/24、character-content 20/20、sticker 17/17、startup-app-protocol 5/5。
+
+**已知边界**：
+
+- 物理只以「当前窗口所在屏的 workArea」为地面，不做其他窗口遮挡/跨窗口承托/侧壁攀爬/完整刚体碰撞；自动散步不跨屏，拖拽到另一屏并松手先对齐最终目标，再用 `screen.getDisplayMatching` 的当前屏区域夹取；`moveTo` 顶边夹在所有显示器并集，多屏真机未验证。
+- 工作区变化依赖主进程的 settings 事件或可见性事件触发贴地；若系统静默改工作区而没有事件，最晚在下一个 60–110 秒自动散步定时点由 `maybeStartPetAutoWalk` 发现并先落地，再等落地后的下一轮定时，不会永久不散步。A30 覆盖显式 settings 事件路径，不覆盖无事件静默变化；A32 桩同步更新位置，不能证明真实 IPC move 的到达时序；A33 验证 Companion 优先级契约，不覆盖完整 PetWindow 播放链路。
+- 自动散步用现有窗口 move/800ms 防抖落库，拖动中 close/disable 的末位置保护沿用既有边界；点击穿透时主体不接收鼠标，不能手动拖拽（自动散步仍可运行）；静态图/旧版整体图没有行走动作，窗口会贴地滑动。V2 look 的自动化只到纯函数+A12 静态锁，真实 canvas 指针由真机验证。
+- 未跑全量 accept/electron-builder；`window.metrics/move` 走既有窗口通道，R8/C84 通道表无需变更。
+
+**对抗审查**：
+
+- r1（reviewer-petphysics-r1，冻结 base `cc23201` + 16 文件）：P1-1 属实→已修（挂载/设置/可见性主动贴地，A29-A31）；P2-1 属实→已修（松手前最终目标 + A32）；P2-2 属实→已修（物理优先级 75 + A33）；P2-3 属实→已修（主窗 preload 恢复 base、moveTo 夹显示器并集 + A26/A12）；P2-4 属实→已修（地面下上甩保留速度 + A25）；P3.1/3.2/3.4/3.6/3.7 属实→已修；P3.3 的 A26 不同坐标、A27 no-drag、主窗权限断言已补，A32/A33 真实链路覆盖不足登记在边界；P3.5 文档改为“待机时”。
+- r2（reviewer-petphysics-r2，同一冻结 base + 15 文件范围）：结论**可提交、无阻断**；复核 A25-A33 全过，额外复验 core 117/117、redteam 11/11、compliance 9/9、ui 62/62、sticker 17/17、相邻 6 套通过，类型/构建/边界/样式门禁通过。r2 的 P3 收尾（使用指南限制汇总、PLAN 权限措辞、静默工作区与测试覆盖边界）已补。

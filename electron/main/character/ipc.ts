@@ -293,7 +293,8 @@ export function registerCharacterIpc(
   handle(CHARACTER_CHANNELS.windowPet, async (payload) => {
     const pet = deps.pet
     if (!pet) throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '桌宠窗口尚未接线')
-    const action = (payload as { action?: string } | undefined)?.action
+    const raw = (payload ?? {}) as { action?: string; value?: unknown; x?: unknown; y?: unknown }
+    const action = raw.action
     // D8：未启用时整段不启动；只允许 hide 收尾，其他动作一律拒绝
     if (!manager.isEnabled() && action !== 'hide') {
       throw new CharacterError(CHARACTER_ERROR_CODES.DISABLED, '大肥鱼未启用')
@@ -303,10 +304,29 @@ export function registerCharacterIpc(
     else if (action === 'toggle') pet.toggle()
     else if (action === 'clickThrough') {
       // 严格布尔：字符串 'false' 不能变成 true
-      const on = (payload as { value?: unknown }).value === true
+      const on = raw.value === true
       // 先落盘再应用：落盘失败时不会出现「已穿透但没有逃生热键」的死局
       await manager.updateSettings({ pet: { clickThrough: on } })
       pet.applyClickThrough(on)
+    } else if (action === 'metrics') {
+      const state = pet.getState()
+      return {
+        visible: pet.isOpen(),
+        clickThrough: state.clickThrough,
+        metrics: pet.getMetrics()
+      }
+    } else if (action === 'move') {
+      if (
+        typeof raw.x !== 'number' ||
+        typeof raw.y !== 'number' ||
+        !Number.isFinite(raw.x) ||
+        !Number.isFinite(raw.y)
+      ) {
+        throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '移动需要有限数字 x/y')
+      }
+      pet.moveTo(raw.x, raw.y)
+      const state = pet.getState()
+      return { visible: pet.isOpen(), clickThrough: state.clickThrough }
     } else {
       throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '未知的桌宠窗口动作')
     }

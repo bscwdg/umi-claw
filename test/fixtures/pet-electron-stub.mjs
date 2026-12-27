@@ -3,7 +3,19 @@
 
 export const screen = {
   getAllDisplays: () => globalThis.__petFakeDisplays ?? [primaryDisplay()],
-  getPrimaryDisplay: () => (globalThis.__petFakeDisplays ?? [primaryDisplay()])[0]
+  getPrimaryDisplay: () => (globalThis.__petFakeDisplays ?? [primaryDisplay()])[0],
+  getDisplayMatching(rect) {
+    const displays = globalThis.__petFakeDisplays ?? [primaryDisplay()]
+    return (
+      displays.find(
+        (display) =>
+          rect.x < display.bounds.x + display.bounds.width &&
+          rect.x + rect.width > display.bounds.x &&
+          rect.y < display.bounds.y + display.bounds.height &&
+          rect.y + rect.height > display.bounds.y
+      ) ?? displays[0]
+    )
+  }
 }
 
 function primaryDisplay() {
@@ -57,6 +69,16 @@ export class BrowserWindow {
 
   getPosition() {
     return [this.x, this.y]
+  }
+
+  getBounds() {
+    return { x: this.x, y: this.y, width: this.width, height: this.height }
+  }
+
+  setPosition(x, y) {
+    this.x = x
+    this.y = y
+    this.emit('move')
   }
 
   loadURL() {

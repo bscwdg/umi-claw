@@ -1,6 +1,13 @@
 <template>
   <div class="pet-root" :class="{ clickThrough }">
-    <div class="pet-drag drag-region">
+    <div
+      class="pet-drag"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerCancel"
+      @lostpointercapture="onPointerCancel"
+    >
       <CodexPetCanvas
         v-if="activePack && !codexFailed"
         v-show="!slotImage"
@@ -67,6 +74,19 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PetCanvas from './art/PetCanvas.vue'
 import CodexPetCanvas from './art/CodexPetCanvas.vue'
 import { PET_PORTRAIT_URL } from './pet/assets'
+import {
+  beginPetWindowFall,
+  beginPetWindowWalk,
+  choosePetWalkDirection,
+  createPetWindowMotion,
+  PET_WINDOW_MOTION_PRIORITY,
+  petWindowGroundY,
+  randomPetAutoWalkDelay,
+  randomPetWalkDuration,
+  stepPetWindowMotion,
+  type PetWindowMotionState,
+  type PetWindowRect
+} from './pet/windowPhysics'
 
 type FishVisualState = 'idle' | 'happy' | 'sleepy' | 'sulk' | 'eat' | 'caught'
 type AppearanceSlot = { kind: 'state'; state: FishVisualState } | { kind: 'emotion'; emotion: string }
@@ -90,6 +110,23 @@ type ActivePetPackView = {
   bytes: number
   importedAt: number
   dataUrl: string
+}
+type PetWindowMetricsView = {
+  bounds: PetWindowRect
+  workArea: PetWindowRect
+}
+interface PetWindowControlApi {
+  metrics?: () => Promise<PetWindowMetricsView | null>
+  move?: (x: number, y: number) => Promise<unknown> | undefined
+}
+interface PetWindowDragState {
+  pointerId: number
+  grabClientX: number
+  grabClientY: number
+  targetX: number
+  targetY: number
+  samples: Array<{ x: number; y: number; t: number }>
+  released: boolean
 }
 
 /** 当前心情/聊天情绪 → 上游动作名。这里只做展示层映射，不改变角色数值。 */
@@ -187,6 +224,25 @@ watch(hasUsablePack, (packActive) => {
   if (packActive) canvasReady.value = false
 })
 
+const PET_MOVE_INTERVAL_MS = 30
+const PET_DRAG_SAMPLE_MS = 120
+let petWindowMotion: PetWindowMotionState = createPetWindowMotion({
+  x: 0,
+  y: 0,
+  width: 280,
+  height: 330
+})
+let petWindowWidth = 280
+let petWindowHeight = 330
+let petWorkArea: PetWindowRect | null = null
+let petDrag: PetWindowDragState | null = null
+let petAutoWalkTimer: ReturnType<typeof setTimeout> | null = null
+let petMotionRaf = 0
+let petInteractionEpoch = 0
+let petMotionLastTs = 0
+let petDisposed = false
+let petLastMoveSent = { x: Number.NaN, y: Number.NaN, at: -Infinity }
+
 const visualState = computed<FishVisualState>(() => {
   if (emotionState.value) return emotionState.value
   const mood = state.value.mood || ''
@@ -208,7 +264,495 @@ function slotKey(slot: AppearanceSlot): string {
   return slot.kind === 'state' ? `state:${slot.state}` : `emotion:${slot.emotion}`
 }
 
+function requestPetFrame(callback: (now: number) => void): number {
+  if (typeof requestAnimationFrame === 'function') return requestAnimationFrame(callback)
+  return setTimeout(() => callback(performance.now()), 16) as unknown as number
+}
+
+function cancelPetFrame(id: number): void {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
+  else clearTimeout(id)
+}
+
+function stopPetMotionLoop(): void {
+  if (petMotionRaf) cancelPetFrame(petMotionRaf)
+  petMotionRaf = 0
+  petMotionLastTs = 0
+}
+
+function startPetMotionLoop(): void {
+  if (petMotionRaf || petDisposed || document.hidden) return
+  petMotionLastTs = 0
+  petMotionRaf = requestPetFrame(petMotionTick)
+}
+
+function clearPetAutoWalkTimer(): void {
+  if (petAutoWalkTimer) clearTimeout(petAutoWalkTimer)
+  petAutoWalkTimer = null
+}
+
+/**
+ * 桌宠专用 preload 的窗口控制面。主窗 preload 不再暴露窗口物理，这里用局部交叉类型
+ * 让渲染端仍能类型安全地访问 pet preload 注入的 window.metrics/move。
+ */
+function petWindowControl(): PetWindowControlApi | undefined {
+  const pet = window.api.character.pet as typeof window.api.character.pet & {
+    window?: PetWindowControlApi
+  }
+  return pet.window
+}
+
+function schedulePetAutoWalk(delay = randomPetAutoWalkDelay()): void {
+  if (petDisposed) return
+  clearPetAutoWalkTimer()
+  petAutoWalkTimer = setTimeout(() => {
+    petAutoWalkTimer = null
+    void maybeStartPetAutoWalk()
+  }, delay)
+}
+
+async function readPetWindowMetrics(): Promise<PetWindowMetricsView | null> {
+  try {
+    const metrics = await petWindowControl()?.metrics?.()
+    if (metrics?.bounds && metrics?.workArea) return metrics
+  } catch {
+    /* preload/主进程不可用时退回浏览器坐标系，至少主屏不阻塞 */
+  }
+  const currentScreen = window.screen as Screen & { availLeft?: number; availTop?: number }
+  if (!currentScreen) return null
+  const width = window.innerWidth || 280
+  const height = window.innerHeight || 330
+  const availWidth = currentScreen.availWidth || currentScreen.width
+  const availHeight = currentScreen.availHeight || currentScreen.height
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !availWidth || !availHeight) {
+    return null
+  }
+  const workArea: PetWindowRect = {
+    x: typeof currentScreen.availLeft === 'number' ? currentScreen.availLeft : 0,
+    y: typeof currentScreen.availTop === 'number' ? currentScreen.availTop : 0,
+    width: availWidth,
+    height: availHeight
+  }
+  return {
+    bounds: {
+      x: Number.isFinite(window.screenX) ? window.screenX : workArea.x,
+      y: Number.isFinite(window.screenY) ? window.screenY : workArea.y,
+      width,
+      height
+    },
+    workArea
+  }
+}
+
+function sendPetWindowMove(x: number, y: number): void {
+  const api = petWindowControl()
+  if (!api?.move) return
+  try {
+    const result = api.move(Math.round(x), Math.round(y))
+    if (result && typeof result.catch === 'function') {
+      void result.catch(() => undefined)
+    }
+  } catch {
+    /* 窗口已销毁/主进程退出时忽略，避免拖拽期间未处理异常 */
+  }
+}
+
+async function movePetWindowNow(x: number, y: number): Promise<void> {
+  const api = petWindowControl()
+  if (!api?.move) return
+  try {
+    await api.move(Math.round(x), Math.round(y))
+  } catch {
+    /* 窗口已销毁/主进程退出时忽略 */
+  }
+}
+
+function applyPetWindowMove(now: number, x: number, y: number, force = false): void {
+  const rx = Math.round(x)
+  const ry = Math.round(y)
+  if (!Number.isFinite(rx) || !Number.isFinite(ry)) return
+  if (rx === petLastMoveSent.x && ry === petLastMoveSent.y) return
+  if (
+    !force &&
+    Number.isFinite(petLastMoveSent.at) &&
+    now - petLastMoveSent.at < PET_MOVE_INTERVAL_MS
+  ) {
+    return
+  }
+  petLastMoveSent = { x: rx, y: ry, at: now }
+  sendPetWindowMove(rx, ry)
+}
+
+function petMotionTick(now: number): void {
+  petMotionRaf = 0
+  if (petDisposed) return
+  const dt = petMotionLastTs ? now - petMotionLastTs : 16
+  petMotionLastTs = now
+
+  if (petWindowMotion.mode === 'drag') {
+    if (petDrag) {
+      applyPetWindowMove(now, petDrag.targetX, petDrag.targetY)
+      petMotionRaf = requestPetFrame(petMotionTick)
+    } else {
+      petMotionLastTs = 0
+    }
+    return
+  }
+
+  if (petWindowMotion.mode === 'fall' || petWindowMotion.mode === 'walk') {
+    if (!petWorkArea) {
+      petMotionLastTs = 0
+      return
+    }
+    const direction = petWindowMotion.direction
+    const result = stepPetWindowMotion(
+      petWindowMotion,
+      dt,
+      petWorkArea,
+      petWindowWidth,
+      petWindowHeight
+    )
+    petWindowMotion = result.state
+    const ended = petWindowMotion.mode === 'idle'
+    applyPetWindowMove(now, petWindowMotion.x, petWindowMotion.y, ended)
+    if (result.events.landed) {
+      activePlayer()?.play('land', '', 1000, PET_WINDOW_MOTION_PRIORITY)
+      schedulePetAutoWalk()
+    } else if (result.events.walkEnded) {
+      activePlayer()?.play(
+        direction < 0 ? 'stop-left' : 'stop-right',
+        '',
+        420,
+        PET_WINDOW_MOTION_PRIORITY
+      )
+      schedulePetAutoWalk()
+    }
+    if (ended) petMotionLastTs = 0
+    else petMotionRaf = requestPetFrame(petMotionTick)
+    return
+  }
+
+  petMotionLastTs = 0
+}
+
+function rememberPetWindowMetrics(metrics: PetWindowMetricsView): void {
+  petWindowWidth = metrics.bounds.width
+  petWindowHeight = metrics.bounds.height
+  petWorkArea = metrics.workArea
+}
+
+/**
+ * 初始 24px 底部留白、旧存档、工作区变化或设置改尺寸都会让窗口不在地面。
+ * 自动散步只在贴地时启动，所以空闲时先主动落到地面；落地事件会重排散步计时。
+ */
+async function settlePetWindowToGround(): Promise<boolean> {
+  if (petDisposed || document.hidden || petWindowMotion.mode !== 'idle') return false
+  const epoch = petInteractionEpoch
+  const metrics = await readPetWindowMetrics()
+  if (
+    petDisposed ||
+    document.hidden ||
+    petWindowMotion.mode !== 'idle' ||
+    epoch !== petInteractionEpoch
+  ) {
+    return false
+  }
+  if (!metrics) return false
+  rememberPetWindowMetrics(metrics)
+  const ground = petWindowGroundY(metrics.workArea, metrics.bounds.height)
+  if (Math.abs(metrics.bounds.y - ground) <= 2) return false
+  clearPetAutoWalkTimer()
+  petWindowMotion = beginPetWindowFall(
+    { ...petWindowMotion, x: metrics.bounds.x, y: metrics.bounds.y },
+    0,
+    0
+  )
+  activePlayer()?.play('fall', '', 60_000, PET_WINDOW_MOTION_PRIORITY)
+  startPetMotionLoop()
+  return true
+}
+
+/**
+ * 设置事件后校正窗口物理几何：尺寸/工作区变了而窗口在走或下落时，旧缓存会让它
+ * 按旧地面继续。先停住动作，再从当前坐标重新落地；空闲时只做贴地校正。
+ */
+async function reconcilePetWindowGeometry(): Promise<void> {
+  if (petDisposed || document.hidden || petWindowMotion.mode === 'drag') return
+  const metrics = await readPetWindowMetrics()
+  if (petDisposed || document.hidden || String(petWindowMotion.mode) === 'drag') return
+  if (!metrics) return
+  const changed =
+    metrics.bounds.width !== petWindowWidth ||
+    metrics.bounds.height !== petWindowHeight ||
+    !petWorkArea ||
+    metrics.workArea.x !== petWorkArea.x ||
+    metrics.workArea.y !== petWorkArea.y ||
+    metrics.workArea.width !== petWorkArea.width ||
+    metrics.workArea.height !== petWorkArea.height
+  if (petWindowMotion.mode === 'walk' || petWindowMotion.mode === 'fall') {
+    if (!changed) return
+    stopPetMotionLoop()
+    clearPetAutoWalkTimer()
+    petWindowMotion = createPetWindowMotion({
+      x: metrics.bounds.x,
+      y: metrics.bounds.y,
+      width: metrics.bounds.width,
+      height: metrics.bounds.height
+    })
+    rememberPetWindowMetrics(metrics)
+    activePlayer()?.play('idle', '', 0, PET_WINDOW_MOTION_PRIORITY)
+    if (!(await settlePetWindowToGround()) && !petAutoWalkTimer) schedulePetAutoWalk()
+    return
+  }
+  if (petWindowMotion.mode === 'idle') {
+    rememberPetWindowMetrics(metrics)
+    const settling = await settlePetWindowToGround()
+    if (!settling && !petAutoWalkTimer) schedulePetAutoWalk()
+  }
+}
+
+async function maybeStartPetAutoWalk(): Promise<void> {
+  if (petDisposed || document.hidden || petWindowMotion.mode !== 'idle') return
+  const player = activePlayer()
+  const epoch = petInteractionEpoch
+  const metrics = await readPetWindowMetrics()
+  if (
+    petDisposed ||
+    document.hidden ||
+    petWindowMotion.mode !== 'idle' ||
+    epoch !== petInteractionEpoch
+  ) {
+    return
+  }
+  if (!metrics) {
+    schedulePetAutoWalk()
+    return
+  }
+  rememberPetWindowMetrics(metrics)
+  const ground = petWindowGroundY(metrics.workArea, metrics.bounds.height)
+  if (Math.abs(metrics.bounds.y - ground) > 2) {
+    // 没有收到设置/可见性事件的静默工作区变化：先落地，落地 tick 会重排下次散步。
+    clearPetAutoWalkTimer()
+    petWindowMotion = beginPetWindowFall(
+      { ...petWindowMotion, x: metrics.bounds.x, y: metrics.bounds.y },
+      0,
+      0
+    )
+    activePlayer()?.play('fall', '', 60_000, PET_WINDOW_MOTION_PRIORITY)
+    startPetMotionLoop()
+    return
+  }
+  const direction = choosePetWalkDirection(
+    metrics.bounds.x,
+    metrics.workArea,
+    metrics.bounds.width
+  )
+  if (direction === 0) {
+    schedulePetAutoWalk()
+    return
+  }
+  const duration = randomPetWalkDuration()
+  if (
+    player &&
+    !player.play(direction < 0 ? 'left' : 'right', '', duration, PET_WINDOW_MOTION_PRIORITY)
+  ) {
+    schedulePetAutoWalk()
+    return
+  }
+  petWindowMotion = beginPetWindowWalk(
+    { ...petWindowMotion, x: metrics.bounds.x, y: metrics.bounds.y },
+    direction,
+    duration,
+    metrics.workArea,
+    metrics.bounds.width,
+    metrics.bounds.height
+  )
+  startPetMotionLoop()
+}
+
+function preparePetForInteraction(): void {
+  petInteractionEpoch += 1
+  clearPetAutoWalkTimer()
+  if (petWindowMotion.mode === 'walk') {
+    const direction = petWindowMotion.direction
+    petWindowMotion = {
+      ...petWindowMotion,
+      mode: 'idle',
+      direction: 0,
+      walkRemainingMs: 0
+    }
+    stopPetMotionLoop()
+    activePlayer()?.play(
+      direction < 0 ? 'stop-left' : 'stop-right',
+      '',
+      420,
+      PET_WINDOW_MOTION_PRIORITY
+    )
+  } else if (petWindowMotion.mode === 'idle') {
+    activePlayer()?.play('idle', '', 0, PET_WINDOW_MOTION_PRIORITY)
+  }
+  if (petWindowMotion.mode === 'idle') schedulePetAutoWalk()
+}
+
+function onPetWindowVisibility(): void {
+  if (document.hidden) {
+    clearPetAutoWalkTimer()
+    return
+  }
+  if (petWindowMotion.mode === 'drag') {
+    startPetMotionLoop()
+    return
+  }
+  if (petWindowMotion.mode === 'walk' || petWindowMotion.mode === 'fall') {
+    void reconcilePetWindowGeometry().then(() => {
+      if (petWindowMotion.mode === 'walk' || petWindowMotion.mode === 'fall') {
+        startPetMotionLoop()
+      }
+    })
+    return
+  }
+  if (petWindowMotion.mode === 'idle') {
+    void settlePetWindowToGround().then((settling) => {
+      if (!settling && !petAutoWalkTimer) schedulePetAutoWalk()
+    })
+  }
+}
+
+function samplePetDrag(drag: PetWindowDragState, event: PointerEvent): void {
+  drag.samples.push({ x: event.screenX, y: event.screenY, t: event.timeStamp })
+  const cutoff = event.timeStamp - PET_DRAG_SAMPLE_MS
+  while (drag.samples.length > 1 && drag.samples[0].t < cutoff) drag.samples.shift()
+}
+
+function petDragVelocity(
+  drag: PetWindowDragState,
+  now: number
+): { vx: number; vy: number } {
+  const recent = drag.samples.filter((sample) => now - sample.t <= PET_DRAG_SAMPLE_MS)
+  if (recent.length < 2) return { vx: 0, vy: 0 }
+  const first = recent[0]
+  const last = recent[recent.length - 1]
+  const elapsed = last.t - first.t
+  if (elapsed <= 0) return { vx: 0, vy: 0 }
+  return {
+    vx: ((last.x - first.x) / elapsed) * 1000,
+    vy: ((last.y - first.y) / elapsed) * 1000
+  }
+}
+
+async function finishPetDrag(drag: PetWindowDragState, vx: number, vy: number): Promise<void> {
+  if (petDisposed || petDrag !== drag) return
+  // 最后一次 pointermove 可能被 30ms 节流吞掉；松手前先把窗口落到最终目标，
+  // 再读 metrics，否则快速跨屏松手会拿旧显示器工作区把窗口夹回原屏。
+  await movePetWindowNow(drag.targetX, drag.targetY)
+  const metrics = await readPetWindowMetrics()
+  if (petDisposed || petDrag !== drag) return
+  petDrag = null
+  if (!metrics) {
+    petWindowMotion = {
+      ...petWindowMotion,
+      mode: 'idle',
+      direction: 0,
+      walkRemainingMs: 0
+    }
+    stopPetMotionLoop()
+    schedulePetAutoWalk()
+    return
+  }
+  petWindowWidth = metrics.bounds.width
+  petWindowHeight = metrics.bounds.height
+  petWorkArea = metrics.workArea
+  petWindowMotion = beginPetWindowFall(
+    { ...petWindowMotion, x: drag.targetX, y: drag.targetY },
+    vx,
+    vy
+  )
+  activePlayer()?.play('fall', '', 60_000, PET_WINDOW_MOTION_PRIORITY)
+  startPetMotionLoop()
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (petDisposed || event.button !== 0 || petDrag) return
+  const target = event.target as Element | null
+  if (target?.closest?.('.no-drag')) return
+  const current = event.currentTarget as HTMLElement | null
+  try {
+    current?.setPointerCapture?.(event.pointerId)
+  } catch {
+    /* 合成事件/环境不支持 capture 时仍可继续 */
+  }
+  clearPetAutoWalkTimer()
+  petDrag = {
+    pointerId: event.pointerId,
+    grabClientX: event.clientX,
+    grabClientY: event.clientY,
+    targetX: event.screenX - event.clientX,
+    targetY: event.screenY - event.clientY,
+    samples: [{ x: event.screenX, y: event.screenY, t: event.timeStamp }],
+    released: false
+  }
+  petWindowMotion = {
+    ...petWindowMotion,
+    mode: 'drag',
+    direction: 0,
+    walkRemainingMs: 0
+  }
+  petLastMoveSent = { x: Number.NaN, y: Number.NaN, at: -Infinity }
+  activePlayer()?.play('drag', '', 60_000, PET_WINDOW_MOTION_PRIORITY)
+  startPetMotionLoop()
+  event.preventDefault()
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!petDrag || petDrag.released || event.pointerId !== petDrag.pointerId) return
+  petDrag.targetX = event.screenX - petDrag.grabClientX
+  petDrag.targetY = event.screenY - petDrag.grabClientY
+  samplePetDrag(petDrag, event)
+}
+
+function releasePetPointer(event: PointerEvent): void {
+  const current = event.currentTarget as HTMLElement | null
+  try {
+    current?.releasePointerCapture?.(event.pointerId)
+  } catch {
+    /* 已释放 */
+  }
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (!petDrag || petDrag.released || event.pointerId !== petDrag.pointerId) return
+  const drag = petDrag
+  drag.released = true
+  drag.targetX = event.screenX - drag.grabClientX
+  drag.targetY = event.screenY - drag.grabClientY
+  samplePetDrag(drag, event)
+  const velocity = petDragVelocity(drag, event.timeStamp)
+  releasePetPointer(event)
+  void finishPetDrag(drag, velocity.vx, velocity.vy)
+}
+
+function onPointerCancel(event: PointerEvent): void {
+  if (!petDrag || petDrag.released || event.pointerId !== petDrag.pointerId) return
+  const drag = petDrag
+  drag.released = true
+  releasePetPointer(event)
+  void finishPetDrag(drag, 0, 0)
+}
+
+function onPetWindowBlur(): void {
+  if (!petDrag || petDrag.released) return
+  const drag = petDrag
+  drag.released = true
+  void finishPetDrag(drag, 0, 0)
+}
+
 onMounted(async () => {
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onPetWindowVisibility)
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('blur', onPetWindowBlur)
+  }
   offEvent = window.api.character.onEvent(async (event) => {
     const typed = event as CharacterEvent | null
     // 主动消息/解锁提示：桌宠上冒泡
@@ -221,10 +765,17 @@ onMounted(async () => {
       await reloadAppearance()
       return
     }
+    if (typed && typed.type === 'settings') {
+      // 尺寸/可见性等设置变化后重新对齐地面，否则自动散步的贴地门槛会永久挡住散步。
+      await refresh()
+      await reconcilePetWindowGeometry()
+      return
+    }
     if (typed && typed.type === 'reset') {
       // 删除全部即便在渠道 CLI 阶段失败，KV 也已被 store.reset 清空；必须重新读当前形象/宠物包。
       await refresh()
       await reloadAppearance()
+      await reconcilePetWindowGeometry()
       return
     }
     await refresh()
@@ -248,9 +799,20 @@ onMounted(async () => {
   })
   await refresh()
   await reloadAppearance()
+  if (!(await settlePetWindowToGround())) schedulePetAutoWalk()
 })
 
 onBeforeUnmount(() => {
+  petDisposed = true
+  clearPetAutoWalkTimer()
+  stopPetMotionLoop()
+  petDrag = null
+  if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('visibilitychange', onPetWindowVisibility)
+  }
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('blur', onPetWindowBlur)
+  }
   offEvent?.()
   offEvent = null
   offEmotion?.()
@@ -376,10 +938,12 @@ function onCodexFailed(): void {
 }
 
 async function onPat(): Promise<void> {
+  preparePetForInteraction()
   await applyInteraction('pat', 'pet')
 }
 
 async function onFeed(): Promise<void> {
+  preparePetForInteraction()
   await applyInteraction('feed', 'feed')
 }
 
@@ -399,6 +963,7 @@ async function applyInteraction(kind: 'pat' | 'feed', localKind: 'pet' | 'feed')
 }
 
 async function onHide(): Promise<void> {
+  preparePetForInteraction()
   try {
     // 与右键菜单「收起」一致：持久化可见性，避免任意设置变更后弹回来
     await window.api.character.settings.set({ pet: { visible: false } } as never)
@@ -444,6 +1009,8 @@ function showBubble(text: string, duration = 6000): void {
   width: 100%;
   height: 100%;
   position: relative;
+  cursor: grab;
+  touch-action: none;
 }
 .fish-wrap {
   width: 100%;

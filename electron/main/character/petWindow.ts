@@ -11,6 +11,11 @@ import { resolvePetWindowBounds, type CharacterPetState } from './types'
 
 export type PetMenuAction = 'chat' | 'settings' | 'quiet' | 'hide'
 
+export interface PetWindowMetrics {
+  bounds: { x: number; y: number; width: number; height: number }
+  workArea: { x: number; y: number; width: number; height: number }
+}
+
 export interface PetWindowOptions {
   preloadPath: string
   /** 开发态渲染端地址（ELECTRON_RENDERER_URL） */
@@ -52,6 +57,60 @@ export class PetWindowController {
 
   getState(): CharacterPetState {
     return { ...this.state }
+  }
+
+  /** 物理/拖拽需要的当前窗口 bounds 与所在屏工作区（DIP）。 */
+  getMetrics(): PetWindowMetrics | null {
+    const win = this.win
+    if (!win || win.isDestroyed()) return null
+    const bounds = win.getBounds()
+    const display = screen.getDisplayMatching(bounds)
+    return {
+      bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      workArea: {
+        x: display.workArea.x,
+        y: display.workArea.y,
+        width: display.workArea.width,
+        height: display.workArea.height
+      }
+    }
+  }
+
+  /**
+   * 桌宠渲染端拖拽/落下/散步时移动窗口。故意清掉 programmaticTarget，
+   * 让后续 move 事件走「用户移动」分支：更新内存坐标、标 dirty、800ms 后落库。
+   */
+  moveTo(x: number, y: number): boolean {
+    const win = this.win
+    if (!win || win.isDestroyed()) return false
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false
+    if (this.programmaticTargetTimer) {
+      clearTimeout(this.programmaticTargetTimer)
+      this.programmaticTargetTimer = null
+    }
+    this.programmaticTarget = null
+    let targetX = Math.round(x)
+    let targetY = Math.round(y)
+    // 拖拽可能跨屏，不能按当前屏夹；但至少把窗口顶边限制在所有显示器并集内，
+    // 防止渲染端/异常输入把窗口 setPosition 到虚拟桌面外。
+    const displays = screen.getAllDisplays()
+    if (displays.length) {
+      const bounds = win.getBounds()
+      const minX = Math.min(...displays.map((display) => display.bounds.x))
+      const minY = Math.min(...displays.map((display) => display.bounds.y))
+      const maxRight = Math.max(
+        ...displays.map((display) => display.bounds.x + display.bounds.width)
+      )
+      const maxBottom = Math.max(
+        ...displays.map((display) => display.bounds.y + display.bounds.height)
+      )
+      const maxX = Math.max(minX, maxRight - bounds.width)
+      const maxY = Math.max(minY, maxBottom - bounds.height)
+      targetX = Math.min(Math.max(targetX, minX), maxX)
+      targetY = Math.min(Math.max(targetY, minY), maxY)
+    }
+    win.setPosition(targetX, targetY)
+    return true
   }
 
   /** 是否有尚未确认落库的用户拖动位置；删除/重置数据后必须为 false。 */

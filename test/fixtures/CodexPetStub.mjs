@@ -8,7 +8,8 @@ export default defineComponent({
     active: { type: Boolean, default: true }
   },
   emits: ['bubble', 'failed', 'ready'],
-  setup(props, { emit }) {
+  setup(props, { emit, expose }) {
+    expose({ interact: () => true, play: () => true, setMode: () => true })
     onMounted(() => {
       globalThis.__codexPetStubMounts = (globalThis.__codexPetStubMounts || 0) + 1
       if (globalThis.__codexPetStubMode === 'fail') emit('failed')

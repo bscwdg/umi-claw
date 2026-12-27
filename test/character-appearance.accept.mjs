@@ -3,7 +3,9 @@
 // 打真源码 electron/main/character/{petAppearance,petPack}.ts 与 src/character/pet/{motion,behavior,assets,codex}.ts：
 // 六态槽位、情绪上限、魔数/大小/格式校验、旧单张形象兼容（双向）、pack.json 坏数据降级、
 // 路径穿越/原型键/非法槽位拒绝、删槽位原子性、懒加载预览、动作/行为采样与 IPC/preload/UI 接线锁；
-// A19-A24 覆盖 Codex V1/V2 宠物包校验/存储/当前包/帧表/优先级/失败回退与删除全部行为清理。
+// A19-A24 覆盖 Codex V1/V2 宠物包校验/存储/当前包/帧表/优先级/失败回退与删除全部行为清理；
+// A25-A33 覆盖窗口拖拽/落下回弹/自动散步纯物理、控制器移动/夹取、指针事件链、
+// 60–110s 定时、初始非贴地/设置改尺寸/工作区变化贴地、快速跨屏松手与动作优先级。
 //
 // 用法：node test/character-appearance.accept.mjs
 
@@ -11,7 +13,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, sy
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { deflateSync } from 'node:zlib'
-import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, tmpDir, writeJson } from './_lib.mjs'
+import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, tmpDir, waitFor, writeJson } from './_lib.mjs'
 import { compileVuePage, mountPage, serialize, writeStubs } from './_ui.mjs'
 
 const mod = await import(
@@ -37,6 +39,9 @@ const codexMod = await import(
 )
 const petUserDataMod = await import(
   pathToFileURL(bundleEntry('electron/main/character/petUserData.ts', 'character-pet-user-data.mjs')).href
+)
+const windowPhysicsMod = await import(
+  pathToFileURL(bundleEntry('src/character/pet/windowPhysics.ts', 'pet-window-physics.mjs')).href
 )
 
 const {
@@ -80,6 +85,16 @@ const {
   codexLookDegrees
 } = codexMod
 const { clearPetUserDataForScope } = petUserDataMod
+const {
+  beginPetWindowFall,
+  beginPetWindowWalk,
+  choosePetWalkDirection,
+  createPetWindowMotion,
+  petWindowGroundY,
+  randomPetAutoWalkDelay,
+  randomPetWalkDuration,
+  stepPetWindowMotion
+} = windowPhysicsMod
 
 const r = new Recorder('character-appearance')
 const root = join(tmpDir, 'appearance-' + process.pid)
@@ -633,6 +648,15 @@ await r.check('A12', '接线锁：petWindow 入口、只读形象 preload、开�
   }
   assert(!petPreloadSrc.includes('character:pet:appearance:import-slot'), '桌宠窗口不得有写形象槽位能力')
   assert(!petPreloadSrc.includes('character:pet:appearance:remove-slot'), '桌宠窗口不得有删形象槽位能力')
+  assert(
+    petPreloadSrc.includes("action: 'metrics'") && petPreloadSrc.includes("action: 'move'"),
+    '桌宠 preload 暴露窗口物理 metrics/move'
+  )
+  const mainPreloadSrc = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
+  assert(
+    !mainPreloadSrc.includes("action: 'metrics'") && !mainPreloadSrc.includes("action: 'move'"),
+    '主窗 preload 不额外暴露窗口物理控制'
+  )
 
   const settingsSrc = readFileSync(join(repoRoot, 'src', 'character', 'CharacterSettings.vue'), 'utf8')
   assert(!/v-model="draft\.pet\.visible"[^>]*disabled/.test(settingsSrc), '显示桌宠已解禁')
@@ -648,6 +672,37 @@ await r.check('A12', '接线锁：petWindow 入口、只读形象 preload、开�
   const petWindowSrc = readFileSync(join(repoRoot, 'src', 'character', 'PetWindow.vue'), 'utf8')
   assert(petWindowSrc.includes('PetCanvas'), '桌宠窗口使用开源动作渲染')
   assert(!petWindowSrc.includes('FishState'), '桌宠窗口不再引用自绘形象')
+  assert(!petWindowSrc.includes('drag-region'), '桌宠窗口导出 drag-region，指针交给自定义物理')
+  assert(petWindowSrc.includes('@pointerdown="onPointerDown"'), '桌宠窗口自己处理拖拽')
+  for (const fn of [
+    'createPetWindowMotion',
+    'beginPetWindowFall',
+    'beginPetWindowWalk',
+    'stepPetWindowMotion',
+    'schedulePetAutoWalk',
+    'randomPetAutoWalkDelay'
+  ]) {
+    assert(petWindowSrc.includes(fn), `桌宠窗口接入物理 ${fn}`)
+  }
+  assert(petWindowSrc.includes('PET_WINDOW_MOTION_PRIORITY'), '物理动作使用低仲裁优先级')
+  assert(petWindowSrc.includes('touch-action: none'), '指针拖拽禁用浏览器触摸手势')
+  const windowPhysicsSrc = readFileSync(
+    join(repoRoot, 'src', 'character', 'pet', 'windowPhysics.ts'),
+    'utf8'
+  )
+  assert(
+    windowPhysicsSrc.includes('export const PET_WINDOW_MOTION_PRIORITY = 75'),
+    '物理优先级低于摸/喂互动且高于日常动作'
+  )
+  const codexCanvasSrc = readFileSync(
+    join(repoRoot, 'src', 'character', 'art', 'CodexPetCanvas.vue'),
+    'utf8'
+  )
+  assert(
+    codexCanvasSrc.includes("window.addEventListener('pointermove', onPointerMove)"),
+    '解除 drag-region 后 Codex 播放器消费窗口指针'
+  )
+  assert(codexCanvasSrc.includes('codexLookCell'), 'Codex V2 朝向绘制接入')
   const controllerSrc = readFileSync(
     join(repoRoot, 'electron', 'main', 'character', 'petWindow.ts'),
     'utf8'
@@ -658,10 +713,16 @@ await r.check('A12', '接线锁：petWindow 入口、只读形象 preload、开�
   )
   assert(controllerSrc.includes("win.on('move'"), '拖拽中实时更新位置，落库仍防抖')
   assert(controllerSrc.includes('programmaticTarget'), '内部 setBounds 触发的 move 按目标坐标屏蔽')
+  assert(controllerSrc.includes('getMetrics(): PetWindowMetrics | null'), '控制器提供 metrics')
+  assert(controllerSrc.includes('moveTo(x: number, y: number): boolean'), '控制器提供物理 moveTo')
   const ipcSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'ipc.ts'), 'utf8')
   assert(
     ipcSrc.includes('pet.applyState({ x: next.x, y: next.y, saved: true })'),
     '位置 IPC 保存后同步 saved=true'
+  )
+  assert(
+    ipcSrc.includes("action === 'metrics'") && ipcSrc.includes("action === 'move'"),
+    '窗口通道接受 metrics/move 动作'
   )
   return '接线与解禁 ✓'
 })
@@ -1587,6 +1648,787 @@ await r.check('A24', '删除全部用户形象/宠物包：真实目录清理、
   assertEq(kvFailed, 2, '两处 KV 都尝试清理')
   assertEq(clearedOnKvFailure, 1, 'KV 失败仍通知桌宠')
   return '删除全部清理有行为级证据 ✓'
+})
+
+await r.check('A25', '窗口物理纯函数：重力/回弹/落地/顶部反弹/散步与边界', () => {
+  const area = { x: 100, y: 50, width: 900, height: 700 }
+  const width = 280
+  const height = 330
+  const ground = petWindowGroundY(area, height)
+  assertEq(ground, 420, '工作区地面按窗口高度计算')
+  assertEq(
+    petWindowGroundY({ x: 100, y: 50, width: 900, height: 200 }, height),
+    50,
+    '工作区比窗口矮时地面贴顶'
+  )
+
+  let state = beginPetWindowFall(
+    createPetWindowMotion({ x: 300, y: 100, width, height }),
+    0,
+    0
+  )
+  let bounced = false
+  let landed = false
+  for (let i = 0; i < 600 && state.mode !== 'idle'; i += 1) {
+    const result = stepPetWindowMotion(state, 16, area, width, height)
+    state = result.state
+    bounced = bounced || result.events.bounced
+    landed = landed || result.events.landed
+    assert(state.y <= ground + 0.001, '任何一帧都不穿过地面')
+  }
+  assertEq(state.mode, 'idle', '重力落地后回 idle')
+  assertEq(state.y, ground, '落地贴住工作区底边')
+  assertEq(state.onGround, true, '落地标记')
+  assert(landed, 'landed 事件')
+  assert(bounced, '至少发生一次回弹')
+
+  const fast = beginPetWindowFall(
+    createPetWindowMotion({ x: 300, y: ground - 10, width, height }),
+    0,
+    2000
+  )
+  const fastStep = stepPetWindowMotion(fast, 50, area, width, height)
+  assertEq(fastStep.state.y, ground, '高速落地也夹到地面')
+  assert(fastStep.state.vy < 0, '高速落地转为向上回弹')
+
+  const top = beginPetWindowFall(
+    createPetWindowMotion({ x: 300, y: area.y + 20, width, height }),
+    0,
+    -1200
+  )
+  const topStep = stepPetWindowMotion(top, 50, area, width, height)
+  assert(topStep.events.hitTop, '顶部反弹事件')
+  assert(topStep.state.y >= area.y, '不越过工作区顶边')
+  assert(topStep.state.vy > 0, '顶部碰撞后转为下落')
+
+  const belowGround = beginPetWindowFall(
+    createPetWindowMotion({ x: 300, y: ground + 60, width, height }),
+    0,
+    -1200
+  )
+  const belowStep = stepPetWindowMotion(belowGround, 16, area, width, height)
+  assertEq(belowStep.state.y, ground, '地面下方上甩先夹到地面')
+  assert(belowStep.state.vy < 0, '地面下方上甩保留向上速度')
+  assertEq(belowStep.state.mode, 'fall', '上甩后仍按物理轨迹继续')
+
+  let walk = beginPetWindowWalk(
+    createPetWindowMotion({ x: 300, y: ground, width, height }),
+    1,
+    500,
+    area,
+    width,
+    height
+  )
+  let walkEvents = null
+  for (let i = 0; i < 40 && walk.mode === 'walk'; i += 1) {
+    const result = stepPetWindowMotion(walk, 16, area, width, height)
+    walk = result.state
+    walkEvents = result.events
+  }
+  assertEq(walk.mode, 'idle', '散步时长结束回 idle')
+  assert(walk.x > 300, '向右散步改变 x')
+  assertEq(walk.y, ground, '散步贴地')
+  assert(walkEvents?.walkEnded, '散步结束事件')
+
+  const slowWalk = beginPetWindowWalk(
+    createPetWindowMotion({ x: 300, y: ground, width, height }),
+    1,
+    1000,
+    area,
+    width,
+    height
+  )
+  const slowStep = stepPetWindowMotion(slowWalk, 1000, area, width, height)
+  assert(Math.abs(slowStep.state.x - (300 + 72 * 0.05)) < 0.001, '大 dt 只走 50ms')
+  assertEq(slowStep.state.walkRemainingMs, 950, '散步剩余时间按截断 dt 扣')
+
+  const edge = beginPetWindowWalk(
+    createPetWindowMotion({ x: 719, y: ground, width, height }),
+    1,
+    5000,
+    area,
+    width,
+    height
+  )
+  const edgeStep = stepPetWindowMotion(edge, 16, area, width, height)
+  assertEq(edgeStep.state.x, area.x + area.width - width, '撞右边界夹住')
+  assert(edgeStep.events.hitEdge && edgeStep.events.walkEnded, '撞边结束散步')
+
+  assertEq(choosePetWalkDirection(area.x, area, width), 1, '贴左边界向右走')
+  assertEq(choosePetWalkDirection(area.x + area.width - width, area, width), -1, '贴右边界向左走')
+  assertEq(choosePetWalkDirection(500, area, width, () => 0), -1, '中间向左')
+  assertEq(choosePetWalkDirection(500, area, width, () => 0.99), 1, '中间向右')
+  const walkMin = randomPetWalkDuration(() => 0)
+  const walkMax = randomPetWalkDuration(() => 0.999)
+  assert(walkMin >= 2600 && walkMax <= 5200, '散步时长范围')
+  const autoMin = randomPetAutoWalkDelay(() => 0)
+  const autoMax = randomPetAutoWalkDelay(() => 0.999)
+  assert(autoMin >= 60000 && autoMax <= 110000, '自动散步间隔范围')
+  return '窗口物理纯函数 ✓'
+})
+
+await r.check('A26', '桌宠控制器：metrics 与 moveTo 走用户移动/落库路径', async () => {
+  const stubPath = join(repoRoot, 'test', 'fixtures', 'pet-electron-stub.mjs').replace(/\\/g, '/')
+  const controllerMod = await import(
+    pathToFileURL(
+      bundleEntry('electron/main/character/petWindow.ts', 'pet-window-controller-physics.mjs', {
+        alias: [`electron=${stubPath}`]
+      })
+    ).href
+  )
+  const { PetWindowController } = controllerMod
+  globalThis.__petFakeDisplays = [
+    {
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1050 }
+    }
+  ]
+  globalThis.__petFakeWindows = []
+  const saves = []
+  const controller = new PetWindowController({
+    preloadPath: 'test-preload.js',
+    prodRendererUrl: 'app://renderer/index.html#/character-pet',
+    initialState: {
+      x: 0,
+      y: 0,
+      width: 280,
+      height: 330,
+      clickThrough: false,
+      visible: true,
+      saved: false
+    },
+    onPositionChange: (x, y) => {
+      saves.push([x, y])
+      return Promise.resolve()
+    },
+    onAction: () => undefined
+  })
+  controller.show()
+  const initial = controller.getMetrics()
+  assert(initial, '窗口打开后有 metrics')
+  assertEq(initial.bounds.x, 1616, 'metrics 初始 x')
+  assertEq(initial.bounds.y, 696, 'metrics 初始 y')
+  assertEq(initial.workArea.height, 1050, 'metrics 带工作区')
+
+  controller.applyState({ width: 340, height: 400 })
+  const moved = controller.getMetrics()
+  assertEq(moved?.bounds.width, 340, '尺寸变化进入 metrics')
+  assertEq(moved?.bounds.x, 1556, '尺寸变化后的 x')
+
+  // 用与程序化目标不同的坐标，避免“同坐标 setPosition 不一定触发 move”的假阳性
+  assertEq(controller.moveTo(1500, 600), true, 'moveTo 接收有限坐标')
+  assertEq(controller.isPositionDirty(), true, 'moveTo 标用户移动 dirty')
+  assertEq(controller.getState().x, 1500, 'moveTo 后 state.x')
+  await new Promise((resolve) => setTimeout(resolve, 950))
+  assertEq(JSON.stringify(saves), JSON.stringify([[1500, 600]]), 'moveTo 防抖后落库')
+  assertEq(controller.isPositionDirty(), false, '落库后清 dirty')
+  assertEq(controller.moveTo(Number.NaN, 1), false, '非法坐标拒绝')
+  // 多屏拖拽允许跨屏，但不能把窗口顶边甩出所有显示器并集。
+  globalThis.__petFakeDisplays = [
+    {
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1050 }
+    },
+    {
+      bounds: { x: 1920, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 1920, y: 0, width: 1920, height: 1050 }
+    }
+  ]
+  assertEq(controller.moveTo(999999, 999999), true, '越界坐标仍接收')
+  const clampedHigh = controller.getMetrics()
+  assertEq(
+    `${clampedHigh?.bounds.x},${clampedHigh?.bounds.y}`,
+    '3500,680',
+    'moveTo 夹到所有显示器并集'
+  )
+  assertEq(controller.moveTo(-999999, -999999), true, '负坐标仍接收')
+  const clampedLow = controller.getMetrics()
+  assertEq(`${clampedLow?.bounds.x},${clampedLow?.bounds.y}`, '0,0', '负坐标夹到并集左上')
+  controller.close()
+  assertEq(controller.getMetrics(), null, '关闭后无 metrics')
+  delete globalThis.__petFakeDisplays
+  delete globalThis.__petFakeWindows
+  return '控制器 metrics/moveTo ✓'
+})
+
+await r.check('A27', 'PetWindow 指针拖拽/松手落下：真实事件 handlers 调用窗口 move', async () => {
+  function* walk(node) {
+    if (!node) return
+    yield node
+    for (const child of node.children ?? []) yield* walk(child)
+  }
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-physics', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs'),
+      './art/CodexPetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'CodexPetStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const moves = []
+  const emptyPack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  const api = {
+    character: {
+      onEvent: () => () => {},
+      onEmotion: () => () => {},
+      status: async () => ({ enabled: true, ready: true, storeReady: true, chatGen: 0 }),
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      interact: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      pet: {
+        hide: async () => {},
+        window: {
+          metrics: async () => ({
+            bounds: { x: 1616, y: 720, width: 280, height: 330 },
+            workArea: { x: 0, y: 0, width: 1920, height: 1050 }
+          }),
+          move: async (x, y) => {
+            moves.push([x, y])
+          }
+        },
+        pack: { active: async () => null },
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => emptyPack,
+          previewSlot: async () => null
+        }
+      }
+    }
+  }
+  const mounted = await mountPage(pageMod.default, { api, flush: 30 })
+  if (mounted.mountError) throw new Error('PetWindow 物理挂载异常: ' + mounted.mountError.message)
+  let dragNode = null
+  for (const node of walk(mounted.root)) {
+    if (String(node.props?.class ?? '').includes('pet-drag')) {
+      dragNode = node
+      break
+    }
+  }
+  assert(dragNode, '找到 pet-drag 节点')
+  assert(
+    [...walk(mounted.root)].some((node) =>
+      String(node.props?.class ?? '').includes('no-drag')
+    ),
+    '按钮/气泡 no-drag 区域实际存在'
+  )
+  assert(typeof dragNode.props.onPointerdown === 'function', '指针 down 已接线')
+  assert(typeof dragNode.props.onPointermove === 'function', '指针 move 已接线')
+  assert(typeof dragNode.props.onPointerup === 'function', '指针 up 已接线')
+
+  const captureTarget = {
+    setPointerCapture() {},
+    releasePointerCapture() {}
+  }
+  const eventTarget = { closest: () => null }
+  const makeEvent = (type, screenX, screenY, timeStamp) => ({
+    type,
+    button: 0,
+    pointerId: 1,
+    clientX: 100,
+    clientY: 100,
+    screenX,
+    screenY,
+    timeStamp,
+    currentTarget: captureTarget,
+    target: eventTarget,
+    preventDefault() {}
+  })
+  dragNode.props.onPointerdown({
+    ...makeEvent('pointerdown', 1716, 796, 900),
+    target: { closest: () => ({}) }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  assertEq(moves.length, 0, '按钮/气泡 no-drag 区域不启动拖拽')
+  dragNode.props.onPointerdown(makeEvent('pointerdown', 1716, 796, 1000))
+  await waitFor(() => moves.some(([x, y]) => x === 1616 && y === 696), {
+    timeout: 1500,
+    label: '拖拽按下后发送窗口移动'
+  })
+  dragNode.props.onPointermove(makeEvent('pointermove', 1600, 500, 1100))
+  await waitFor(() => moves.some(([x, y]) => x === 1500 && y === 400), {
+    timeout: 1500,
+    label: '指针移动后窗口跟到目标'
+  })
+  dragNode.props.onPointerup(makeEvent('pointerup', 1600, 500, 1200))
+  await waitFor(() => moves.some(([x, y]) => x === 1500 && y === 720), {
+    timeout: 2500,
+    label: '松手后重力落到工作区底边'
+  })
+  assert(
+    moves.some(([x, y]) => x === 1500 && y < 720),
+    '重力落下曾经有中间位置'
+  )
+  mounted.app?.unmount()
+  return 'PetWindow 拖拽/落下事件链 ✓'
+})
+
+await r.check('A28', 'PetWindow 自动散步：60–110s 定时器到点走起来，仍贴地移动', async () => {
+  function* walk(node) {
+    if (!node) return
+    yield node
+    for (const child of node.children ?? []) yield* walk(child)
+  }
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-autowalk', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs'),
+      './art/CodexPetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'CodexPetStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const moves = []
+  const emptyPack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  const api = {
+    character: {
+      onEvent: () => () => {},
+      onEmotion: () => () => {},
+      status: async () => ({ enabled: true, ready: true, storeReady: true, chatGen: 0 }),
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      interact: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      pet: {
+        hide: async () => {},
+        window: {
+          metrics: async () => ({
+            bounds: { x: 960, y: 720, width: 280, height: 330 },
+            workArea: { x: 0, y: 0, width: 1920, height: 1050 }
+          }),
+          move: async (x, y) => {
+            moves.push([x, y])
+          }
+        },
+        pack: { active: async () => null },
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => emptyPack,
+          previewSlot: async () => null
+        }
+      }
+    }
+  }
+  const realSetTimeout = globalThis.setTimeout
+  const autoWalkTimers = []
+  let mounted = null
+  try {
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof ms === 'number' && ms >= 60_000) {
+        autoWalkTimers.push({ fn, ms })
+        return 0
+      }
+      return realSetTimeout(fn, ms, ...args)
+    }
+    mounted = await mountPage(pageMod.default, { api, flush: 30 })
+    if (mounted.mountError) throw new Error('自动散步挂载异常: ' + mounted.mountError.message)
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+  assert(autoWalkTimers.length >= 1, '挂载后注册了 60–110s 自动散步定时器')
+  assert(
+    autoWalkTimers[0].ms >= 60_000 && autoWalkTimers[0].ms <= 110_000,
+    '自动散步间隔在 60–110s'
+  )
+  await waitFor(
+    () =>
+      [...walk(mounted.root)].some((node) =>
+        String(node.props?.class ?? '').includes('pet-canvas-stub')
+      ),
+    { timeout: 1500, label: '等待内置动画播放器挂载' }
+  )
+  assertEq(moves.length, 0, '定时器未到点时不自动散步')
+  autoWalkTimers[0].fn()
+  await waitFor(() => moves.some(([x, y]) => y === 720 && x !== 960), {
+    timeout: 2500,
+    label: '自动散步开始移动窗口'
+  })
+  assert(
+    [...walk(mounted.root)].some((node) => String(node.props?.class ?? '').includes('pet-canvas-stub')),
+    '自动散步使用已挂载的动画播放器'
+  )
+  const patButton = [...walk(mounted.root)].find(
+    (node) =>
+      node.tag === 'button' &&
+      [...walk(node)].some((leaf) => (leaf.text ?? '').includes('摸'))
+  )
+  assert(patButton, '找到互动按钮')
+  patButton.props.onClick({ stopPropagation() {} })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  const stoppedAt = moves.length
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  assertEq(moves.length, stoppedAt, '用户点摸后立即停止自动散步')
+  mounted.app?.unmount()
+  return '自动散步定时与移动 ✓'
+})
+
+await r.check('A29', 'PetWindow 非贴地启动：先落到地面，再注册 60–110s 自动散步', async () => {
+  function* walk(node) {
+    if (!node) return
+    yield node
+    for (const child of node.children ?? []) yield* walk(child)
+  }
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-ground', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs'),
+      './art/CodexPetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'CodexPetStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const moves = []
+  const current = { x: 960, y: 696, width: 280, height: 330 }
+  const workArea = { x: 0, y: 0, width: 1920, height: 1050 }
+  const emptyPack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  const api = {
+    character: {
+      onEvent: () => () => {},
+      onEmotion: () => () => {},
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      interact: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      pet: {
+        hide: async () => {},
+        window: {
+          metrics: async () => ({ bounds: { ...current }, workArea: { ...workArea } }),
+          move: async (x, y) => {
+            moves.push([x, y])
+            current.x = x
+            current.y = y
+          }
+        },
+        pack: { active: async () => null },
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => emptyPack,
+          previewSlot: async () => null
+        }
+      }
+    }
+  }
+  const realSetTimeout = globalThis.setTimeout
+  const timers = []
+  let mounted = null
+  try {
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof ms === 'number' && ms >= 60_000) {
+        timers.push({ fn, ms })
+        return 0
+      }
+      return realSetTimeout(fn, ms, ...args)
+    }
+    mounted = await mountPage(pageMod.default, { api, flush: 30 })
+    if (mounted.mountError) throw new Error('桌面启动挂载异常: ' + mounted.mountError.message)
+    await waitFor(() => moves.some(([x, y]) => x === 960 && y === 720), {
+      timeout: 2000,
+      label: '非贴地初始窗口落到地面'
+    })
+    await waitFor(() => timers.length >= 1, {
+      timeout: 1500,
+      label: '落地后注册自动散步定时器'
+    })
+    assert(timers[0].ms >= 60_000 && timers[0].ms <= 110_000, '落地后间隔仍在 60–110s')
+    timers[0].fn()
+    await waitFor(() => moves.some(([x, y]) => y === 720 && x !== 960), {
+      timeout: 2500,
+      label: '初始非贴地窗口也能开始自动散步'
+    })
+    assert(
+      [...walk(mounted.root)].some((node) =>
+        String(node.props?.class ?? '').includes('pet-canvas-stub')
+      ),
+      '内置播放器已挂载'
+    )
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    mounted?.app?.unmount()
+  }
+  return '初始非贴地 → 落地 → 定时散步 ✓'
+})
+
+await r.check('A30', 'PetWindow 设置同步：尺寸/工作区变化后空闲窗口落到新地面', async () => {
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-resize', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs'),
+      './art/CodexPetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'CodexPetStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const moves = []
+  const current = { x: 960, y: 720, width: 280, height: 330 }
+  const workArea = { x: 0, y: 0, width: 1920, height: 1050 }
+  const emptyPack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  let eventCb = null
+  const api = {
+    character: {
+      onEvent: (cb) => {
+        eventCb = cb
+        return () => {}
+      },
+      onEmotion: () => () => {},
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      interact: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      pet: {
+        hide: async () => {},
+        window: {
+          metrics: async () => ({ bounds: { ...current }, workArea: { ...workArea } }),
+          move: async (x, y) => {
+            moves.push([x, y])
+            current.x = x
+            current.y = y
+          }
+        },
+        pack: { active: async () => null },
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => emptyPack,
+          previewSlot: async () => null
+        }
+      }
+    }
+  }
+  const mounted = await mountPage(pageMod.default, { api, flush: 30 })
+  if (mounted.mountError) throw new Error('设置同步挂载异常: ' + mounted.mountError.message)
+  try {
+    assert(typeof eventCb === 'function', '设置事件监听已注册')
+    current.width = 220
+    current.height = 260
+    await eventCb({ type: 'settings', payload: null })
+    await waitFor(() => moves.some(([, y]) => y === 790), {
+      timeout: 2500,
+      label: '尺寸变小后落到新地面'
+    })
+    workArea.height = 900
+    await eventCb({ type: 'settings', payload: null })
+    await waitFor(() => moves.some(([, y]) => y === 640), {
+      timeout: 2500,
+      label: '工作区变矮后落到新地面'
+    })
+  } finally {
+    mounted.app?.unmount()
+  }
+  return '设置/尺寸/工作区贴地校正 ✓'
+})
+
+await r.check('A31', 'PetWindow 散步中改尺寸：停止旧动作并按新地面重新落地', async () => {
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-walk-resize', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs'),
+      './art/CodexPetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'CodexPetStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const moves = []
+  const current = { x: 960, y: 720, width: 280, height: 330 }
+  const workArea = { x: 0, y: 0, width: 1920, height: 1050 }
+  const emptyPack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  let eventCb = null
+  const api = {
+    character: {
+      onEvent: (cb) => {
+        eventCb = cb
+        return () => {}
+      },
+      onEmotion: () => () => {},
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      interact: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      pet: {
+        hide: async () => {},
+        window: {
+          metrics: async () => ({ bounds: { ...current }, workArea: { ...workArea } }),
+          move: async (x, y) => {
+            moves.push([x, y])
+            current.x = x
+            current.y = y
+          }
+        },
+        pack: { active: async () => null },
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => emptyPack,
+          previewSlot: async () => null
+        }
+      }
+    }
+  }
+  const realSetTimeout = globalThis.setTimeout
+  const timers = []
+  let mounted = null
+  try {
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (typeof ms === 'number' && ms >= 60_000) {
+        timers.push({ fn, ms })
+        return 0
+      }
+      return realSetTimeout(fn, ms, ...args)
+    }
+    mounted = await mountPage(pageMod.default, { api, flush: 30 })
+    if (mounted.mountError) throw new Error('散步中改尺寸挂载异常: ' + mounted.mountError.message)
+    assert(typeof eventCb === 'function', '设置事件监听已注册')
+    await waitFor(() => timers.length >= 1, {
+      timeout: 1500,
+      label: '等待挂载后的自动散步定时器'
+    })
+    timers[0].fn()
+    await waitFor(() => moves.some(([x, y]) => y === 720 && x !== 960), {
+      timeout: 2500,
+      label: '自动散步开始'
+    })
+    current.width = 220
+    current.height = 260
+    await eventCb({ type: 'settings', payload: null })
+    await waitFor(() => moves.some(([, y]) => y === 790), {
+      timeout: 2500,
+      label: '散步中改高度后按新地面落地'
+    })
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    mounted?.app?.unmount()
+  }
+  return '散步中改尺寸会重新落地 ✓'
+})
+
+await r.check('A32', 'PetWindow 快速跨屏松手：先落最终目标，再读取所在屏工作区', async () => {
+  function* walk(node) {
+    if (!node) return
+    yield node
+    for (const child of node.children ?? []) yield* walk(child)
+  }
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-crossscreen', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs'),
+      './art/CodexPetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'CodexPetStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const moves = []
+  const current = { x: 1000, y: 720, width: 280, height: 330 }
+  const firstArea = { x: 0, y: 0, width: 1920, height: 1050 }
+  const secondArea = { x: 1920, y: 0, width: 1920, height: 1050 }
+  const emptyPack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  const api = {
+    character: {
+      onEvent: () => () => {},
+      onEmotion: () => () => {},
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      interact: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      pet: {
+        hide: async () => {},
+        window: {
+          metrics: async () => ({
+            bounds: { ...current },
+            workArea:
+              current.x + current.width / 2 >= 1920
+                ? { ...secondArea }
+                : { ...firstArea }
+          }),
+          move: async (x, y) => {
+            moves.push([x, y])
+            current.x = x
+            current.y = y
+          }
+        },
+        pack: { active: async () => null },
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => emptyPack,
+          previewSlot: async () => null
+        }
+      }
+    }
+  }
+  const mounted = await mountPage(pageMod.default, { api, flush: 30 })
+  if (mounted.mountError) throw new Error('跨屏拖拽挂载异常: ' + mounted.mountError.message)
+  try {
+    const dragNode = [...walk(mounted.root)].find((node) =>
+      String(node.props?.class ?? '').includes('pet-drag')
+    )
+    assert(dragNode, '找到 pet-drag 节点')
+    const captureTarget = { setPointerCapture() {}, releasePointerCapture() {} }
+    const eventTarget = { closest: () => null }
+    const makeEvent = (type, screenX, screenY, timeStamp) => ({
+      type,
+      button: 0,
+      pointerId: 7,
+      clientX: 100,
+      clientY: 100,
+      screenX,
+      screenY,
+      timeStamp,
+      currentTarget: captureTarget,
+      target: eventTarget,
+      preventDefault() {}
+    })
+    dragNode.props.onPointerdown(makeEvent('pointerdown', 1100, 820, 1000))
+    dragNode.props.onPointermove(makeEvent('pointermove', 2600, 400, 1100))
+    dragNode.props.onPointerup(makeEvent('pointerup', 2600, 400, 1200))
+    await waitFor(() => moves.some(([x, y]) => x === 2500 && y === 720), {
+      timeout: 2500,
+      label: '快速跨屏松手按第二屏工作区落地'
+    })
+    assertEq(current.x, 2500, '最终 x 没有被旧屏工作区夹回')
+  } finally {
+    mounted.app?.unmount()
+  }
+  return '跨屏松手先对齐最终目标 ✓'
+})
+
+await r.check('A33', '物理动作优先级：摸/喂互动不被行走、停下或下落动作吞掉', () => {
+  const now = 1_000_000
+  const { Companion } = behaviorMod
+  const walk = new Companion({ now: () => now })
+  assert(walk.play('left', '', 5000, windowPhysicsMod.PET_WINDOW_MOTION_PRIORITY))
+  assertEq(walk.interact('pet'), true, '行走中摸头可覆盖')
+  assertEq(walk.action, 'happy', '行走中摸头展示 happy')
+
+  const stop = new Companion({ now: () => now })
+  assert(stop.play('stop-left', '', 420, windowPhysicsMod.PET_WINDOW_MOTION_PRIORITY))
+  assertEq(stop.interact('pet'), true, '停下动作可被摸头覆盖')
+  assertEq(stop.action, 'happy', '停下后摸头展示 happy')
+
+  const fall = new Companion({ now: () => now })
+  assert(fall.play('fall', '', 60_000, windowPhysicsMod.PET_WINDOW_MOTION_PRIORITY))
+  assertEq(fall.interact('feed'), true, '下落中喂食可覆盖')
+  assertEq(fall.action, 'eat', '下落中喂食展示 eat')
+  assert(
+    windowPhysicsMod.PET_WINDOW_MOTION_PRIORITY >= 71 &&
+      windowPhysicsMod.PET_WINDOW_MOTION_PRIORITY < 80,
+    '物理优先级高于日常动作、低于互动'
+  )
+  return '物理动作不吞互动 ✓'
 })
 
 rmSync(root, { recursive: true, force: true })

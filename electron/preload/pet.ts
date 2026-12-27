@@ -11,6 +11,7 @@ import type {
   PetAppearanceState
 } from '../main/character/petAppearance'
 import type { ActivePetPackView } from '../main/character/petPack'
+import type { PetWindowMetrics } from '../main/character/petWindow'
 import type { CharacterEvent, CharacterSettings, CharacterState } from '../main/character/types'
 
 class PetCallError extends Error {
@@ -41,6 +42,21 @@ const character = {
   interact: (input: { kind: 'pat' | 'feed' }) => call<CharacterState>('character:interact', input),
   pet: {
     hide: () => call('character:window:pet', { action: 'hide' }),
+    window: {
+      /** 当前窗口 bounds 与所在屏工作区（拖拽/落下/散步用） */
+      metrics: () =>
+        call<{ visible: boolean; clickThrough: boolean; metrics: PetWindowMetrics | null }>(
+          'character:window:pet',
+          { action: 'metrics' }
+        ).then((result) => result.metrics),
+      /** 渲染端物理/拖拽移动窗口；位置由主进程 move 事件防抖落库 */
+      move: (x: number, y: number) =>
+        call<{ visible: boolean; clickThrough: boolean }>('character:window:pet', {
+          action: 'move',
+          x,
+          y
+        })
+    },
     pack: {
       /** 只读：当前启用的 Codex 宠物包（含图集 dataUrl），由主窗导入与切换 */
       active: () => call<ActivePetPackView | null>('character:pet:pack:active')
