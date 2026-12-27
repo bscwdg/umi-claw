@@ -732,6 +732,83 @@
           @change="onAppearanceSlotPicked"
         />
       </div>
+
+      <!-- Codex V1/V2 动画宠物包（用户本机导入，不随安装包分发） -->
+      <div class="appearance-pack pet-pack-panel">
+        <p class="hint">
+          <strong>Codex 动画宠物包（V1 / V2）</strong><br />
+          导入官方格式的 pet.json + spritesheet.webp：V1 为 1536×1872（8×9），V2 为 1536×2288
+          （8×11），单格 192×208，图集 ≤20MB。宠物包只保存在本机数据目录，不随安装包分发；
+          请自行确认导入包的许可。
+          显示优先级：六态/情绪图覆盖对应状态 → 已启用的宠物包 → 旧版整体形象 → 内置动画。
+          导入后会自动启用；导入只校验清单、图集文件头与尺寸，图集实际解码失败时桌宠会回退。
+          删除全部成功时会一并清理宠物包；渠道清理失败会保留文件并给出告警。
+        </p>
+        <div class="row">
+          <button
+            class="btn"
+            :disabled="busy || petPackBusy"
+            @click="importPetPack('folder')"
+          >
+            导入宠物包文件夹
+          </button>
+          <button
+            class="btn btn-ghost"
+            :disabled="busy || petPackBusy"
+            @click="importPetPack('file')"
+          >
+            导入 pet.json
+          </button>
+          <button
+            v-if="activePetPackId"
+            class="btn btn-ghost"
+            :disabled="busy || petPackBusy"
+            @click="useBuiltinPetPack"
+          >
+            关闭 Codex 宠物包
+          </button>
+        </div>
+        <p v-if="!petPackList.length" class="hint">
+          还没有导入 Codex 宠物包。它的动画行包括待机、左右移动、挥手、跳跃、失败、等待、运行与审查；
+          V2 还带 16 个朝向行（当前只播放 9 行标准动作，朝向跟随待窗口物理批次接入）。
+        </p>
+        <div v-else class="pet-pack-list">
+          <div v-for="pack in petPackList" :key="pack.id" class="pet-pack-row">
+            <div class="row">
+              <strong>{{ pack.displayName }}</strong>
+              <span class="badge badge-blue">V{{ pack.spriteVersionNumber }}</span>
+              <span v-if="pack.id === activePetPackId" class="badge badge-green">已启用</span>
+            </div>
+            <span class="hint">{{ pack.description || '（无描述）' }}</span>
+            <span class="hint">{{ formatAppearanceBytes(pack.bytes) }} · {{ pack.id }}{{ pack.author ? ' · ' + pack.author : '' }}</span>
+            <div class="row">
+              <button
+                v-if="pack.id !== activePetPackId"
+                class="btn btn-sm"
+                :disabled="busy || petPackBusy"
+                @click="selectPetPack(pack.id)"
+              >
+                启用
+              </button>
+              <button
+                v-else
+                class="btn btn-sm btn-ghost"
+                :disabled="busy || petPackBusy"
+                @click="useBuiltinPetPack"
+              >
+                关闭宠物包
+              </button>
+              <button
+                class="btn btn-sm btn-danger"
+                :disabled="busy || petPackBusy"
+                @click="removePetPack(pack)"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </CollapsibleCard>
 
     <CollapsibleCard title="今日用量" default-collapsed>
@@ -1147,6 +1224,7 @@ import type {
   AppearanceSlot,
   AppearanceState
 } from '../../electron/main/character/petAppearance'
+import type { PetPackView } from '../../electron/main/character/petPack'
 import type { UsageSummary } from '../../electron/main/character/usage'
 import type { ContentOverview } from '../../electron/main/character/contentStore'
 
@@ -1576,6 +1654,12 @@ onMounted(async () => {
     // 主动消息外发失败时会降级成 bubble；主窗口也提示，避免用户错过。
     if (event.type === 'bubble') showToast(event.payload.text)
     void refresh()
+    if (event.type === 'reset') {
+      // 删除全部/重置会改用户形象与宠物包目录；角色页不能继续展示旧列表或「已启用」。
+      void refreshPetAppearance()
+      void refreshAppearancePack()
+      void refreshPetPacks()
+    }
   })
   offStream = window.api.character.chat.onStream(onStreamEvent)
   await refresh()
@@ -1584,6 +1668,7 @@ onMounted(async () => {
   void refreshMemories()
   void refreshPetAppearance()
   void refreshAppearancePack()
+  void refreshPetPacks()
   void refreshUsage()
   void refreshStickers()
   void refreshChatChannels()
@@ -2075,6 +2160,89 @@ function removeAppearanceSlot(slot: AppearanceSlot): void {
       } finally {
         appearanceSlotBusy.value = false
       }
+    }
+  )
+}
+
+// ── Codex V1/V2 动画宠物包（用户本机导入；不随安装包分发）──────────────────────
+const petPackList = ref<PetPackView[]>([])
+const activePetPackId = ref<string | null>(null)
+const petPackBusy = ref(false)
+
+async function refreshPetPacks(): Promise<void> {
+  try {
+    const result = await window.api.character.pet.pack.list()
+    petPackList.value = result.packs
+    activePetPackId.value = result.activeId
+  } catch {
+    petPackList.value = []
+    activePetPackId.value = null
+  }
+}
+
+async function importPetPack(mode: 'folder' | 'file'): Promise<void> {
+  await run(async () => {
+    petPackBusy.value = true
+    try {
+      const result = await window.api.character.pet.pack.import(mode)
+      if ('canceled' in result) return
+      petPackList.value = result.packs
+      activePetPackId.value = result.activeId
+      showToast('Codex 宠物包已导入并启用')
+    } finally {
+      petPackBusy.value = false
+    }
+  })
+}
+
+async function selectPetPack(id: string): Promise<void> {
+  await run(async () => {
+    petPackBusy.value = true
+    try {
+      const result = await window.api.character.pet.pack.select(id)
+      petPackList.value = result.packs
+      activePetPackId.value = result.activeId
+      showToast('已启用该 Codex 宠物包')
+    } finally {
+      petPackBusy.value = false
+    }
+  })
+}
+
+async function useBuiltinPetPack(): Promise<void> {
+  await run(async () => {
+    petPackBusy.value = true
+    try {
+      const result = await window.api.character.pet.pack.select(null)
+      petPackList.value = result.packs
+      activePetPackId.value = result.activeId
+      showToast('已关闭 Codex 宠物包')
+    } finally {
+      petPackBusy.value = false
+    }
+  })
+}
+
+function removePetPack(pack: PetPackView): void {
+  askConfirm(
+    {
+      title: '删除 Codex 宠物包',
+      message: `确定删除动画宠物包「${pack.displayName}」？如果它正在启用，没有六态/情绪槽位图的形象会回退到旧版整体图或内置动画。`,
+      confirmText: '删除',
+      danger: true
+    },
+    async () => {
+      await run(async () => {
+        petPackBusy.value = true
+        try {
+          const result = await window.api.character.pet.pack.remove(pack.id)
+          petPackList.value = result.packs
+          activePetPackId.value = result.activeId
+          showToast('已删除该 Codex 宠物包')
+        } finally {
+          petPackBusy.value = false
+        }
+      })
     }
   )
 }
@@ -2813,6 +2981,7 @@ async function deleteCharacterData(scope: 'memory' | 'all'): Promise<void> {
   await run(async () => {
     const result = await window.api.character.safety.deleteData(scope)
     await refresh()
+    await Promise.all([refreshPetAppearance(), refreshAppearancePack(), refreshPetPacks()])
     if (result.warnings?.length) error.value = result.warnings.join('；')
     else showToast(scope === 'memory' ? '日记与关系记忆已删除（日记已归档）' : '全部角色数据已删除')
   })
@@ -3735,6 +3904,25 @@ h3 + .hint {
 }
 .appearance-pack {
   margin-top: var(--space-4);
+}
+.pet-pack-panel {
+  border-top: 1px solid var(--border-muted);
+  padding-top: var(--space-3);
+}
+.pet-pack-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.pet-pack-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
 }
 .appearance-grid {
   display: flex;

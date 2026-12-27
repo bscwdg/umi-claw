@@ -6152,6 +6152,276 @@ await r.check('U62', '大肥鱼页语音条目标状态：无 QQ openid 时入�
   return '目标状态/禁用/提示/文案 ✓'
 })
 
+await r.check('U63', 'Codex 宠物包 UI：导入自动启用、启用/关闭、取消、删除与重置刷新', async () => {
+  function* walk(node) {
+    if (!node) return
+    yield node
+    for (const child of node.children ?? []) yield* walk(child)
+  }
+  function findButton(root, text) {
+    for (const node of walk(root)) {
+      if (node.tag !== 'button') continue
+      const label = [...walk(node)].map((child) => child.text ?? '').join('')
+      if (label.includes(text)) return node
+    }
+    return null
+  }
+  const flushTicks = async (n = 12) => {
+    for (let i = 0; i < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  function findCardToggle(root, title) {
+    for (const node of walk(root)) {
+      if (node.tag !== 'section') continue
+      if (!String(node.props?.class ?? '').includes('collapsible-card')) continue
+      const heading = [...walk(node)]
+        .filter((child) => child.tag === 'h3')
+        .map((child) => [...walk(child)].map((leaf) => leaf.text ?? '').join(''))
+        .join('')
+      if (!heading.includes(title)) continue
+      return [...walk(node)].find((child) =>
+        String(child.props?.class ?? '').includes('collapsible-toggle')
+      )
+    }
+    return null
+  }
+  const packRows = (root) =>
+    [...walk(root)]
+      .filter(
+        (node) =>
+          node.tag === 'div' && String(node.props?.class ?? '').includes('pet-pack-row')
+      )
+      .map((row) => [...walk(row)].map((node) => node.text ?? '').join(''))
+  const packAlpha = {
+    id: 'alpha',
+    displayName: 'Alpha Pet',
+    description: '测试包 A',
+    spriteVersionNumber: 1,
+    spritesheetPath: 'spritesheet.png',
+    bytes: 1024,
+    importedAt: 1,
+    author: '测试作者'
+  }
+  const packBeta = {
+    id: 'beta',
+    displayName: 'Beta Pet',
+    description: '测试包 B',
+    spriteVersionNumber: 2,
+    spritesheetPath: 'spritesheet.webp',
+    bytes: 2048,
+    importedAt: 2,
+    author: '测试作者'
+  }
+  let packs = [packAlpha, packBeta]
+  let activeId = null
+  let cancelImport = false
+  const handlers = { onEvent: null }
+  const calls = []
+  const packApi = {
+    list: async () => {
+      calls.push({ name: 'list' })
+      return { packs, activeId }
+    },
+    import: async (mode) => {
+      calls.push({ name: 'import', mode })
+      if (cancelImport) return { canceled: true }
+      activeId = packAlpha.id
+      return { pack: packAlpha, packs, activeId }
+    },
+    select: async (id) => {
+      calls.push({ name: 'select', id })
+      activeId = id
+      return { packs, activeId }
+    },
+    remove: async (id) => {
+      calls.push({ name: 'remove', id })
+      packs = packs.filter((pack) => pack.id !== id)
+      if (activeId === id) activeId = null
+      return { packs, activeId }
+    }
+  }
+  const asyncStub = async () => ({})
+  const character = new Proxy(
+    {
+      onEvent: (cb) => {
+        handlers.onEvent = cb
+        return () => {}
+      },
+      status: async () => ({
+        enabled: true,
+        ready: true,
+        storeReady: true,
+        agentReady: true,
+        gatewayReady: true,
+        obsidianReady: true,
+        qqReady: false,
+        ttsReady: false,
+        sttReady: false,
+        memorySearchReady: false,
+        chatGen: 0
+      }),
+      state: async () => ({
+        stage: 0,
+        familiarity: 0,
+        intimacy: 0,
+        mood: '平静',
+        addressForm: '你',
+        streakDays: 0
+      }),
+      settings: {
+        get: async () => ({
+          relationship: { address: '你', mode: 'companion', taboo: [] },
+          proactive: { enabled: false },
+          safety: { ageConfirmed: true },
+          memory: { autoEnabled: false },
+          voice: {},
+          pet: {}
+        }),
+        set: async () => ({})
+      },
+      chat: { onStream: () => () => {} },
+      knowledge: {
+        status: async () => ({
+          vaultPath: '/vault',
+          vaultExists: true,
+          obsidianEnabled: true,
+          index: { chunkCount: 0, noteCount: 0 },
+          characterNotes: 0,
+          searchable: false,
+          reasons: [],
+          warnings: []
+        })
+      },
+      memory: { list: async () => ({ diaries: [], relations: [] }) },
+      pet: {
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => ({
+            states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+            emotions: []
+          }),
+          previewSlot: async () => null
+        },
+        pack: packApi
+      },
+      stickers: { list: async () => [], preview: async () => null },
+      chatChannels: { list: async () => [] },
+      content: {
+        overview: async () => ({
+          topics: [],
+          lineGroups: [],
+          builtinTopicCount: 0,
+          userTopicCount: 0,
+          userLineCount: 0
+        })
+      },
+      contentLibrary: { list: async () => [], overrides: async () => ({ kinds: {} }) },
+      pack: {}
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop]
+        return asyncStub
+      }
+    }
+  )
+  const pageApi = {
+    character,
+    obsidian: { openVault: async () => ({ ok: true }) }
+  }
+  const bundle = compileVuePage('src/character/CharacterPage.vue', 'ui-character-codex-pack', {
+    routerStub: writeStubs().routerStub,
+    realComponents: ['ConfirmDialog.vue', 'CollapsibleCard.vue'],
+    stubRelativeVue: true
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const mounted = await mountPage(pageMod.default, { api: pageApi, flush: 30 })
+  if (mounted.mountError) throw new Error('角色页挂载异常: ' + mounted.mountError.message)
+  await flushTicks(12)
+  assert(calls.some((call) => call.name === 'list'), '挂载时读取宠物包列表')
+  const toggle = findCardToggle(mounted.root, '桌宠形象')
+  assert(toggle, '桌宠形象卡存在')
+  toggle.props.onClick()
+  await flushTicks(8)
+
+  const importFolder = findButton(mounted.root, '导入宠物包文件夹')
+  assert(importFolder, '有导入宠物包文件夹入口')
+  importFolder.props.onClick()
+  await flushTicks(16)
+  assert(calls.some((call) => call.name === 'import' && call.mode === 'folder'), '文件夹导入调 import(folder)')
+  assert(serialize(mounted.root).includes('已启用'), '导入后自动启用')
+  assert(serialize(mounted.root).includes('Alpha Pet'), '导入后列表刷新')
+
+  const importFile = findButton(mounted.root, '导入 pet.json')
+  assert(importFile, '有导入 pet.json 入口')
+  importFile.props.onClick()
+  await flushTicks(16)
+  assert(calls.some((call) => call.name === 'import' && call.mode === 'file'), '文件导入调 import(file)')
+
+  const beforeCancel = calls.filter((call) => call.name === 'import').length
+  cancelImport = true
+  findButton(mounted.root, '导入宠物包文件夹').props.onClick()
+  await flushTicks(16)
+  cancelImport = false
+  assertEq(
+    calls.filter((call) => call.name === 'import').length,
+    beforeCancel + 1,
+    '取消对话框仍调用 import，但结果被忽略'
+  )
+  assert(serialize(mounted.root).includes('关闭 Codex 宠物包'), '取消导入不改变已启用状态')
+
+  const builtin = findButton(mounted.root, '关闭 Codex 宠物包')
+  assert(builtin, '启用后有「关闭 Codex 宠物包」入口')
+  builtin.props.onClick()
+  await flushTicks(16)
+  assert(calls.some((call) => call.name === 'select' && call.id === null), '关闭调 select(null)')
+
+  const enableButtons = [...walk(mounted.root)].filter((node) => {
+    if (node.tag !== 'button') return false
+    const label = [...walk(node)].map((child) => child.text ?? '').join('')
+    return label.includes('启用')
+  })
+  assert(enableButtons.length >= 1, '列表有启用按钮')
+  enableButtons[enableButtons.length - 1].props.onClick()
+  await flushTicks(16)
+  assert(calls.some((call) => call.name === 'select' && call.id), '启用调 select(id)')
+
+  const betaRow = [...walk(mounted.root)].find((node) => {
+    if (node.tag !== 'div') return false
+    if (!String(node.props?.class ?? '').includes('pet-pack-row')) return false
+    return [...walk(node)].some((child) => child.text === 'Beta Pet')
+  })
+  assert(betaRow, 'Beta 宠物包行存在')
+  const deleteButton = findButton(betaRow, '删除')
+  assert(deleteButton, 'Beta 行有删除按钮')
+  deleteButton.props.onClick()
+  await flushTicks(8)
+  assert(serialize(mounted.root).includes('删除 Codex 宠物包'), '删除先弹确认框')
+  const modal = [...walk(mounted.root)].find((node) =>
+    String(node.props?.class ?? '').includes('modal-card')
+  )
+  assert(modal, '确认框存在')
+  const confirm = findButton(modal, '删除')
+  assert(confirm, '确认框有删除按钮')
+  confirm.props.onClick()
+  await flushTicks(16)
+  assert(calls.some((call) => call.name === 'remove' && call.id === 'beta'), '确认后调 remove(beta)')
+  await waitFor(() => packRows(mounted.root).every((text) => !text.includes('Beta Pet')), {
+    timeout: 2000,
+    label: 'U63 删除后列表移除 Beta'
+  })
+  assert(packRows(mounted.root).some((text) => text.includes('Alpha Pet')), '其它包保留')
+  packs = []
+  activeId = null
+  handlers.onEvent?.({ type: 'reset', payload: { scope: 'all' }, at: Date.now() })
+  await waitFor(() => packRows(mounted.root).length === 0, {
+    timeout: 2000,
+    label: 'U63 重置后列表为空'
+  })
+  mounted.app?.unmount()
+  await flushTicks(4)
+  return '宠物包 UI 导入/取消/启用/关闭/删除/重置刷新 ✓'
+})
+
 const result = r.toJSON({})
 
 const ok = printResult(result)

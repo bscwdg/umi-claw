@@ -43,6 +43,12 @@ export const CHARACTER_CHANNELS = {
   petAppearanceRemoveSlot: 'character:pet:appearance:remove-slot',
   /** 单槽位预览（dataUrl 懒加载，避免一次 IPC 传 6+12 张大图） */
   petAppearancePreviewSlot: 'character:pet:appearance:preview-slot',
+  /** Codex V1/V2 动画宠物包：用户本机导入，活动包写 fish:v2:petPack */
+  petPackList: 'character:pet:pack:list',
+  petPackImport: 'character:pet:pack:import',
+  petPackRemove: 'character:pet:pack:remove',
+  petPackSelect: 'character:pet:pack:select',
+  petPackActive: 'character:pet:pack:active',
   voiceSend: 'character:voice:send',
   voiceTargetStatus: 'character:voice:target-status',
   voiceTranscribe: 'character:voice:transcribe',
@@ -113,6 +119,7 @@ export const FISH_KEYS = {
   unlocks: `${FISH_KEY_PREFIX}unlocks`,
   dedup: `${FISH_KEY_PREFIX}dedup`,
   pet: `${FISH_KEY_PREFIX}pet`,
+  petPack: `${FISH_KEY_PREFIX}petPack`,
   petAppearance: `${FISH_KEY_PREFIX}petAppearance`,
   chatGen: `${FISH_KEY_PREFIX}chatgen`,
   /** 每日四类模型调用计数 + token 估算（D6） */

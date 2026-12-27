@@ -1,24 +1,49 @@
 <template>
   <div class="pet-root" :class="{ clickThrough }">
     <div class="pet-drag drag-region">
+      <CodexPetCanvas
+        v-if="activePack && !codexFailed"
+        v-show="!slotImage"
+        :key="`${activePack.id}:${activePack.importedAt}`"
+        ref="codexCanvasRef"
+        :pack="activePack"
+        :active="!slotImage"
+        @bubble="onPetBubble"
+        @ready="codexReady = true"
+        @failed="onCodexFailed"
+      />
       <PetCanvas
-        v-if="builtinEverNeeded && !canvasFailed"
-        v-show="!customImage"
+        v-if="builtinEverNeeded && !canvasFailed && !hasUsablePack"
+        v-show="builtinVisible"
         ref="petCanvasRef"
-        :active="!customImage"
+        :active="builtinVisible"
         @bubble="onPetBubble"
         @ready="canvasReady = true"
         @failed="onCanvasFailed"
       />
       <img
-        v-if="customImage"
+        v-if="slotImage"
         class="fish-wrap custom-pet"
-        :src="customImage"
+        :src="slotImage"
         alt="大肥鱼"
         draggable="false"
       />
       <img
-        v-else-if="!canvasReady || canvasFailed"
+        v-else-if="legacyVisible"
+        class="fish-wrap custom-pet pet-legacy"
+        :src="legacyImage"
+        alt="大肥鱼"
+        draggable="false"
+      />
+      <img
+        v-if="packPlaceholder"
+        class="fish-wrap custom-pet pet-fallback"
+        :src="legacyImage || PET_PORTRAIT_URL"
+        alt="大肥鱼"
+        draggable="false"
+      />
+      <img
+        v-else-if="builtinPlaceholder"
         class="fish-wrap custom-pet pet-fallback"
         :src="PET_PORTRAIT_URL"
         alt="大肥鱼"
@@ -40,6 +65,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PetCanvas from './art/PetCanvas.vue'
+import CodexPetCanvas from './art/CodexPetCanvas.vue'
 import { PET_PORTRAIT_URL } from './pet/assets'
 
 type FishVisualState = 'idle' | 'happy' | 'sleepy' | 'sulk' | 'eat' | 'caught'
@@ -55,6 +81,15 @@ type CharacterEvent = {
 type PetCanvasApi = {
   interact(kind: string): boolean
   play(action: string, message?: string, duration?: number, priority?: number): boolean
+}
+type ActivePetPackView = {
+  id: string
+  displayName: string
+  description?: string
+  spriteVersionNumber: 1 | 2
+  bytes: number
+  importedAt: number
+  dataUrl: string
 }
 
 /** 当前心情/聊天情绪 → 上游动作名。这里只做展示层映射，不改变角色数值。 */
@@ -84,8 +119,10 @@ let emotionTimer: ReturnType<typeof setTimeout> | null = null
 let offEvent: (() => void) | null = null
 let offEmotion: (() => void) | null = null
 
-const customImage = ref('')
+/** 情绪/六态槽位图；旧版整体图是 legacyImage，Codex 宠物包是 activePack */
+const slotImage = ref('')
 const legacyImage = ref('')
+const activePack = ref<ActivePetPackView | null>(null)
 const packView = ref<AppearancePackView | null>(null)
 const appearanceLoaded = ref(false)
 const slotPreviews = new Map<string, string>()
@@ -117,8 +154,38 @@ function rememberSlotPreview(key: string, preview: string): void {
 
 const canvasFailed = ref(false)
 const canvasReady = ref(false)
+const codexFailed = ref(false)
+const codexReady = ref(false)
 const builtinEverNeeded = ref(false)
 const petCanvasRef = ref<PetCanvasApi | null>(null)
+const codexCanvasRef = ref<PetCanvasApi | null>(null)
+
+// 视觉优先级：情绪/六态槽位 > 当前 Codex 宠物包 > 旧版整体图 > 内置动画。
+const hasUsablePack = computed(() => Boolean(activePack.value) && !codexFailed.value)
+const legacyVisible = computed(
+  () => !slotImage.value && !hasUsablePack.value && Boolean(legacyImage.value)
+)
+const builtinVisible = computed(
+  () => !slotImage.value && !hasUsablePack.value && !legacyImage.value
+)
+const packPlaceholder = computed(
+  () => !slotImage.value && hasUsablePack.value && !codexReady.value
+)
+const builtinPlaceholder = computed(
+  () => builtinVisible.value && (!canvasReady.value || canvasFailed.value)
+)
+
+/** 当前真正在显示的动画播放器：槽位图/旧版图覆盖时不向底层播放动作。 */
+function activePlayer(): PetCanvasApi | null {
+  if (slotImage.value || legacyVisible.value) return null
+  if (hasUsablePack.value) return codexCanvasRef.value
+  return petCanvasRef.value
+}
+
+// 宠物包生效时内置 PetCanvas 会被 v-if 卸载；重挂时要重新显示静态占位，不能让 canvasReady 沿用旧值。
+watch(hasUsablePack, (packActive) => {
+  if (packActive) canvasReady.value = false
+})
 
 const visualState = computed<FishVisualState>(() => {
   if (emotionState.value) return emotionState.value
@@ -154,6 +221,12 @@ onMounted(async () => {
       await reloadAppearance()
       return
     }
+    if (typed && typed.type === 'reset') {
+      // 删除全部即便在渠道 CLI 阶段失败，KV 也已被 store.reset 清空；必须重新读当前形象/宠物包。
+      await refresh()
+      await reloadAppearance()
+      return
+    }
     await refresh()
   })
   offEmotion = window.api.character.onEmotion((payload) => {
@@ -165,10 +238,11 @@ onMounted(async () => {
       emotionKey.value = ''
       emotionTimer = null
     }, 8000)
-    if (!customImage.value && petCanvasRef.value) {
+    const player = activePlayer()
+    if (player) {
       const action = STATE_ACTION[visualState.value]
       if (action) {
-        petCanvasRef.value.play(action, '', STATE_ACTION_DURATION[action] ?? 4200, 60)
+        player.play(action, '', STATE_ACTION_DURATION[action] ?? 4200, 60)
       }
     }
   })
@@ -205,6 +279,7 @@ async function reloadAppearance(): Promise<void> {
   slotPreviewChars = 0
   let legacy = ''
   let pack: AppearancePackView | null = null
+  let active: ActivePetPackView | null = null
   try {
     const appearance = await window.api.character.pet.appearance.get()
     if (generation !== appearanceGeneration) return
@@ -217,9 +292,24 @@ async function reloadAppearance(): Promise<void> {
   } catch {
     pack = null
   }
+  try {
+    active = (await window.api.character.pet.pack?.active?.()) ?? null
+  } catch {
+    active = null
+  }
   if (generation !== appearanceGeneration) return
+  const previousKey = activePack.value
+    ? `${activePack.value.id}:${activePack.value.importedAt}`
+    : ''
+  const nextKey = active ? `${active.id}:${active.importedAt}` : ''
+  // 新包/换包/上次失败都重新加载；同一包在普通形象变动时保持 ready，避免无意义重载。
+  if (previousKey !== nextKey || codexFailed.value) {
+    codexFailed.value = false
+    codexReady.value = false
+  }
   legacyImage.value = legacy
   packView.value = pack
+  activePack.value = active
   appearanceLoaded.value = true
   await syncCustomImage(generation)
 }
@@ -257,12 +347,13 @@ async function syncCustomImage(generation = appearanceGeneration): Promise<void>
       /* 槽位文件丢失/读取失败 → 继续回退 */
     }
   }
-  if (!image && legacyImage.value) image = legacyImage.value
   if (generation !== appearanceGeneration || token !== appearanceSyncToken) return
-  customImage.value = image
-  // 只有最终确认“这次没有任何用户图”才挂载内置动画；预览 IPC 未返回前绝不能先裁整包图集。
-  // 一旦挂过就保持（customImage 变化只切 active/v-show），避免情绪图消失时反复加载。
-  if (!image) builtinEverNeeded.value = true
+  slotImage.value = image
+  // 只有最终确认「没有槽位图、没有宠物包、没有旧版整体图」才挂载内置动画；
+  // 槽位预览 IPC 未返回前绝不能先裁整包图集。一旦挂过就保持，避免情绪图消失时反复加载。
+  if (!image && !legacyImage.value && !hasUsablePack.value) {
+    builtinEverNeeded.value = true
+  }
 }
 
 function onPetBubble(payload: { text: string; until: number }): void {
@@ -276,6 +367,14 @@ function onCanvasFailed(): void {
   showBubble('动画素材加载失败，已切换静态立绘。')
 }
 
+function onCodexFailed(): void {
+  codexFailed.value = true
+  codexReady.value = false
+  // 宠物包失败时按 槽位 → 旧版整体图 → 内置 回退。
+  if (!slotImage.value && !legacyImage.value) builtinEverNeeded.value = true
+  showBubble('动画宠物包加载失败，已回退。')
+}
+
 async function onPat(): Promise<void> {
   await applyInteraction('pat', 'pet')
 }
@@ -286,15 +385,16 @@ async function onFeed(): Promise<void> {
 
 async function applyInteraction(kind: 'pat' | 'feed', localKind: 'pet' | 'feed'): Promise<void> {
   const fallback = kind === 'pat' ? QUIPS.pat : QUIPS.feed
-  if (customImage.value || !petCanvasRef.value) {
+  const player = activePlayer()
+  if (!player) {
     showBubble(pick(fallback))
   } else {
-    petCanvasRef.value.interact(localKind)
+    player.interact(localKind)
   }
   try {
     state.value = await window.api.character.interact({ kind })
   } catch {
-    if (!customImage.value && !petCanvasRef.value) showBubble(pick(QUIPS.idle))
+    if (!activePlayer()) showBubble(pick(QUIPS.idle))
   }
 }
 

@@ -4244,6 +4244,11 @@ await recorder.check('C84', 'character 新通道三处一致：types/ipc/preload
     'character:pet:appearance:get',
     'character:pet:appearance:import',
     'character:pet:appearance:clear',
+    'character:pet:pack:list',
+    'character:pet:pack:import',
+    'character:pet:pack:remove',
+    'character:pet:pack:select',
+    'character:pet:pack:active',
     'character:channels:list',
     'character:channels:set',
     'character:channels:clear'
@@ -4251,12 +4256,13 @@ await recorder.check('C84', 'character 新通道三处一致：types/ipc/preload
     assert(typesSrc.includes(ch), ch + ' 应在 CHARACTER_CHANNELS 常量里')
     assert(preloadSrc.includes("'" + ch + "'"), ch + ' 应在 preload 暴露')
   }
-  for (const name of ['personaExport', 'personaImport', 'personaOpen', 'knowledgeImport', 'knowledgeStatus', 'memoryList', 'memoryRead', 'memorySave', 'memoryDelete', 'petAppearanceGet', 'petAppearanceImport', 'petAppearanceClear', 'chatChannelsList', 'chatChannelsSet', 'chatChannelsClear']) {
+  for (const name of ['personaExport', 'personaImport', 'personaOpen', 'knowledgeImport', 'knowledgeStatus', 'memoryList', 'memoryRead', 'memorySave', 'memoryDelete', 'petAppearanceGet', 'petAppearanceImport', 'petAppearanceClear', 'petPackList', 'petPackImport', 'petPackRemove', 'petPackSelect', 'petPackActive', 'chatChannelsList', 'chatChannelsSet', 'chatChannelsClear']) {
     assert(ipcSrc.includes('CHARACTER_CHANNELS.' + name), 'ipc 应注册 ' + name)
   }
   assert(ipcSrc.includes('deps.persona') && ipcSrc.includes('deps.knowledge'), '未接 deps 时要能报 NOT_READY')
   assert(ipcSrc.includes('deps.memoryAdmin'), '记忆管理未接 deps 时要能报 NOT_READY')
   assert(ipcSrc.includes('deps.petAppearance'), '桌宠形象未接 deps 时要能报 NOT_READY')
+  assert(ipcSrc.includes('deps.petPack'), 'Codex 宠物包未接 deps 时要能报 NOT_READY')
   assert(ipcSrc.includes('deps.chatChannels'), '聊天渠道未接 deps 时要能报 NOT_READY')
   // 5.1 通用内容库通道：preload 与 ipc 两侧必须一致（不能只在 UI 里写通道名）
   for (const ch of [
@@ -5817,6 +5823,8 @@ await recorder.check('C103', '删除全部期间迟到的桌宠位置保存不�
   })
   await manager.init()
   await manager.updateSettings({ enabled: true })
+  await kv.set(FISH_KEYS.petPack, 'demo-pack')
+  await kv.set(FISH_KEYS.petAppearance, '{"file":"old.png"}')
   const deleting = manager.deleteData('all')
   await started
   // 删除尚未完成（还在清理 workspace/CLI）；此时桌宠窗口触发的保存已进入 mutation 队列。
@@ -5826,6 +5834,8 @@ await recorder.check('C103', '删除全部期间迟到的桌宠位置保存不�
   assertEq(deleteResult.status, 'fulfilled', '删除全部完成')
   assertEq(saveResult.status, 'rejected', '删除全部后迟到位置保存被拒绝')
   assertEq(kv.map.has(FISH_KEYS.pet), false, 'kv 中 pet 仍为空')
+  assertEq(kv.map.has(FISH_KEYS.petPack), false, '删除全部清掉活动宠物包 key')
+  assertEq(kv.map.has(FISH_KEYS.petAppearance), false, '删除全部清掉旧形象 meta')
   await manager.updateSettings({ enabled: true, pet: { visible: true, size: 'medium' } })
   const restored = await manager.getPetState()
   assertEq(restored.x, 0, '重新启用后 x 为默认 0')

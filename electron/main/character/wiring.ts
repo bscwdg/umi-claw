@@ -49,6 +49,15 @@ import {
   type AppearanceSlot,
   type PetAppearanceMeta
 } from './petAppearance'
+import {
+  getActivePetPack,
+  importPetPack,
+  isSafePetPackId,
+  listPetPacks,
+  petPackExists,
+  removePetPack
+} from './petPack'
+import { clearPetUserDataForScope } from './petUserData'
 import { PetWindowController, type PetMenuAction } from './petWindow'
 import { CharacterChatService, type CharacterChatFn } from './chat'
 import {
@@ -299,6 +308,24 @@ async function registerCharacterInternal(
 
     // 桌宠自定义形象：文件在 <dataDir>/character/pet-appearance/，元数据在 KV（4.3 P4）
     const petAppearanceBase = join(deps.dataDir, 'character')
+    const readActivePetPackId = async (): Promise<string | null> => {
+      try {
+        const raw = await deps.kv.get(FISH_KEYS.petPack)
+        return isSafePetPackId(raw) ? raw : null
+      } catch {
+        return null
+      }
+    }
+    // 导入/删除/启用共享一条串行队列：remove 与 select 交错时不能把刚启用的 KV 又清空。
+    let petPackQueue: Promise<unknown> = Promise.resolve()
+    const withPetPackQueue = <T>(fn: () => Promise<T>): Promise<T> => {
+      const run = petPackQueue.then(fn, fn)
+      petPackQueue = run.then(
+        () => undefined,
+        () => undefined
+      )
+      return run
+    }
     const readPetAppearanceMeta = async (): Promise<PetAppearanceMeta | null> => {
       try {
         const raw = await deps.kv.get(FISH_KEYS.petAppearance)
@@ -596,16 +623,15 @@ async function registerCharacterInternal(
           removeSafe(join(workspaceDir, '.persona-backup'))
           // 用户语料/停用清单/生活卡都在 character/content；删除全部必须一并清，否则重建后仍停用/仍有旧卡
           removeSafe(join(deps.dataDir, 'character', 'content'))
-          // 自定义桌宠形象属于用户数据：删除全部时一并清（放在同一 all 分支，保持删除语义集中）
-          {
-            const meta = await readPetAppearanceMeta()
-            removePetAppearanceFile(petAppearanceBase, meta)
-            try {
-              await deps.kv.set(FISH_KEYS.petAppearance, null)
-            } catch {
-              /* KV 失败不阻断删除流程 */
-            }
-          }
+          // 自定义形象（整体/六态/情绪）与 Codex 宠物包都属于用户数据：删除全部时整目录清理。
+          // 抽到纯 Node helper，验收可直接造目录验证真实删除；KV 引用同一处清掉并广播。
+          await clearPetUserDataForScope({
+            characterDir: petAppearanceBase,
+            scope,
+            remove: removeSafe,
+            kv: deps.kv,
+            onCleared: broadcastPetAppearance
+          })
         }
         if (failedRemovals.length) {
           throw new Error(`部分文件清理失败：${failedRemovals.join('；')}`)
@@ -1057,6 +1083,57 @@ async function registerCharacterInternal(
           broadcastPetAppearance()
           return { kind: 'builtin' as const }
         }
+      },
+      // Codex V1/V2 动画宠物包：只读当前包给桌宠；导入/删除/启用在主窗角色页
+      petPack: {
+        list: () =>
+          withPetPackQueue(async () =>
+            listPetPacks(petAppearanceBase, await readActivePetPackId())
+          ),
+        import: (source: unknown) =>
+          withPetPackQueue(async () => {
+            const pack = importPetPack(
+              petAppearanceBase,
+              String(source ?? ''),
+              deps.now ? deps.now() : Date.now()
+            )
+            await deps.kv.set(FISH_KEYS.petPack, pack.id)
+            broadcastPetAppearance()
+            return {
+              pack,
+              ...listPetPacks(petAppearanceBase, await readActivePetPackId())
+            }
+          }),
+        remove: (rawId: unknown) =>
+          withPetPackQueue(async () => {
+            const id = String(rawId ?? '')
+            removePetPack(petAppearanceBase, id)
+            // 删除后再读一次，避免和并发 select 抢写；Windows 目录名大小写不敏感，按同口径比较。
+            const active = await readActivePetPackId()
+            if (active && active.toLowerCase() === id.toLowerCase()) {
+              await deps.kv.set(FISH_KEYS.petPack, null)
+            }
+            broadcastPetAppearance()
+            return listPetPacks(petAppearanceBase, await readActivePetPackId())
+          }),
+        select: (rawId: unknown) =>
+          withPetPackQueue(async () => {
+            if (rawId === null) {
+              await deps.kv.set(FISH_KEYS.petPack, null)
+            } else {
+              const id = String(rawId ?? '')
+              if (!isSafePetPackId(id) || !petPackExists(petAppearanceBase, id)) {
+                throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '宠物包不存在')
+              }
+              await deps.kv.set(FISH_KEYS.petPack, id)
+            }
+            broadcastPetAppearance()
+            return listPetPacks(petAppearanceBase, await readActivePetPackId())
+          }),
+        active: () =>
+          withPetPackQueue(async () =>
+            getActivePetPack(petAppearanceBase, await readActivePetPackId())
+          )
       },
       // 每日用量（D6）：四类模型调用计数 + token 估算
       usage: { get: () => manager.getUsage() },

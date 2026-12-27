@@ -6748,3 +6748,32 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 第三轮复核（`review-pet-oss-r3`，同一 base、冻结工作树）：P1=0；P2-1 程序化 `setBounds` 触发的 `move` 被误标成用户拖动，`saved`/dirty 污染（属实→内部 bounds 目标坐标命中时跳过；`positionDirty` + 保存序列号；A18 控制器行为测试）；P2-2 `deleteData('all')`/`reset('all')` 后 `syncPet` 无条件用旧 live 坐标导致本次会话复活（属实→`mergePetPositionForSync` + `isPositionDirty`，close/destroy 清 dirty；A17/A18）；P3-1 无控制器级行为测试（属实→A17/A18 真窗口桩行为 + A12 静态锁）；P3-2 style 文档仍是 128/77（属实→同步 123/51/72）；P3-3 research “二进制/代码不入库”与实际落地矛盾（属实→改 PROVENANCE/README 说明原始 PNG 不入库、转码 WebP 与适配 TS 已落地）；P3-4 安装包许可路径不止一层 resources（属实→About/指南写安装目录 `resources/resources/...` 与开发仓库路径）；P3-5 scope 外旧“桌宠下线”文案（属实→proactiveSender、packaged.smoke、archive README 已改）；P3-6 用“开源”称呼自定义署名许可素材（属实但 NOTICE/About 已明确非 MIT 与社区参考权利边界；本批保留用户熟悉的简称，登记为文案边界）。
 - 第四轮复核（`review-pet-oss-r4`，同一 base、冻结工作树）：P1=0；P2 删除全部过程中已入队的桌宠位置保存会在 reset 后把旧坐标写回（属实→`savePetStateImpl` 未启用拒绝写入，C103 慢删除回归；真机 deleteData('all') 复测通过）；P3-1 wiring 参数顺序/Promise 透传锁不足（属实→A12 增补 `mergePetPositionForSync` 参数顺序与 `savePetState(...).then` 锁；仍非行为级，登记）；P3-2 目标坐标/600ms 过期未被验证（登记边界，见上）；P3-3 保存失败不重试/800ms 内 close 丢位置（既有路径，登记）；P3-4 About/根 NOTICE 未写非 MIT/社区参考边界且 PROGRESS 与实物不符（属实→About/两处 NOTICE 补“自定义许可、非 MIT”与不额外授权底层社区参考/不暗示 DeepSeek 官方认可；PROGRESS 随之准确）；P3-5 PLAN 仍写 pet.* 未接线（属实→更新）；P3-6 缩进（属实→wiring/CharacterPage/指南修正）；P3-7 资产计数少 portrait（属实→16 图集+portrait 共 17 WebP）；P3-8 A12 源码锁脆性（登记）。
 - 第五轮复核（`review-pet-oss-r5`，同一 base、冻结工作树）：**可提交**，P1=0、P2=0；独立探针验证 C103 对 manager 禁用闸 mutation-sensitive（去掉闸则 300/300 被写回），`reset('all')` 同场景与在途 save 顺序两种 nihility 场景均清空；全仓只有 wiring/IPC 两个 `savePetState` 调用方，无其它 `writePet`。P3：删除/重置在 IO 写入抛错的极窄失败路径仍可能让后续保存通过（登记：需要 store.reset 成功后、重载 settings 前 io 失败，用户会看到删除失败）；A12 漏 `...livePosition` 展开与 `.catch` 负向锁（测试加固项，登记）；PLAN 详细设置页仍写 14 字段/`sttEnabled` disabled（文档精度，登记）；NOTICE 把“不暗示 DeepSeek 认可”引到 ASSET_LICENSE 而非 LICENSE §3（引用精度，登记）。均非阻断。
+
+## 2026-12-28 · Codex V1/V2 动画宠物包导入
+
+**背景**：第二批支持用户从本机导入 Codex 官方格式的动画宠物包（`pet.json` + `spritesheet.webp`/`.png`）。内置 `codex-deepseek-pet` 仍是默认动画；宠物包只替代「内置动画」层，不改变角色数值和内容包。
+
+**实现**：
+
+- 新增 `electron/main/character/petPack.ts`（纯 Node）：校验 `pet.json`（id 白名单、去路径穿越/Windows 设备名/尾点、`spriteVersionNumber` 1/2、`displayName`/`description` 夹紧、UTF-8 BOM），解析 PNG/WebP 头部并按版本校验 1536×1872（V1，8×9）或 1536×2288（V2，8×11）、单格 192×208，图集 ≤20MB、manifest ≤64KB；拒绝 SVG/JPEG、重复 id、符号链接/junction 读写与越界路径。存 `<dataDir>/character/pet-packs/<id>/`，导入先写临时目录再原子改名，清单归一化保存；同 id 不覆盖；下次导入回收 10 分钟以上的 `.import-*` 崩溃残留。
+- 新增 `FISH_KEYS.petPack`（`fish:v2:petPack`）保存活动 id；`character:pet:pack:list|import|remove|select|active` 五通道。主窗 preload 暴露导入/列表/启用/关闭/删除/当前包；桌宠 preload 只暴露只读 `active`。IPC 用原生对话框选择「宠物包文件夹」或「pet.json」，导入后自动启用。五通道（含 active 读取）在 wiring 内共享一条串行队列，防止 remove/select 交错把新启用的 KV 清掉。删除全部时通过纯 Node helper（`petUserData.ts`）清 `pet-packs/`、旧 `pet-appearance/` 与两处 KV，再广播桌宠；`reset('all')` 仍只清 KV（不清理用户文件，删除全部才是文件清理语义），A24 直接造目录验证该 helper。
+- `src/character/pet/codex.ts`：9 行动作（idle / runningRight / runningLeft / waving / jumping / failed / waiting / running / review）的帧数/时长表、动作映射、V2 16 朝向格与死区角度；帧时长取自 Codex V2 官方动画行表（idle `280/110/110/140/140/320`，running-left/right `120×7+220`，waving `140/140/140/280`，jumping `140×4+280`，failed `140×7+240`，waiting `150×5+260`，running `120×5+220`，review `150×5+280`；V1 复用）。`src/character/art/CodexPetCanvas.vue` 用 Canvas 播放，带 Companion 行为/气泡、60fps 时间片、减少动效、active/visibility 暂停。**本批只播放 9 行标准动作**：纯朝向映射函数与测试已就绪，但 PetWindow 主体仍是 CSS `drag-region`，Electron 会吞掉真实主体的 pointermove，故 V2 朝向跟随未启用，等窗口物理批次接入。
+- `PetWindow.vue` 接入宠物包并明确视觉优先级：**情绪/六态槽位图 → 活动 Codex 宠物包 → 旧版整体形象 → 内置动画**；宠物包失败时按旧版整体图/内置动画回退。宠物包有效时内置动画不预加载，保留 219MiB 内存优化目标；槽位图仍可覆盖宠物包。`reset` 事件（含删除全部在渠道 CLI 阶段失败的路径）会重新读取当前形象/宠物包。
+- 角色页「桌宠形象」增加 Codex 动画宠物包区域：导入文件夹/导入 pet.json、启用、关闭宠物包、确认删除；说明本地存储、许可自证、V1/V2 尺寸与显示优先级。删除全部/reset 事件后刷新形象与宠物包列表，避免继续显示已删包/「已启用」。README、使用指南、PLAN 与 resources/character/NOTICE 同步。
+- 验收：`character-appearance` 增 A19（清单/尺寸/路径/来源文件/重复 id/BOM/Windows 设备名/临时目录残留/真实 VP8 有损 WebP）、A20（存储/列表/当前包/删除/20MB/文件损坏/ junction 回退）、A21（帧表/朝向/采样/原型键）、A22（通道/preload/UI/精确清理接线）、A23（PetWindow 优先级、失败/删除活动包/reset 回退）、A24（删除全部 helper 行为级目录/KV/scope 隔离）；`character.core` C84/C103 补通道与 KV 清理；`character.redteam` R8 通道全表；`character-compliance` C5 用户目录；`ui` U63（导入自动启用/取消/启用/关闭/确认删除/重置刷新）。新增 `test/fixtures/CodexPetStub.mjs` 与 `test/fixtures/codex-vp8-1536x1872.webp`。
+
+**验收**：
+
+- `typecheck:node` / `typecheck:web` / `typecheck:vue`（43<52）通过；`npm run build` 通过；`check:boundary`、`check:style-tokens` 通过。
+- `character-appearance` **24/24**、`character.core` **117/117**、`character.redteam` **11/11**、`character-compliance` **9/9**、`ui` **62/62**；相邻回归 `character-state` 7/7、`character-usage` 9/9、`character.voice` 9/9、`character-pack` 24/24、`character-content` 20/20、`sticker` 17/17、`startup-app-protocol` 5/5。
+- 真机临时 app（Pillow 生成的真实无损 V2 WebP 包，1536×2288）：主窗 `pack.list()` 返回 `runtime-codex`，`select()` 后桌宠页出现 `canvas.codex-pet-canvas` 且内置 canvas 不存在；间隔取像素校验和发生变化（动画在跑）。**CDP 合成 pointermove 虽可在旧构建切出 `r9 c0`，但真实鼠标下主体被 CSS drag-region 吞掉，故本批不把 V2 朝向跟随作为交付能力**（CodexPetCanvas 已停止消费指针事件）。`character.safety.deleteData('all')` 因本机渠道 CLI 读取失败按既有设计中止并回 warning，KV 已被 store.reset 清空，但目录清理/广播不可达；重新启用后桌宠显示内置动画，不能据此宣称真机已完成宠物包目录清理（目录清理行为由 A24 的 helper 测试覆盖）。
+
+**已知边界/未做**：
+
+- 窗口拖拽/落下/回弹/自动散步/窗口边缘等完整物理、全局指针仍未接入；Codex V2 朝向跟随因此尚未启用（主体 CSS drag-region 会吞 pointermove），当前只播放 9 行标准动作。后续窗口物理批次继续。
+- 20MB 图集经 `active` 作为 dataUrl 一次性经 IPC 下发并按 appearance 事件重载；尚未做图集懒加载/分片；损坏的包目录不会出现在列表里，也无法从 UI 删除（隐藏而非可修复），用户仍可在删除全部时清理。
+- 宠物包不进入现有整包备份/导出（与旧版自定义形象同口径），只存本机；不支持 zip/URL 导入、每包预览图、每包自定义帧时长（V1 沿用 V2 的 9 行帧时长）。
+- `spritesheetPath` 只接受同目录 basename（当前 Codex 模板与指南校验器默认 root 的 `spritesheet.webp/.png`）；官方文档提到的子目录相对路径未支持，后续按兼容需求扩展。
+- 导入只校验清单、文件头与尺寸，不做完整像素解码；截断但头部合法的图集会被导入/list 接受，渲染端 `<img>` 解码失败后回退（与 A20 的坏图集回退同路径），界面不伪称已验证可解码。
+- 验收边界：A22 是 wiring 源码锁（真实 wiring→IPC 链由真机 list/select 与 U63 stub 间接覆盖）；A24 只测 helper，渠道 CLI/agent 失败的整链仍按既有设计保留文件；真实 `CodexPetCanvas` 的图片解码/卸载没有 Node 组件级测试（A23 用 `CodexPetStub`，A19 验真实 VP8 文件头与导入）。
+- 本批未跑全量 `npm run accept`、未跑 electron-builder；删除全部的渠道 CLI 失败路径按既有设计中止并保留文件（含 pet-packs），KV 已重置；该路径无自动化行为测试。

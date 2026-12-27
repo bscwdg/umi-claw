@@ -171,7 +171,7 @@ await r.check('C5', '打包来源：extraResources 含 resources 整目录（NOT
     'extraResources 包含 resources → resources'
   )
   assert(existsSync(join(CHARACTER_RES, 'NOTICE.md')), 'NOTICE 在随包目录内')
-  for (const userDir of ['stickers', 'pet-appearance', 'petAppearance']) {
+  for (const userDir of ['stickers', 'pet-appearance', 'petAppearance', 'pet-packs']) {
     assert(!existsSync(join(CHARACTER_RES, userDir)), `用户导入目录不得随包：${userDir}`)
   }
   const buildFiles = Array.isArray(pkg.build?.files) ? pkg.build.files : []

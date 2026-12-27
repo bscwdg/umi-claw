@@ -90,6 +90,11 @@ import type { BootstrapReport } from '../main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../main/character/chat'
 import type { StickerImportResult, StickerRecord } from '../main/character/stickerStore'
 import type { AppearancePackView, AppearanceSlot } from '../main/character/petAppearance'
+import type {
+  ActivePetPackView,
+  PetPackImportResult,
+  PetPackListView
+} from '../main/character/petPack'
 import type { UsageSummary } from '../main/character/usage'
 import type { ContentOverview } from '../main/character/contentStore'
 import type { ContentLibraryKind } from '../main/character/contentLibrary'
@@ -1647,6 +1652,16 @@ const api = {
         /** 单槽位预览 dataUrl（懒加载） */
         previewSlot: (slot: AppearanceSlot) =>
           call<string | null>('character:pet:appearance:preview-slot', slot)
+      },
+      pack: {
+        list: () => call<PetPackListView>('character:pet:pack:list'),
+        import: (mode: 'folder' | 'file' = 'folder') =>
+          call<PetPackImportResult | { canceled: true }>('character:pet:pack:import', { mode }),
+        remove: (id: string) =>
+          call<PetPackListView>('character:pet:pack:remove', id),
+        select: (id: string | null) =>
+          call<PetPackListView>('character:pet:pack:select', id),
+        active: () => call<ActivePetPackView | null>('character:pet:pack:active')
       }
     },
     chat: {

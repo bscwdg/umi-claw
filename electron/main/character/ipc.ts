@@ -72,6 +72,14 @@ export interface CharacterIpcDeps {
     removeSlot: (slot: unknown) => Promise<unknown>
     previewSlot: (slot: unknown) => Promise<unknown>
   }
+  /** Codex V1/V2 动画宠物包：本机导入，活动包由 KV 记录 */
+  petPack?: {
+    list: () => Promise<unknown>
+    import: (sourcePath: string) => Promise<unknown>
+    remove: (id: string) => Promise<unknown>
+    select: (id: string | null) => Promise<unknown>
+    active: () => Promise<unknown>
+  }
   /** 记忆/关系管理（4.3 P3）：只读列表 + 单条读取 + 日记编辑 + 单条归档删除 */
   memoryAdmin?: {
     list: () => unknown
@@ -182,6 +190,26 @@ async function pickPackSource(kind: 'folder' | 'zip'): Promise<string | null> {
           title: '选择大肥鱼归档 zip',
           properties: ['openFile'] as Array<'openFile'>,
           filters: [{ name: 'Zip 归档包', extensions: ['zip'] }]
+        }
+  const result = win
+    ? await dialog.showOpenDialog(win, options as never)
+    : await dialog.showOpenDialog(options as never)
+  return result.canceled ? null : (result.filePaths?.[0] ?? null)
+}
+
+/** Codex 宠物包：选文件夹或选其中 pet.json；返回 null 表示用户取消 */
+async function pickPetPackSource(mode: 'folder' | 'file'): Promise<string | null> {
+  const win = BrowserWindow.getFocusedWindow()
+  const options =
+    mode === 'file'
+      ? {
+          title: '选择 Codex 宠物包 pet.json',
+          properties: ['openFile'] as Array<'openFile'>,
+          filters: [{ name: 'Codex 宠物包清单', extensions: ['json'] }]
+        }
+      : {
+          title: '选择 Codex 宠物包文件夹（含 pet.json 与 spritesheet.webp）',
+          properties: ['openDirectory'] as Array<'openDirectory'>
         }
   const result = win
     ? await dialog.showOpenDialog(win, options as never)
@@ -401,6 +429,12 @@ export function registerCharacterIpc(
     }
     return deps.petAppearance
   }
+  const requirePetPack = () => {
+    if (!deps.petPack) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, 'Codex 宠物包功能未接线')
+    }
+    return deps.petPack
+  }
   handle(CHARACTER_CHANNELS.petAppearanceGet, () => requirePetAppearance().get())
   handle(CHARACTER_CHANNELS.petAppearanceImport, (payload) => requirePetAppearance().import(payload))
   handle(CHARACTER_CHANNELS.petAppearanceClear, () => requirePetAppearance().clear())
@@ -411,6 +445,20 @@ export function registerCharacterIpc(
   handle(CHARACTER_CHANNELS.petAppearanceRemoveSlot, (slot) => requirePetAppearance().removeSlot(slot))
   handle(CHARACTER_CHANNELS.petAppearancePreviewSlot, (slot) =>
     requirePetAppearance().previewSlot(slot)
+  )
+  handle(CHARACTER_CHANNELS.petPackList, () => requirePetPack().list())
+  handle(CHARACTER_CHANNELS.petPackActive, () => requirePetPack().active())
+  handle(CHARACTER_CHANNELS.petPackImport, async (payload) => {
+    const api = requirePetPack()
+    const raw = (payload ?? {}) as { path?: unknown; mode?: unknown }
+    const supplied = typeof raw.path === 'string' ? raw.path.trim() : ''
+    const source = supplied || (await pickPetPackSource(raw.mode === 'file' ? 'file' : 'folder'))
+    if (!source) return { canceled: true }
+    return api.import(source)
+  })
+  handle(CHARACTER_CHANNELS.petPackRemove, (id) => requirePetPack().remove(String(id ?? '')))
+  handle(CHARACTER_CHANNELS.petPackSelect, (id) =>
+    requirePetPack().select(id === null || id === undefined ? null : String(id))
   )
 
   handle(CHARACTER_CHANNELS.usageGet, () => {

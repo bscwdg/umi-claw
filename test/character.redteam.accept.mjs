@@ -377,6 +377,8 @@ await r.check('R8', '契约：通道精确全表/5 错误码/默认设置/STT re
     'character:pet:appearance:get', 'character:pet:appearance:import', 'character:pet:appearance:clear',
     'character:pet:appearance:pack', 'character:pet:appearance:import-slot',
     'character:pet:appearance:remove-slot', 'character:pet:appearance:preview-slot',
+    'character:pet:pack:list', 'character:pet:pack:import', 'character:pet:pack:remove',
+    'character:pet:pack:select', 'character:pet:pack:active',
     'character:voice:send', 'character:voice:target-status', 'character:voice:transcribe',
     'character:usage:get', 'character:export',
     'character:delete', 'character:persona:export', 'character:persona:import', 'character:persona:open',

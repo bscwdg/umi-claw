@@ -15,7 +15,7 @@
 
 ## 2. 用户导入素材
 
-- 用户导入的表情包（`<dataDir>/character/stickers/`）、形象包（`<dataDir>/character/pet-appearance/`）与旧版整体形象只落在**本机数据目录**，**不进安装包**（整包备份按既有规则不含自定义形象文件）。
+- 用户导入的表情包（`<dataDir>/character/stickers/`）、形象包（`<dataDir>/character/pet-appearance/`）、旧版整体形象与 Codex 动画宠物包（`<dataDir>/character/pet-packs/`）只落在**本机数据目录**，**不进安装包**（整包备份按既有规则不含自定义形象文件）。
 - 禁止商用（NC）或其它受限许可的第三方素材，**只允许用户自行导入并在本机使用**；本项目不随包分发此类素材，用户需自行确认其导入素材的许可。
 - 打包冒烟断言：安装包来源目录（`resources/character/**` + `src/character/art/**` + `src/renderer/public/character-pet/**`）中不得出现 NC 许可标记或外部素材引用；由 `test/character-compliance.accept.mjs` 守住。
 

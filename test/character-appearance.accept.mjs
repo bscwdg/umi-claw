@@ -1,14 +1,16 @@
 // test/character-appearance.accept.mjs —— D5 形象包 + 开源动作引擎（六态 + 情绪槽位）
 //
-// 打真源码 electron/main/character/petAppearance.ts 与 src/character/pet/{motion,behavior,assets}.ts：
+// 打真源码 electron/main/character/{petAppearance,petPack}.ts 与 src/character/pet/{motion,behavior,assets,codex}.ts：
 // 六态槽位、情绪上限、魔数/大小/格式校验、旧单张形象兼容（双向）、pack.json 坏数据降级、
-// 路径穿越/原型键/非法槽位拒绝、删槽位原子性、懒加载预览、动作/行为采样与 IPC/preload/UI 接线锁。
+// 路径穿越/原型键/非法槽位拒绝、删槽位原子性、懒加载预览、动作/行为采样与 IPC/preload/UI 接线锁；
+// A19-A24 覆盖 Codex V1/V2 宠物包校验/存储/当前包/帧表/优先级/失败回退与删除全部行为清理。
 //
 // 用法：node test/character-appearance.accept.mjs
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { deflateSync } from 'node:zlib'
 import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, tmpDir, writeJson } from './_lib.mjs'
 import { compileVuePage, mountPage, serialize, writeStubs } from './_ui.mjs'
 
@@ -26,6 +28,15 @@ const assetsMod = await import(
 )
 const boundsMod = await import(
   pathToFileURL(bundleEntry('electron/main/character/types.ts', 'character-pet-bounds.mjs')).href
+)
+const petPackMod = await import(
+  pathToFileURL(bundleEntry('electron/main/character/petPack.ts', 'character-pet-pack.mjs')).href
+)
+const codexMod = await import(
+  pathToFileURL(bundleEntry('src/character/pet/codex.ts', 'codex-pet-frames.mjs')).href
+)
+const petUserDataMod = await import(
+  pathToFileURL(bundleEntry('electron/main/character/petUserData.ts', 'character-pet-user-data.mjs')).href
 )
 
 const {
@@ -47,7 +58,28 @@ const {
 const { clips, sample, blinkAt } = motionMod
 const { Companion } = behaviorMod
 const { PET_ATLAS_NAMES, PET_ATLAS_COLUMNS } = assetsMod
-const { mergePetPositionForSync, resolvePetWindowBounds } = boundsMod
+const { FISH_KEYS, mergePetPositionForSync, resolvePetWindowBounds } = boundsMod
+const {
+  PET_PACK_DIR,
+  PET_PACK_MANIFEST,
+  PET_PACK_MAX_BYTES,
+  codexExpectedDimensions: codexPackExpectedDimensions,
+  getActivePetPack,
+  importPetPack,
+  isSafePetPackId,
+  listPetPacks,
+  readCodexImageDimensions,
+  removePetPack,
+  validatePetPackManifest
+} = petPackMod
+const {
+  codexAnimationForAction,
+  codexExpectedDimensions,
+  codexFrameAt,
+  codexLookCell,
+  codexLookDegrees
+} = codexMod
+const { clearPetUserDataForScope } = petUserDataMod
 
 const r = new Recorder('character-appearance')
 const root = join(tmpDir, 'appearance-' + process.pid)
@@ -91,6 +123,90 @@ function jpegBytes(tag = 0) {
 
 function b64(buf) {
   return buf.toString('base64')
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n += 1) {
+    let c = n
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[n] = c >>> 0
+  }
+  return table
+})()
+
+function crc32(buf) {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i += 1) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length, 0)
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body), 0)
+  return Buffer.concat([len, body, crc])
+}
+
+/** 生成真实可解码的 RGBA PNG（全透明，用于尺寸校验）。 */
+function makePng(width, height) {
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+  const raw = Buffer.alloc((width * 4 + 1) * height)
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw, { level: 1 })),
+    pngChunk('IEND', Buffer.alloc(0))
+  ])
+}
+
+function fakeWebpHeader(width, height) {
+  const buf = Buffer.alloc(30)
+  buf.write('RIFF', 0, 'ascii')
+  buf.writeUInt32LE(22, 4)
+  buf.write('WEBP', 8, 'ascii')
+  buf.write('VP8X', 12, 'ascii')
+  buf.writeUInt32LE(10, 16)
+  buf[20] = 0x10
+  buf.writeUIntLE(width - 1, 24, 3)
+  buf.writeUIntLE(height - 1, 27, 3)
+  return buf
+}
+
+function makeCodexPackSource(baseDir, id, version, opts = {}) {
+  const dir = join(baseDir, id)
+  mkdirSync(dir, { recursive: true })
+  const dims =
+    version === 2 ? { width: 1536, height: 2288 } : { width: 1536, height: 1872 }
+  const spriteName = opts.spriteName ?? 'spritesheet.png'
+  writeFileSync(join(dir, spriteName), makePng(opts.width ?? dims.width, opts.height ?? dims.height))
+  const manifest = {
+    id: opts.id ?? id,
+    displayName: opts.displayName ?? `测试宠物 ${id}`,
+    description: opts.description ?? '测试用 Codex 宠物包',
+    ...(version === 2 || opts.explicitVersion ? { spriteVersionNumber: version } : {}),
+    ...(opts.omitSpritePath ? {} : { spritesheetPath: spriteName }),
+    author: 'tester',
+    license: 'test-only'
+  }
+  if (opts.extraManifest) Object.assign(manifest, opts.extraManifest)
+  writeFileSync(join(dir, 'pet.json'), JSON.stringify(manifest, null, 2))
+  return dir
+}
+
+function captureError(fn) {
+  try {
+    fn()
+  } catch (error) {
+    return error
+  }
+  return null
 }
 
 function stateSlot(state) {
@@ -996,6 +1112,481 @@ await r.check('A18', '桌宠控制器行为：程序化 bounds 不算用户拖�
   delete globalThis.__petFakeDisplays
   delete globalThis.__petFakeWindows
   return '控制器位置状态机 ✓'
+})
+
+await r.check('A19', 'Codex 宠物包校验：V1/V2 清单、尺寸、路径、图集格式与重复 id', () => {
+  const base = join(root, 'pet-pack-validate')
+  rmSync(base, { recursive: true, force: true })
+  mkdirSync(base, { recursive: true })
+  assert(isSafePetPackId('codey-v2'), '合法 id 通过')
+  assert(!isSafePetPackId('../evil'), '路径穿越 id 拒绝')
+  assert(!isSafePetPackId('a..b'), '含 .. 的 id 拒绝')
+  assert(!isSafePetPackId('CON'), 'Windows 设备名 id 拒绝')
+  assert(!isSafePetPackId('CONIN$'), 'Windows CONIN$ id 拒绝')
+  assert(!isSafePetPackId('COM¹'), 'Windows 上标数字设备名 id 拒绝')
+  assert(!isSafePetPackId('trailing.'), '尾点 id 拒绝')
+
+  const v2 = validatePetPackManifest({
+    id: 'codey',
+    displayName: '  Codey V2  ',
+    description: 'desc',
+    spriteVersionNumber: 2,
+    spritesheetPath: 'spritesheet.webp',
+    author: 'y',
+    license: 'l',
+    ignored: 'x'
+  })
+  assertEq(v2.spriteVersionNumber, 2, 'V2 版本')
+  assertEq(v2.displayName, 'Codey V2', 'displayName 裁剪')
+  assert(!('ignored' in v2), '未知字段丢弃')
+  assertEq(validatePetPackManifest({ id: 'legacy' }).spriteVersionNumber, 1, '省略版本为 V1')
+  for (const bad of [
+    { id: 'x', spriteVersionNumber: 3 },
+    { id: 'x', spritesheetPath: '../spritesheet.webp' },
+    { id: 'x', spritesheetPath: 'sub/spritesheet.webp' },
+    { id: 'x', spritesheetPath: 'CONOUT$.webp' },
+    { displayName: 'no id' }
+  ]) {
+    const error = captureError(() => validatePetPackManifest(bad))
+    assert(error?.code === 'CHARACTER_BAD_PAYLOAD', `非法清单拒绝：${JSON.stringify(bad)}`)
+  }
+  assertEq(readCodexImageDimensions(fakeWebpHeader(1536, 2288)).width, 1536, 'WebP VP8X 宽度')
+  assertEq(readCodexImageDimensions(fakeWebpHeader(1536, 2288)).height, 2288, 'WebP VP8X 高度')
+  const png = makePng(1536, 1872)
+  assertEq(readCodexImageDimensions(png).width, 1536, 'PNG IHDR 宽度')
+  assertEq(readCodexImageDimensions(png).height, 1872, 'PNG IHDR 高度')
+  const vp8Bytes = readFileSync(join(repoRoot, 'test', 'fixtures', 'codex-vp8-1536x1872.webp'))
+  assert(vp8Bytes.includes(Buffer.from('VP8 ')) && !vp8Bytes.includes(Buffer.from('VP8X')), '夹具是无 VP8X 的有损 WebP')
+  assertEq(readCodexImageDimensions(vp8Bytes).height, 1872, '真实 VP8 WebP 高度')
+  assertEq(readCodexImageDimensions(Buffer.from('not-an-image')), null, '非图集拒绝')
+
+  const fixtures = join(root, 'pet-pack-sources')
+  mkdirSync(fixtures, { recursive: true })
+  const v1Source = makeCodexPackSource(fixtures, 'v1-default', 1, { omitSpritePath: true })
+  const v1 = importPetPack(base, v1Source, 1001)
+  assertEq(v1.spritesheetPath, 'spritesheet.png', '缺省 spritesheetPath 回退 spritesheet 文件')
+  assertEq(v1.spriteVersionNumber, 1, 'V1 导入版本')
+  assert(existsSync(join(base, PET_PACK_DIR, v1.id, PET_PACK_MANIFEST)), 'pet.json 已落盘')
+  assert(existsSync(join(base, PET_PACK_DIR, v1.id, v1.spritesheetPath)), '图集已落盘')
+  const duplicate = captureError(() =>
+    importPetPack(base, makeCodexPackSource(fixtures, 'v1-duplicate', 1), 1002)
+  )
+  assertEq(duplicate, null, '不同 id 可导入')
+  const duplicateSameId = captureError(() => importPetPack(base, v1Source, 1003))
+  assert(duplicateSameId?.code === 'CHARACTER_BAD_PAYLOAD', '同 id 不覆盖')
+
+  const v2Source = makeCodexPackSource(fixtures, 'v2-ok', 2)
+  const v2Pack = importPetPack(base, v2Source, 1004)
+  assertEq(v2Pack.spriteVersionNumber, 2, 'V2 导入版本')
+  const fileSource = makeCodexPackSource(fixtures, 'file-input', 1)
+  const fromFile = importPetPack(base, join(fileSource, 'pet.json'), 1008)
+  assertEq(fromFile.id, 'file-input', '选择 pet.json 文件也能导入')
+  const bomSource = makeCodexPackSource(fixtures, 'bom-pack', 1)
+  const bomManifest = join(bomSource, 'pet.json')
+  writeFileSync(bomManifest, '\uFEFF' + readFileSync(bomManifest, 'utf8'))
+  const bomPack = importPetPack(base, bomSource, 1009)
+  assertEq(bomPack.id, 'bom-pack', 'UTF-8 BOM pet.json 能导入')
+  const vp8Source = makeCodexPackSource(fixtures, 'vp8-lossy', 1, { spriteName: 'spritesheet.webp' })
+  writeFileSync(join(vp8Source, 'spritesheet.webp'), vp8Bytes)
+  const vp8Pack = importPetPack(base, vp8Source, 1011)
+  assertEq(vp8Pack.id, 'vp8-lossy', '真实有损 VP8 WebP 能导入')
+  const wrongSize = makeCodexPackSource(fixtures, 'v2-wrong-size', 2, { height: 1872 })
+  const wrongSizeError = captureError(() => importPetPack(base, wrongSize, 1005))
+  assert(wrongSizeError?.code === 'CHARACTER_BAD_PAYLOAD', 'V2 用 V1 尺寸拒绝')
+  const jpegPath = makeCodexPackSource(fixtures, 'bad-ext', 1, { spriteName: 'sprite.jpg' })
+  const jpegError = captureError(() => importPetPack(base, jpegPath, 1006))
+  assert(jpegError?.code === 'CHARACTER_BAD_PAYLOAD', '非 .webp/.png 图集拒绝')
+  const missing = captureError(() =>
+    importPetPack(base, join(fixtures, 'does-not-exist'), 1007)
+  )
+  assert(missing?.code === 'CHARACTER_BAD_PAYLOAD', '不存在来源拒绝')
+  const staleDir = join(base, PET_PACK_DIR, '.import-crashed')
+  mkdirSync(staleDir, { recursive: true })
+  const staleAt = new Date(Date.now() - 11 * 60_000)
+  utimesSync(staleDir, staleAt, staleAt)
+  importPetPack(base, makeCodexPackSource(fixtures, 'stale-cleanup', 1), Date.now())
+  assert(!existsSync(staleDir), '下次导入回收陈旧 .import-* 临时目录')
+  return 'Codex 清单/尺寸/路径校验 ✓'
+})
+
+await r.check('A20', 'Codex 宠物包导入/列表/当前包/删除/大小与文件损坏回退', () => {
+  const base = join(root, 'pet-pack-flow')
+  const fixtures = join(root, 'pet-pack-flow-src')
+  rmSync(base, { recursive: true, force: true })
+  rmSync(fixtures, { recursive: true, force: true })
+  mkdirSync(base, { recursive: true })
+  mkdirSync(fixtures, { recursive: true })
+
+  const v1 = importPetPack(base, makeCodexPackSource(fixtures, 'flow-v1', 1), 2001)
+  const v2 = importPetPack(base, makeCodexPackSource(fixtures, 'flow-v2', 2), 2002)
+  const list = listPetPacks(base, v1.id)
+  assertEq(list.packs.length, 2, '列表两个包')
+  assertEq(list.activeId, v1.id, '合法活动 id 保留')
+  assertEq(listPetPacks(base, 'missing').activeId, null, '缺失活动 id 归一化 null')
+  const active = getActivePetPack(base, v2.id)
+  assert(active?.dataUrl.startsWith('data:image/png;base64,'), '活动包返回 PNG dataUrl')
+  assertEq(active?.id, v2.id, '活动包 id')
+  assertEq(getActivePetPack(base, 'missing'), null, '缺失活动包回退')
+
+  removePetPack(base, v1.id)
+  assertEq(listPetPacks(base, v1.id).packs.length, 1, '删除后列表剩一个')
+  assertEq(listPetPacks(base, v1.id).activeId, null, '删除活动包后 activeId 清空')
+  removePetPack(base, v1.id)
+
+  const bigDir = join(fixtures, 'big-pack')
+  mkdirSync(bigDir, { recursive: true })
+  writeFileSync(
+    join(bigDir, 'pet.json'),
+    JSON.stringify({
+      id: 'big-pack',
+      displayName: 'Big',
+      spriteVersionNumber: 1,
+      spritesheetPath: 'spritesheet.png'
+    })
+  )
+  writeFileSync(join(bigDir, 'spritesheet.png'), Buffer.alloc(PET_PACK_MAX_BYTES + 1))
+  const bigError = captureError(() => importPetPack(base, bigDir, 2003))
+  assert(bigError?.code === 'CHARACTER_BAD_PAYLOAD', '超过 20MB 拒绝')
+
+  // 模拟文件被替换/破坏：当前包读取必须失败，让渲染端回退
+  writeFileSync(join(base, PET_PACK_DIR, v2.id, 'spritesheet.png'), makePng(64, 64))
+  assertEq(getActivePetPack(base, v2.id), null, '图集尺寸被破坏后活动包返回 null')
+  assertEq(listPetPacks(base, v2.id).packs.length, 0, '坏包不出现在列表')
+  const linkBase = join(root, 'pet-pack-link')
+  mkdirSync(join(linkBase, PET_PACK_DIR), { recursive: true })
+  const linkedSource = makeCodexPackSource(fixtures, 'linked', 1)
+  symlinkSync(linkedSource, join(linkBase, PET_PACK_DIR, 'linked'), 'junction')
+  assertEq(getActivePetPack(linkBase, 'linked'), null, '活动包读取拒绝 junction')
+  assertEq(listPetPacks(linkBase, 'linked').packs.length, 0, '列表跳过 junction')
+  const rootTarget = join(root, 'pet-pack-root-target')
+  const rootSource = join(root, 'pet-pack-root-source')
+  importPetPack(rootTarget, makeCodexPackSource(rootSource, 'root-linked', 1), 3000)
+  const rootLinkBase = join(root, 'pet-pack-root-link')
+  mkdirSync(rootLinkBase, { recursive: true })
+  symlinkSync(join(rootTarget, PET_PACK_DIR), join(rootLinkBase, PET_PACK_DIR), 'junction')
+  assertEq(listPetPacks(rootLinkBase, 'root-linked').packs.length, 0, 'pet-packs 根 junction 列表拒绝')
+  assertEq(getActivePetPack(rootLinkBase, 'root-linked'), null, 'pet-packs 根 junction active 拒绝')
+  const rootLinkError = captureError(() =>
+    importPetPack(rootLinkBase, makeCodexPackSource(rootSource, 'root-new', 1), 3001)
+  )
+  assert(rootLinkError?.code === 'CHARACTER_BAD_PAYLOAD', 'pet-packs 根 junction 导入拒绝')
+  removePetPack(rootLinkBase, 'root-linked')
+  assertEq(listPetPacks(rootTarget, 'root-linked').packs.length, 1, '根 junction remove 不误删外部包')
+  return '宠物包存储/活动/删除/损坏回退 ✓'
+})
+
+await r.check('A21', 'Codex 帧表：9 行动作/尺寸、V2 朝向格与帧时长采样', () => {
+  assertEq(codexPackExpectedDimensions(1).width, 1536, 'V1 宽度')
+  assertEq(codexPackExpectedDimensions(1).height, 1872, 'V1 高度')
+  assertEq(codexPackExpectedDimensions(1).rows, 9, 'V1 行数')
+  assertEq(codexPackExpectedDimensions(2).height, 2288, 'V2 高度')
+  assertEq(codexPackExpectedDimensions(2).rows, 11, 'V2 行数')
+  assertEq(codexExpectedDimensions(1).height, 1872, '渲染端 V1 尺寸一致')
+  assertEq(codexExpectedDimensions(2).height, 2288, '渲染端 V2 尺寸一致')
+  assertEq(codexAnimationForAction('right').row, 1, '向右动作用 running-right')
+  assertEq(codexAnimationForAction('left').row, 2, '向左动作用 running-left')
+  assertEq(codexAnimationForAction('wave').row, 3, '挥手动作用 waving')
+  assertEq(codexAnimationForAction('jump').row, 4, '跳跃用 jumping')
+  assertEq(codexAnimationForAction('sad').row, 5, '难过用 failed')
+  assertEq(codexAnimationForAction('wake').row, 6, '等待用 waiting')
+  assertEq(codexAnimationForAction('eat').row, 7, '活动用 running')
+  assertEq(codexAnimationForAction('review').row, 8, '审查用 review')
+  assertEq(codexAnimationForAction('unknown-action').row, 0, '未知动作回退 idle')
+  assertEq(codexAnimationForAction('constructor').row, 0, '原型键不暴露成动作')
+  assertEq(codexAnimationForAction('__proto__').row, 0, '__proto__ 回退 idle')
+  const idle = codexAnimationForAction('idle')
+  assertEq(idle.frames, 6, 'idle 6 帧')
+  assertEq(codexFrameAt(idle, 0), 0, 'idle t=0')
+  assertEq(codexFrameAt(idle, 279), 0, 'idle t=279')
+  assertEq(codexFrameAt(idle, 280), 1, 'idle t=280')
+  assertEq(codexFrameAt(idle, 390), 2, 'idle t=390')
+  assertEq(codexFrameAt(idle, 1000), 5, 'idle t=1000')
+  assertEq(codexFrameAt(idle, 500, true), 0, '减少动效固定首帧')
+  assertEq(JSON.stringify(codexLookCell(0, 2)), JSON.stringify({ row: 9, col: 0, index: 0 }), '0° 朝上')
+  assertEq(JSON.stringify(codexLookCell(90, 2)), JSON.stringify({ row: 9, col: 4, index: 4 }), '90° 朝右')
+  assertEq(JSON.stringify(codexLookCell(337.5, 2)), JSON.stringify({ row: 10, col: 7, index: 15 }), '337.5° 朝左上')
+  assertEq(codexLookCell(0, 1), null, 'V1 无朝向行')
+  assertEq(codexLookDegrees(0, -10, 5), 0, '向量朝上')
+  assertEq(codexLookDegrees(10, 0, 5), 90, '向量朝右')
+  assertEq(codexLookDegrees(0, 10, 5), 180, '向量朝下')
+  assertEq(codexLookDegrees(-10, 0, 5), 270, '向量朝左')
+  assertEq(codexLookDegrees(0, 0, 5), null, '死区回退')
+  return 'Codex 帧表/朝向/采样 ✓'
+})
+
+await r.check('A22', 'Codex 宠物包接线：通道/主窗 preload/桌宠只读/UI/删除全部清理', () => {
+  const typesSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'types.ts'), 'utf8')
+  const ipcSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'ipc.ts'), 'utf8')
+  const mainPreload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
+  const petPreload = readFileSync(join(repoRoot, 'electron', 'preload', 'pet.ts'), 'utf8')
+  const wiringSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'wiring.ts'), 'utf8')
+  for (const channel of [
+    'character:pet:pack:list',
+    'character:pet:pack:import',
+    'character:pet:pack:remove',
+    'character:pet:pack:select',
+    'character:pet:pack:active'
+  ]) {
+    assert(typesSrc.includes(channel), `types 通道 ${channel}`)
+    assert(mainPreload.includes(channel), `主窗 preload ${channel}`)
+  }
+  for (const name of ['petPackList', 'petPackImport', 'petPackRemove', 'petPackSelect', 'petPackActive']) {
+    assert(ipcSrc.includes('CHARACTER_CHANNELS.' + name), `ipc 注册 ${name}`)
+  }
+  assert(petPreload.includes('character:pet:pack:active'), '桌宠 preload 暴露 active')
+  assert(!petPreload.includes('character:pet:pack:import'), '桌宠 preload 不得导入宠物包')
+  assert(!petPreload.includes('character:pet:pack:remove'), '桌宠 preload 不得删除宠物包')
+  assert(!petPreload.includes('character:pet:pack:select'), '桌宠 preload 不得选择宠物包')
+  assert(wiringSrc.includes('readActivePetPackId'), 'wiring 读取活动包 KV')
+  assert(wiringSrc.includes('await clearPetUserDataForScope({'), 'wiring 删除全部调用纯 helper')
+  assert(wiringSrc.includes('characterDir: petAppearanceBase'), 'wiring 传入角色数据目录')
+  assert(wiringSrc.includes('remove: removeSafe'), 'wiring 传入失败收集器')
+  assert(wiringSrc.includes('onCleared: broadcastPetAppearance'), '清理后广播形象事件')
+  assert(wiringSrc.includes('petPack: {'), 'wiring 把宠物包 API 注入 IPC deps')
+  assert(
+    /await clearPetUserDataForScope\(\{[\s\S]*?characterDir: petAppearanceBase,[\s\S]*?scope,[\s\S]*?remove: removeSafe,[\s\S]*?kv: deps\.kv,[\s\S]*?onCleared: broadcastPetAppearance[\s\S]*?\}\)/.test(
+      wiringSrc
+    ),
+    'wiring 清理调用参数完整'
+  )
+  assert(wiringSrc.includes('FISH_KEYS.petPack'), 'wiring 维护 petPack KV')
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'character', 'CharacterPage.vue'), 'utf8')
+  assert(pageSrc.includes('Codex 动画宠物包'), '角色页有宠物包区域')
+  assert(pageSrc.includes("importPetPack('folder')"), 'UI 支持导入文件夹')
+  assert(pageSrc.includes("importPetPack('file')"), 'UI 支持导入 pet.json')
+  assert(pageSrc.includes('character.pet.pack.import'), 'UI 调宠物包导入')
+  assert(pageSrc.includes('character.pet.pack.select'), 'UI 调宠物包启用/关闭')
+  assert(pageSrc.includes('character.pet.pack.remove'), 'UI 调宠物包删除')
+  const petWindow = readFileSync(join(repoRoot, 'src', 'character', 'PetWindow.vue'), 'utf8')
+  assert(petWindow.includes('pet.pack?.active'), '桌宠窗口读取当前宠物包')
+  assert(petWindow.includes('CodexPetCanvas'), '桌宠窗口使用宠物包播放组件')
+  assert(
+    petWindow.includes('情绪/六态槽位 > 当前 Codex 宠物包 > 旧版整体图 > 内置动画'),
+    '视觉优先级注释'
+  )
+  assert(petWindow.includes('legacyVisible') && petWindow.includes('!hasUsablePack.value'), '旧版整体图在宠物包之下')
+  return 'Codex 宠物包接线与清理 ✓'
+})
+
+await r.check('A23', 'PetWindow 优先级：六态/情绪图 > 宠物包 > 旧版整体图；宠物包失败回退', async () => {
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-codex', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs'),
+      './art/CodexPetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'CodexPetStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  let appearance = { kind: 'builtin' }
+  let pack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  let active = {
+    id: 'codex',
+    displayName: 'Codex Pet',
+    spriteVersionNumber: 2,
+    bytes: 123,
+    importedAt: 1000,
+    dataUrl: 'data:image/png;base64,AAAA'
+  }
+  const handlers = { onEvent: null, onEmotion: null }
+  const api = {
+    character: {
+      onEvent(cb) {
+        handlers.onEvent = cb
+        return () => {}
+      },
+      onEmotion(cb) {
+        handlers.onEmotion = cb
+        return () => {}
+      },
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      interact: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      pet: {
+        hide: async () => {},
+        pack: { active: async () => active },
+        appearance: {
+          get: async () => appearance,
+          pack: async () => pack,
+          previewSlot: async (slot) =>
+            slot?.kind === 'state' && slot.state === 'idle'
+              ? 'data:image/png;base64,U0xPVA=='
+              : null
+        }
+      }
+    }
+  }
+  const find = (node, predicate, out = []) => {
+    if (!node) return out
+    if (predicate(node)) out.push(node)
+    for (const child of node.children || []) find(child, predicate, out)
+    return out
+  }
+  const flush = async () => {
+    for (let i = 0; i < 30; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  const byClass = (root, cls) =>
+    find(root, (n) => String(n.props?.class || '').includes(cls))
+  const imageNodes = (root) =>
+    find(root, (n) => n.tag === 'img' && String(n.props?.class || '').includes('custom-pet'))
+
+  globalThis.__codexPetStubMode = 'ready'
+  globalThis.__codexPetStubMounts = 0
+  globalThis.__codexPetStubUnmounts = 0
+  globalThis.__petCanvasStubMode = 'ready'
+  globalThis.__petCanvasStubMounts = 0
+  globalThis.__petCanvasStubUnmounts = 0
+  const mounted = await mountPage(pageMod.default, { api, flush: 30 })
+  assert(!mounted.mountError, `宠物包分支挂载异常：${String(mounted.mountError)}`)
+  assertEq(globalThis.__codexPetStubMounts, 1, '活动宠物包挂载')
+  assertEq(globalThis.__petCanvasStubMounts, 0, '宠物包有效时不加载内置动画')
+  assertEq(byClass(mounted.root, 'codex-pet-stub')[0]?.props?.['data-active'], 'true', '宠物包显示')
+  assertEq(imageNodes(mounted.root).length, 0, '无静态图时只有宠物包')
+
+  appearance = { kind: 'image', dataUrl: 'data:image/png;base64,TEVH' }
+  await handlers.onEvent({ type: 'appearance' })
+  await flush()
+  assertEq(byClass(mounted.root, 'codex-pet-stub')[0]?.props?.['data-active'], 'true', '旧版整体图不压过宠物包')
+  assertEq(byClass(mounted.root, 'pet-legacy').length, 0, '宠物包启用时旧版整体图隐藏')
+
+  pack.states.idle = { name: 'idle.png', bytes: 10 }
+  appearance = { kind: 'builtin' }
+  await handlers.onEvent({ type: 'appearance' })
+  await flush()
+  const slot = imageNodes(mounted.root).filter((n) => !String(n.props?.class || '').includes('pet-fallback'))
+  assertEq(slot.length, 1, '六态图覆盖宠物包')
+  assertEq(slot[0]?.props?.src, 'data:image/png;base64,U0xPVA==', '六态图 dataUrl')
+  assertEq(byClass(mounted.root, 'codex-pet-stub')[0]?.props?.['data-active'], 'false', '槽位图出现时暂停宠物包')
+
+  pack.states.idle = null
+  await handlers.onEvent({ type: 'appearance' })
+  await flush()
+  assertEq(byClass(mounted.root, 'codex-pet-stub')[0]?.props?.['data-active'], 'true', '清空槽位后恢复宠物包')
+  assertEq(
+    imageNodes(mounted.root).filter((n) => !String(n.props?.class || '').includes('pet-fallback')).length,
+    0,
+    '槽位图清除'
+  )
+  const activePackForFailure = active
+  active = null
+  await handlers.onEvent({ type: 'appearance' })
+  await flush()
+  assertEq(byClass(mounted.root, 'codex-pet-stub').length, 0, '删除活动包后卸载宠物包')
+  assertEq(globalThis.__petCanvasStubMounts, 1, '删除活动包后回退内置动画')
+  active = activePackForFailure
+  await handlers.onEvent({ type: 'appearance' })
+  await flush()
+  assertEq(byClass(mounted.root, 'codex-pet-stub').length, 1, '重新选择宠物包后恢复')
+  active = null
+  await handlers.onEvent({ type: 'reset', payload: { scope: 'all' }, at: 0 })
+  await flush()
+  assertEq(byClass(mounted.root, 'codex-pet-stub').length, 0, 'reset 事件后卸载宠物包')
+  assertEq(byClass(mounted.root, 'pet-canvas').length, 1, 'reset 事件后回到内置动画')
+  active = activePackForFailure
+  mounted.app?.unmount()
+  await flush()
+
+  // 包加载失败且没有旧版整体图：回退内置动画
+  appearance = { kind: 'builtin' }
+  globalThis.__codexPetStubMode = 'fail'
+  globalThis.__codexPetStubMounts = 0
+  globalThis.__codexPetStubUnmounts = 0
+  globalThis.__petCanvasStubMounts = 0
+  const failed = await mountPage(pageMod.default, { api, flush: 30 })
+  assert(!failed.mountError, `宠物包失败分支挂载异常：${String(failed.mountError)}`)
+  assertEq(globalThis.__petCanvasStubMounts, 1, '宠物包失败后回退内置动画')
+  assertEq(byClass(failed.root, 'codex-pet-stub').length, 0, '失败宠物包卸载')
+  failed.app?.unmount()
+  await flush()
+
+  // 包加载失败但有旧版整体图：旧版整体图回退，不加载内置
+  appearance = { kind: 'image', dataUrl: 'data:image/png;base64,TEVH' }
+  globalThis.__codexPetStubMounts = 0
+  globalThis.__petCanvasStubMounts = 0
+  const legacyFallback = await mountPage(pageMod.default, { api, flush: 30 })
+  assertEq(globalThis.__petCanvasStubMounts, 0, '宠物包失败且存在旧版整体图时不加载内置')
+  assertEq(byClass(legacyFallback.root, 'pet-legacy').length, 1, '回退旧版整体图')
+  legacyFallback.app?.unmount()
+  await flush()
+  delete globalThis.__codexPetStubMode
+  delete globalThis.__codexPetStubMounts
+  delete globalThis.__codexPetStubUnmounts
+  delete globalThis.__petCanvasStubMode
+  delete globalThis.__petCanvasStubMounts
+  delete globalThis.__petCanvasStubUnmounts
+  return '宠物包优先级/失败回退 ✓'
+})
+
+await r.check('A24', '删除全部用户形象/宠物包：真实目录清理、KV 清理与 scope 隔离', async () => {
+  const base = join(root, 'pet-user-data')
+  const makeFixtures = () => {
+    rmSync(base, { recursive: true, force: true })
+    mkdirSync(join(base, PET_APPEARANCE_DIR), { recursive: true })
+    mkdirSync(join(base, PET_PACK_DIR, 'p1'), { recursive: true })
+    mkdirSync(join(base, 'stickers'), { recursive: true })
+    mkdirSync(join(base, 'content'), { recursive: true })
+    writeFileSync(join(base, PET_APPEARANCE_DIR, 'state-idle.png'), 'appearance')
+    writeFileSync(join(base, PET_PACK_DIR, 'p1', 'pet.json'), '{}')
+    writeFileSync(join(base, 'stickers', 'keep.png'), 'sticker')
+    writeFileSync(join(base, 'content', 'keep.json'), 'content')
+  }
+  const dirsPresent = () =>
+    existsSync(join(base, PET_APPEARANCE_DIR)) && existsSync(join(base, PET_PACK_DIR, 'p1'))
+  makeFixtures()
+  const kv = new Map()
+  let cleared = 0
+  let removed = 0
+  const remove = (path) => {
+    removed += 1
+    rmSync(path, { recursive: true, force: true })
+  }
+  const kvStub = { set: async (key, value) => { kv.set(key, value) } }
+  for (const scope of ['values', 'memory']) {
+    await clearPetUserDataForScope({
+      characterDir: base,
+      scope,
+      remove,
+      kv: kvStub,
+      onCleared: () => { cleared += 1 }
+    })
+    assert(dirsPresent(), `${scope} 不得删除形象/宠物包`)
+    assertEq(removed, 0, `${scope} 不得调用目录清理`)
+    assertEq(kv.size, 0, `${scope} 不得清 KV`)
+    assertEq(cleared, 0, `${scope} 不得广播`)
+  }
+  await clearPetUserDataForScope({
+    characterDir: base,
+    scope: 'all',
+    remove,
+    kv: kvStub,
+    onCleared: () => { cleared += 1 }
+  })
+  assertEq(dirsPresent(), false, '删除全部移除 pet-appearance 与 pet-packs')
+  assertEq(removed, 2, '只清两个用户形象目录')
+  assert(existsSync(join(base, 'stickers', 'keep.png')), '不误删表情包')
+  assert(existsSync(join(base, 'content', 'keep.json')), '不误删语料')
+  assertEq(kv.get(FISH_KEYS.petAppearance), null, '清 appearance KV')
+  assertEq(kv.get(FISH_KEYS.petPack), null, '清 petPack KV')
+  assertEq(cleared, 1, '清理后广播一次')
+
+  makeFixtures()
+  let kvFailed = 0
+  let clearedOnKvFailure = 0
+  await clearPetUserDataForScope({
+    characterDir: base,
+    scope: 'all',
+    remove,
+    kv: { set: async () => { kvFailed += 1; throw new Error('kv down') } },
+    onCleared: () => { clearedOnKvFailure += 1 }
+  })
+  assertEq(dirsPresent(), false, 'KV 失败也完成目录清理')
+  assertEq(kvFailed, 2, '两处 KV 都尝试清理')
+  assertEq(clearedOnKvFailure, 1, 'KV 失败仍通知桌宠')
+  return '删除全部清理有行为级证据 ✓'
 })
 
 rmSync(root, { recursive: true, force: true })

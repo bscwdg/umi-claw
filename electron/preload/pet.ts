@@ -10,6 +10,7 @@ import type {
   AppearanceSlot,
   PetAppearanceState
 } from '../main/character/petAppearance'
+import type { ActivePetPackView } from '../main/character/petPack'
 import type { CharacterEvent, CharacterSettings, CharacterState } from '../main/character/types'
 
 class PetCallError extends Error {
@@ -40,6 +41,10 @@ const character = {
   interact: (input: { kind: 'pat' | 'feed' }) => call<CharacterState>('character:interact', input),
   pet: {
     hide: () => call('character:window:pet', { action: 'hide' }),
+    pack: {
+      /** 只读：当前启用的 Codex 宠物包（含图集 dataUrl），由主窗导入与切换 */
+      active: () => call<ActivePetPackView | null>('character:pet:pack:active')
+    },
     appearance: {
       get: () => call<PetAppearanceState>('character:pet:appearance:get'),
       /** 只读：形象包槽位元数据（不含大图） */
