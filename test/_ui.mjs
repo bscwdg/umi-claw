@@ -227,7 +227,7 @@ function compileChildComponent(fileRelPath, outName) {
 export function compileVuePage(
   fileRelPath,
   outName,
-  { routerStub, realComponents = [], stubRelativeVue = false }
+  { routerStub, realComponents = [], stubRelativeVue = false, componentOverrides = {} }
 ) {
   const abs = join(repoRoot, fileRelPath)
   const source = readFileSync(abs, 'utf-8')
@@ -268,7 +268,10 @@ export function compileVuePage(
   const sourceDir = dirname(abs)
   code = code.replace(
     /((?:from|import)\s*\(?\s*)(['"])(\.\.?\/[^'"]*)\2/g,
-    (_m, lead, quote, spec) => `${lead}${quote}${posix(resolvePath(sourceDir, spec))}${quote}`
+    (_m, lead, quote, spec) => {
+      const target = componentOverrides[spec] ?? resolvePath(sourceDir, spec)
+      return `${lead}${quote}${posix(target)}${quote}`
+    }
   )
   // 子组件（.vue）默认换桩；realComponents 列出的改写为真组件产物（与本文件同在 tmpDir）
   code = code.replace(
@@ -278,10 +281,15 @@ export function compileVuePage(
       return real ? `from './${basename(real)}'` : "from '@/stub-component'"
     }
   )
-  // 可选：把页面里剩余的相对 .vue 子组件也换成桩（如角色页的 CharacterSettings/FishState），
+  // 可选：把页面里剩余的相对 .vue 子组件也换成桩（如角色页的 CharacterSettings/PetCanvas），
   // 避免测试只为「整页挂载」去编译无关子组件；需要真组件的页面继续显式列 realComponents。
-  if (stubRelativeVue) {
-    code = code.replace(/from\s+(['"])([^'"]+\.vue)\1/g, "from '@/stub-component'")
+  if (stubRelativeVue || Object.keys(componentOverrides).length) {
+    code = code.replace(/from\s+(['"])([^'"]+\.vue)\1/g, (_m, _q, spec) => {
+      const override = componentOverrides[spec]
+      return override
+        ? `from ${JSON.stringify(posix(override))}`
+        : "from '@/stub-component'"
+    })
   }
   const tplBody = tpl.code.replace(/export\s+function\s+render/, 'function render')
   const assembled = `${code}\n${tplBody}\n__component.render = render\nexport default __component\n`

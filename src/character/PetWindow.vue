@@ -1,19 +1,35 @@
 <template>
   <div class="pet-root" :class="{ clickThrough }">
     <div class="pet-drag drag-region">
+      <PetCanvas
+        v-if="builtinEverNeeded && !canvasFailed"
+        v-show="!customImage"
+        ref="petCanvasRef"
+        :active="!customImage"
+        @bubble="onPetBubble"
+        @ready="canvasReady = true"
+        @failed="onCanvasFailed"
+      />
       <img
-        v-if="appearance && appearance.kind === 'image'"
+        v-if="customImage"
         class="fish-wrap custom-pet"
-        :src="appearance.dataUrl"
+        :src="customImage"
         alt="大肥鱼"
         draggable="false"
       />
-      <FishState v-else :state="visualState" class="fish-wrap" />
+      <img
+        v-else-if="!canvasReady || canvasFailed"
+        class="fish-wrap custom-pet pet-fallback"
+        :src="PET_PORTRAIT_URL"
+        alt="大肥鱼"
+        draggable="false"
+      />
       <transition name="bubble">
         <div v-if="bubble" class="bubble no-drag" @click="dismissBubble">{{ bubble }}</div>
       </transition>
       <div class="pet-actions no-drag">
         <button class="mini" title="摸摸头" @click.stop="onPat">摸</button>
+        <button class="mini" title="投喂" @click.stop="onFeed">喂</button>
         <button class="mini" title="收起" @click.stop="onHide">收</button>
       </div>
       <div v-if="clickThrough" class="through-hint">穿透中 · Ctrl+Alt+F 恢复</div>
@@ -22,20 +38,87 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import FishState from './art/FishState.vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import PetCanvas from './art/PetCanvas.vue'
+import { PET_PORTRAIT_URL } from './pet/assets'
 
 type FishVisualState = 'idle' | 'happy' | 'sleepy' | 'sulk' | 'eat' | 'caught'
+type AppearanceSlot = { kind: 'state'; state: FishVisualState } | { kind: 'emotion'; emotion: string }
+type AppearancePackView = {
+  states: Record<FishVisualState, { name: string; bytes: number } | null>
+  emotions: Array<{ emotion: string; name: string; bytes: number }>
+}
+type CharacterEvent = {
+  type?: string
+  payload?: { text?: string } | null
+}
+type PetCanvasApi = {
+  interact(kind: string): boolean
+  play(action: string, message?: string, duration?: number, priority?: number): boolean
+}
+
+/** 当前心情/聊天情绪 → 上游动作名。这里只做展示层映射，不改变角色数值。 */
+const STATE_ACTION: Record<FishVisualState, string> = {
+  idle: '',
+  happy: 'happy',
+  sleepy: 'sleep',
+  sulk: 'sad',
+  eat: 'eat',
+  caught: 'surprise'
+}
+const STATE_ACTION_DURATION: Record<string, number> = {
+  happy: 4200,
+  sleep: 8200,
+  sad: 5200,
+  eat: 4800,
+  surprise: 3600
+}
 
 const state = ref({ mood: '', familiarity: 0, intimacy: 0 })
-const appearance = ref<{ kind: string; dataUrl?: string } | null>(null)
-const emotionState = ref<FishVisualState | ''>('')
 const clickThrough = ref(false)
 const bubble = ref('')
+const emotionState = ref<FishVisualState | ''>('')
+const emotionKey = ref('')
 let bubbleTimer: ReturnType<typeof setTimeout> | null = null
 let emotionTimer: ReturnType<typeof setTimeout> | null = null
 let offEvent: (() => void) | null = null
 let offEmotion: (() => void) | null = null
+
+const customImage = ref('')
+const legacyImage = ref('')
+const packView = ref<AppearancePackView | null>(null)
+const appearanceLoaded = ref(false)
+const slotPreviews = new Map<string, string>()
+const SLOT_PREVIEW_MAX_ENTRIES = 6
+const SLOT_PREVIEW_MAX_CHARS = 24 * 1024 * 1024
+let slotPreviewChars = 0
+let appearanceGeneration = 0
+let appearanceSyncToken = 0
+
+/** 槽位预览是 data URL；限制缓存，别让 6 态 + 12 情绪把主进程内存叠到上百 MB。 */
+function rememberSlotPreview(key: string, preview: string): void {
+  const previous = slotPreviews.get(key)
+  if (previous !== undefined) {
+    slotPreviewChars -= previous.length
+    slotPreviews.delete(key)
+  }
+  slotPreviews.set(key, preview)
+  slotPreviewChars += preview.length
+  while (
+    slotPreviews.size > SLOT_PREVIEW_MAX_ENTRIES ||
+    slotPreviewChars > SLOT_PREVIEW_MAX_CHARS
+  ) {
+    const oldest = slotPreviews.keys().next().value
+    if (oldest === undefined) break
+    slotPreviewChars -= slotPreviews.get(oldest)?.length ?? 0
+    slotPreviews.delete(oldest)
+  }
+}
+
+const canvasFailed = ref(false)
+const canvasReady = ref(false)
+const builtinEverNeeded = ref(false)
+const petCanvasRef = ref<PetCanvasApi | null>(null)
 
 const visualState = computed<FishVisualState>(() => {
   if (emotionState.value) return emotionState.value
@@ -54,30 +137,43 @@ const QUIPS = {
   idle: ['本鱼在摸鱼。', '有事说事，没事陪我发呆。', '（探出头）']
 }
 
+function slotKey(slot: AppearanceSlot): string {
+  return slot.kind === 'state' ? `state:${slot.state}` : `emotion:${slot.emotion}`
+}
+
 onMounted(async () => {
   offEvent = window.api.character.onEvent(async (event) => {
+    const typed = event as CharacterEvent | null
     // 主动消息/解锁提示：桌宠上冒泡
-    if (event && event.type === 'bubble') {
-      showBubble(event.payload?.text ?? '')
+    if (typed && typed.type === 'bubble') {
+      showBubble(typed.payload?.text ?? '')
       return
     }
-    if (event && event.type === 'appearance') {
-      // 形象 data URL 可能很大：只在切换形象时拉取，不跟每次状态刷新走
-      await loadAppearance()
+    if (typed && typed.type === 'appearance') {
+      // 形象包/整体形象变化后重新解析；动作素材不重新加载
+      await reloadAppearance()
       return
     }
     await refresh()
   })
   offEmotion = window.api.character.onEmotion((payload) => {
     emotionState.value = (payload.visualState as FishVisualState) || ''
+    emotionKey.value = payload.emotion || ''
     if (emotionTimer) clearTimeout(emotionTimer)
     emotionTimer = setTimeout(() => {
       emotionState.value = ''
+      emotionKey.value = ''
       emotionTimer = null
     }, 8000)
+    if (!customImage.value && petCanvasRef.value) {
+      const action = STATE_ACTION[visualState.value]
+      if (action) {
+        petCanvasRef.value.play(action, '', STATE_ACTION_DURATION[action] ?? 4200, 60)
+      }
+    }
   })
   await refresh()
-  await loadAppearance()
+  await reloadAppearance()
 })
 
 onBeforeUnmount(() => {
@@ -87,6 +183,10 @@ onBeforeUnmount(() => {
   offEmotion = null
   if (bubbleTimer) clearTimeout(bubbleTimer)
   if (emotionTimer) clearTimeout(emotionTimer)
+})
+
+watch([visualState, emotionKey], () => {
+  void syncCustomImage()
 })
 
 async function refresh(): Promise<void> {
@@ -99,21 +199,102 @@ async function refresh(): Promise<void> {
   }
 }
 
-/** 只在挂载/切换形象时读取（data URL 可能达数 MB，避免每次状态事件都传一遍） */
-async function loadAppearance(): Promise<void> {
+async function reloadAppearance(): Promise<void> {
+  const generation = ++appearanceGeneration
+  slotPreviews.clear()
+  slotPreviewChars = 0
+  let legacy = ''
+  let pack: AppearancePackView | null = null
   try {
-    appearance.value = await window.api.character.pet.appearance.get()
+    const appearance = await window.api.character.pet.appearance.get()
+    if (generation !== appearanceGeneration) return
+    if (appearance && appearance.kind === 'image') legacy = appearance.dataUrl
   } catch {
-    appearance.value = null
+    /* 读不到整体形象就只用形象包/内置 */
   }
+  try {
+    pack = (await window.api.character.pet.appearance.pack()) as AppearancePackView
+  } catch {
+    pack = null
+  }
+  if (generation !== appearanceGeneration) return
+  legacyImage.value = legacy
+  packView.value = pack
+  appearanceLoaded.value = true
+  await syncCustomImage(generation)
+}
+
+async function syncCustomImage(generation = appearanceGeneration): Promise<void> {
+  if (!appearanceLoaded.value) return
+  // 每次按当前状态重新解析取一个 token：waiter 只认最后一次，避免慢的“开心”预览
+  // 覆盖已经切到的“疲惫”/内置结果。
+  const token = ++appearanceSyncToken
+  const pack = packView.value
+  const candidates: AppearanceSlot[] = []
+  if (emotionKey.value) {
+    const exists = pack?.emotions.some((item) => item.emotion === emotionKey.value)
+    if (exists) candidates.push({ kind: 'emotion', emotion: emotionKey.value })
+  }
+  if (pack?.states[visualState.value]) candidates.push({ kind: 'state', state: visualState.value })
+
+  let image = ''
+  for (const slot of candidates) {
+    const key = slotKey(slot)
+    const cached = slotPreviews.get(key)
+    if (cached) {
+      image = cached
+      break
+    }
+    try {
+      const preview = await window.api.character.pet.appearance.previewSlot(slot)
+      if (generation !== appearanceGeneration || token !== appearanceSyncToken) return
+      if (preview) {
+        rememberSlotPreview(key, preview)
+        image = preview
+        break
+      }
+    } catch {
+      /* 槽位文件丢失/读取失败 → 继续回退 */
+    }
+  }
+  if (!image && legacyImage.value) image = legacyImage.value
+  if (generation !== appearanceGeneration || token !== appearanceSyncToken) return
+  customImage.value = image
+  // 只有最终确认“这次没有任何用户图”才挂载内置动画；预览 IPC 未返回前绝不能先裁整包图集。
+  // 一旦挂过就保持（customImage 变化只切 active/v-show），避免情绪图消失时反复加载。
+  if (!image) builtinEverNeeded.value = true
+}
+
+function onPetBubble(payload: { text: string; until: number }): void {
+  if (!payload?.text) return
+  const duration = Math.max(1800, Math.min(6000, payload.until - Date.now()))
+  showBubble(payload.text, duration)
+}
+
+function onCanvasFailed(): void {
+  canvasFailed.value = true
+  showBubble('动画素材加载失败，已切换静态立绘。')
 }
 
 async function onPat(): Promise<void> {
+  await applyInteraction('pat', 'pet')
+}
+
+async function onFeed(): Promise<void> {
+  await applyInteraction('feed', 'feed')
+}
+
+async function applyInteraction(kind: 'pat' | 'feed', localKind: 'pet' | 'feed'): Promise<void> {
+  const fallback = kind === 'pat' ? QUIPS.pat : QUIPS.feed
+  if (customImage.value || !petCanvasRef.value) {
+    showBubble(pick(fallback))
+  } else {
+    petCanvasRef.value.interact(localKind)
+  }
   try {
-    state.value = await window.api.character.interact({ kind: 'pat' })
-    showBubble(pick(QUIPS.pat))
+    state.value = await window.api.character.interact({ kind })
   } catch {
-    showBubble(pick(QUIPS.idle))
+    if (!customImage.value && !petCanvasRef.value) showBubble(pick(QUIPS.idle))
   }
 }
 
@@ -141,13 +322,13 @@ function pick(list: string[]): string {
   return list[Math.floor(Math.random() * list.length)]
 }
 
-function showBubble(text: string): void {
+function showBubble(text: string, duration = 6000): void {
   bubble.value = text
   if (bubbleTimer) clearTimeout(bubbleTimer)
   bubbleTimer = setTimeout(() => {
     bubble.value = ''
     bubbleTimer = null
-  }, 6000)
+  }, duration)
 }
 </script>
 
@@ -169,17 +350,30 @@ function showBubble(text: string): void {
   height: 100%;
 }
 .custom-pet {
+  position: relative;
+  z-index: 1;
   object-fit: contain;
   padding: 4%;
   box-sizing: border-box;
   filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.32));
   -webkit-user-drag: none;
 }
+.pet-fallback {
+  position: absolute;
+  left: 50%;
+  bottom: 2.6667vw;
+  width: 100vw;
+  height: 100vw;
+  transform: translateX(-50%);
+  padding: 0;
+  pointer-events: none;
+}
 .bubble {
   position: absolute;
   left: 8%;
   right: 8%;
   top: 4%;
+  z-index: 2;
   padding: 8px 12px;
   border-radius: 12px;
   background: rgba(20, 26, 38, 0.94);
@@ -195,6 +389,7 @@ function showBubble(text: string): void {
   position: absolute;
   left: 50%;
   bottom: 6px;
+  z-index: 2;
   transform: translateX(-50%);
   padding: 2px 8px;
   border-radius: 8px;
@@ -208,6 +403,7 @@ function showBubble(text: string): void {
   position: absolute;
   right: 4px;
   bottom: 4px;
+  z-index: 2;
   display: flex;
   gap: 4px;
   opacity: 0.35;

@@ -7,6 +7,9 @@
 > 上游依据：`doc/archive/FEASIBILITY-FISH.md`（v2 虚拟角色版）+ 本轮代码/OpenClaw 审计
 > 外部参考：`doc/research/README.md`、`doc/research/DAFEIYU-ECOSYSTEM.md`、`doc/research/KNOWLEDGE-AND-MEMORY-PATTERNS.md`、`doc/research/LIVE-STAGE-SPEC.md`、**`doc/research/upstream/README.md`（4 个上游仓库的原样知识库备份 + 许可矩阵）**
 > 关联：`doc/archive/PLAN-4.0.md`（宿主/插件边界，边界冲突以 PLAN-4.0 为准）、`doc/archive/PLAN-VOICE.md`（语音早期草案；现行见 `doc/voice/OPENCLAW-VOICE-GUIDE.md`）
+> **2026-12-27 追加决议（用户确认）**：内置大肥鱼形象/动作改用 `YunYueSama/codex-deepseek-pet`
+> （大肥鱼项目署名许可 1.0）的 60fps 动作素材与行为逻辑，替换自绘 `FishState`；用户仍可导入自己的形象。
+> 本文下方“原创六态 / 内置 SVG / 形象重做”等早期表述按此决议理解；不引入 NC 素材、不做 Live2D 等边界不变。
 
 ---
 
@@ -57,7 +60,7 @@ M0（手工验证 3–5d）
 
 ### 1.2 非目标（M1 明确不做）
 
-- Live2D / 正式立绘（用原创六态 SVG）；唱歌；多语言。
+- Live2D（暂不做）；唱歌；多语言。
 - 公共平台（B 站/小红书等）任何自动行为。
 - 付费、抽卡、关系商业化。
 - 多角色/多 agent 管理界面。
@@ -124,14 +127,14 @@ src/character/                      # 渲染层
 ├── SettingsPanel.vue               # 主动性/语音/记忆/隐私
 ├── RelationshipPanel.vue           # 关系进度/大事记入口
 ├── Bubble.vue                      # 气泡队列
-├── art/ (fish-idle.svg … 六态)
+├── art/PetCanvas.vue                # 开源动作渲染（素材在 src/renderer/public/character-pet/）
 └── api.ts                          # window.api.character 封装 + 类型
 
 resources/character/                # 只放静态数据
 ├── persona/{SOUL,IDENTITY,AGENTS,USER}.md.tpl
 ├── cards/life-cards.v1.json        # 生活事件卡
 ├── cards/lines.v1.json             # 台词/解锁文案
-└── art/                            # 内置六态素材（原创）
+└── licenses/                       # 随包开源动作素材的许可与修改说明
 
 test/character.*.accept.mjs         # 验收脚本（见 §8）
 ```
@@ -306,10 +309,10 @@ test/character.*.accept.mjs         # 验收脚本（见 §8）
 - **边界硬段（4.3）**：AGENTS.md 由 `normalizeAgentsDoc` 确定性规范化：剥旧受管段/孤儿标记 → 空白归一 → 固定顺序追加 memory 段与 `fish:managed:boundary` 段（AI 明示/危机转介不可被人格包移除）；连续 sync 不增长。
 - **知识导入（4.3）**：`character:knowledge:import` 写既有 Obsidian vault 的 `大肥鱼/<世界书|角色卡|关系/约定>/`，`title` 用 YAML 双引号转义，同名 `-2/-3` 不覆盖；单文件 512KB、一次 20 个/2MB；路径做词法+realpath 双重 containment；不新增知识库（红线 9）。
 - **知识体检 / 检索作用域（4.3 P1）**：`character:knowledge:status` 返回 vault/MCP/索引/`大肥鱼/` 笔记数与 `searchable`（启用+vault 存在+有笔记+索引非空且无错误才 true），reason 码稳定；host 预检索仍只取 `大肥鱼/`（`filterCharacterHits`）；导入 frontmatter 同时带扁平 tag `大肥鱼` 与类别 tag；MCP tag 过滤为嵌套前缀匹配（`tag=大肥鱼` 命中 `大肥鱼/日记`、`大肥鱼/世界书`）；MCP `search_notes`/`list_notes`/`read_note` 排除 `大肥鱼/归档/`（删除记忆不可回忆）；AGENTS 模板要求 agent 只查 `大肥鱼/`（工具级无 tag 检索仍为软约束，登记 4.4）。
-- **桌宠形象导入（4.3 P4）**：`character:pet:appearance:get|import|clear`；形象文件落 `<dataDir>/character/pet-appearance/`，元数据在 KV；只接受 PNG/JPEG/WebP/GIF（按魔数校验，**拒绝 SVG**、≤8MB），GIF/WebP 动图由渲染端原生播放；无自定义形象时回退内置 SVG；删除全部数据时一并清理。桌宠窗口接线仍属「恢复」工作包（当前先做形象导入与页面预览）。
+- **桌宠形象导入（4.3 P4）**：`character:pet:appearance:get|import|clear`；形象文件落 `<dataDir>/character/pet-appearance/`，元数据在 KV；只接受 PNG/JPEG/WebP/GIF（按魔数校验，**拒绝 SVG**、≤8MB），GIF/WebP 动图由渲染端原生播放；无自定义槽位/整体形象时回退内置开源大肥鱼动作（codex-deepseek-pet，署名许可 1.0）；删除全部数据时一并清理。桌宠窗口接线已完成。
 - **记忆/关系管理（4.3 P3）**：`character:memory:list|read|save|delete`；列表只给白名单 id（日期/扫描到的关系文件），渲染端不能构造任意路径；日记编辑只写本地 `memory/<date>.md`（保留 frontmatter、编辑器只给正文，Obsidian 原件不同步；切换/刷新未保存需确认）；关系笔记只读（删除=归档）；单条删除一律归档（workspace → `memory-archive/<ts>/`，Obsidian → `大肥鱼/归档/<ts>/`），不做物理删除。
 - **本地结构化记忆召回（4.3 P2）**：`looksLikeRecallQuery` 命中时，宿主先直接读 workspace `memory/YYYY-MM-DD.md`（最近 5 天，缺失回落 vault `大肥鱼/日记/`）与 vault `大肥鱼/关系/约定`（目录 `*.md` 或单文件 `约定.md`）、`大肥鱼/关系/大事记`（同两种形态），压成 ≤900 字注入本轮（带 `<<UNTRUSTED_MEMORY>>` 数据边界 + 注入话术过滤 + 密钥脱敏）；不依赖 MCP/索引，之后仍叠加语义检索。召回词含「昨天/前天/昨晚/上周/第一次/去年」等；「删除记忆」时约定/大事记（文件与目录）一并归档，不再被本地召回或 MCP 检索。
-- **详细设置页（4.3）**：`CharacterSettings.vue` 覆盖 §4.2 设置树中已接线的 14 个字段；`contentTypes/confirmImportant/sttEnabled/pet.*` 尚未接线，UI 显式 disabled + 文案；安全行为不提供关闭入口。
+- **详细设置页（4.3）**：`CharacterSettings.vue` 覆盖 §4.2 设置树中已接线的 14 个字段；`contentTypes/confirmImportant/sttEnabled` 尚未接线，UI 显式 disabled + 文案；`pet.*` 已于 2026-12-27 恢复接线并解禁；安全行为不提供关闭入口。
 
 ---
 
@@ -365,7 +368,7 @@ test/character.*.accept.mjs         # 验收脚本（见 §8）
 
 | 界面 | 内容 |
 | --- | --- |
-| 桌宠窗口 | 六态动画（CSS/SVG）、气泡、右键菜单、拖拽、点击穿透、位置记忆 |
+| 桌宠窗口 | 开源序列帧动画（codex-deepseek-pet）+ 自定义图片覆盖、气泡、右键菜单、拖拽、点击穿透、位置记忆 |
 | 挂件 | 主窗口右下角，点击开聊天，状态色点 |
 | 聊天面板 | 气泡流式、表情随内容、语音条播放、清空、关系小进度 |
 | 设置面板 | 主动性（含静默期 0–14）、语音（开关/日限）、记忆（自动/手动/状态）、隐私（删除/导出）、重置 |
@@ -437,7 +440,7 @@ Live2D、内容库 100+、教她（主动学习）、多端（飞书）、memory
 | D2 | 代码归属 | 宿主模块 / 插件 | **宿主模块**（需要窗口/托盘/语音/网关单例；插件契约不支持多窗口） |
 | D3 | 关系定位 | 朋友 / 妹妹 / 恋人未满 | **嘴硬心软的搭子以上、恋人未满** |
 | D4 | 语音策略 | 已定：亲密解锁 + 要求即时可用；QQ 直连语音条 | 确认 |
-| D5 | 形象路线 | 六态 SVG / 直接 Live2D | **六态先行**，M2 再 Live2D |
+| D5 | 形象路线 | 开源动作素材 / 直接 Live2D | **开源动作先行**，M2 再 Live2D |
 | D6 | 记忆确认 | 全自动 / 重要事实候选确认 | **自动 + 重要事实候选确认**（可配） |
 | D7 | 主动性默认 | 静默期 0 / 3 天 | **3 天**（可改 0–14） |
 | D8 | 首发功能开关 | 默认开 / 默认关（引导开启） | **默认关**，首启引导「要不要养一只鱼」 |
@@ -614,7 +617,7 @@ source: openclaw-memory/2026-11-01
 | `resources/character/cards/topics.v1.json` | **20 张话题卡**（吃/摸鱼/加班/深夜/生病/出差/生日/节日/吵架和好/打扮/拍照/剧…） |
 | `resources/character/cards/lines.v1.json` | **18 组约 100 句台词**（问候/晚安/被夸/委屈/拒绝/道歉/想念/吃醋/关心/称呼/直播/节日…） |
 | `resources/character/cards/life-cards.v1.json` | **20 张生活事件卡**（每日抽一套） |
-| `resources/character/emotions.v1.json` | 14 情绪 + 六态映射 + 动作标注（自建） |
+| `resources/character/emotions.v1.json` | 14 情绪 + 六态映射（自建；动作与形象改由 codex-deepseek-pet 提供） |
 
 **称呼是设置项**：内容里不写死人名；首启问「怎么称呼你 / 什么关系模式 / 有没有不能叫的」；阶段推进可问、用户同意才换；禁忌称呼回退「你」。
 

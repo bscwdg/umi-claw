@@ -48,7 +48,7 @@
         <div><span class="k">心情</span><span class="v">{{ state.mood || '平静' }}</span></div>
       </div>
       <div class="row mt-3">
-        <span class="hint">桌宠暂时下线（形象重做后再放出）</span>
+        <span class="hint">桌宠已恢复：内置开源大肥鱼动作；显示 / 尺寸 / 点击穿透可在「详细设置 → 桌宠」调整。</span>
       </div>
     </CollapsibleCard>
 
@@ -589,8 +589,10 @@
 
     <CollapsibleCard title="桌宠形象" default-collapsed>
       <p class="hint">
+        默认使用内置开源大肥鱼形象与序列帧动作（按 60fps 时间片播放；作者 YunYueSama / codex-deepseek-pet，许可见关于与 NOTICE）。
+        这里导入你自己的图后，会按槽位覆盖内置形象；未导入时仍显示内置动画。
         旧版「整体形象」：导入一张图作为所有状态的兜底（PNG / JPEG / WebP / GIF，动图会动；≤8MB；不支持 SVG）。
-        它与下面的「形象包」互不影响：恢复默认只删这张整体图，不会动六态/情绪形象。
+        它与下面的「形象包」互不影响：清空只删这张整体图，不会动六态/情绪形象。
       </p>
       <div class="pet-preview">
         <img
@@ -599,7 +601,12 @@
           :src="petAppearance.dataUrl"
           alt="桌宠形象预览"
         />
-        <FishState v-else state="idle" class="pet-preview-art" />
+        <img
+          v-else
+          class="pet-preview-img pet-preview-builtin"
+          :src="PET_PORTRAIT_URL"
+          alt="内置开源大肥鱼形象"
+        />
       </div>
       <div class="row">
         <button class="btn" :disabled="busy" @click="pickPetAppearance">导入整体形象</button>
@@ -609,7 +616,7 @@
           :disabled="busy"
           @click="clearPetAppearance"
         >
-          恢复整体默认
+          清空整体形象
         </button>
         <input
           ref="petAppearanceInput"
@@ -623,8 +630,8 @@
       <!-- D5 形象包：六态 6 张 + 情绪 ≤12 张（单图 ≤8MB） -->
       <div class="appearance-pack">
         <p class="hint">
-          形象包：六态各 1 张（留空则用内置小鱼），情绪最多 12 张；单图 ≤8MB，仅 PNG / JPEG / WebP / GIF。
-          桌宠窗口接线恢复后按状态/情绪自动换图；预览按需加载，不会一次拉全部大图。
+          形象包：六态各 1 张、情绪最多 12 张；单图 ≤8MB，仅 PNG / JPEG / WebP / GIF。
+          留空的状态/情绪回退到整体形象，再回退到内置开源大肥鱼动画；预览按需加载，不会一次拉全部大图。
         </p>
         <div class="appearance-grid">
           <div v-for="slot in APPEARANCE_STATE_SLOTS" :key="slot.key" class="appearance-cell">
@@ -634,7 +641,7 @@
               :src="appearancePreviews[appearanceSlotKey({ kind: 'state', state: slot.key })]"
               :alt="slot.label"
             />
-            <FishState v-else :state="slot.key" class="appearance-thumb appearance-art" />
+            <div v-else class="appearance-thumb appearance-art appearance-empty">未导入</div>
             <span class="appearance-label">{{ slot.label }}</span>
             <span class="hint">{{
               appearancePack?.states[slot.key]
@@ -696,7 +703,7 @@
               :src="appearancePreviews[appearanceSlotKey({ kind: 'emotion', emotion: item.emotion })]"
               :alt="item.emotion"
             />
-            <div v-else class="appearance-thumb appearance-art">🐟</div>
+            <div v-else class="appearance-thumb appearance-art appearance-empty">未导入</div>
             <span class="appearance-label">{{ item.emotion }}</span>
             <span class="hint">{{ formatAppearanceBytes(item.bytes) }}</span>
             <div class="row">
@@ -1126,7 +1133,7 @@ import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
 import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import CharacterSettings from './CharacterSettings.vue'
-import FishState from './art/FishState.vue'
+import { PET_PORTRAIT_URL } from './pet/assets'
 import { deriveCapabilities } from './capabilities'
 import type { BootstrapReport } from '../../electron/main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../../electron/main/character/chat'
@@ -1566,7 +1573,7 @@ let offStream: (() => void) | null = null
 
 onMounted(async () => {
   offEvent = window.api.character.onEvent((event) => {
-    // 主动消息外发失败时会降级成 bubble；桌宠窗口下线期间，这层提示是用户唯一能看到它的地方
+    // 主动消息外发失败时会降级成 bubble；主窗口也提示，避免用户错过。
     if (event.type === 'bubble') showToast(event.payload.text)
     void refresh()
   })
@@ -1895,16 +1902,16 @@ async function onPetAppearancePicked(event: Event): Promise<void> {
 function clearPetAppearance(): void {
   askConfirm(
     {
-      title: '恢复整体默认形象',
-      message: '只会删除旧版「整体形象」这张图，不影响六态/情绪形象包。确定？',
-      confirmText: '恢复默认',
+      title: '清空整体形象',
+      message: '只会删除旧版「整体形象」这张图，不影响六态/情绪形象包；桌宠将回退到内置/形象包。确定？',
+      confirmText: '清空',
       danger: true
     },
     async () => {
       await run(async () => {
         petAppearance.value = await window.api.character.pet.appearance.clear()
         await refreshAppearancePack()
-        showToast('已恢复整体默认形象')
+        showToast('已清空整体形象')
       })
     }
   )
@@ -2049,7 +2056,12 @@ async function onAppearanceSlotPicked(event: Event): Promise<void> {
 function removeAppearanceSlot(slot: AppearanceSlot): void {
   const label = slot.kind === 'state' ? '该六态形象' : `情绪「${slot.emotion}」的形象`
   askConfirm(
-    { title: '删除形象', message: `确定删除${label}？删除后该槽位回到内置/无图。`, confirmText: '删除', danger: true },
+    {
+      title: '删除形象',
+      message: `确定删除${label}？删除后该槽位会回退到整体形象或内置开源动画。`,
+      confirmText: '删除',
+      danger: true
+    },
     async () => {
       appearanceSlotBusy.value = true
       try {
@@ -3657,10 +3669,6 @@ h3 + .hint {
   align-items: center;
   justify-content: center;
 }
-.pet-preview-art {
-  width: 100%;
-  height: 100%;
-}
 .pet-preview-img {
   max-width: 100%;
   max-height: 100%;
@@ -3750,6 +3758,15 @@ h3 + .hint {
 .appearance-art {
   width: 72px;
   height: 72px;
+}
+.appearance-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border-muted);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }
 .appearance-label {
   font-size: var(--text-sm);

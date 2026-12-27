@@ -118,7 +118,7 @@ try {
     assert(!asarText.includes('plugins/work/migrations'), 'asar 不应打包插件 migrations')
     return '打包产物结构正确 ✓'
   })
-  // ── S7 角色内容包与依赖（C10；桌宠 M1 已下线，不再为其背书）──
+  // ── S7 角色内容包与依赖（C10；桌宠已恢复开源动作，preload 与资源仍随包）──
   await r.check('S7', '角色内容包随包（persona/cards/emotions）且 silk 依赖真实进 asar', async () => {
     const unpacked = resolveUnpacked()
     if (!unpacked) {

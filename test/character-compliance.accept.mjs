@@ -2,7 +2,7 @@
 //
 // 覆盖：
 // 1) 素材许可：随包来源（resources/character + src/character/art）无 NC 标记/外部素材引用，NOTICE 存在且声明清晰；
-// 2) 内容包自洽：六态/动作 id/立绘为项目内联 SVG，emotions.v1.json 明确禁止第三方素材；
+// 2) 内容包自洽：六态槽位固定、无自绘立绘索引、内置形象为许可允许的开源动作素材；
 // 3) 打包来源：electron-builder extraResources 包含 resources 整目录（NOTICE 随包），用户导入目录不随包；
 // 4) 知识库边界：角色代码不 import work 知识库/数据库，migrations/宿主 schema 无 character/fish 表；
 // 5) 停用行为：自动记忆/proactive gate 为 disabled；手动知识导入/归档包导入/UI 按钮也被宿主拦住；
@@ -21,6 +21,8 @@ const r = new Recorder('character-compliance')
 
 const CHARACTER_RES = join(repoRoot, 'resources', 'character')
 const CHARACTER_ART = join(repoRoot, 'src', 'character', 'art')
+const CHARACTER_PET_ASSETS = join(repoRoot, 'src', 'renderer', 'public', 'character-pet')
+const CODEX_LICENSE_DIR = join(CHARACTER_RES, 'licenses', 'codex-deepseek-pet')
 
 // 所有文本/脚本/样式都算：立绘是内联 SVG（.vue），注释/README 也可能带许可声明
 const TEXT_EXT = new Set([
@@ -58,14 +60,20 @@ function stripComments(text) {
     .replace(/\s+/g, ' ')
 }
 
-const packagedFiles = [...walk(CHARACTER_RES), ...walk(CHARACTER_ART)]
+const packagedFiles = [
+  ...walk(CHARACTER_RES),
+  ...walk(CHARACTER_ART),
+  ...walk(CHARACTER_PET_ASSETS)
+]
 
-await r.check('C1', 'NOTICE 存在：随包素材原创署名 + NC 素材仅用户导入 + 不进安装包 + 停用边界', () => {
+await r.check('C1', 'NOTICE 存在：原创内容 + 开源素材署名/许可 + NC 素材仅用户导入 + 停用边界', () => {
   const noticePath = join(CHARACTER_RES, 'NOTICE.md')
   assert(existsSync(noticePath), 'resources/character/NOTICE.md 存在')
   const notice = readFileSync(noticePath, 'utf8')
   assert(notice.includes('本项目原创'), '声明随包素材为项目原创')
-  assert(notice.includes('不含任何第三方美术'), '声明无第三方随包素材')
+  assert(notice.includes('YunYueSama') && notice.includes('codex-deepseek-pet'), '声明内置动作素材来源')
+  assert(notice.includes('大肥鱼项目署名许可 1.0'), '声明开源角色素材许可')
+  assert(notice.includes('完整许可'), '声明保留完整许可')
   assert(notice.includes('只允许用户自行导入') || notice.includes('只允许用户导入'), 'NC 素材仅用户导入')
   assert(notice.includes('不进安装包'), '用户导入素材不进安装包')
   assert(notice.includes('停用角色'), '声明停用后的知识库边界')
@@ -85,16 +93,30 @@ await r.check('C2', '随包来源无 NC 标记（含二进制文件里的 ASCII 
 
 await r.check('C3', '随包素材无外部引用：文本/脚本/样式逐 URL 校验（允许 W3C/CC 命名空间与 data:image）', () => {
   const hits = []
-  const urlPattern = /(?:https?:)?\/\/([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g
+  const urlPattern = /(?:https?:)?\/\/([A-Za-z0-9.-]+\.[A-Za-z]{2,})([^\s)>\]]*)/g
   for (const abs of packagedFiles) {
     if (!TEXT_EXT.has(extname(abs).toLowerCase())) continue
+    // 许可原文/来源说明里的仓库地址是署名，不是运行时外部资源引用；只放行指定仓库，
+    // 仍照常扫描 data:text/html 与其它外链，避免整文件豁免掩盖问题。
+    const attributionFile =
+      abs === join(CHARACTER_RES, 'NOTICE.md') ||
+      abs.startsWith(CODEX_LICENSE_DIR + '\\') ||
+      abs.startsWith(CODEX_LICENSE_DIR + '/')
     const text = readFileSync(abs, 'utf8')
     if (/data:text\/html/i.test(text)) hits.push(`${relative(repoRoot, abs)}: data:text/html`)
     let match
     urlPattern.lastIndex = 0
     while ((match = urlPattern.exec(text))) {
       const host = match[1].toLowerCase()
+      const pathname = match[2]
       if (ALLOWED_URL_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) continue
+      if (
+        attributionFile &&
+        host === 'github.com' &&
+        /^\/YunYueSama\/codex-deepseek-pet(?:[^A-Za-z0-9._-]|$)/i.test(pathname)
+      ) {
+        continue
+      }
       hits.push(`${relative(repoRoot, abs)}: ${match[0]}`)
     }
   }
@@ -102,27 +124,40 @@ await r.check('C3', '随包素材无外部引用：文本/脚本/样式逐 URL �
   return '无外链素材 ✓'
 })
 
-await r.check('C4', '内容包自洽：六态固定、动作 state 合法、立绘为 FishState.vue 内联 SVG、emotions 禁第三方', () => {
+await r.check('C4', '内容包自洽：六态固定、无自绘立绘索引、内置开源动作素材与许可文件在位', () => {
   const emotions = JSON.parse(readFileSync(join(CHARACTER_RES, 'emotions.v1.json'), 'utf8'))
-  assert(emotions.note.includes('本项目原创'), 'emotions.note 声明原创')
-  assert(emotions.note.includes('禁止填入第三方素材'), 'emotions.note 明确禁止第三方素材')
-  assert(emotions.note.includes('内联 SVG') || emotions.note.includes('inline'), 'emotions.note 说明立绘是内联 SVG')
+  assert(emotions.note.includes('codex-deepseek-pet'), 'emotions.note 标明内置动作素材来源')
+  assert(emotions.note.includes('大肥鱼项目署名许可 1.0'), 'emotions.note 标明署名许可')
+  assert(emotions.note.includes('禁止填入未经许可的第三方素材'), 'emotions.note 禁止未经许可素材')
   assertEq(Object.keys(emotions.states).join(','), 'idle,happy,sleepy,sulk,eat,caught', '六态固定')
-  const fishArtPath = join(CHARACTER_ART, 'FishState.vue')
-  assert(existsSync(fishArtPath), '内联立绘 FishState.vue 存在')
-  const fishArt = readFileSync(fishArtPath, 'utf8')
   for (const [state, meta] of Object.entries(emotions.states)) {
-    assert(/^art\/fish-[a-z]+\.svg$/.test(meta.file), `${state} 立绘逻辑索引为 art/*.svg`)
-    // idle 是默认分支（v-else），其余态必须有显式分支
-    if (state === 'idle') assert(fishArt.includes('state ===') || fishArt.includes(':state='), 'idle 用默认/显式状态渲染')
-    else assert(fishArt.includes(`state === '${state}'`), `${state} 内联 SVG 有对应分支`)
+    assert(meta && typeof meta.label === 'string' && meta.label.length > 0, `${state} 保留槽位标签`)
+    assert(!('file' in meta), `${state} 不维护内置立绘文件索引`)
   }
-  assert(Array.isArray(emotions.actions) && emotions.actions.length > 0, '动作列表非空')
-  for (const action of emotions.actions) {
-    assert(/^fish\//.test(action.id), `动作 id 以 fish/ 开头：${action.id}`)
-    assert(emotions.states[action.state], `动作 state 是六态之一：${action.id}`)
-    assert(typeof action.emotion === 'string' && action.emotion.length > 0, `动作带情绪：${action.id}`)
+  assert(!('actions' in emotions), '不再保留旧自绘动作索引')
+  assert(!existsSync(join(CHARACTER_ART, 'FishState.vue')), '自绘 FishState.vue 已删除')
+  const atlasNames = [
+    'idle-front', 'dense-idle', 'inbetween-walk', 'motion-turn', 'dense-eat', 'dense-wave',
+    'inbetween-jump', 'inbetween-sleep', 'dense-dance', 'dense-sneak', 'story-hum', 'story-meal',
+    'story-token', 'story-tail', 'actions', 'expressions'
+  ]
+  for (const name of atlasNames) {
+    const file = join(CHARACTER_PET_ASSETS, `${name}.webp`)
+    assert(existsSync(file), `开源动作图集在位：${name}.webp`)
+    const bytes = readFileSync(file)
+    assertEq(bytes.toString('ascii', 0, 4), 'RIFF', `${name}.webp RIFF 头`)
+    assertEq(bytes.toString('ascii', 8, 12), 'WEBP', `${name}.webp WEBP 头`)
   }
+  assert(existsSync(join(CHARACTER_PET_ASSETS, 'portrait.webp')), '开源静态立绘在位')
+  for (const file of ['LICENSE', 'ASSET_LICENSE.md', 'README.md']) {
+    assert(existsSync(join(CODEX_LICENSE_DIR, file)), `codex-deepseek-pet 许可文件在位：${file}`)
+  }
+  const assetLicense = readFileSync(join(CODEX_LICENSE_DIR, 'ASSET_LICENSE.md'), 'utf8')
+  assert(assetLicense.includes('YunYueSama'), '素材许可保留作者署名')
+  assert(assetLicense.includes('codex-deepseek-pet'), '素材许可保留仓库地址')
+  const petWindow = readFileSync(join(repoRoot, 'src', 'character', 'PetWindow.vue'), 'utf8')
+  assert(/PetCanvas/.test(petWindow), '桌宠窗口使用开源动作渲染组件')
+  assert(!/FishState/.test(petWindow), '桌宠窗口不再引用自绘 FishState')
   assert(!/https?:\/\//.test(readFileSync(join(CHARACTER_RES, 'emotions.v1.json'), 'utf8')), 'emotions 无外链')
   return '内容包自洽 ✓'
 })

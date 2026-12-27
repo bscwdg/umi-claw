@@ -53,6 +53,9 @@ export function contentTypeFor(filePath: string): string {
   if (ext === '.svg') return 'image/svg+xml'
   if (ext === '.json') return 'application/json'
   if (ext === '.png') return 'image/png'
+  // 内置桌宠动作图集：WebP（alpha）由渲染端解码。
+  if (ext === '.webp') return 'image/webp'
+  if (ext === '.gif') return 'image/gif'
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
   return 'text/html'
 }

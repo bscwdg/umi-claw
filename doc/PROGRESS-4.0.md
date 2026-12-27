@@ -6709,3 +6709,42 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 - 「四层能力」改为「五层能力」，能力表新增「多 Agent」一行；新增「多 Agent 与工作流」小节，覆盖 Agent 管理 / ACP Agent 接入与一键安装范围、协作与直接对话、审批与 WorkBuddy 登录隔离、工作流观察（任务链 / 渠道 / 交付物接力 / 日志回补）。
 - 架构目录树补 `electron/main/agents/`；版本与分支表的 5.0 定位补「多 Agent」。本次仅改文档，不改代码与版本号。
+
+## 2026-12-27 · 大肥鱼桌宠恢复：内置 codex-deepseek-pet 开源动作
+
+**背景**：用户决定不再自绘默认形象；内置形象/动作直接采用开源 `YunYueSama/codex-deepseek-pet`（大肥鱼项目署名许可 1.0），自定义仍由用户导入，NC 素材只允许用户自行导入。第一段先把桌宠窗口恢复为开源 60fps 时间片动作并可被旧图片/六态/情绪槽位覆盖；Codex 宠物包、窗口拖拽物理与表情包库后续批次继续。
+
+**实现**：
+
+- 固定上游 `7661c8b`，新增 `resources/character/licenses/codex-deepseek-pet/`（上游许可原件 + 修改说明）；16 张动作图集与 portrait 转 WebP q90 放 `src/renderer/public/character-pet/`，删除自绘 `src/character/art/FishState.vue`。
+- 新增 `src/character/pet/{motion,behavior,assets}.ts`：移植动作采样、眨眼/转身、动作仲裁与 Companion 日常/剧情动作；`src/character/art/PetCanvas.vue` 以 Canvas + ImageBitmap 预裁播放，按 60fps 时间片绘制，尊重 `prefers-reduced-motion`，`active=false`/页面隐藏时停止 rAF。
+- `PetWindow.vue` 接入 `PetCanvas`；旧整体图、六态槽位、情绪槽位回退链为「情绪 → 六态 → 整体图 → 内置开源动作」。自定义图出现时保持 `PetCanvas` 挂载、只切换 `active` 与 `v-show`，清空/失败走静态立绘兜底；同步加代际 + token 竞态防护，槽位预览缓存限制为 6 条 / 24M 字符。
+- `electron/main/index.ts` 恢复 petWindow 入口（开发 URL / 生产 `app://renderer/index.html#/character-pet`），`electron/preload/pet.ts` 只读暴露 `appearance:get|pack|preview-slot`；`CharacterSettings.vue` 解禁桌宠设置并落盘。`electron/main/character/wiring.ts` 用 `mergePetPositionForSync` 决定位置归属：仅用户拖动未落库（`isPositionDirty()`）才用控制器实时坐标，其它用 manager 权威状态；`petWindow.ts` 用 `resolvePetWindowBounds` 夹取尺寸/多屏，`on('move')` 实时更新内存、800ms 防抖落库，内部 `setBounds` 的目标坐标命中时不计应用户拖动，保存序列号防止旧 save 清掉新 dirty。
+- 桌宠位置的删除竞态：manager 的 `savePetStateImpl` 在角色未启用时拒绝写入（与 IPC 的 DISABLED 闸同口径），避免删除全部数据后在 mutation 队列中迟到的位置保存把旧坐标写回 KV；新增 C103 慢删除（`deleteWorkspaceFiles` 挂起）期间发起的保存回归。C15/C29 只为测试前置启用角色，未放宽原断言。
+- 许可/文案：NOTICE、resources/character/NOTICE、资源 README、指南与 About 增加作者/仓库/许可入口；明确随包 whale 图集由上游依据社区参考生成、权利边界见 ASSET_LICENSE.md，未直接打包社区参考图文件。`emotions.v1.json` 去掉内置立绘索引，版本升 1.1.0。`README`、使用指南与 PLAN 清理“桌宠暂时下线/原创六态回退内置 SVG”等过期口径。
+- 验收：`character-appearance` 增加 A13（自定义图切换不卸载、active/v-show、失败兜底）、A14（旧预览晚到不覆盖、情绪优先六态）、A15（窗口 bounds 首次/尺寸/多屏）、A16（初始槽位图不预挂内置动画）、A17（重置清空与拖动未落库的位置归属纯函数）、A18（控制器行为：程序化 bounds 不算用户拖动、拖动置 dirty、保存清 dirty、close 清 dirty）；`character-compliance` C1/C3/C4 改按开源许可与 17 张 WebP 校验；`ui.accept`、`character.core` C61、`startup-app-protocol` 同步。`test/_ui.mjs` 支持针对相对 `.vue` 组件注入行为桩，新增 `test/fixtures/PetCanvasStub.mjs` 与 `test/fixtures/pet-electron-stub.mjs`。
+
+**验收**（本批最终树；未跑全量 accept/electron-builder）：
+
+- `typecheck:node` / `typecheck:web` / `typecheck:vue`（43<52）通过；`npm run build` 通过；`check:boundary`、`check:style-tokens` 通过。
+- `character-appearance` **18/18**、`character-compliance` **9/9**、`character.core` **117/117**、`character.redteam` **11/11**、`character-state` 7/7、`character-usage` 9/9、`character.voice` 9/9、`character-pack` 24/24、`character-content` 20/20、`sticker` 17/17、`ui` **61/61**、`startup-app-protocol` 5/5。
+- 真机临时 app 副本（独立 userData，已关闭；1920×1050 工作区，第三轮修复后的构建）：桌宠窗口首次在 1616,696；用系统级移动把窗口拖到 300,300 后执行 `character.safety.deleteData('all')` 并重新启用，新窗口回到 1616,696（旧坐标不复活）；导入自定义整体图时 canvasCount 仍为 1 且仅 `display:none`，清空后恢复；切 large 后为 1556,626（仍在工作区内）；无 fallback 空白。
+
+**已知边界/未做**：
+
+- **219 MiB 常驻**：16 张图集按 clips 全量预裁为 ImageBitmap（实测 262 帧 = 219.0 MiB），仅在停用/销毁（PetCanvas 卸载）时 `disposeFrames`；`hide()`/「收起」不会释放。本批接受该成本；后续工作项（未完成，需独立验收）：按动作图集懒加载或降低采样尺寸，目标是空闲/隐藏时不再常驻全部 16 图集，在 Codex 宠物包之后的桌宠性能批次处理。代码注释与本条即记录。槽位预览缓存已加 6 条 / 24M 字符上限。
+- 60fps 口径是绘制/采样时间片上限；rAF 仍按显示器刷新率回调，未移植上游 motion-flow 帧间插值；DPR/减少动效在窗口 resize 或媒体查询变化时刷新，跨屏 DPR 变化的实时性未做真机验证。
+- 当前拖拽仍走 CSS `drag-region` + `on('move')` 位置回写，未接入指针命中、甩出/落下回弹、自动散步与窗口碰撞等上游窗口物理；原生右键菜单的 `did-finish-load` 唤起主窗在新建/重载主窗时仍可能早于 App 监听（P3 残留）。
+- Codex V1/V2 宠物包导入、表情包库升级与许可白名单内置素材均未在本批开始；`petCanvas` 真实 onMounted/loadPetAssets 加载链路没有 Node 行为用例，由真机临时副本验证（A13/A14/A16 使用行为桩）。
+- 第三轮独立探针确认本机 Electron 30.5.1 上 `win.hide()` 会在 500ms 内使 `document.hidden=true`，`showInactive` 后恢复 false；因此隐藏时 rAF 会停，但 219 MiB 帧内存仍不释放（仅组件卸载释放，已接受）。
+- 位置目标匹配仍是“精确坐标 + 600ms 窗口”；跨平台延迟 move、DPI 坐标微差、用户拖到同一目标坐标未做真机/A18 延迟桩验证。保存失败不重试、拖动后 800ms 内 close/disable 丢失未落库位置是既有路径（删除/重置全部由 manager 禁用校验与 close 清 dirty 防复活）。A12 仍含源码字面量锁，P3-6 的对外“开源”简称保留（NOTICE/About 已写自定义许可、非 MIT 与社区参考边界），均登记为已知边界。
+
+**对抗审查（§12.1，独立只读子代理 `review-pet-oss`，base `4976900`，冻结工作树）**：
+
+- 首轮 P1-1 自定义图会卸载 PetCanvas、active 不可达、重挂空白（属实→v-if 独立 + v-show，A13 行为断言）。
+- P2-1 旧异步预览覆盖新状态（属实→appearanceSyncToken，A14 延迟预览反例）；P2-2 尺寸切换越界（属实→resolveBounds + resolvePetWindowBounds，A15）；P2-3 桌宠暂时下线/PLAN 旧口径（属实→清理）；P2-4 资源 README 权利声明/关于页无署名（属实→改正 + About 入口）；P2-5 只锁源码字符串（属实→A13/A14/A15 行为断言，PetCanvas 真实加载链路仍为已知测试边界）；P2-6 219 MiB（属实→接受并登记，见上）；P2-7 rAF/隐藏仍运行（属实→60fps 时间片、visibilitychange、active 停止 rAF）。
+- P3 处置：60fps 文案、FAQ 恢复路径、删槽位文案、旧 research 声明、C61 结论、style-token FishState 白名单已修正；flow 插值、DPR 实时性、右键唤主窗竞态、C3 豁免范围按实际边界处理（C3 已收窄为具体仓库 URL 并继续扫 data:text/html）。
+- 第二轮复核（`review-pet-oss-r2`，同一 base、冻结工作树）：P1=0；新增 P2-1 有初始槽位图时仍挂载整包图集（属实→builtinEverNeeded 延后到 syncCustomImage 最终无图，新增 A16）；P2-2 saved 未透传 / 拖动 800ms 内回跳（属实→syncPet 透传 livePet.saved + on('move') 实时更新 + IPC saved=true）；P2-3 NOTICE “未使用第三方参考素材”与 ASSET_LICENSE 冲突（属实→改为“未直接打包，权利边界见 ASSET_LICENSE”）；P3 A13 未验 v-show（属实→补 display 断言）、失败路径 bitmap 泄漏（属实→try/catch close）、槽位缓存无上限（属实→6 条/24M 字符）、文档残留（属实→清理）。
+- 第三轮复核（`review-pet-oss-r3`，同一 base、冻结工作树）：P1=0；P2-1 程序化 `setBounds` 触发的 `move` 被误标成用户拖动，`saved`/dirty 污染（属实→内部 bounds 目标坐标命中时跳过；`positionDirty` + 保存序列号；A18 控制器行为测试）；P2-2 `deleteData('all')`/`reset('all')` 后 `syncPet` 无条件用旧 live 坐标导致本次会话复活（属实→`mergePetPositionForSync` + `isPositionDirty`，close/destroy 清 dirty；A17/A18）；P3-1 无控制器级行为测试（属实→A17/A18 真窗口桩行为 + A12 静态锁）；P3-2 style 文档仍是 128/77（属实→同步 123/51/72）；P3-3 research “二进制/代码不入库”与实际落地矛盾（属实→改 PROVENANCE/README 说明原始 PNG 不入库、转码 WebP 与适配 TS 已落地）；P3-4 安装包许可路径不止一层 resources（属实→About/指南写安装目录 `resources/resources/...` 与开发仓库路径）；P3-5 scope 外旧“桌宠下线”文案（属实→proactiveSender、packaged.smoke、archive README 已改）；P3-6 用“开源”称呼自定义署名许可素材（属实但 NOTICE/About 已明确非 MIT 与社区参考权利边界；本批保留用户熟悉的简称，登记为文案边界）。
+- 第四轮复核（`review-pet-oss-r4`，同一 base、冻结工作树）：P1=0；P2 删除全部过程中已入队的桌宠位置保存会在 reset 后把旧坐标写回（属实→`savePetStateImpl` 未启用拒绝写入，C103 慢删除回归；真机 deleteData('all') 复测通过）；P3-1 wiring 参数顺序/Promise 透传锁不足（属实→A12 增补 `mergePetPositionForSync` 参数顺序与 `savePetState(...).then` 锁；仍非行为级，登记）；P3-2 目标坐标/600ms 过期未被验证（登记边界，见上）；P3-3 保存失败不重试/800ms 内 close 丢位置（既有路径，登记）；P3-4 About/根 NOTICE 未写非 MIT/社区参考边界且 PROGRESS 与实物不符（属实→About/两处 NOTICE 补“自定义许可、非 MIT”与不额外授权底层社区参考/不暗示 DeepSeek 官方认可；PROGRESS 随之准确）；P3-5 PLAN 仍写 pet.* 未接线（属实→更新）；P3-6 缩进（属实→wiring/CharacterPage/指南修正）；P3-7 资产计数少 portrait（属实→16 图集+portrait 共 17 WebP）；P3-8 A12 源码锁脆性（登记）。
+- 第五轮复核（`review-pet-oss-r5`，同一 base、冻结工作树）：**可提交**，P1=0、P2=0；独立探针验证 C103 对 manager 禁用闸 mutation-sensitive（去掉闸则 300/300 被写回），`reset('all')` 同场景与在途 save 顺序两种 nihility 场景均清空；全仓只有 wiring/IPC 两个 `savePetState` 调用方，无其它 `writePet`。P3：删除/重置在 IO 写入抛错的极窄失败路径仍可能让后续保存通过（登记：需要 store.reset 成功后、重载 settings 前 io 失败，用户会看到删除失败）；A12 漏 `...livePosition` 展开与 `.catch` 负向锁（测试加固项，登记）；PLAN 详细设置页仍写 14 字段/`sttEnabled` disabled（文档精度，登记）；NOTICE 把“不暗示 DeepSeek 认可”引到 ASSET_LICENSE 而非 LICENSE §3（引用精度，登记）。均非阻断。

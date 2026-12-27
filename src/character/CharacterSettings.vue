@@ -211,21 +211,23 @@
 
       <div class="group">
         <h4>桌宠</h4>
-        <p class="hint">桌宠暂时下线（形象重做后再放出），下面选项先保留，恢复后生效。</p>
-        <label class="check-row disabled">
-          <input v-model="draft.pet.visible" type="checkbox" disabled />
+        <p class="hint">
+          桌宠使用内置开源大肥鱼形象（可在角色页「桌宠形象」导入自己的图覆盖）；开启后显示在桌面。
+        </p>
+        <label class="check-row">
+          <input v-model="draft.pet.visible" type="checkbox" />
           <span>显示桌宠</span>
         </label>
         <div class="row">
           <label class="lab">尺寸</label>
-          <select v-model="draft.pet.size" class="form-select" disabled>
+          <select v-model="draft.pet.size" class="form-select">
             <option value="small">小</option>
             <option value="medium">中</option>
             <option value="large">大</option>
           </select>
-          <label class="check-row inline disabled">
-            <input v-model="draft.pet.clickThrough" type="checkbox" disabled />
-            <span>点击穿透</span>
+          <label class="check-row inline">
+            <input v-model="draft.pet.clickThrough" type="checkbox" />
+            <span>点击穿透（Ctrl+Alt+F 恢复）</span>
           </label>
         </div>
       </div>
@@ -491,6 +493,11 @@ function save(): void {
     },
     memory: { autoEnabled: draft.memory.autoEnabled },
     stickers: { enabled: draft.stickers.enabled },
+    pet: {
+      visible: draft.pet.visible,
+      size: draft.pet.size,
+      clickThrough: draft.pet.clickThrough
+    },
     relationship: {
       mode: draft.relationship.mode,
       userName: draft.relationship.userName,

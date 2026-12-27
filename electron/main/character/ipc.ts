@@ -321,7 +321,7 @@ export function registerCharacterIpc(
       workArea
     )
     const next = await manager.savePetState({ x: clamped.x, y: clamped.y })
-    pet.applyState({ x: next.x, y: next.y })
+    pet.applyState({ x: next.x, y: next.y, saved: true })
     return next
   })
   // 聊天：send 需要拿到调用方 webContents 才能推流式事件，所以不走通用 handle 包装

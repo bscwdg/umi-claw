@@ -1690,6 +1690,33 @@ app.whenReady().then(async () => {
         },
         logger: (message) => console.log(message)
       }),
+      // C03：桌宠窗口。preload 只暴露角色最小桥面；渲染端地址与主窗同源。
+      petWindow: {
+        preloadPath: join(__dirname, '../preload/pet.js'),
+        devRendererUrl:
+          is.dev && process.env['ELECTRON_RENDERER_URL']
+            ? process.env['ELECTRON_RENDERER_URL']
+            : undefined,
+        prodRendererUrl: 'app://renderer/index.html#/character-pet'
+      },
+      // 桌宠右键「聊两句/设置」：主窗可能已收起到托盘，先唤回再跳大肥鱼页。
+      onPetAction: (action) => {
+        const page = action === 'settings' ? 'settings' : 'chat'
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+        if (!mainWindow || mainWindow.isDestroyed()) return
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+        if (mainWindow.webContents.isLoading()) {
+          mainWindow.webContents.once('did-finish-load', () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('character:open-page', page)
+            }
+          })
+        } else {
+          mainWindow.webContents.send('character:open-page', page)
+        }
+      },
       // P0-3：审批审计只在「删除全部数据」时清（卸载保留数据 / 轻量删除都保留安全记录）
       deleteAllCleanupPaths: (scope) =>
         approvalAuditCleanupPaths(configManager.getDataDir(), scope === 'all')

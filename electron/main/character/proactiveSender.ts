@@ -1,6 +1,6 @@
 // electron/main/character/proactiveSender.ts —— 主动消息的外发落地（宿主侧 I/O）
 //
-// 为什么需要它：4.3 的主动性只 emit 了应用内 bubble，而桌宠窗口（M1）下线，
+// 为什么需要它：4.3 的主动性只 emit 了应用内 bubble，而桌宠窗口曾下线/可能被用户收起，
 // 用户什么都看不到，却照样消耗当日额度。4.4 起把消息真正送到用户配置过的渠道：
 //   1) 读 feiyu 的 agent 库 conversations（谁最近跟大肥鱼说过话）；
 //   2) 用「聊天渠道」列表过滤：只发 boundTo === feiyu 且未被标记 blockedReason 的渠道

@@ -67,6 +67,26 @@
       </div>
     </div>
 
+    <div class="card links-card">
+      <h3 class="section-title">📜 第三方素材与许可</h3>
+      <p class="text-muted">
+        内置大肥鱼形象与动作素材来自
+        <strong>YunYueSama / codex-deepseek-pet</strong>（大肥鱼项目署名许可 1.0，自定义许可、非 MIT）。<br />
+        作者：YunYueSama<br />
+        仓库：https://github.com/YunYueSama/codex-deepseek-pet<br />
+        该许可仅开放作者有权授权的贡献，不授予底层社区参考作品、角色设计、标志等第三方内容的额外权利，
+        也不暗示 DeepSeek 官方认可。<br />
+        完整许可与修改说明随安装包放在安装目录下的
+        <code>resources/resources/character/licenses/codex-deepseek-pet/</code>
+        （开发仓库为 <code>resources/character/licenses/codex-deepseek-pet/</code>）。
+      </p>
+      <div class="row">
+        <button class="btn" @click="open('https://github.com/YunYueSama/codex-deepseek-pet')">
+          <span>🐟</span> 打开作者仓库
+        </button>
+      </div>
+    </div>
+
     <div class="card consent-card">
       <h3 class="section-title">📜 用户协议</h3>
       <p class="consent-status">

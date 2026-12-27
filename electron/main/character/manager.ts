@@ -1590,6 +1590,10 @@ export class CharacterManager {
 
   private async savePetStateImpl(patch: Partial<CharacterPetState>): Promise<CharacterPetState> {
     this.assertInitialized()
+    // 删除/重置全部数据后角色会被禁用；关闭桌宠时在途的位置保存不得写回旧坐标。
+    if (!this.isEnabled()) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.DISABLED, '大肥鱼未启用')
+    }
     const current = await this.getPetState()
     const num = (v: unknown, fallback: number): number =>
       typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : fallback

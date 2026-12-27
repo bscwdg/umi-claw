@@ -80,6 +80,7 @@ import {
   CHARACTER_ERROR_CODES,
   clampPetPosition,
   FISH_KEYS,
+  mergePetPositionForSync,
   type CharacterEvent,
   type CharacterKv,
   type CharacterSettings
@@ -933,9 +934,7 @@ async function registerCharacterInternal(
         devRendererUrl: deps.petWindow.devRendererUrl,
         prodRendererUrl: deps.petWindow.prodRendererUrl,
         initialState: initialPet,
-        onPositionChange: (x, y) => {
-          void manager.savePetState({ x, y }).catch(() => undefined)
-        },
+        onPositionChange: (x, y) => manager.savePetState({ x, y }).then(() => undefined),
         onAction: (action) => void handlePetAction(action),
         onClosed: () => undefined
       })
@@ -1399,7 +1398,19 @@ async function registerCharacterInternal(
           return
         }
         const petState = await manager.getPetState()
-        pet.applyState({ ...petState, visible: Boolean(settings.enabled && settings.pet.visible) })
+        const livePet = pet.getState()
+        // 只有用户拖动尚未落库时才以控制器实时位置为准；其余用 manager 的权威状态，
+        // 这样 deleteData('all')/reset('all') 清掉 pet 后旧窗口坐标不会在本次会话复活。
+        const livePosition = mergePetPositionForSync(
+          petState,
+          livePet,
+          pet.isPositionDirty()
+        )
+        pet.applyState({
+          ...petState,
+          ...livePosition,
+          visible: Boolean(settings.enabled && settings.pet.visible)
+        })
         updateShortcut(Boolean(settings.enabled && settings.pet.clickThrough))
         startProactive()
         void manager.ensureDailyLife().catch(() => undefined)

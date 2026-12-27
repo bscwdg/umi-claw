@@ -22,10 +22,11 @@
 
 1. **全局类 + CSS 变量是唯一样式入口**。scoped 样式只写页面独有的布局，不得重定义全局类、不得硬编码颜色。
 2. **颜色只认变量**。除白名单外禁止 hex / `rgb()` / `rgba()` 裸值。
-   - 白名单：`src/character/art/FishState.vue`（SVG 插画）、`:root` 与 `themes.ts` 中的 token 定义、渠道品牌色（微信绿 `#10b981`、企微蓝 `#0082f0`）的定义处。
+   - 白名单：`:root` 与 `themes.ts` 中的 token 定义、渠道品牌色（微信绿 `#10b981`、企微蓝 `#0082f0`）的定义处；
+     桌宠透明窗口 `PetWindow.vue` 按整文件豁免（见 `STYLE_WHITELIST`）。
 3. **静态 token 走 CSS `:root`**（间距/字号/圆角/高度/层级/动效，不随主题变）；**主题 token 走 `themes.ts` 派生**（颜色，随浅/深主题变）。
 4. **单位只用 px**。间距、字号、圆角必须取 token，不得新写裸值。
-5. **行内 `style=""` 只允许动态绑定**（`:style`），静态样式进 class。**门禁**：`check-style-tokens.mjs` 的 `inlineStyle` 对模板静态 `style="..."` 做逐文件棘轮（2026-12 起，存量 128 处只准降，新文件必须 0）。
+5. **行内 `style=""` 只允许动态绑定**（`:style`），静态样式进 class。**门禁**：`check-style-tokens.mjs` 的 `inlineStyle` 对模板静态 `style="..."` 做逐文件棘轮（2026-12 起，存量 123 处只准降，新文件必须 0）。
 6. 全局类修改必须保证 `plugins/` 现有类名与视觉语义不破坏。
 
 ---
@@ -460,7 +461,7 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 5. `bareRadius`：`border-radius:Npx` 裸值（应走 `--radius-*`）；
 6. `bareFontSize`：`font-size:Npx` 裸值（应走 `--text-*`）；
 7. `undefinedVar`（2026-12 新增）：`var(--muted/--warn/--text-strong/--primary/--radius)` 这 5 个**全项目不存在的变量名**——fallback 永远生效，等于主题切换对它无效（浅色主题下常年看不到真实颜色）。注：这是固定名单，**不能穷举所有新造 token**；新增 token 仍须先进 `style.css :root` 或 `themes.ts`，评审时人工核对。
-8. `inlineStyle`（2026-12 新增）：模板里的静态 `style="..."`（`§1.5` 只允许 `:style` 动态绑定）。存量按**逐文件棘轮只准降**；新文件/新页面必须为 0。当前存量 128 处（src 51 / plugins 77），迁移方向：间距用 `.mt-*/.mb-*`、布局用本地布局类、颜色/宽度用 token 或修饰类。
+8. `inlineStyle`（2026-12 新增）：模板里的静态 `style="..."`（`§1.5` 只允许 `:style` 动态绑定）。存量按**逐文件棘轮只准降**；新文件/新页面必须为 0。当前存量 123 处（src 51 / plugins 72），迁移方向：间距用 `.mt-*/.mb-*`、布局用本地布局类、颜色/宽度用 token 或修饰类。
 
 接入 `npm run accept`（`accept:style-tokens`，与 boundary 检查同级），基线文件 `scripts/style-tokens-baseline.json`，分 `src` / `plugins` 两组。
 
@@ -479,11 +480,11 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 | 组 | hardColor | rem | badVarName | globalOverride | bareRadius | bareFontSize | undefinedVar | inlineStyle |
 |---|---|---|---|---|---|---|---|---|
 | src | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 51（5 个文件登记，只降） |
-| plugins | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 77（7 个文件登记，只降） |
+| plugins | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 72（7 个文件登记，只降） |
 
-2026-12 批次把插件目录 17 个存量文件的 51 硬编码色 / 35 scoped 全局类重定义 / 16 裸圆角 / 118 裸字号全部迁移到 token（`style-tokens-baseline.json` 的 `files` 里这些项已清空）；前七项此后任何文件非 0 都直接红。`files` 目前仅保留 **inlineStyle 128 处的逐文件登记**（src 51 / plugins 77），该键仍按棘轮只降。
+2026-12 批次把插件目录 17 个存量文件的 51 硬编码色 / 35 scoped 全局类重定义 / 16 裸圆角 / 118 裸字号全部迁移到 token（`style-tokens-baseline.json` 的 `files` 里这些项已清空）；前七项此后任何文件非 0 都直接红。`files` 目前仅保留 **inlineStyle 123 处的逐文件登记**（src 51 / plugins 72），该键仍按棘轮只降。
 
-src 组前七项归零的口径：白名单四文件（FishState / PetWindow / style.css / themes.ts）整体豁免不计；TerminalPage xterm.js 的 12 个主题色与 Config 取色器两个默认 hex 位于 `<script>` 数据区，门禁不扫描；品牌色 `--brand-weixin/--brand-wecom`、终端专用 `--terminal-bg/--terminal-text`、accent 深底前景 `--text-on-accent`、混合输入 `--blend-white` 均为 `:root` 静态 token 定义，随 style.css 整体豁免。
+src 组前七项归零的口径：白名单三文件（PetWindow / style.css / themes.ts）整体豁免不计；TerminalPage xterm.js 的 12 个主题色与 Config 取色器两个默认 hex 位于 `<script>` 数据区，门禁不扫描；品牌色 `--brand-weixin/--brand-wecom`、终端专用 `--terminal-bg/--terminal-text`、accent 深底前景 `--text-on-accent`、混合输入 `--blend-white` 均为 `:root` 静态 token 定义，随 style.css 整体豁免。
 
 **plugins 组逐文件白名单棘轮**（`scripts/check-style-tokens.mjs`）：基线 `files` 里的存量文件冻结在案（各项 ≤ 该文件登记值），未登记的新文件八项必须 0。2026-12 批次已把所有非 inlineStyle 项降到 0；`files` 现只登记 inlineStyle（见上表），新文件仍走 `--allow-new-file --note` 显式闸门。
 
@@ -492,8 +493,8 @@ src 组前七项归零的口径：白名单四文件（FishState / PetWindow / s
 ## 6. 不在本次范围
 
 - 不引入任何 UI 框架 / 原子 CSS 框架；`less` 依赖保留但不新增使用；
-- `plugins/` 的 style-token **存量债在 2026-12 批次已全部迁移归零**（`style-tokens-baseline.json` 的 `files` 里非 inlineStyle 项已清空；`files` 仍保留 inlineStyle 128 处的逐文件登记，只准降），此后新增插件页面/组件与宿主页同一零容忍口径：颜色/圆角/字号/间距只写 token，按钮语义、尺寸档与间距按本规范执行，不得新增局部按钮类。
-- `FishState.vue` SVG 插画色、桌宠透明窗口（PetWindow）专属布局保持现状；
+- `plugins/` 的 style-token **存量债在 2026-12 批次已全部迁移归零**（`style-tokens-baseline.json` 的 `files` 里非 inlineStyle 项已清空；`files` 仍保留 inlineStyle 123 处的逐文件登记，只准降），此后新增插件页面/组件与宿主页同一零容忍口径：颜色/圆角/字号/间距只写 token，按钮语义、尺寸档与间距按本规范执行，不得新增局部按钮类。
+- 桌宠透明窗口（PetWindow）专属布局保持现状；自绘 FishState 已删除；
 - 侧栏折叠、主题编辑器改版不做。
 
 ## 7. 落地批次与验收
@@ -526,4 +527,4 @@ src 组前七项归零的口径：白名单四文件（FishState / PetWindow / s
 - [ ] 禁用态、hover、focus、弹窗打开/关闭过渡无样式丢失——待 dev 目视
 - [ ] 无 Vue 警告（U9 口径）、无行为回归（按钮文案/事件不变，只改 class 与样式）——`accept:ui` 待补跑；模板动态绑定逻辑本次一律未动
 - [x] Grep 总查：错误变量名 0、`rgba(255,255,255` 0、rem 0（白名单外）、scoped 保留类重定义 0、裸 border-radius/font-size 0（白名单外）
-- [x] 基线收紧：src/plugins 前七项 0；inlineStyle 128 处逐文件登记只降
+- [x] 基线收紧：src/plugins 前七项 0；inlineStyle 123 处逐文件登记只降

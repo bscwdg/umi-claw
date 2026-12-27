@@ -308,6 +308,54 @@ export function clampPetPosition(
   }
 }
 
+/** 桌宠窗口显示器/工作区的最小形状；PetWindowController 把 Electron screen 结果注入这里。 */
+export interface PetDisplayLike {
+  bounds: { x: number; y: number; width: number; height: number }
+  workArea: { x: number; y: number; width: number; height: number }
+}
+
+/**
+ * 计算桌宠窗口 bounds：未保存位置时贴当前/主屏右下角；尺寸变化或换屏后按工作区夹取。
+ * 纯函数，便于验收覆盖「首次显示 / 大小切换不越界 / 多屏偏移」而不依赖 Electron screen。
+ */
+export function resolvePetWindowBounds(
+  state: Pick<CharacterPetState, 'x' | 'y' | 'width' | 'height' | 'saved'>,
+  displays: PetDisplayLike[],
+  primary: PetDisplayLike
+): { x: number; y: number; width: number; height: number } {
+  const near =
+    displays.find(
+      (d) =>
+        state.x >= d.bounds.x &&
+        state.x < d.bounds.x + d.bounds.width &&
+        state.y >= d.bounds.y &&
+        state.y < d.bounds.y + d.bounds.height
+    ) ?? primary
+  const workArea = near.workArea
+  const raw = !state.saved
+    ? {
+        x: workArea.x + workArea.width - state.width - 24,
+        y: workArea.y + workArea.height - state.height - 24
+      }
+    : { x: state.x, y: state.y }
+  const clamped = clampPetPosition(raw.x, raw.y, state.width, state.height, workArea)
+  return { x: clamped.x, y: clamped.y, width: state.width, height: state.height }
+}
+
+/**
+ * 设置同步时的位置归属：只有用户拖动尚未确认落库（keepLive）才用控制器内存位置；
+ * 其它情况以 manager 为准，删除/重置全部角色数据后旧窗口坐标不会复活。
+ */
+export function mergePetPositionForSync(
+  managerPosition: Pick<CharacterPetState, 'x' | 'y' | 'saved'>,
+  livePosition: Pick<CharacterPetState, 'x' | 'y' | 'saved'>,
+  keepLive: boolean
+): Pick<CharacterPetState, 'x' | 'y' | 'saved'> {
+  return keepLive
+    ? { x: livePosition.x, y: livePosition.y, saved: livePosition.saved }
+    : { x: managerPosition.x, y: managerPosition.y, saved: managerPosition.saved }
+}
+
 export interface CharacterResetOptions {
   /** values=只清数值；memory=+日记与关系；all=+agent/bindings/Obsidian 归档（C09 实现） */
   scope?: 'values' | 'memory' | 'all'

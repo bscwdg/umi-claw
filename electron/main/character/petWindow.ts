@@ -7,7 +7,7 @@
 // - 关主窗/停用角色时必须销毁，避免进程残留。
 
 import { BrowserWindow, Menu, screen } from 'electron'
-import { clampPetPosition, type CharacterPetState } from './types'
+import { resolvePetWindowBounds, type CharacterPetState } from './types'
 
 export type PetMenuAction = 'chat' | 'settings' | 'quiet' | 'hide'
 
@@ -18,7 +18,7 @@ export interface PetWindowOptions {
   /** 生产态完整地址（app://renderer/index.html#/character-pet） */
   prodRendererUrl: string
   initialState: CharacterPetState
-  onPositionChange: (x: number, y: number) => void
+  onPositionChange: (x: number, y: number) => void | Promise<void>
   onAction: (action: PetMenuAction) => void
   onClosed?: () => void
 }
@@ -27,7 +27,12 @@ export class PetWindowController {
   private win: BrowserWindow | null = null
   private state: CharacterPetState
   private moveTimer: NodeJS.Timeout | null = null
+  private programmaticTarget: { x: number; y: number } | null = null
+  private programmaticTargetTimer: NodeJS.Timeout | null = null
   private destroyed = false
+  /** 用户拖动后、位置落库确认前的内存坐标优先；避免旧 manager 状态在设置同步时把窗口拽回。 */
+  private positionDirty = false
+  private positionSaveSeq = 0
   /** 用户手动隐藏（收起/关闭）后，设置同步不能把窗口再弹回来；直到显式 show 或用户重新开启可见 */
   private userClosed = false
 
@@ -49,6 +54,29 @@ export class PetWindowController {
     return { ...this.state }
   }
 
+  /** 是否有尚未确认落库的用户拖动位置；删除/重置数据后必须为 false。 */
+  isPositionDirty(): boolean {
+    return this.positionDirty
+  }
+
+  /** 内部 setBounds 触发的 move 不是用户拖动：按目标坐标屏蔽 saved/落库。 */
+  private rememberProgrammaticTarget(x: number, y: number): void {
+    if (this.programmaticTargetTimer) clearTimeout(this.programmaticTargetTimer)
+    this.programmaticTarget = { x, y }
+    this.programmaticTargetTimer = setTimeout(() => {
+      this.programmaticTargetTimer = null
+      this.programmaticTarget = null
+    }, 600)
+  }
+
+  private applyWindowBounds(
+    win: BrowserWindow,
+    bounds: { x: number; y: number; width: number; height: number }
+  ): void {
+    this.rememberProgrammaticTarget(bounds.x, bounds.y)
+    win.setBounds(bounds)
+  }
+
   /** 首次显示；已存在则只 show/定位 */
   show(): void {
     if (this.destroyed) return
@@ -59,7 +87,7 @@ export class PetWindowController {
     const win = this.win
     if (!win || win.isDestroyed()) return
     const target = this.resolveBounds()
-    win.setBounds(target)
+    this.applyWindowBounds(win, target)
     win.showInactive()
     win.setAlwaysOnTop(true, 'floating')
     this.applyClickThrough(this.state.clickThrough)
@@ -98,12 +126,8 @@ export class PetWindowController {
       if (merged.visible && !this.userClosed) this.show()
       return
     }
-    this.win.setBounds({
-      x: this.state.x,
-      y: this.state.y,
-      width: merged.width,
-      height: merged.height
-    })
+    // 尺寸变化后仍要按当前屏幕工作区夹取；未拖过的窗口继续贴右下角。
+    this.applyWindowBounds(this.win, this.resolveBounds())
     this.applyClickThrough(merged.clickThrough)
     if (merged.visible && !this.win.isVisible() && !this.userClosed) this.win.showInactive()
     if ((!merged.visible || this.userClosed) && this.win.isVisible()) this.win.hide()
@@ -113,6 +137,11 @@ export class PetWindowController {
   close(): void {
     if (this.moveTimer) clearTimeout(this.moveTimer)
     this.moveTimer = null
+    if (this.programmaticTargetTimer) clearTimeout(this.programmaticTargetTimer)
+    this.programmaticTargetTimer = null
+    this.programmaticTarget = null
+    this.positionDirty = false
+    this.positionSaveSeq += 1
     if (this.win && !this.win.isDestroyed()) {
       const win = this.win
       this.win = null
@@ -125,6 +154,11 @@ export class PetWindowController {
     this.destroyed = true
     if (this.moveTimer) clearTimeout(this.moveTimer)
     this.moveTimer = null
+    if (this.programmaticTargetTimer) clearTimeout(this.programmaticTargetTimer)
+    this.programmaticTargetTimer = null
+    this.programmaticTarget = null
+    this.positionDirty = false
+    this.positionSaveSeq += 1
     if (this.win && !this.win.isDestroyed()) {
       const win = this.win
       this.win = null
@@ -135,6 +169,7 @@ export class PetWindowController {
 
   private create(): void {
     const bounds = this.resolveBounds()
+    this.rememberProgrammaticTarget(bounds.x, bounds.y)
     const win = new BrowserWindow({
       x: bounds.x,
       y: bounds.y,
@@ -161,16 +196,26 @@ export class PetWindowController {
     this.win = win
     win.setAlwaysOnTop(true, 'floating')
 
-    // 拖动结束后落库（防抖，避免每像素写一次）
-    win.on('moved', () => {
-      if (this.moveTimer) clearTimeout(this.moveTimer)
-      this.moveTimer = setTimeout(() => {
-        if (!this.win || this.win.isDestroyed()) return
-        const [x, y] = this.win.getPosition()
-        this.state.x = x
-        this.state.y = y
-        this.options.onPositionChange(x, y)
-      }, 800)
+    // 拖动中实时写回内存，落库仍防抖：否则拖拽后 800ms 内的设置同步会用旧坐标回跳/丢位置。
+    // 内部 setBounds 也会触发 move；用目标坐标识别并跳过，避免“程序化移动”被当成用户拖动。
+    win.on('move', () => {
+      if (!this.win || this.win.isDestroyed()) return
+      const [x, y] = this.win.getPosition()
+      this.state.x = x
+      this.state.y = y
+      const target = this.programmaticTarget
+      if (target && target.x === x && target.y === y) return
+      if (target) {
+        this.programmaticTarget = null
+        if (this.programmaticTargetTimer) {
+          clearTimeout(this.programmaticTargetTimer)
+          this.programmaticTargetTimer = null
+        }
+      }
+      this.positionSaveSeq += 1
+      this.positionDirty = true
+      this.state.saved = true
+      this.schedulePositionSave()
     })
 
     win.webContents.on('context-menu', () => {
@@ -203,27 +248,43 @@ export class PetWindowController {
 
   /** 位置未记录（0,0）时放在主屏右下角；否则夹到当前屏幕工作区 */
   private resolveBounds(): { x: number; y: number; width: number; height: number } {
-    const { width, height } = this.state
     const displays = screen.getAllDisplays()
     const primary = screen.getPrimaryDisplay()
-    const near = displays.find(
-      (d) =>
-        this.state.x >= d.bounds.x &&
-        this.state.x < d.bounds.x + d.bounds.width &&
-        this.state.y >= d.bounds.y &&
-        this.state.y < d.bounds.y + d.bounds.height
-    )
-    const workArea = (near ?? primary).workArea
-    const unset = !this.state.saved
-    const raw = unset
-      ? {
-          x: workArea.x + workArea.width - width - 24,
-          y: workArea.y + workArea.height - height - 24
-        }
-      : { x: this.state.x, y: this.state.y }
-    const clamped = clampPetPosition(raw.x, raw.y, width, height, workArea)
-    this.state.x = clamped.x
-    this.state.y = clamped.y
-    return { x: clamped.x, y: clamped.y, width, height }
+    const bounds = resolvePetWindowBounds(this.state, displays, primary)
+    this.state.x = bounds.x
+    this.state.y = bounds.y
+    return bounds
+  }
+
+  private schedulePositionSave(): void {
+    if (this.moveTimer) clearTimeout(this.moveTimer)
+    this.moveTimer = setTimeout(() => {
+      this.moveTimer = null
+      if (!this.win || this.win.isDestroyed()) return
+      const [x, y] = this.win.getPosition()
+      const seq = this.positionSaveSeq
+      this.state.x = x
+      this.state.y = y
+      this.state.saved = true
+      let result: void | Promise<void>
+      try {
+        result = this.options.onPositionChange(x, y)
+      } catch {
+        return
+      }
+      if (result && typeof result.then === 'function') {
+        void result.then(
+          () => {
+            // 保存期间又有新的用户移动时，旧 save 成功不得清掉新 dirty。
+            if (seq === this.positionSaveSeq) this.positionDirty = false
+          },
+          () => {
+            /* 保存失败：保持 dirty，下一次设置同步仍使用内存位置 */
+          }
+        )
+      } else if (seq === this.positionSaveSeq) {
+        this.positionDirty = false
+      }
+    }, 800)
   }
 }

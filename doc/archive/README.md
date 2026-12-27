@@ -25,7 +25,7 @@
 ## 不归档（仍是现行，主要索引）
 
 - `AGENTS.md`：代码/协作/审查规范
-- `PLAN-FISH-CHARACTER.md`：大肥鱼现行计划（M1 主体已交付，桌宠窗口暂下线；M2/M3 后置）
+- `PLAN-FISH-CHARACTER.md`：大肥鱼现行计划（M1 主体已交付，桌宠窗口已于 2026-12-27 恢复开源动作；M2/M3 后置）
 - `doc/PLAN-5.0-EXTENSIBILITY.md`：5.0 受控第三方插件
 - `doc/PROGRESS-4.0.md`：施工日志（含 5.x）
 - `doc/RUNBOOK-4.0.md`：运维手册

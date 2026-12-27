@@ -27,11 +27,15 @@
 
 ## 未收录
 
-- `design/character-standard.png`（2.3MB）、`design/character-sheet.png`（2.2MB）、`assets/whale/**`、`codex-deepseek-pet/spritesheet*.webp`、`docs/*.png|webp`、`assets/fonts/**`：**二进制素材，不复制进本仓库**（体积 + 角色权利边界）。
-- `scripts/`、`src/`、`tests/`、`build/`：代码与构建脚本，留在本机备份；如借鉴实现，注意同许可的署名义务。
+- `design/character-standard.png`（2.3MB）、`design/character-sheet.png`（2.2MB）、`assets/whale/**` 的原始 PNG、`codex-deepseek-pet/spritesheet*.webp`、`docs/*.png|webp`、`assets/fonts/**`：原始二进制素材不复制进本仓库（体积 + 角色权利边界）；`assets/whale/` 的 16 图集+portrait 已按用户决议转码为 WebP 落地到 `src/renderer/public/character-pet/`，见下。
+- `scripts/`、`src/`、`tests/`、`build/`：代码与构建脚本留在本机备份；其中 `src/renderer/motion.js`、`src/main/behavior.cjs` 已按同许可适配移植到 `src/character/pet/`，其余不复制。
 
 ## 使用边界
 
 - `ASSET_LICENSE.md` 明确：`assets/你这吃白饭的蓝色大肥鱼.png` 等社区参考图**原作者与授权待核实，不可视为可自由转载/商用的原创素材**。
-- 因此：**只借设计文档与规范，不借图片**；我们的六态立绘必须原创（PLAN-FISH-CHARACTER D5）。
+- 2026-12-27 用户决议（替代早期“只借文档、不借图片”）：内置大肥鱼形象/动作改用本仓库**作者有权授权的**
+  `assets/whale/` 动作素材（16 张图集 + portrait，已转 WebP）以及 `motion`/`behavior` 动作逻辑；
+  按署名许可 1.0 保留完整许可与署名；未直接打包社区参考图文件，随包图集由上游依据社区参考生成，
+  权利边界见上游 `ASSET_LICENSE.md`。落地位置
+  `src/renderer/public/character-pet/` 与 `resources/character/licenses/codex-deepseek-pet/`。
 - 若未来直接使用其文档/动画，必须在上线物料（README/关于页/致谢）写全上述署名。

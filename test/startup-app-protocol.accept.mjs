@@ -50,7 +50,7 @@ await r.check('A2', '路径穿越必须 403（../ 与字面反斜杠）', () => 
   return '路径穿越 403 ✓'
 })
 
-await r.check('A3', 'Content-Type 映射：js/mjs/css/svg/json/png/jpg/未知', () => {
+await r.check('A3', 'Content-Type 映射：js/mjs/css/svg/json/png/jpg/webp/gif/未知', () => {
   assertEq(mod.contentTypeFor('a.js'), 'text/javascript', 'js')
   assertEq(mod.contentTypeFor('a.mjs'), 'text/javascript', 'mjs')
   assertEq(mod.contentTypeFor('a.css'), 'text/css', 'css')
@@ -59,6 +59,9 @@ await r.check('A3', 'Content-Type 映射：js/mjs/css/svg/json/png/jpg/未知', 
   assertEq(mod.contentTypeFor('a.png'), 'image/png', 'png')
   assertEq(mod.contentTypeFor('a.jpg'), 'image/jpeg', 'jpg')
   assertEq(mod.contentTypeFor('a.jpeg'), 'image/jpeg', 'jpeg')
+  // 内置开源桌宠动作图集（WebP）与 GIF 预览
+  assertEq(mod.contentTypeFor('a.webp'), 'image/webp', 'webp')
+  assertEq(mod.contentTypeFor('a.gif'), 'image/gif', 'gif')
   assertEq(mod.contentTypeFor('a.woff2'), 'text/html', '未知默认 text/html')
   return 'Content-Type ✓'
 })

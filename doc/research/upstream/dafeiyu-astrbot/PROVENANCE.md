@@ -17,7 +17,7 @@
 | `docs/自主生活开发方案.md` | 同 | 生活系统方案 |
 | `docs/踩坑合集.md` | 同 | 实战坑清单 |
 | `docs/部署指南.md`、`导入指南.md`、`指令手册.md`、`生图玩法.md`、`视频识别.md` | 同 | 平台/玩法参考 |
-| `assets/character/README.md`、`ANIMATION-PROMPTS.json`、`PROMPT*.txt` | `assets/character/v1-20261030/` | 角色生成提示词（原创六态派生参考） |
+| `assets/character/README.md`、`ANIMATION-PROMPTS.json`、`PROMPT*.txt` | `assets/character/v1-20261030/` | 角色生成提示词（历史六态设定参考） |
 | `assets/avatars/README.md`、`assets/README.md` | 同 | 素材说明 |
 
 ## 未收录
@@ -27,5 +27,5 @@
 
 ## 使用边界
 
-- 其中的**人物外观描述**基于社区二创（角色原作「上善无形」等），我们产品形象仍按 PLAN-FISH-CHARACTER D5 走**原创六态 SVG**，本目录只借文本与结构，不复用图片。
+- 其中的**人物外观描述**基于社区二创（角色原作「上善无形」等）。2026-12-27 起内置形象改用 codex-deepseek-pet 的许可素材；本目录仍只借文本与结构，不复用图片。
 - 人格文本可直接作为 C00b 母本改写，但需**去掉固定人称/平台专属指令**，并按我们的变量系统（`{{address}}`）重写。

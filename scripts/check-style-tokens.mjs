@@ -37,7 +37,6 @@ const baselinePath = join(repoRoot, 'scripts', 'style-tokens-baseline.json')
 
 /** 整体豁免文件（相对仓库根，正斜杠） */
 export const STYLE_WHITELIST = [
-  'src/character/art/FishState.vue',
   'src/character/PetWindow.vue',
   'src/assets/style.css',
   'src/theme/themes.ts'
@@ -269,7 +268,7 @@ export function compareBaseline(groups, byFile, baseline) {
 
 const BASELINE_NOTE =
   '样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升；' +
-  '白名单见脚本 STYLE_WHITELIST（FishState 插画 / PetWindow 透明桌宠 / token 定义文件）；' +
+  '白名单见脚本 STYLE_WHITELIST（PetWindow 透明桌宠 / token 定义文件）；' +
   'plugins 组按「逐文件白名单」棘轮（2026-12 起）：files 里的文件冻结在案（各项 ≤ 登记值），' +
   '未登记的新文件八项必须 0；某文件降到 0 后 --update 会自动把它从 files 移除，即迁移进度。' +
   '--update 遇「未登记新文件带违规」会拒绝，需 --allow-new-file --note "<原因>" 显式登记。'

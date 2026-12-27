@@ -839,6 +839,7 @@ await recorder.check('C15', '桌宠位置脏值防御：NaN/字符串被忽略�
   const kv = memoryKv()
   const manager = new CharacterManager({ store: new CharacterStore({ kv }) })
   await manager.init()
+  await manager.updateSettings({ enabled: true })
   await manager.savePetState({ x: 10, y: 20 })
   const dirty = await manager.savePetState({
     x: Number.NaN,
@@ -1194,6 +1195,7 @@ await recorder.check('C29', 'manager 桌宠位置夹取（内部 API 也不能�
     clampPosition: (x, y, w, h) => clampPetPosition(x, y, w, h, { x: 0, y: 0, width: 1920, height: 1040 })
   })
   await manager.init()
+  await manager.updateSettings({ enabled: true })
   const far = await manager.savePetState({ x: -999999, y: 999999 })
   assertEq(far.x >= 0 && far.x <= 1920 - 280, true, 'x 被夹到工作区')
   assertEq(far.y >= 0 && far.y <= 1040 - 330, true, 'y 被夹到工作区')
@@ -3371,7 +3373,7 @@ function walkFiles(dir) {
   return out
 }
 
-await recorder.check('C61', '内容包完整性：模板/卡/情绪齐全、JSON 可解析、无第三方图片', async () => {
+await recorder.check('C61', '内容包完整性：模板/卡/情绪齐全、JSON 可解析、内容包不含图片（开源动作另测）', async () => {
   const characterDir = join(repoRoot, 'resources', 'character')
   const files = walkFiles(characterDir)
   const rels = files.map((f) => f.replace(characterDir + '\\', '').replace(characterDir + '/', '').replaceAll('\\', '/'))
@@ -3404,12 +3406,13 @@ await recorder.check('C61', '内容包完整性：模板/卡/情绪齐全、JSON
   assertEq(Array.isArray(deck.cards) && deck.cards.length >= 20, true, '生活卡 ≥20')
   const emotions = JSON.parse(readFileSync(join(characterDir, 'emotions.v1.json'), 'utf8'))
   assertEq(Object.keys(emotions.states ?? {}).length, 6, '六态立绘定义')
-  // 许可红线：内容包内不得出现任何图片（svg 也只走内联组件，不进 resources）
+  // 许可边界：内容包内不出现图片；内置开源动作图集在 src/renderer/public/character-pet/，
+  // 由 character-compliance 的 C4 逐文件校验。自绘 FishState 已删除。
   const images = rels.filter((r) =>
     /\.(png|jpe?g|webp|gif|bmp|avif|jfif|heic|tiff?|svg|ico|eps|emf)$/i.test(r)
   )
   assertEq(images.length, 0, `内容包不含图片（实际 ${images.join(',')}）`)
-  // 内联 SVG 的渲染端目录也不允许出现外部图片
+  // 渲染端角色目录不再保留自绘图片
   const rendererDir = join(repoRoot, 'src', 'character')
   const rendererImages = walkFiles(rendererDir).filter((f) =>
     /\.(png|jpe?g|webp|gif|bmp|avif|ico|svg)$/i.test(f)
@@ -3418,7 +3421,7 @@ await recorder.check('C61', '内容包完整性：模板/卡/情绪齐全、JSON
   const notice = readFileSync(join(repoRoot, 'NOTICE.md'), 'utf8')
   assertEq(notice.includes('silk-wasm'), true, 'NOTICE 列 silk-wasm')
   assertEq(/CC BY-NC-SA/.test(notice), true, 'NOTICE 标注非商业素材边界')
-  return '内容包完整且无第三方素材'
+  return '内容包完整；内置开源动作另由合规套件校验'
 })
 
 await recorder.check('C62', '语音额度：先判定后预留，cap=1 也能发出；并发只成功一次', async () => {
@@ -5791,6 +5794,44 @@ await recorder.check('C102', 'agent roster 可用性：legacy 标记与多 agent
 
   rmSync(dir, { recursive: true, force: true })
   return 'legacy 需 doctor / 多 agent 缺 ownership 需 doctor / 合法配置写 explicit / 失败分类 ✓'
+})
+
+await recorder.check('C103', '删除全部期间迟到的桌宠位置保存不得复活旧坐标', async () => {
+  const kv = memoryKv()
+  let releaseGate
+  let signalStarted
+  const gate = new Promise((resolve) => {
+    releaseGate = resolve
+  })
+  const started = new Promise((resolve) => {
+    signalStarted = resolve
+  })
+  const manager = new CharacterManager({
+    store: new CharacterStore({ kv }),
+    deleteWorkspaceFiles: async (scope) => {
+      if (scope === 'all') {
+        signalStarted()
+        await gate
+      }
+    }
+  })
+  await manager.init()
+  await manager.updateSettings({ enabled: true })
+  const deleting = manager.deleteData('all')
+  await started
+  // 删除尚未完成（还在清理 workspace/CLI）；此时桌宠窗口触发的保存已进入 mutation 队列。
+  const lateSave = manager.savePetState({ x: 300, y: 300 })
+  releaseGate()
+  const [deleteResult, saveResult] = await Promise.allSettled([deleting, lateSave])
+  assertEq(deleteResult.status, 'fulfilled', '删除全部完成')
+  assertEq(saveResult.status, 'rejected', '删除全部后迟到位置保存被拒绝')
+  assertEq(kv.map.has(FISH_KEYS.pet), false, 'kv 中 pet 仍为空')
+  await manager.updateSettings({ enabled: true, pet: { visible: true, size: 'medium' } })
+  const restored = await manager.getPetState()
+  assertEq(restored.x, 0, '重新启用后 x 为默认 0')
+  assertEq(restored.y, 0, '重新启用后 y 为默认 0')
+  assertEq(Boolean(restored.saved), false, '重新启用后位置未保存')
+  return '慢删除期间迟到位置保存被拒绝 ✓'
 })
 
 const characterResult = recorder.toJSON()

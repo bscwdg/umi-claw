@@ -17,7 +17,7 @@
     "bareRadius": 0,
     "bareFontSize": 0,
     "undefinedVar": 0,
-    "inlineStyle": 77
+    "inlineStyle": 72
   },
   "files": {
     "plugins/marketing/ui/components/DashboardMarketingCard.vue": {
@@ -30,7 +30,7 @@
       "inlineStyle": 6
     },
     "plugins/marketing/ui/pages/ContentCenter.vue": {
-      "inlineStyle": 37
+      "inlineStyle": 32
     },
     "plugins/marketing/ui/pages/HotCenter.vue": {
       "inlineStyle": 10
@@ -57,5 +57,5 @@
       "inlineStyle": 1
     }
   },
-  "_note": "样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升；白名单见脚本 STYLE_WHITELIST（FishState 插画 / PetWindow 透明桌宠 / token 定义文件）；plugins 组按「逐文件白名单」棘轮（2026-12 起）：files 里的文件冻结在案（各项 ≤ 登记值），未登记的新文件八项必须 0；某文件降到 0 后 --update 会自动把它从 files 移除，即迁移进度。--update 遇「未登记新文件带违规」会拒绝，需 --allow-new-file --note \"<原因>\" 显式登记。"
+  "_note": "样式 token 门禁基线（scripts/check-style-tokens.mjs）：只准降不准升；白名单见脚本 STYLE_WHITELIST（PetWindow 透明桌宠 / token 定义文件）；plugins 组按「逐文件白名单」棘轮（2026-12 起）：files 里的文件冻结在案（各项 ≤ 登记值），未登记的新文件八项必须 0；某文件降到 0 后 --update 会自动把它从 files 移除，即迁移进度。--update 遇「未登记新文件带违规」会拒绝，需 --allow-new-file --note \"<原因>\" 显式登记。"
 }

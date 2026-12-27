@@ -5,6 +5,11 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import type { CharacterChatStreamEvent } from '../main/character/chat'
+import type {
+  AppearancePackView,
+  AppearanceSlot,
+  PetAppearanceState
+} from '../main/character/petAppearance'
 import type { CharacterEvent, CharacterSettings, CharacterState } from '../main/character/types'
 
 class PetCallError extends Error {
@@ -34,7 +39,15 @@ const character = {
   },
   interact: (input: { kind: 'pat' | 'feed' }) => call<CharacterState>('character:interact', input),
   pet: {
-    hide: () => call('character:window:pet', { action: 'hide' })
+    hide: () => call('character:window:pet', { action: 'hide' }),
+    appearance: {
+      get: () => call<PetAppearanceState>('character:pet:appearance:get'),
+      /** 只读：形象包槽位元数据（不含大图） */
+      pack: () => call<AppearancePackView>('character:pet:appearance:pack'),
+      /** 只读：按槽位懒加载 dataUrl */
+      previewSlot: (slot: AppearanceSlot) =>
+        call<string | null>('character:pet:appearance:preview-slot', slot)
+    }
   },
   onEvent: (cb: (event: CharacterEvent) => void) => {
     const handler = (_event: unknown, data: CharacterEvent) => cb(data)

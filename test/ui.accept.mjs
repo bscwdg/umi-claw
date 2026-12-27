@@ -1656,6 +1656,9 @@ await r.check('U21', '二次确认弹窗统一：插件管理/角色页不再用
     ['voice.dailyCap', /v-model\.number="draft\.voice\.dailyCap"/],
     ['voice.sttEnabled', /v-model="draft\.voice\.sttEnabled"[^>]*:disabled="!capabilities\.sttReady"/],
     ['memory.autoEnabled', /v-model="draft\.memory\.autoEnabled"/],
+    ['pet.visible', /v-model="draft\.pet\.visible"/],
+    ['pet.size', /v-model="draft\.pet\.size"/],
+    ['pet.clickThrough', /v-model="draft\.pet\.clickThrough"/],
     ['relationship.mode', /v-model="draft\.relationship\.mode"/],
     ['relationship.userName', /v-model="draft\.relationship\.userName"/],
     ['relationship.address', /v-model="draft\.relationship\.address"/],
@@ -1667,9 +1670,6 @@ await r.check('U21', '二次确认弹窗统一：插件管理/角色页不再用
   // 真正未接线的字段必须显式 disabled + 文案提示，不能做成假开关
   for (const [field, re] of [
     ['memory.confirmImportant', /v-model="draft\.memory\.confirmImportant"[^>]*disabled/],
-    ['pet.visible', /v-model="draft\.pet\.visible"[^>]*disabled/],
-    ['pet.size', /v-model="draft\.pet\.size"[^>]*disabled/],
-    ['pet.clickThrough', /v-model="draft\.pet\.clickThrough"[^>]*disabled/],
     ['proactive.contentTypes', /v-model="draft\.proactive\.contentTypes"[^>]*disabled/]
   ]) {
     assert(re.test(settingsSrc), `未接线字段 ${field} 必须 disabled`)
@@ -1683,7 +1683,7 @@ await r.check('U21', '二次确认弹窗统一：插件管理/角色页不再用
   const saveStart = settingsSrc.indexOf('function save()')
   assert(saveStart >= 0, '设置页应有 save()')
   const saveSlice = settingsSrc.slice(saveStart, saveStart + 1600)
-  for (const omitted of ['confirmImportant', 'contentTypes', 'pet', 'safety']) {
+  for (const omitted of ['confirmImportant', 'contentTypes', 'safety']) {
     assert(!saveSlice.includes(omitted), 'save() 不应提交未接线字段 ' + omitted)
   }
   assert(/!settings/.test(settingsSrc), '设置未加载时保存按钮应禁用')
@@ -1758,7 +1758,9 @@ await r.check('U21', '二次确认弹窗统一：插件管理/角色页不再用
   const petWindowSrc = readFileSync(join(repoRoot, 'src', 'character', 'PetWindow.vue'), 'utf-8')
   assert(/pet\.appearance\.get/.test(petWindowSrc), '桌宠窗口应加载自定义形象')
   assert(/custom-pet/.test(petWindowSrc), '桌宠窗口应渲染自定义图片')
-  assert(/FishState v-else/.test(petWindowSrc), '没有自定义形象时回退内置小鱼')
+  assert(/PetCanvas/.test(petWindowSrc), '没有自定义形象时使用开源动作渲染')
+  assert(!/FishState/.test(petWindowSrc), '桌宠窗口不再回退自绘 FishState')
+  assert(/PET_PORTRAIT_URL/.test(petWindowSrc), '动作素材加载前显示开源静态立绘')
   assert(/confirmDiscardEdit/.test(characterSrc), '切换/刷新未保存编辑必须二次确认')
   assert(/memo-readonly/.test(characterSrc), '关系笔记应为只读展示（不做假保存按钮）')
   assert(!characterSrc.includes("\${'\${"), '关系摘要不得出现把表达式当字符串拼接的写法')
@@ -1906,7 +1908,7 @@ await r.check('U25', '主动消息接线可见：设置页选「外部渠道」�
   )
   assert(
     /event\.type\s*===\s*'bubble'[\s\S]{0,80}showToast\(/.test(pageSrc),
-    '角色页 onEvent 收到 bubble 必须 showToast（桌宠下线时用户唯一能看到主动消息的地方）'
+    '角色页 onEvent 收到 bubble 必须 showToast（不依赖桌宠窗口是否可见）'
   )
   return 'external 选项 + bubble 提示 ✓'
 })
