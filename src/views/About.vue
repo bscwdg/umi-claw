@@ -70,15 +70,17 @@
     <div class="card links-card">
       <h3 class="section-title">📜 第三方素材与许可</h3>
       <p class="text-muted">
-        内置大肥鱼形象与动作素材来自
+        内置大肥鱼形象、动作与 33 张表情素材来自
         <strong>YunYueSama / codex-deepseek-pet</strong>（大肥鱼项目署名许可 1.0，自定义许可、非 MIT）。<br />
         作者：YunYueSama<br />
         仓库：https://github.com/YunYueSama/codex-deepseek-pet<br />
+        33 张表情帧由同一仓库图集拆分（结果与 dafeiyu-bot QQStickers 清单收录的 33 张 WebP 字节一致；
+        dafeiyu-bot 仅作帧顺序/标题/说明的 MIT 元数据参考，不内置其原创示例）。<br />
         该许可仅开放作者有权授权的贡献，不授予底层社区参考作品、角色设计、标志等第三方内容的额外权利，
         也不暗示 DeepSeek 官方认可。<br />
         完整许可与修改说明随安装包放在安装目录下的
-        <code>resources/resources/character/licenses/codex-deepseek-pet/</code>
-        （开发仓库为 <code>resources/character/licenses/codex-deepseek-pet/</code>）。
+        <code>resources/resources/character/licenses/</code> 下的 <code>codex-deepseek-pet/</code> 与
+        <code>dafeiyu-bot/</code>（开发仓库为 <code>resources/character/licenses/</code>）。
       </p>
       <div class="row">
         <button class="btn" @click="open('https://github.com/YunYueSama/codex-deepseek-pet')">

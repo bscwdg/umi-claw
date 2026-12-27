@@ -16,6 +16,11 @@
   这些 PNG 已转码为 WebP（质量 90）并放在 `src/renderer/public/character-pet/`；
   未直接打包社区参考图文件 `assets/你这吃白饭的蓝色大肥鱼.png`；随包的 `assets/whale/` 图集由上游依据
   社区参考生成，其权利边界见同目录 `ASSET_LICENSE.md`。
+- **内置表情包**：从 `assets/whale/` 的 actions/expressions/motion-extra 图集拆分 33 帧，透明留白裁剪后
+  转成无损 WebP，放在 `resources/character/stickers/`；逐帧索引与修改见同目录 `STICKERS.md`。
+  帧选择/标题/说明参考 `SAKURAfan1023/dafeiyu-bot` 的 QQStickers 清单（代码/清单 MIT，完整许可在
+  `resources/character/licenses/dafeiyu-bot/`）；33 张由上述 YunYueSama 图集重新拆分，结果与 dafeiyu-bot
+  清单收录的 WebP 字节一致。
 - **代码逻辑**：移植 `src/renderer/motion.js`、`src/main/behavior.cjs` 中的动作采样/动作仲裁逻辑为 TypeScript，
   并适配本宿主的桌宠窗口与角色事件；未移植其聊天、设置、截屏视觉等模块。
 

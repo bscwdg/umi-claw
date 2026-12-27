@@ -2,14 +2,16 @@
 //
 // 纯 Node（零 npm 依赖，esbuild 只作为 CLI 被调用），打真源码：
 //   electron/main/character/{stickerStore,stickerSender,backupBundle}.ts
+//   electron/main/character/builtinStickers.ts（随包许可表情的首次播种）
 // 覆盖：魔数校验 / sha256 去重 / 导入列表 / 删除归档 / json 落盘 /
 //       QQ 上传 file_type=1 与 msg_type=7 payload（mock fetch，不真发）/
-//       zip 导出导入 roundtrip（kv/settings/stickers 元数据）/ zip-slip / 缺 manifest / 失败回滚。
+//       zip 导出导入 roundtrip（kv/settings/stickers 元数据）/ zip-slip / 缺 manifest / 失败回滚/
+//       内置许可表情索引、首次播种、去重/标记、许可与资源哈希校验（S18-S23）。
 //
 // 为什么自己写 zip：验收脚本零 npm 依赖，不能 import adm-zip；这里用「存储模式」手写
 // 最小 zip（local header + central directory + EOCD + CRC32），正好验证备份导入能读标准 zip。
 
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
@@ -39,6 +41,17 @@ const backupMod = await import(
     })
   )
 )
+const builtinMod = await import(
+  pathToFileURL(
+    bundleEntry('electron/main/character/builtinStickers.ts', 'builtin-stickers.mjs')
+  )
+)
+const characterTypesMod = await import(
+  pathToFileURL(bundleEntry('electron/main/character/types.ts', 'sticker-character-types.mjs'))
+)
+const characterStoreMod = await import(
+  pathToFileURL(bundleEntry('electron/main/character/store.ts', 'sticker-character-store.mjs'))
+)
 
 const {
   createStickerStore,
@@ -50,6 +63,7 @@ const {
   STICKER_MAX_BYTES,
   STICKER_MAX_COUNT,
   STICKER_COOLDOWN_MS,
+  STICKER_EMOTIONS,
   createReplyDeduper,
   mapMoodToEmotion,
   selectStickerForEmotion
@@ -64,6 +78,9 @@ const {
   BACKUP_KIND,
   BACKUP_VERSION
 } = backupMod
+const { readBuiltinStickerManifest, seedBuiltinStickers } = builtinMod
+const { FISH_KEYS } = characterTypesMod
+const { CharacterStore } = characterStoreMod
 
 const suite = new Recorder('sticker')
 const roots = []
@@ -554,6 +571,10 @@ await suite.check('S10', 'zip roundtrip：恢复 kv/人格/日记/表情包；�
   const bundle = createBackupBundle({ dataDir, workspaceDir, kv: kv.bridge, now: () => 1760000000000 })
   await bundle.exportTo(zipPath)
 
+  // r1 场景：当前机器已有内置 marker，但恢复的是不含 marker 的旧备份；
+  // 恢复时必须显式清掉当前残留，否则下次启动不会补内置帧。
+  kv.set('fish:v2:stickerSeed', JSON.stringify({ version: 1, ids: ['stale'] }))
+
   // 破坏现有数据：设置改成停用、删人格、删日记、删表情包
   kv.set('fish:v2:settings', JSON.stringify({ enabled: false }))
   kv.del('fish:v2:state')
@@ -576,9 +597,26 @@ await suite.check('S10', 'zip roundtrip：恢复 kv/人格/日记/表情包；�
   assertEq(list[0].emotion, 'happy', '表情包情绪元数据恢复')
   assertEq(list[0].tags.join(','), '猫猫', '表情包标签恢复')
   assert(existsSync(join(dataDir, 'character', 'stickers', list[0].file)), '表情包文件恢复')
+  assertEq(
+    kv.get('fish:v2:stickerSeed') ?? null,
+    null,
+    '旧备份缺内置种子标记时显式置空，下次启动可补内置帧'
+  )
   assertEq(restored.restartRequired, true, 'kv 恢复后需重启让 manager 内存态一致')
   assert(existsSync(restored.backupPath), '导入前自动备份 zip 存在')
-  assertEq(restored.restored.kv.length, 3, '恢复 3 个 kv 键')
+  assertEq(restored.restored.kv.length, 4, '恢复 3 个 kv 键 + 显式种子标记')
+
+  // 新备份（带 marker）恢复时不应被置空。
+  kv.set('fish:v2:stickerSeed', JSON.stringify({ version: 1, ids: ['keep'] }))
+  const markerZip = join(root, 'backup-with-marker.zip')
+  await bundle.exportTo(markerZip)
+  kv.set('fish:v2:stickerSeed', null)
+  await bundle.importFrom(markerZip)
+  assertEq(
+    JSON.parse(kv.get('fish:v2:stickerSeed') ?? 'null')?.ids?.join(','),
+    'keep',
+    '带种子标记的新备份恢复后保留标记'
+  )
   return 'roundtrip 正确'
 })
 
@@ -897,6 +935,273 @@ await suite.check('S17', '原子 pickAndReserve：同一张图并发只被占用
   const third = await store.pickAndReserve('happy')
   assertEq(third, null, '两张都冷却后第三次无图可选')
   return '原子占用 ✓'
+})
+
+await suite.check('S18', '内置许可表情：索引/图片/许可文件自洽，只含 33 张署名许可帧', async () => {
+  const characterDir = join(repoRoot, 'resources', 'character')
+  const manifest = readBuiltinStickerManifest(characterDir)
+  assertEq(manifest.stickers.length, 33, '内置条目固定为 33')
+  assert(manifest.author === 'YunYueSama', '作者为 YunYueSama')
+  assert(manifest.license === '大肥鱼项目署名许可 1.0', '许可为署名许可 1.0')
+  assert(
+    manifest.licenseFile === 'licenses/codex-deepseek-pet/STICKERS.md',
+    '修改说明路径固定'
+  )
+  assert(
+    existsSync(join(characterDir, manifest.licenseFile)),
+    '内置表情修改说明文件在位'
+  )
+  const provenance = readFileSync(join(characterDir, manifest.licenseFile), 'utf8')
+  assert(provenance.includes('YunYueSama') && provenance.includes('大肥鱼项目署名许可 1.0'), '修改说明声明作者/许可')
+  assert(provenance.includes('dafeiyu-bot'), '修改说明保留元数据来源')
+  const stickerDir = join(characterDir, 'stickers')
+  const dirEntries = readdirSync(stickerDir)
+  const manifestFiles = manifest.stickers.map((item) => item.file).sort()
+  assertEq(dirEntries.length, 33, '随包内置表情目录只有 33 个文件')
+  assertEq(
+    JSON.stringify([...dirEntries].sort()),
+    JSON.stringify(manifestFiles),
+    '随包内置表情目录与索引精确一致（无额外文件/无其它来源示例）'
+  )
+  const files = dirEntries.filter((name) => name.endsWith('.webp'))
+  assertEq(files.length, 33, '随包内置表情文件数为 33')
+  assertEq(new Set(manifest.stickers.map((item) => item.file)).size, 33, '文件不重复')
+  assert(
+    existsSync(join(characterDir, 'licenses', 'dafeiyu-bot', 'LICENSE')),
+    'dafeiyu-bot MIT 元数据许可随包'
+  )
+  for (const item of manifest.stickers) {
+    assert(provenance.includes(`\`${item.id}\``), `逐帧来源表覆盖：${item.id}`)
+    assert(item.id.startsWith('whale-'), `限定为鲸鱼娘来源帧：${item.id}`)
+    assert(STICKER_EMOTIONS.includes(item.emotion), `情绪可被挑选：${item.id}/${item.emotion}`)
+    assert(item.tags.includes('内置') && item.tags.includes('许可允许'), `内置标签在位：${item.id}`)
+    const abs = join(characterDir, 'stickers', item.file)
+    const bytes = readFileSync(abs)
+    assert(bytes.length > 12, `表情文件非空：${item.file}`)
+    assert(
+      bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        bytes.subarray(8, 12).toString('ascii') === 'WEBP',
+      `表情为 WebP：${item.file}`
+    )
+    assert(sha256Bytes(bytes) === item.sha256, `sha256 一致：${item.file}`)
+  }
+  return '33 张许可表情索引 ✓'
+})
+
+await suite.check('S19', '内置表情播种：首次导入 33 张、二次幂等、用户删除后不复活', async () => {
+  const root = mkRoot('builtin')
+  const dataDir = join(root, 'data')
+  const characterDir = join(repoRoot, 'resources', 'character')
+  const store = createStickerStore({ dataDir })
+  const kv = makeKv()
+  const logger = []
+  const first = await seedBuiltinStickers({
+    store,
+    kv,
+    characterDir,
+    logger: (message) => logger.push(message)
+  })
+  assertEq(first.pending, 33, '首次遍历 33 个内置条目')
+  assertEq(first.seeded.length, 33, '首次导入 33 张')
+  assertEq(first.present.length, 0, '没有已存在的重复')
+  assertEq(first.failed.length, 0, '首次无失败')
+  assertEq(first.total, 33, '库总数 33')
+  const list = await store.list()
+  const hello = list.find((record) => record.name === '在听')
+  assert(hello, '标题保留上游中文名')
+  assertEq(hello.emotion, 'happy', 'neutral 映射到现有可挑选情绪')
+  assert(hello.tags.includes('内置') && hello.tags.includes('许可允许'), '内置/许可标签落库')
+  const marker = JSON.parse(kv.snapshot()['fish:v2:stickerSeed'])
+  assertEq(marker.version, 1, '标记记录索引版本')
+  assertEq(marker.ids.length, 33, '标记记录 33 个内置 id')
+  const second = await seedBuiltinStickers({ store, kv, characterDir })
+  assertEq(second.pending, 0, '二次没有待播种条目')
+  assertEq(second.seeded.length, 0, '二次不重复导入')
+  assertEq(second.total, 33, '二次总数不变')
+  await store.remove(hello.id)
+  const third = await seedBuiltinStickers({ store, kv, characterDir })
+  assertEq(third.pending, 0, '用户删除内置图后标记仍生效')
+  assertEq(third.total, 32, '删除后不被启动复活')
+  assert(logger.length >= 1, '首次播种有日志')
+  return '首次播种/幂等/删除保持 ✓'
+})
+
+await suite.check('S20', '内置表情接线：用户库重复不复制、删除标记后仍不重复、wiring 已接入', async () => {
+  const root = mkRoot('builtin-dedupe')
+  const dataDir = join(root, 'data')
+  const characterDir = join(repoRoot, 'resources', 'character')
+  const store = createStickerStore({ dataDir })
+  const kv = makeKv()
+  const preimport = await store.import({
+    paths: [join(characterDir, 'stickers', 'whale-hello.webp')]
+  })
+  assertEq(preimport.imported.length, 1, '用户先导入同图')
+  const first = await seedBuiltinStickers({ store, kv, characterDir })
+  assertEq(first.total, 33, '同图用户记录存在时总数仍为 33')
+  assert(first.present.includes('whale-hello'), '重复图记为 present')
+  const marker = JSON.parse(kv.snapshot()['fish:v2:stickerSeed'])
+  assert(marker.ids.includes('whale-hello'), '用户已有同图也写入内置标记')
+  await kv.set('fish:v2:stickerSeed', null)
+  const afterReset = await seedBuiltinStickers({ store, kv, characterDir })
+  assertEq(afterReset.total, 33, '标记被清后仍按 sha256 去重')
+  assertEq(afterReset.seeded.length, 0, '标记被清后不重复写入')
+  assertEq(afterReset.present.length, 33, '全部识别为已有')
+
+  const wiringSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'wiring.ts'), 'utf8')
+  assert(wiringSrc.includes('seedBuiltinStickers({'), 'wiring 启动时调用播种')
+  assert(wiringSrc.includes('stickerStore'), '播种使用同一表情库实例')
+  const typeSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'types.ts'), 'utf8')
+  assert(typeSrc.includes('stickerSeed:'), 'KV 标记键存在')
+  const storeSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'store.ts'), 'utf8')
+  assert(storeSrc.includes('FISH_KEYS.stickerSeed, null'), '删除全部数据会复位种子标记')
+  const backupSrc = readFileSync(join(repoRoot, 'electron', 'main', 'character', 'backupBundle.ts'), 'utf8')
+  assert(backupSrc.includes("'fish:v2:stickerSeed'"), '备份白名单包含种子标记')
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'character', 'CharacterPage.vue'), 'utf8')
+  assert(pageSrc.includes('33 张许可允许'), '表情包页说明内置 33 张许可表情')
+  assert(pageSrc.includes('删除后不会自动复活'), '表情包页说明删除内置图后的语义')
+  assert(
+    pageSrc.includes('删除全部数据会重置内置种子') && pageSrc.includes('库已满 200 张'),
+    '表情包页说明全量删除/容量边界'
+  )
+  const aboutSrc = readFileSync(join(repoRoot, 'src', 'views', 'About.vue'), 'utf8')
+  assert(
+    aboutSrc.includes('33 张表情素材') && aboutSrc.includes('dafeiyu-bot'),
+    '关于页声明内置表情与 dafeiyu-bot 元数据许可'
+  )
+  return '去重/接线/备份 ✓'
+})
+
+await suite.check('S21', '删除全部数据会清种子标记；备份白名单保留该标记', async () => {
+  const marker = JSON.stringify({ version: 1, ids: ['whale-hello'] })
+  const kv = makeKv({ [FISH_KEYS.stickerSeed]: marker })
+  const characterStore = new CharacterStore({ kv })
+  await characterStore.reset('all')
+  assertEq(kv.get(FISH_KEYS.stickerSeed) ?? null, null, 'reset(all) 清掉内置表情种子标记')
+  const picked = pickKvForBackup({
+    [FISH_KEYS.stickerSeed]: marker,
+    'fish:v2:apiKey': 'sk-test-must-not-be-backed-up'
+  })
+  assert(FISH_KEYS.stickerSeed in picked, '备份白名单包含内置表情种子标记')
+  assert(!('fish:v2:apiKey' in picked), '备份不包含密钥')
+  return '种子标记清理/备份 ✓'
+})
+
+await suite.check('S22', '内置表情白名单与资源校验：非白名单许可/哈希不符都不落库', async () => {
+  const root = mkRoot('builtin-integrity')
+  const characterDir = join(root, 'character')
+  mkdirSync(join(characterDir, 'stickers'), { recursive: true })
+  const fileName = 'whale-test.webp'
+  const bytes = webpBytes(9)
+  writeFileSync(join(characterDir, 'stickers', fileName), bytes)
+  const manifest = {
+    schema: 'fish-builtin-stickers/1',
+    version: 1,
+    author: 'YunYueSama',
+    license: '大肥鱼项目署名许可 1.0',
+    licenseFile: 'licenses/codex-deepseek-pet/STICKERS.md',
+    sourceCommit: 'test',
+    source: 'test',
+    note: 'test',
+    stickers: [
+      {
+        id: 'whale-test',
+        name: '测试',
+        emotion: 'happy',
+        sourceEmotion: 'joy',
+        file: fileName,
+        sha256: sha256Bytes(bytes),
+        context: '测试',
+        sourceAtlas: 'assets/whale/expressions.png',
+        sourceFrame: 0,
+        sourceColumns: 4,
+        tags: ['内置']
+      }
+    ]
+  }
+  writeFileSync(join(characterDir, 'stickers.v1.json'), JSON.stringify(manifest), 'utf8')
+  let rejectedLicense = false
+  writeFileSync(
+    join(characterDir, 'stickers.v1.json'),
+    JSON.stringify({ ...manifest, license: 'MIT' }),
+    'utf8'
+  )
+  try {
+    readBuiltinStickerManifest(characterDir)
+  } catch {
+    rejectedLicense = true
+  }
+  assert(rejectedLicense, '非白名单许可的索引被拒绝')
+
+  writeFileSync(join(characterDir, 'stickers.v1.json'), JSON.stringify(manifest), 'utf8')
+  writeFileSync(join(characterDir, 'stickers', fileName), webpBytes(10))
+  const store = createStickerStore({ dataDir: join(root, 'data') })
+  const kv = makeKv()
+  const result = await seedBuiltinStickers({ store, kv, characterDir })
+  assertEq(result.failed.length, 1, '哈希不符的资源被拒绝')
+  assertEq(result.total, 0, '被拒绝资源没有进入用户库')
+  const markerRaw = kv.get('fish:v2:stickerSeed')
+  const marker = markerRaw ? JSON.parse(markerRaw) : { ids: [] }
+  assert(!marker.ids.includes('whale-test'), '失败条目不写入种子标记')
+  return '许可白名单/哈希校验 ✓'
+})
+
+await suite.check('S23', '元数据写入失败会撤销刚导入的记录，下次启动仍能重试', async () => {
+  const root = mkRoot('builtin-rollback')
+  const characterDir = join(root, 'character')
+  mkdirSync(join(characterDir, 'stickers'), { recursive: true })
+  const fileName = 'whale-test.webp'
+  const bytes = webpBytes(11)
+  writeFileSync(join(characterDir, 'stickers', fileName), bytes)
+  const manifest = {
+    schema: 'fish-builtin-stickers/1',
+    version: 1,
+    author: 'YunYueSama',
+    license: '大肥鱼项目署名许可 1.0',
+    licenseFile: 'licenses/codex-deepseek-pet/STICKERS.md',
+    sourceCommit: 'test',
+    source: 'test',
+    note: 'test',
+    stickers: [
+      {
+        id: 'whale-test',
+        name: '测试',
+        emotion: 'happy',
+        sourceEmotion: 'joy',
+        file: fileName,
+        sha256: sha256Bytes(bytes),
+        context: '测试',
+        sourceAtlas: 'assets/whale/expressions.png',
+        sourceFrame: 0,
+        sourceColumns: 4,
+        tags: ['内置']
+      }
+    ]
+  }
+  writeFileSync(join(characterDir, 'stickers.v1.json'), JSON.stringify(manifest), 'utf8')
+  const dataDir = join(root, 'data')
+  const store = createStickerStore({ dataDir })
+  const failingStore = {
+    ...store,
+    update: async () => {
+      throw new Error('模拟磁盘满')
+    }
+  }
+  const kv = makeKv()
+  const first = await seedBuiltinStickers({ store: failingStore, kv, characterDir })
+  assertEq(first.seeded.length, 0, '元数据失败不计入成功')
+  assertEq(first.failed.length, 1, '元数据失败进入 failed')
+  assertEq(first.total, 0, '失败后刚导入的记录被撤销')
+  assertEq((await store.list()).length, 0, '数据目录确实没有残留记录')
+  const markerRaw = kv.get('fish:v2:stickerSeed')
+  const marker = markerRaw ? JSON.parse(markerRaw) : { ids: [] }
+  assert(!marker.ids.includes('whale-test'), '失败条目不写入种子标记')
+  const second = await seedBuiltinStickers({ store, kv, characterDir })
+  assertEq(second.seeded.length, 1, '下次启动可重新导入并写元数据')
+  assertEq(second.total, 1, '重试后库中 1 张')
+  const record = (await store.list())[0]
+  assertEq(record.name, '测试', '元数据名已补齐')
+  assertEq(record.emotion, 'happy', '元数据情绪已补齐')
+  return '元数据失败回滚/重试 ✓'
 })
 const result = suite.toJSON()
 const ok = printResult(result)

@@ -6806,3 +6806,26 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 - r1（reviewer-petphysics-r1，冻结 base `cc23201` + 16 文件）：P1-1 属实→已修（挂载/设置/可见性主动贴地，A29-A31）；P2-1 属实→已修（松手前最终目标 + A32）；P2-2 属实→已修（物理优先级 75 + A33）；P2-3 属实→已修（主窗 preload 恢复 base、moveTo 夹显示器并集 + A26/A12）；P2-4 属实→已修（地面下上甩保留速度 + A25）；P3.1/3.2/3.4/3.6/3.7 属实→已修；P3.3 的 A26 不同坐标、A27 no-drag、主窗权限断言已补，A32/A33 真实链路覆盖不足登记在边界；P3.5 文档改为“待机时”。
 - r2（reviewer-petphysics-r2，同一冻结 base + 15 文件范围）：结论**可提交、无阻断**；复核 A25-A33 全过，额外复验 core 117/117、redteam 11/11、compliance 9/9、ui 62/62、sticker 17/17、相邻 6 套通过，类型/构建/边界/样式门禁通过。r2 的 P3 收尾（使用指南限制汇总、PLAN 权限措辞、静默工作区与测试覆盖边界）已补。
+
+## 2026-12-28 · 内置许可表情包（33 张）首次播种
+
+**背景**：本批只内置许可允许素材，并把表情包库从“纯用户导入”升级为带内置默认库。上游 `dafeiyu-bot` QQStickers 的 33 张鲸鱼娘帧许可为「大肥鱼项目署名许可 1.0」；另外 4 张 CC0 原创示例因底层角色仍有 CC BY-NC-SA 权利边界，不随包内置。33 张由 YunYueSama 原图集重新拆分的产物与 dafeiyu-bot 清单收录文件字节一致；dafeiyu-bot 清单仅作 MIT 元数据参考，其 MIT 许可/说明随包放入 `resources/character/licenses/dafeiyu-bot/`。
+
+**实现**：
+
+- 从 `YunYueSama/codex-deepseek-pet` 的 `assets/whale/{actions,expressions,motion-extra}` 原图集拆分 33 帧（按源图集列数/帧索引，透明留白裁剪、无损 WebP，无重绘），落在 `resources/character/stickers/`；索引 `stickers.v1.json` 含 id/中文名/映射情绪/上游情绪/context/源图集/帧/列数/sha256/许可标签。逐帧来源与修改说明在 `resources/character/licenses/codex-deepseek-pet/STICKERS.md`；33 张与 dafeiyu-bot 清单收录 WebP 字节一致，dafeiyu-bot 清单仅作帧顺序/标题/说明的 MIT 元数据参考，MIT 许可与说明随包放入 `resources/character/licenses/dafeiyu-bot/`。根 NOTICE、资源 NOTICE/README/许可 README、research 记录、关于页同步。
+- 新增 `electron/main/character/builtinStickers.ts`：严格校验 schema/作者/许可/文件名/帧字段/重复 id/重复 hash，只接受白名单许可；播种前按 sha256 校验资源，并**把已校验字节走 base64 导入**，避免校验后再读路径的 TOCTOU；`seedBuiltinStickers` 幂等导入并写中文名/情绪/`内置`+`许可允许`标签。用户已存在同 sha256 记录时不覆盖其元数据；用户删除内置图后标记保留，不复活；元数据写入失败会撤销刚导入的记录并进入 failed，下次重试；失败项不写 id。
+- 种子标记存 `fish:v2:stickerSeed`（JSON：version + ids）；`wiring.ts` 在角色初始化时播种并只降级不阻塞；`store.reset('all')` 复位标记；`BACKUP_KV_EXPORT_KEYS` 含标记，旧备份缺标记时恢复会显式置空，让下次启动按当前版本补内置帧。角色页「表情包」说明首次启动内置 33 张、可编辑/删除、单张删除不复活、删除全部数据重置种子、库满 200 跳过，且仅内置这批许可素材。
+- 验收：`sticker` 新增 S18（索引/33 文件/许可/来源/sha256/目录与索引精确一致无额外文件/ dafeiyu MIT 许可）、S19（首次播种 33、二次幂等、删除后不复活）、S20（用户同图去重、标记清空后不重复、wiring/备份/UI/关于页文案）、S21（reset/all 清标记、备份白名单）、S22（非白名单许可与哈希不符拒绝）、S23（元数据失败撤销并重试）；S10 增“当前 marker 残留→恢复旧备份置空”与“带 marker 新备份往返保留”的边界；`character-compliance` C1 增内置表情/dafeiyu MIT 许可断言、C3 允许 dafeiyu-bot 署名 URL（仅许可目录）、C4 校验 33 文件与 manifest 完全一致（无额外用户文件）、C5 将 stickers 从用户导入黑名单移除，由 C4 精确白名单守护，并断言用户 stickers.json/stickers-archive 不随包；`character.core` C61 按 manifest 文件名白名单核对图片。
+
+**验收**：
+
+- `sticker` **23/23**、`character-compliance` **9/9**、`character.core` **117/117**、`character-appearance` **33/33**、`ui` **62/62**；typecheck node/web/vue（vue 43<52）、`npm run build`、`check:boundary`、`check:style-tokens` 通过（最终构建后）。
+- 真机临时 app（最终构建）：`window.api.character.stickers.list()` 返回 33 张，前几张为「在听/小得意/喝口水」，emotion=happy，tags=[内置,许可允许]；`fish:v2:stickerSeed` 记录 version=1、33 个 id；角色页 `.sticker-item` 为 33，页面文案含“33 张许可允许”。首启播种的幂等/删除/去重/拒绝/元数据失败重试逻辑由 S19-S23 行为测试覆盖。
+
+**已知边界**：
+
+- 内置表情是**播种到用户表情库**（回到既有可编辑/可删除/可备份的 `stickers/`+`stickers.json` 链路），不是只读默认层；没有“恢复内置表情”按钮。删除单个内置图后，只要种子标记还在就不会自动复活。
+- 全量 `store.reset('all')` 会清种子标记；当前既有删除流程并不物理清空用户贴纸目录，下次启动会按现有哈希补齐缺失的内置帧（不重复、不覆盖用户同哈希记录）。四张 CC0 示例未内置，用户可自行导入并确认许可；库已满 200 张时内置帧被跳过，腾出空间后下次启动补。旧备份缺种子标记时恢复会显式置空；若备份本身不带表情元数据则不重置标记。元数据写入失败会撤销已导入记录；这两条分别由 S10、S23 行为断言覆盖。
+- 内置索引是静态资源，不跟随上游自动更新；后续新增帧通过提升 `stickers.v1.json` 版本与新增 id 再播种。`context`/源帧等元数据保留在索引与许可说明，未在角色页展示；情绪映射把 neutral/smug/joy/teasing→happy、flustered→shy、annoyed→angry、sad→sad、sleepy→sleepy，源情绪保留在 `sourceEmotion`。
+- 极端磁盘故障下，元数据 `store.update` 与回滚 `store.remove` 同时失败时，记录可能保留英文默认名/空情绪/空标签，并在下次启动被当作 present；`store.remove` 自身中途失败也可能出现记录与文件不一致。单次 update 失败的回滚/重试由 S23 行为覆盖；update+remove 双失败属已知极窄磁盘故障边界（r2 登记）。

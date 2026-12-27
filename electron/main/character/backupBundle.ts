@@ -77,6 +77,7 @@ export const BACKUP_KV_EXPORT_KEYS = [
   'fish:v2:meta',
   'fish:v2:unlocks',
   'fish:v2:pet',
+  'fish:v2:stickerSeed',
   'fish:v2:dedup'
 ]
 export const BACKUP_KV_EXPORT_PREFIXES = ['fish:v2:day:', 'fish:v2:life:']
@@ -489,7 +490,7 @@ export function createBackupBundle(options: BackupBundleOptions): BackupBundle {
     }
 
     // ── 解析包内容（只认白名单条目，其余只提示忽略） ──
-    let kvEntries: Record<string, string> = {}
+    let kvEntries: Record<string, string | null> = {}
     const kvEntry = byName.get(BACKUP_KV_ENTRY)
     if (kvEntry) {
       let parsed: unknown
@@ -653,6 +654,13 @@ export function createBackupBundle(options: BackupBundleOptions): BackupBundle {
         CHARACTER_ERROR_CODES.STORE_IO,
         `导入前备份现有数据失败，已中止导入：${(error as Error)?.message ?? String(error)}`
       )
+    }
+
+    // 内置表情库是后加能力：旧备份没有种子标记，但恢复会整包替换表情库。若当前机器
+    // 仍留着旧 marker，下次启动会以为内置帧都已处理而永远不播种；缺标记时显式置空，
+    // 让下次启动按当前版本补齐内置帧（用户已有同 hash 记录仍不会重复/覆盖）。
+    if (hasStickerMeta && !('fish:v2:stickerSeed' in kvEntries)) {
+      kvEntries['fish:v2:stickerSeed'] = null
     }
 
     // ── 应用 + 逐项登记回滚 ──

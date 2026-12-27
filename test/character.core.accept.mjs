@@ -3373,7 +3373,7 @@ function walkFiles(dir) {
   return out
 }
 
-await recorder.check('C61', '内容包完整性：模板/卡/情绪齐全、JSON 可解析、内容包不含图片（开源动作另测）', async () => {
+await recorder.check('C61', '内容包完整性：模板/卡/情绪齐全、JSON 可解析、除许可表情外不含图片', async () => {
   const characterDir = join(repoRoot, 'resources', 'character')
   const files = walkFiles(characterDir)
   const rels = files.map((f) => f.replace(characterDir + '\\', '').replace(characterDir + '/', '').replaceAll('\\', '/'))
@@ -3406,12 +3406,28 @@ await recorder.check('C61', '内容包完整性：模板/卡/情绪齐全、JSON
   assertEq(Array.isArray(deck.cards) && deck.cards.length >= 20, true, '生活卡 ≥20')
   const emotions = JSON.parse(readFileSync(join(characterDir, 'emotions.v1.json'), 'utf8'))
   assertEq(Object.keys(emotions.states ?? {}).length, 6, '六态立绘定义')
-  // 许可边界：内容包内不出现图片；内置开源动作图集在 src/renderer/public/character-pet/，
-  // 由 character-compliance 的 C4 逐文件校验。自绘 FishState 已删除。
+  // 许可边界：内容包除了索引列出的 33 张内置许可表情外不出现图片；内置开源动作图集在
+  // src/renderer/public/character-pet/，内置许可表情由 character-compliance 的 C4 逐文件校验。
+  // 自绘 FishState 已删除。
+  const stickerManifest = JSON.parse(
+    readFileSync(join(characterDir, 'stickers.v1.json'), 'utf8')
+  )
+  const allowedStickerImages = new Set(
+    stickerManifest.stickers.map((item) => `stickers/${item.file}`)
+  )
+  assertEq(allowedStickerImages.size, 33, '内置表情索引恰好 33 个文件')
+  for (const rel of allowedStickerImages) {
+    assert(rels.includes(rel), `内置表情文件在位：${rel}`)
+  }
   const images = rels.filter((r) =>
     /\.(png|jpe?g|webp|gif|bmp|avif|jfif|heic|tiff?|svg|ico|eps|emf)$/i.test(r)
   )
-  assertEq(images.length, 0, `内容包不含图片（实际 ${images.join(',')}）`)
+  const unexpectedImages = images.filter((rel) => !allowedStickerImages.has(rel))
+  assertEq(
+    unexpectedImages.length,
+    0,
+    `内容包仅允许索引内的内置许可表情（意外图片：${unexpectedImages.join(',')}）`
+  )
   // 渲染端角色目录不再保留自绘图片
   const rendererDir = join(repoRoot, 'src', 'character')
   const rendererImages = walkFiles(rendererDir).filter((f) =>

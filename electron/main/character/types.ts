@@ -121,6 +121,8 @@ export const FISH_KEYS = {
   pet: `${FISH_KEY_PREFIX}pet`,
   petPack: `${FISH_KEY_PREFIX}petPack`,
   petAppearance: `${FISH_KEY_PREFIX}petAppearance`,
+  /** 内置许可表情已播种清单（JSON：version + ids）；删除全部数据时复位 */
+  stickerSeed: `${FISH_KEY_PREFIX}stickerSeed`,
   chatGen: `${FISH_KEY_PREFIX}chatgen`,
   /** 每日四类模型调用计数 + token 估算（D6） */
   usage: `${FISH_KEY_PREFIX}usage`,

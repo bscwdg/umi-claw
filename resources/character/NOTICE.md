@@ -9,9 +9,19 @@
   https://github.com/YunYueSama/codex-deepseek-pet），按**大肥鱼项目署名许可 1.0**（自定义许可、非 MIT）使用：
   允许使用/修改/分享/商用，须署名、保留完整许可并说明修改。素材在 `src/renderer/public/character-pet/`，
   完整许可与修改说明在 `resources/character/licenses/codex-deepseek-pet/`，二者均随安装包发布。
+- **内置表情包**（`resources/character/stickers/` 与 `stickers.v1.json`）同样来自该仓库
+  `assets/whale/` 的 33 张帧：逐帧拆分、透明留白裁剪、无损 WebP 编码，未重绘角色；作者 YunYueSama，
+  同一**大肥鱼项目署名许可 1.0**。逐帧索引/修改说明见
+  `resources/character/licenses/codex-deepseek-pet/STICKERS.md`。帧顺序、标题与说明参考
+  `SAKURAfan1023/dafeiyu-bot` 的 QQStickers 清单（代码/清单 MIT；仅作元数据参考，完整许可在
+  `resources/character/licenses/dafeiyu-bot/`）。33 张由上述 YunYueSama 原始图集重新拆分；
+  因源图与处理步骤相同，结果与 dafeiyu-bot 清单收录的 WebP 字节一致。其它来源的示例图不随包内置，
+  用户可自行导入。
 - 未直接打包该仓库的社区参考图文件（`assets/你这吃白饭的蓝色大肥鱼.png` 等）；随包动作图集由上游依据
   社区参考生成，权利边界见上游 `ASSET_LICENSE.md`；`emotions.v1.json` 不再指向任何内置立绘文件。
-- 除上述 codex-deepseek-pet 作者贡献外，随包来源不含其它第三方美术、字体、表情包或开源许可素材。
+- 除上述 codex-deepseek-pet 作者贡献（动作图集与内置表情包）以及 dafeiyu-bot QQStickers 清单的 MIT
+  元数据许可/帧顺序/标题/说明参考（其图片不作为独立来源；内置帧由 YunYueSama 原图集重新拆分，结果与
+  清单收录的 WebP 字节一致）外，随包来源不含其它第三方美术、字体、表情包或开源许可素材。
 
 ## 2. 用户导入素材
 

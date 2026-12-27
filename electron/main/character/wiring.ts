@@ -67,6 +67,7 @@ import {
   type StickerImportInput,
   type StickerUpdatePatch
 } from './stickerStore'
+import { seedBuiltinStickers } from './builtinStickers'
 import { createContentStore } from './contentStore'
 import { createContentLibrary } from './contentLibrary'
 import { sendSticker } from './stickerSender'
@@ -257,6 +258,20 @@ async function registerCharacterInternal(
     // 4.4 表情包：图片落 <dataDir>/character/stickers/，元数据 stickers.json；
     // 发送复用 qqVoice 的 token/multipart 栈（credential 只读 openclaw.json）
     const stickerStore = createStickerStore({ dataDir: deps.dataDir, now: deps.now })
+    // 内置许可表情只播种一次；标记记在 KV，用户删除后不复活。资源缺失/索引被替换时
+    // 只降级为「没有内置图」，不能阻断角色模块初始化（红线 2）。
+    try {
+      await seedBuiltinStickers({
+        store: stickerStore,
+        kv: deps.kv,
+        characterDir: dirname(deps.personaSourceDir),
+        logger: deps.logger
+      })
+    } catch (error) {
+      deps.logger?.(
+        `[character] 内置表情包载入失败（不阻塞初始化）：${(error as Error)?.message ?? String(error)}`
+      )
+    }
     // 服务端「每轮回复最多 1 张」幂等（UI 传 runId；有界 FIFO）
     const stickerReplyDeduper = createReplyDeduper(200)
     // 用户主动消息语料：内置 resources 只读 + 用户文件合并（contentStore 纯 Node，可被验收打真源码）

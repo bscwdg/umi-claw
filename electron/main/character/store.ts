@@ -250,6 +250,7 @@ export class CharacterStore {
       await this.kv.set(FISH_KEYS.pet, null)
       await this.kv.set(FISH_KEYS.petPack, null)
       await this.kv.set(FISH_KEYS.petAppearance, null)
+      await this.kv.set(FISH_KEYS.stickerSeed, null)
       // 用量同属「删除全部数据」：不留下模型调用统计
       await this.kv.set(FISH_KEYS.usage, null)
       // 清空全部 = 上下文也不该复活：轮换聊天代际

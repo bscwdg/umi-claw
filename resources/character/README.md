@@ -2,7 +2,8 @@
 
 > 随包分发的角色内容：本目录的文本/JSON 为项目原创；`licenses/` 下为上游许可原文与修改说明。内置大肥鱼动作素材来自
 > `YunYueSama/codex-deepseek-pet`（大肥鱼项目署名许可 1.0，位于 `src/renderer/public/character-pet/`），
-> 不是本项目自绘。许可与修改说明见 `licenses/codex-deepseek-pet/`。
+> 内置 33 张表情包由同一仓库的图集帧拆分（位于 `stickers/` + `stickers.v1.json`），不是本项目自绘。
+> 许可与修改说明见 `licenses/codex-deepseek-pet/`。
 > 目标：解决「接上模型也像人机」——稳定人设 + 说法方式 + 世界细节 + 话题 + 台词；**所有称呼走变量，面向任何用户**。
 
 ## 文件
@@ -21,7 +22,10 @@
 | `cards/lines.v1.json` | **18 组约 100 句台词**（问候/晚安/被夸/委屈/拒绝/道歉/想念/吃醋/关心/称呼/直播/节日…） | ❌ 宿主兜底与直播字幕 |
 | `cards/life-cards.v1.json` | **20 张生活事件卡**（每天抽一套 → `LIFE.md`） | ❌ 每日 tick |
 | `emotions.v1.json` | 14 情绪 + 六态槽位映射（无内置立绘索引） | 宿主解析用 |
-| `licenses/codex-deepseek-pet/` | 随包动作素材的完整许可、修改说明与署名 | 随包发布 |
+| `stickers.v1.json` | 33 张许可允许的内置表情索引（顺序/标题/情绪映射/sha256） | 宿主首次启动播种 |
+| `stickers/` | 33 张内置表情 WebP 帧（由 codex-deepseek-pet 图集派生） | 随包发布 |
+| `licenses/codex-deepseek-pet/` | 随包动作/表情素材的完整许可、修改说明与署名 | 随包发布 |
+| `licenses/dafeiyu-bot/` | 内置表情标题/说明参考的 MIT 元数据许可与署名 | 随包发布 |
 
 ## 称呼是设置项，不是写死的
 
@@ -52,5 +56,6 @@
 
 - 全部 v1 草稿，用户/产品可改；运行时读取，无需重新编译。
 - 新内容加版本号文件（`topics.v2.json`），不改旧结构。
-- 红线：内容包本身不引入第三方表情/立绘/语料；内置动作素材单独放在 `src/renderer/public/character-pet/` 并按许可署名；
+- 红线：内容包本身不引入未经许可的第三方表情/立绘/语料；内置动作素材单独放在
+  `src/renderer/public/character-pet/`，内置许可表情放在 `stickers/` 并按许可署名；
   更严格许可的第三方素材只允许用户导入；引用外部梗标注出处。

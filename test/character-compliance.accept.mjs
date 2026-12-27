@@ -13,6 +13,7 @@
 // 用法：node test/character-compliance.accept.mjs
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { extname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Recorder, assert, assertEq, bundleEntry, printResult, repoRoot, writeJson } from './_lib.mjs'
@@ -23,6 +24,8 @@ const CHARACTER_RES = join(repoRoot, 'resources', 'character')
 const CHARACTER_ART = join(repoRoot, 'src', 'character', 'art')
 const CHARACTER_PET_ASSETS = join(repoRoot, 'src', 'renderer', 'public', 'character-pet')
 const CODEX_LICENSE_DIR = join(CHARACTER_RES, 'licenses', 'codex-deepseek-pet')
+const DAFEIYU_LICENSE_DIR = join(CHARACTER_RES, 'licenses', 'dafeiyu-bot')
+const STICKER_DIR = join(CHARACTER_RES, 'stickers')
 
 // 所有文本/脚本/样式都算：立绘是内联 SVG（.vue），注释/README 也可能带许可声明
 const TEXT_EXT = new Set([
@@ -31,6 +34,11 @@ const TEXT_EXT = new Set([
 ])
 const NC_PATTERN = /CC[ -]?BY[ -]?NC|NonCommercial|NC[ -]?SA|非商业|禁止商用|BY-NC/i
 const ALLOWED_URL_HOSTS = ['www.w3.org', 'creativecommons.org']
+// 许可原文/来源说明里的仓库地址只作署名；只允许明确核对过的来源仓库。
+const ATTRIBUTION_GITHUB_REPOS = [
+  'YunYueSama/codex-deepseek-pet',
+  'SAKURAfan1023/dafeiyu-bot'
+]
 
 function walk(dir, out = []) {
   if (!existsSync(dir)) return out
@@ -73,6 +81,13 @@ await r.check('C1', 'NOTICE 存在：原创内容 + 开源素材署名/许可 + 
   assert(notice.includes('本项目原创'), '声明随包素材为项目原创')
   assert(notice.includes('YunYueSama') && notice.includes('codex-deepseek-pet'), '声明内置动作素材来源')
   assert(notice.includes('大肥鱼项目署名许可 1.0'), '声明开源角色素材许可')
+  assert(notice.includes('内置表情包'), '声明内置许可表情包')
+  assert(notice.includes('dafeiyu-bot') && notice.includes('MIT'), '声明 dafeiyu-bot MIT 元数据许可')
+  assert(
+    existsSync(join(DAFEIYU_LICENSE_DIR, 'LICENSE')) &&
+      existsSync(join(DAFEIYU_LICENSE_DIR, 'README.md')),
+    'dafeiyu-bot MIT 许可与说明随包'
+  )
   assert(notice.includes('完整许可'), '声明保留完整许可')
   assert(notice.includes('只允许用户自行导入') || notice.includes('只允许用户导入'), 'NC 素材仅用户导入')
   assert(notice.includes('不进安装包'), '用户导入素材不进安装包')
@@ -101,7 +116,9 @@ await r.check('C3', '随包素材无外部引用：文本/脚本/样式逐 URL �
     const attributionFile =
       abs === join(CHARACTER_RES, 'NOTICE.md') ||
       abs.startsWith(CODEX_LICENSE_DIR + '\\') ||
-      abs.startsWith(CODEX_LICENSE_DIR + '/')
+      abs.startsWith(CODEX_LICENSE_DIR + '/') ||
+      abs.startsWith(DAFEIYU_LICENSE_DIR + '\\') ||
+      abs.startsWith(DAFEIYU_LICENSE_DIR + '/')
     const text = readFileSync(abs, 'utf8')
     if (/data:text\/html/i.test(text)) hits.push(`${relative(repoRoot, abs)}: data:text/html`)
     let match
@@ -110,11 +127,13 @@ await r.check('C3', '随包素材无外部引用：文本/脚本/样式逐 URL �
       const host = match[1].toLowerCase()
       const pathname = match[2]
       if (ALLOWED_URL_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) continue
-      if (
-        attributionFile &&
-        host === 'github.com' &&
-        /^\/YunYueSama\/codex-deepseek-pet(?:[^A-Za-z0-9._-]|$)/i.test(pathname)
-      ) {
+      const attributedRepo = ATTRIBUTION_GITHUB_REPOS.some((repo) => {
+        const prefix = `/${repo}`
+        if (pathname === prefix) return true
+        if (!pathname.startsWith(prefix)) return false
+        return !/[A-Za-z0-9._-]/.test(pathname.charAt(prefix.length))
+      })
+      if (attributionFile && host === 'github.com' && attributedRepo) {
         continue
       }
       hits.push(`${relative(repoRoot, abs)}: ${match[0]}`)
@@ -136,6 +155,33 @@ await r.check('C4', '内容包自洽：六态固定、无自绘立绘索引、�
   }
   assert(!('actions' in emotions), '不再保留旧自绘动作索引')
   assert(!existsSync(join(CHARACTER_ART, 'FishState.vue')), '自绘 FishState.vue 已删除')
+  const stickerManifest = JSON.parse(
+    readFileSync(join(CHARACTER_RES, 'stickers.v1.json'), 'utf8')
+  )
+  assert(stickerManifest.schema === 'fish-builtin-stickers/1', '内置表情索引 schema 固定')
+  assertEq(stickerManifest.stickers.length, 33, '只内置 33 张许可允许的表情帧')
+  assert(stickerManifest.author === 'YunYueSama', '内置表情作者为 YunYueSama')
+  assert(
+    stickerManifest.license === '大肥鱼项目署名许可 1.0',
+    '内置表情使用署名许可 1.0'
+  )
+  assert(existsSync(join(CODEX_LICENSE_DIR, 'STICKERS.md')), '内置表情修改说明随包')
+  const stickerFiles = readdirSync(STICKER_DIR).filter((name) => name.endsWith('.webp'))
+  assertEq(stickerFiles.length, 33, '内置表情文件数为 33')
+  const stickerDirEntries = readdirSync(STICKER_DIR)
+  const stickerNames = new Set(stickerManifest.stickers.map((item) => item.file))
+  assertEq(stickerDirEntries.length, 33, '内置表情目录恰好 33 个文件')
+  assert(
+    stickerDirEntries.every((name) => stickerNames.has(name)),
+    '内置表情目录无额外用户文件'
+  )
+  for (const sticker of stickerManifest.stickers) {
+    const abs = join(STICKER_DIR, sticker.file)
+    assert(existsSync(abs), `内置表情文件在位：${sticker.file}`)
+    const bytes = readFileSync(abs)
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    assert(hash === sticker.sha256.toLowerCase(), `内置表情 sha256 一致：${sticker.file}`)
+  }
   const atlasNames = [
     'idle-front', 'dense-idle', 'inbetween-walk', 'motion-turn', 'dense-eat', 'dense-wave',
     'inbetween-jump', 'inbetween-sleep', 'dense-dance', 'dense-sneak', 'story-hum', 'story-meal',
@@ -171,9 +217,13 @@ await r.check('C5', '打包来源：extraResources 含 resources 整目录（NOT
     'extraResources 包含 resources → resources'
   )
   assert(existsSync(join(CHARACTER_RES, 'NOTICE.md')), 'NOTICE 在随包目录内')
-  for (const userDir of ['stickers', 'pet-appearance', 'petAppearance', 'pet-packs']) {
+  // 4.4 的 stickers 目录是「用户导入」；这里 33 张内置许可帧是随包的默认库，
+  // 单独放在 resources/character/stickers/，不在这份用户目录清单里。
+  for (const userDir of ['pet-appearance', 'petAppearance', 'pet-packs']) {
     assert(!existsSync(join(CHARACTER_RES, userDir)), `用户导入目录不得随包：${userDir}`)
   }
+  assert(!existsSync(join(CHARACTER_RES, 'stickers.json')), '用户表情元数据 stickers.json 不随包')
+  assert(!existsSync(join(CHARACTER_RES, 'stickers-archive')), '用户表情归档目录不随包')
   const buildFiles = Array.isArray(pkg.build?.files) ? pkg.build.files : []
   const overlaps = buildFiles.filter((entry) => /^resources(\/|$)/.test(entry))
   assertEq(overlaps.length, 0, `build.files 不得重复打包 resources（命中：${overlaps.join(', ')}）`)

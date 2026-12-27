@@ -38,4 +38,10 @@
   按署名许可 1.0 保留完整许可与署名；未直接打包社区参考图文件，随包图集由上游依据社区参考生成，
   权利边界见上游 `ASSET_LICENSE.md`。落地位置
   `src/renderer/public/character-pet/` 与 `resources/character/licenses/codex-deepseek-pet/`。
+- 2026-12-28：从 `assets/whale/` 的 `actions`/`expressions`/`motion-extra` 图集按独立帧索引拆出 33 张表情，
+  透明留白裁剪后以无损 WebP 落在 `resources/character/stickers/`；许可、逐帧来源与修改说明见
+  `resources/character/licenses/codex-deepseek-pet/STICKERS.md`。帧顺序/标题/说明参考
+  `dafeiyu-bot` QQStickers 清单（代码/清单 MIT，仅元数据；完整许可在
+  `resources/character/licenses/dafeiyu-bot/`）；图片由本仓库从上述原始图集重新拆分，结果与清单收录的
+  33 张 WebP 字节一致。
 - 若未来直接使用其文档/动画，必须在上线物料（README/关于页/致谢）写全上述署名。

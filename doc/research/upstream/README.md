@@ -47,8 +47,13 @@
 ## 四、未复制进仓库的二进制（已在本机备份）
 
 - `codex-deepseek-pet`：`design/character-standard.png`、`spritesheet*.webp`、`assets/whale/` 的原始 PNG、`docs/*.png|webp`（合计约 340MB）——本目录不收；其中 `assets/whale/` 的 16 图集 + portrait（共 17 个 WebP）已按 2026-12-27 决议转码随产品落地（`src/renderer/public/character-pet/`），原始文件不入库。
+- 2026-12-28：又从 `codex-deepseek-pet` 的 `assets/whale/` 图集拆分 33 张帧（透明留白裁剪、无损 WebP），落地
+  `resources/character/stickers/`，供本机表情库首次播种；逐帧索引/许可/修改见
+  `resources/character/licenses/codex-deepseek-pet/STICKERS.md`；因源图与处理步骤相同，产物与 dafeiyu-bot
+  QQStickers 清单收录的 33 张 WebP 字节一致。dafeiyu-bot 清单仅作 MIT 元数据参考，其 MIT 许可/说明随包在
+  `resources/character/licenses/dafeiyu-bot/`。四张 dafeiyu-bot 原创示例因底层角色权利边界未随包内置。
 - `dafeiyu-astrbot`：`assets/avatars/v3-20261025/*.png`（19 张）、`assets/character/*.png`（六视图）、`assets/voice-demo/*.wav`——不入库。
-- `dafeiyu-bot`：`Resources/QQStickers/*.png|webp`、`Resources/PhotoStickers/*.png|webp|jpg`（约 77MB）——不入库；**只保留 manifest 与许可**。
+- `dafeiyu-bot`：`Resources/QQStickers/*.png|webp`、`Resources/PhotoStickers/*.png|webp|jpg`（约 77MB）——原始文件不入库；**只保留 manifest 与许可**。其中 QQStickers 的 33 张许可帧与随包内置帧字节一致（随包帧由 codex-deepseek-pet 原图集拆分），4 张原创示例不内置。
 - 如需取用：`D:\work2026\files\upstream-refs\...`（本机），或按各 `PROVENANCE.md` 的链接重新拉取固定版本。
 
 ## 五、与既有调研的关系

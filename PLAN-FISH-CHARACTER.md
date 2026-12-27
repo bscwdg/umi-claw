@@ -396,7 +396,7 @@ test/character.*.accept.mjs         # 验收脚本（见 §8）
 | C07 | 每日记忆 + 双写 + Obsidian 索引修复 + 密钥过滤/出处强制/检索预算 | `memoryJob.ts`、`redact.ts`、`mcp-server` 修复 | 幂等/重试/路径校验；删除清理用例；密钥不落盘；来源可核对 | 2.5 | C05 |
 | C08 | 语音策略 + QQ 语音条 + **入站 STT** + 凭据防护 | `voicePolicy.ts`、`qqVoice.ts`、`stt.ts`、`package.json` | mock 单测 + 真机语音条/语音转写；失败降级 | 3 | C04,C02 |
 | C09 | 安全与隐私（明示/危机/过滤/更正流程/公私有隔离/删除导出） | `safety.ts`、设置页隐私区 | 红队 20 条；更正保留审计；日志脱敏 | 2 | C04,C05 |
-| C10 | 内容扩充（台词/生活卡/解锁/表情知识库/回复标记）+ 验收注册 + 打包冒烟 + 文档 | `resources/character/**`、`test/*`、README | accept 全绿；打包版桌宠/日记可用；`[emotion:*]` 标记可解析 | 3 | C03–C09 |
+| C10 | 内容扩充（台词/生活卡/解锁/表情知识库/内置许可表情库/回复标记）+ 验收注册 + 打包冒烟 + 文档 | `resources/character/**`、`test/*`、README | accept 全绿；打包版桌宠/日记可用；`[emotion:*]` 标记可解析 | 3 | C03–C09 |
 
 **合计 30 人天 + buffer = 31–38 人天（约 7 周单人）**。若砍掉桌宠（C03 降级为挂件）与内容首版（先用模板），可压到 5–6 周。
 
@@ -545,11 +545,11 @@ Live2D、内容库 100+、教她（主动学习）、多端（飞书）、memory
 | `upstream/dafeiyu-astrbot/docs/知识库-热梗词典示例.md` | C00b/C10 世界书 | 只进世界书、按需检索（不常驻） |
 | `upstream/dafeiyu-astrbot/docs/自主生活开发方案.md` | C06/C07 | 生活状态机、预算、恢复策略 |
 | `upstream/dafeiyu-astrbot/docs/踩坑合集.md` | C09 反例集 | 「回声病」「记忆写反」「格式回声」→ 直接变成红队用例 |
-| `upstream/dafeiyu-bot/Resources/QQStickers/manifest.json` | C10 `emotions.v1.json` | 增 `context`（使用 + 禁用场景）、`license`、`publicSharing` 字段，逐条对齐 |
+| `upstream/dafeiyu-bot/Resources/QQStickers/manifest.json` | C10 `stickers.v1.json` | 取其中许可为「大肥鱼项目署名许可 1.0」的 33 张；`context`/情绪/源帧/许可/作者写入内置表情索引，不改宠物情绪映射 `emotions.v1.json` |
 | `upstream/codex-deepseek-pet/docs/动画与窗口物理.md`、`2D角色与动作规范.md` | C03 | 行为仲裁（专注/聊天/拖拽 > 自主动作）、有限动作播完释放、待机 3 分钟入睡、位置按 DIP clamp |
 | `upstream/blue-whale-agent/chat-workspace/AGENTS.md` | 成本 P2 | 本地小模型分流**只列 P2**，M1 只做持久化计数（第 12 条） |
 
-**素材策略（2026-11-01 已定）**：上游素材都是开源的，**可以拿**——按各自许可入包并署名即可（MIT / CC0 / 署名许可 1.0）；`PhotoStickers` 这类 **CC BY-NC-SA 非商业**素材不进安装包，改为**支持用户导入**（`<dataDir>/character/stickers/`，导入时校验格式 + 记录许可自证）；上线物料写全「作者 YunYueSama + 仓库地址」及修改说明；NOTICE 至少列 `silk-wasm` 与所用素材来源。
+**素材策略（2026-11-01 已定，2026-12-28 落地内置）**：上游素材都是开源的，**可以拿**——按各自许可入包并署名即可（MIT / CC0 / 署名许可 1.0）；`PhotoStickers` 这类 **CC BY-NC-SA 非商业**素材不进安装包，改为**支持用户导入**（`<dataDir>/character/stickers/`，导入时校验格式 + 记录许可自证）；上线物料写全「作者 YunYueSama + 仓库地址」及修改说明；NOTICE 至少列 `silk-wasm` 与所用素材来源。内置表情选用 `YunYueSama/codex-deepseek-pet` 的 33 张署名许可帧（原图集重新拆分，`resources/character/stickers/`；产物与 dafeiyu-bot 清单收录 WebP 字节一致，清单元数据 MIT 许可随包在 `resources/character/licenses/dafeiyu-bot/`）；`dafeiyu-bot` 的 4 张 CC0 示例因底层角色权利边界不随包内置，用户仍可自行导入。
 
 ### 13.5 验收与发布（P1）
 
