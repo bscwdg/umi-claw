@@ -297,7 +297,7 @@ import { useMarketingStore, type HotTopic, type HotScheduleSettings } from '../s
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { setContentPrefill, useToast } from '@umi/plugin-sdk/client-official'
 import ModalShell from '../components/ModalShell.vue'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()

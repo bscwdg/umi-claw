@@ -514,6 +514,7 @@ h3 { font-size: var(--text-base); font-weight: 600; }
 .alert-danger  { background: var(--danger-muted);  border-color: var(--danger-border);  color: var(--text-primary); }
 .alert-warning { background: var(--warning-muted); border-color: var(--warning-border); color: var(--text-primary); }
 .alert-info    { background: var(--info-muted);    border-color: var(--info-border);    color: var(--text-primary); }
+.alert-close { margin-left: auto; flex: 0 0 auto; }
 
 /* ── 11. Modal（弹窗全局基类） ────────────────────────────── */
 .modal-overlay {

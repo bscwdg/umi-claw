@@ -122,7 +122,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { workApi } from '../../../shared/hostBridge'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 
 interface SnapshotView {
   scope: string

@@ -1008,7 +1008,7 @@ import {
 } from '../store'
 import ModalShell from '../components/ModalShell.vue'
 import CoverStudio from '../components/CoverStudio.vue'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 import { IMAGE_PROMPT_MAX, deriveImagePrompt, normalizeImagePrompt } from '../imagePrompt'
 import { stripComposedPrompt, IMAGE_FINAL_PROMPT_MAX } from '../../shared/promptText'
 import {

@@ -135,7 +135,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { ReportDetail, ReportSummary } from '../../domain/reportManager'
 import { useWorkStream } from '../composables/useWorkStream'
 import { useToast } from '@umi/plugin-sdk/client-official'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 const route = useRoute()

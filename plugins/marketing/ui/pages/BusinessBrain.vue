@@ -195,7 +195,7 @@ import {
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '@umi/plugin-sdk/client-official'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 import { BUSINESS_FIELD_LABELS, WATCHLIST_TYPE_LABELS } from '@umi/plugin-sdk/client-official'
 import { resolveIndustryPresets } from '../industryPresets'
 

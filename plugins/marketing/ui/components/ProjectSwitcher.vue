@@ -111,7 +111,7 @@ import { onMounted, ref } from 'vue'
 import { useMarketingStore } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 
 const store = useMarketingStore()
 const switcher = useProjectSwitcher()

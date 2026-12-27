@@ -96,7 +96,7 @@ import { workApi } from '../../../shared/hostBridge'
 import { useRoute } from 'vue-router'
 import { useWorkStream } from '../composables/useWorkStream'
 import { useToast } from '@umi/plugin-sdk/client-official'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 interface ToolInfo {

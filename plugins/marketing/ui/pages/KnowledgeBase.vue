@@ -294,7 +294,7 @@ import { marketingApi } from '../../../shared/hostBridge'
 import { useMarketingStore, MarketingIpcError, PRICE_SUSPECT_REGEX, type KnowledgeAnalysisView } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '@umi/plugin-sdk/client-official'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()

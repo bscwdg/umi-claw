@@ -334,7 +334,7 @@ import { workApi, clawApi } from '../../../shared/hostBridge'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '@umi/plugin-sdk/client-official'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 import {
   consentGranted,
   openAgreementReview,

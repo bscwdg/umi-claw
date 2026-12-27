@@ -250,7 +250,7 @@ import {
 import { IMAGE_FINAL_PROMPT_MAX } from '../../shared/promptText'
 import { useToast } from '@umi/plugin-sdk/client-official'
 import ModalShell from './ModalShell.vue'
-import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
+import DismissibleAlert from '../../../shared/DismissibleAlert'
 
 const emit = defineEmits<{ (e: 'close'): void }>()
 
