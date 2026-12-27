@@ -166,21 +166,20 @@ export async function deliverVoice(input: DeliverVoiceInput): Promise<DeliverVoi
     const fetchImpl = input.fetchImpl ?? fetch
     const base = input.apiBase ?? QQ_API_BASE
     const token = await getAccessToken(input.creds, input)
-    const form = new FormData()
-    form.append('file_type', String(QQ_VOICE_FILE_TYPE))
-    form.append('srv_send_msg', 'false')
-    const silkBuffer = silk.buffer.slice(
-      silk.byteOffset,
-      silk.byteOffset + silk.byteLength
-    ) as ArrayBuffer
-    form.append('file', new Blob([silkBuffer]), 'voice.silk')
+    // QQ /v2/.../files 的媒体上传接口收 JSON + file_data(base64)，不是 multipart/form-data；
+    // 传 multipart 会被平台直接 400（QQBOT-VOICE.md §3.1 实测口径）。
+    const uploadBody = JSON.stringify({
+      file_type: QQ_VOICE_FILE_TYPE,
+      srv_send_msg: false,
+      file_data: Buffer.from(silk).toString('base64')
+    })
     const upload = await fetchWithTimeout(
       fetchImpl,
       `${base}/v2/users/${encodeURIComponent(input.creds.openid)}/files`,
       {
         method: 'POST',
-        headers: { Authorization: `QQBot ${token}` },
-        body: form
+        headers: { Authorization: `QQBot ${token}`, 'Content-Type': 'application/json' },
+        body: uploadBody
       }
     )
     const uploaded = (await upload.json().catch(() => null)) as {
@@ -190,7 +189,8 @@ export async function deliverVoice(input: DeliverVoiceInput): Promise<DeliverVoi
     } | null
     const fileInfo = uploaded?.file_info ?? uploaded?.file_uuid
     if (!upload.ok || !fileInfo) {
-      throw new Error(`QQ 语音上传失败（HTTP ${upload.status}）`)
+      const detail = uploaded?.message ? `：${String(uploaded.message).slice(0, 120)}` : ''
+      throw new Error(`QQ 语音上传失败（HTTP ${upload.status}${detail}）`)
     }
     const send = await fetchWithTimeout(
       fetchImpl,

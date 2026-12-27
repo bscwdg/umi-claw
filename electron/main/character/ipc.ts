@@ -14,7 +14,8 @@ import {
   toCharacterEnvelope,
   toCharacterErrorEnvelope,
   type CharacterInteractInput,
-  type CharacterResetOptions
+  type CharacterResetOptions,
+  type CharacterVoiceTargetStatus
 } from './types'
 import { CHARACTER_STICKER_CHANNELS } from './stickerStore'
 import { CHARACTER_BACKUP_CHANNELS } from './backupBundle'
@@ -45,6 +46,8 @@ export interface CharacterIpcDeps {
     text: string,
     requested: boolean
   ) => Promise<{ delivered: boolean; channel: 'qq' | 'text'; error?: string }>
+  /** QQ 语音条凭据就绪状态（显式配置 / 运行期从最近 QQ 私聊发现 openid） */
+  voiceTargetStatus?: () => Promise<CharacterVoiceTargetStatus>
   /** 人格包导出/导入（4.3）：由 wiring 提供 workspace 读写 */
   persona?: {
     export: () => Promise<unknown>
@@ -455,6 +458,12 @@ export function registerCharacterIpc(
       // 转写失败诚实降级：只回安全兜底文案 + 机器可读 reason（不透传供应商原文）
       return toSttDegrade(error)
     }
+  })
+  handle(CHARACTER_CHANNELS.voiceTargetStatus, async () => {
+    if (!deps.voiceTargetStatus) {
+      return { ready: false, source: null, reason: 'not-wired' } satisfies CharacterVoiceTargetStatus
+    }
+    return deps.voiceTargetStatus()
   })
   handle(CHARACTER_CHANNELS.exportData, () => manager.exportData())
   handle(CHARACTER_CHANNELS.personaExport, () => {

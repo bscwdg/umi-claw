@@ -9,6 +9,8 @@ export interface CliRunResult {
   code: number
   stdout: string
   stderr: string
+  timedOut?: boolean
+  spawnFailed?: boolean
 }
 
 export interface CliRunner {
@@ -35,7 +37,9 @@ export function createOpenClawCliRunner(options: CliRunnerOptions): CliRunner {
         })
         let stdout = ''
         let stderr = ''
+        let timedOut = false
         const timeout = setTimeout(() => {
+          timedOut = true
           try {
             child.kill()
           } catch {
@@ -50,11 +54,11 @@ export function createOpenClawCliRunner(options: CliRunnerOptions): CliRunner {
         })
         child.on('error', (error) => {
           clearTimeout(timeout)
-          resolve({ code: -1, stdout, stderr: `${stderr}${error.message}` })
+          resolve({ code: -1, stdout, stderr: `${stderr}${error.message}`, spawnFailed: true })
         })
         child.on('close', (code) => {
           clearTimeout(timeout)
-          resolve({ code: code ?? -1, stdout, stderr })
+          resolve({ code: code ?? -1, stdout, stderr, timedOut })
         })
       })
   }

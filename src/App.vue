@@ -24,14 +24,20 @@
     </div>
 
     <!-- 4.0.2 P2：旧库导入失败横幅（可见 + 一键重试；成功后自动消失） -->
-    <div v-for="f in importFailures" :key="f.pluginId" class="alert alert-warning app-banner">
+    <DismissibleAlert
+      v-for="f in visibleImportFailures"
+      :key="f.pluginId"
+      type="warning"
+      class="app-banner"
+      @dismiss="dismissImportFailure(f.pluginId)"
+    >
       <span class="import-banner-text">
         旧数据导入失败（{{ f.pluginId }}）：{{ f.error || '未知错误' }}
       </span>
       <button class="btn btn-sm" :disabled="importRetrying === f.pluginId" @click="retryImport(f.pluginId)">
         {{ importRetrying === f.pluginId ? '重试中…' : '重试导入' }}
       </button>
-    </div>
+    </DismissibleAlert>
 
     <!-- H1：最近一次 IPC 失败错误条（含「复制诊断信息」；内容只有版本/时间/错误码/traceId/runId） -->
     <DiagnosticErrorBar :version="version" />
@@ -189,6 +195,7 @@ import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import ApprovalDialog from '@/views/components/ApprovalDialog.vue'
 import ToastHost from '@/views/components/ToastHost.vue'
 import DiagnosticErrorBar from '@/views/components/DiagnosticErrorBar.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import UserAgreementModal from '@/views/components/UserAgreementModal.vue'
 import WizardModal from '@/views/components/WizardModal.vue'
 import { wizardVisible } from '@/composables/useWizardGate'
@@ -244,8 +251,12 @@ const configStore = useConfigStore()
 const approvalsStore = useApprovalsStore()
 const version = ref('')
 // 4.0.2 P2：旧库导入失败可见 + 重试入口（宿主壳全局横幅）
-type ImportFailure = { pluginId: string; error?: string; at: number }
+type ImportFailure = { pluginId: string; error?: string; at: number; state?: string }
 const importFailures = ref<ImportFailure[]>([])
+const dismissedImportFailures = ref<string[]>([])
+const visibleImportFailures = computed(() =>
+  importFailures.value.filter((f) => !dismissedImportFailures.value.includes(f.pluginId))
+)
 // 4.2 B2：便携 Node 写入探针失败时的横幅（低完整性 / 目录只读 → 数据库写不进去）
 const runtimeProbeBanner = ref<RuntimeProbeBannerView | null>(null)
 const runtimeReinstalling = ref(false)
@@ -304,11 +315,22 @@ async function refreshImportStatus(): Promise<void> {
     const rows = await (window.api as { pluginImports?: { status?: () => Promise<ImportFailure[]> } })
       .pluginImports?.status?.()
     if (!Array.isArray(rows)) return
+    const failedIds = new Set(
+      rows.filter((r) => r && r.state === 'failed').map((r) => r.pluginId)
+    )
+    // 已恢复的插件移除「已关闭」标记，后续再次失败时仍会重新出现
+    dismissedImportFailures.value = dismissedImportFailures.value.filter((id) => failedIds.has(id))
     importFailures.value = rows
       .filter((r) => r && r.state === 'failed')
       .map((r) => ({ pluginId: r.pluginId, error: r.error, at: r.at }))
   } catch {
     // 横幅是增强提示，读不到状态不影响主流程
+  }
+}
+
+function dismissImportFailure(pluginId: string): void {
+  if (!dismissedImportFailures.value.includes(pluginId)) {
+    dismissedImportFailures.value = [...dismissedImportFailures.value, pluginId]
   }
 }
 
@@ -805,6 +827,8 @@ async function onAgreementAgreed(): Promise<void> {
   margin-left: auto;
 }
 .import-banner-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

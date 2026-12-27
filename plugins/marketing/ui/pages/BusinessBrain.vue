@@ -98,7 +98,7 @@
           </div>
         </div>
 
-        <div v-if="formError" class="alert alert-danger err">{{ formError }}</div>
+        <DismissibleAlert v-if="formError" type="danger" class="err" @dismiss="formError = ''">{{ formError }}</DismissibleAlert>
         <div v-if="marketing.businessLoading" class="text-sm text-muted" style="margin-top: 10px">
           正在读取商家资料…
         </div>
@@ -195,6 +195,7 @@ import {
 } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '@umi/plugin-sdk/client-official'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import { BUSINESS_FIELD_LABELS, WATCHLIST_TYPE_LABELS } from '@umi/plugin-sdk/client-official'
 import { resolveIndustryPresets } from '../industryPresets'
 

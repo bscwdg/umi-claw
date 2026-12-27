@@ -18,8 +18,15 @@
       </div>
     </div>
 
-    <div v-if="loadError" class="card text-sm" style="color: var(--red); border-color: var(--red)">
-      ⚠️ 提示词配置加载失败：{{ loadError }}。已临时回落内置默认，不影响正常生成。
+    <div v-if="loadError" class="card text-sm pc-load-error" style="color: var(--red); border-color: var(--red)">
+      <span>⚠️ 提示词配置加载失败：{{ loadError }}。已临时回落内置默认，不影响正常生成。</span>
+      <button
+        type="button"
+        class="btn btn-icon btn-sm btn-ghost"
+        title="关闭"
+        aria-label="关闭"
+        @click="loadError = ''"
+      >✕</button>
     </div>
 
     <!-- 提示词分组列表 -->
@@ -1029,5 +1036,14 @@ onMounted(loadAll)
   display: flex;
   justify-content: flex-end;
   margin-top: var(--space-2);
+}
+.pc-load-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.pc-load-error .btn {
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 </style>

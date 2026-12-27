@@ -64,6 +64,9 @@
           </div>
         </template>
 
+        <div v-else-if="!detail && failureDismissed" class="empty-card detail-empty">
+          <p class="empty-desc">本次生成失败，已收起错误提示；可重新选择报告或再次生成。</p>
+        </div>
         <div v-else-if="!detail && !failure" class="empty-card detail-empty">
           <p class="empty-desc">选择一份报告查看，或生成新报告</p>
         </div>
@@ -71,12 +74,17 @@
         <template v-else>
           <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts）。
                失败不落半截报告：主进程只在成功时追加 generation，这里只提示 + 重试 -->
-          <div v-if="failure" class="alert alert-danger failure-box">
+          <DismissibleAlert
+            v-if="failure"
+            type="danger"
+            class="failure-box"
+            @dismiss="dismissFailure"
+          >
             <span>
               {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
             </span>
             <button class="btn btn-primary" :disabled="stream.running.value" @click="retry">重试</button>
-          </div>
+          </DismissibleAlert>
 
           <template v-if="detail">
             <div class="detail-head">
@@ -127,6 +135,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { ReportDetail, ReportSummary } from '../../domain/reportManager'
 import { useWorkStream } from '../composables/useWorkStream'
 import { useToast } from '@umi/plugin-sdk/client-official'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 const route = useRoute()
@@ -141,6 +150,12 @@ const selectedVersion = ref<number | null>(null)
 const editingContent = ref('')
 /** 最近一次失败（三态文案）；失败不展示半截报告 */
 const failure = ref<WorkStreamFailureView | null>(null)
+const failureDismissed = ref(false)
+
+function dismissFailure(): void {
+  failure.value = null
+  failureDismissed.value = true
+}
 /** 上一次生成意图：重试按它重放（生成日报/周报 或 重生成某报告） */
 const lastAction = ref<{ type: 'daily' | 'weekly' } | { regenerateId: string } | null>(null)
 
@@ -212,6 +227,7 @@ async function retry(): Promise<void> {
 
 async function runGenerate(type: 'daily' | 'weekly'): Promise<void> {
   failure.value = null
+  failureDismissed.value = false
   generatingType.value = type
   try {
     const res = await workApi().reports.generate({ type })
@@ -268,6 +284,7 @@ async function regenerate(): Promise<void> {
 
 async function runRegenerate(id: string): Promise<void> {
   failure.value = null
+  failureDismissed.value = false
   generatingType.value = detail.value?.type === 'weekly' ? 'weekly' : 'daily'
   try {
     const res = await workApi().reports.regenerate(id)
@@ -346,4 +363,5 @@ onMounted(async () => {
 
 .detail-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .failure-box { justify-content: space-between; }
+.failure-box > span { flex: 1; }
 </style>

@@ -30,6 +30,7 @@ const {
   applyCharacterGroupPolicy,
   buildGroupOpenClawPatch,
   buildGuardConfig,
+  clearPendingFeiyuBindings,
   desiredBindings,
   guardPluginDir,
   GUARD_PLUGIN_ID
@@ -295,6 +296,230 @@ await r.check('G14', 'applyCharacterGroupPolicy 行为级：不 spawn CLI，直�
   const emptyRes = await applyCharacterGroupPolicy({ dataDir: empty, pluginsRoot, group: defaultGroup() })
   assertEq(emptyRes.ok, false, '无 openclaw.json → 安全失败')
   return '真实读改写行为 + 凭证保留 + 安全失败'
+})
+
+await r.check('G15', 'feiyu agent 条目不存在：群策略不得补 feiyu 绑定，并清掉悬空绑定', () => {
+  const { patch, replacePaths } = buildGroupOpenClawPatch(
+    { ...input(), qqbotConfigured: true },
+    {
+      bindings: [
+        { type: 'route', agentId: 'feiyu', match: { channel: 'qqbot' } },
+        { type: 'route', agentId: 'main', match: { channel: 'feishu' } }
+      ],
+      feiyuAgentPresent: false
+    }
+  )
+  assert(Array.isArray(patch.bindings), '有 bindings 时仍写 bindings')
+  assert(!patch.bindings.some((b) => b.agentId === 'feiyu'), '无 feiyu 条目时不得保留/补 feiyu 绑定')
+  assert(patch.bindings.some((b) => b.agentId === 'main'), '其它 agent 绑定保留')
+  assertDeepEq(desiredBindings([], { hasFeiyuAgent: false }), [], '空 bindings + 无 feiyu 条目不补默认绑定')
+  assert(replacePaths.includes('bindings'), '声明 bindings 为整体替换路径（本地 merge 亦整体替换数组）')
+  return '无条目 → 不补绑定并清理悬空绑定'
+})
+
+await r.check('G16', 'applyCharacterGroupPolicy：agents.entries 无 feiyu 时清掉悬空 binding 后可正常落盘', async () => {
+  const root = mkdtempSync(join(tmpDir, 'group-config-dangling-'))
+  const cfgDir = join(root, 'config', '.openclaw')
+  mkdirSync(cfgDir, { recursive: true })
+  const cfgPath = join(cfgDir, 'openclaw.json')
+  writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      agents: { entries: { main: {} } },
+      bindings: [
+        { type: 'route', agentId: 'feiyu', match: { channel: 'qqbot' } },
+        { type: 'route', agentId: 'main', match: { channel: 'feishu' } }
+      ],
+      channels: { qqbot: { enabled: true, appId: 'app-1', clientSecretFile: 's.json' } },
+      plugins: { load: { paths: ['existing/path'] } }
+    }),
+    'utf8'
+  )
+  const res = await applyCharacterGroupPolicy({
+    dataDir: root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  assertEq(res.ok, true, 'apply 成功')
+  const after = JSON.parse(readFileSync(cfgPath, 'utf8'))
+  assert(!after.bindings.some((b) => b.agentId === 'feiyu'), '悬空 feiyu binding 已清掉')
+  assert(after.bindings.some((b) => b.agentId === 'main'), '其它绑定保留')
+  assert(after.channels.qqbot.groups['*'], '群策略照常写入')
+  return '悬空绑定自愈 + 其它绑定/群策略保留'
+})
+
+await r.check('G17', '未配置 qqbot 但 feiyu 条目缺失：仍清掉悬空 feiyu binding，保留其它绑定', () => {
+  const { patch, replacePaths } = buildGroupOpenClawPatch(
+    { ...input(), qqbotConfigured: false },
+    {
+      bindings: [
+        { type: 'route', agentId: 'feiyu', match: { channel: 'qqbot' } },
+        { type: 'route', agentId: 'main', match: { channel: 'telegram' } }
+      ],
+      feiyuAgentPresent: false
+    }
+  )
+  assertEq(patch.channels, undefined, 'qqbot 未配置不写半截 channels')
+  assertEq(patch.agents, undefined, 'qqbot 未配置不迁移 feiyu-group agent 条目')
+  assert(!patch.bindings.some((b) => b.agentId === 'feiyu'), '悬空 feiyu binding 被清掉')
+  assert(patch.bindings.some((b) => b.agentId === 'main'), '其它绑定保留')
+  assert(replacePaths.includes('bindings'), '写 bindings 时声明整体替换路径')
+  return 'qqbot 未配置场景也能清理悬空绑定'
+})
+
+await r.check('G18', '自愈后重建 feiyu 条目：此前被清掉的多渠道 feiyu binding 会恢复', async () => {
+  const root = mkdtempSync(join(tmpDir, 'group-config-restore-'))
+  const cfgDir = join(root, 'config', '.openclaw')
+  mkdirSync(cfgDir, { recursive: true })
+  const cfgPath = join(cfgDir, 'openclaw.json')
+  writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      agents: { entries: { main: {} } },
+      bindings: [
+        { type: 'route', agentId: 'feiyu', match: { channel: 'qqbot' } },
+        { type: 'route', agentId: 'feiyu', match: { channel: 'feishu' } },
+        { type: 'route', agentId: 'main', match: { channel: 'telegram' } }
+      ],
+      channels: { qqbot: { enabled: true, appId: 'app-1', clientSecretFile: 's.json' } },
+      plugins: { load: { paths: ['existing/path'] } }
+    }),
+    'utf8'
+  )
+  const first = await applyCharacterGroupPolicy({
+    dataDir: root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  assertEq(first.ok, true, '第一次（feiyu 缺失）落盘成功')
+  const cleaned = JSON.parse(readFileSync(cfgPath, 'utf8'))
+  assert(!cleaned.bindings.some((b) => b.agentId === 'feiyu'), '悬空 feiyu binding 已清掉')
+
+  // 模拟 bootstrap 的官方 config patch 把 feiyu 条目补回来
+  cleaned.agents.entries.feiyu = { workspace: 'w' }
+  writeFileSync(cfgPath, JSON.stringify(cleaned, null, 2), 'utf8')
+  const second = await applyCharacterGroupPolicy({
+    dataDir: root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  assertEq(second.ok, true, '第二次（feiyu 已恢复）落盘成功')
+  const after = JSON.parse(readFileSync(cfgPath, 'utf8'))
+  assert(after.bindings.some((b) => b.agentId === 'feiyu' && b.match.channel === 'qqbot'), 'qqbot 绑定恢复')
+  assert(after.bindings.some((b) => b.agentId === 'feiyu' && b.match.channel === 'feishu'), '飞书绑定恢复')
+  assert(after.bindings.some((b) => b.agentId === 'main' && b.match.channel === 'telegram'), '其它 agent 绑定保留')
+  return '多渠道 feiyu binding 在条目恢复后补回'
+})
+
+await r.check('G19', 'feiyu 条目键大小写归一：FeiYu 视为已存在，不误删 feiyu binding', async () => {
+  const root = mkdtempSync(join(tmpDir, 'group-config-case-'))
+  const cfgDir = join(root, 'config', '.openclaw')
+  mkdirSync(cfgDir, { recursive: true })
+  const cfgPath = join(cfgDir, 'openclaw.json')
+  writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      agents: { entries: { main: {}, FeiYu: { workspace: 'w' } } },
+      bindings: [{ type: 'route', agentId: 'feiyu', match: { channel: 'qqbot' } }],
+      channels: { qqbot: { enabled: true, appId: 'app-1', clientSecretFile: 's.json' } },
+      plugins: { load: { paths: ['existing/path'] } }
+    }),
+    'utf8'
+  )
+  const res = await applyCharacterGroupPolicy({
+    dataDir: root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  assertEq(res.ok, true, 'apply 成功')
+  const after = JSON.parse(readFileSync(cfgPath, 'utf8'))
+  assert(after.bindings.some((b) => b.agentId === 'feiyu' && b.match.channel === 'qqbot'), 'feiyu binding 保留')
+  return '归一化 key 不误判缺失'
+})
+
+await r.check('G20', 'qqbot 未配置时也能恢复非 qqbot 暂存绑定；显式清空后不再复活', async () => {
+  const makeRoot = (prefix) => {
+    const root = mkdtempSync(join(tmpDir, prefix))
+    const cfgDir = join(root, 'config', '.openclaw')
+    mkdirSync(cfgDir, { recursive: true })
+    const cfgPath = join(cfgDir, 'openclaw.json')
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        agents: { entries: { main: {} } },
+        bindings: [
+          { type: 'route', agentId: 'feiyu', match: { channel: 'qqbot' } },
+          { type: 'route', agentId: 'feiyu', match: { channel: 'feishu' } },
+          { type: 'route', agentId: 'main', match: { channel: 'telegram' } }
+        ],
+        plugins: { load: { paths: ['existing/path'] } }
+      }),
+      'utf8'
+    )
+    return { root, cfgPath }
+  }
+
+  // 1) 缺失 feiyu 时暂存，重建 feiyu 后应恢复飞书绑定，但不能给未配置的 qqbot 造绑定
+  const first = makeRoot('group-config-restore-no-qqbot-')
+  await applyCharacterGroupPolicy({
+    dataDir: first.root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  const cleaned = JSON.parse(readFileSync(first.cfgPath, 'utf8'))
+  assert(!cleaned.bindings.some((b) => b.agentId === 'feiyu'), '第一次清理悬空 feiyu 绑定')
+  cleaned.agents.entries.feiyu = { workspace: 'w' }
+  writeFileSync(first.cfgPath, JSON.stringify(cleaned, null, 2), 'utf8')
+  const restoreRes = await applyCharacterGroupPolicy({
+    dataDir: first.root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  assertEq(restoreRes.ok, true, '第二次落盘成功')
+  const restored = JSON.parse(readFileSync(first.cfgPath, 'utf8'))
+  assert(
+    restored.bindings.some((b) => b.agentId === 'feiyu' && b.match.channel === 'feishu'),
+    'qqbot 未配置时飞书绑定仍能恢复'
+  )
+  assert(
+    !restored.bindings.some((b) => b.agentId === 'feiyu' && b.match.channel === 'qqbot'),
+    'qqbot 未配置时不能补 qqbot 绑定'
+  )
+  assert(
+    restored.bindings.some((b) => b.agentId === 'main' && b.match.channel === 'telegram'),
+    '其它 agent 绑定保留'
+  )
+
+  // 2) 用户显式清空渠道后，之前暂存的绑定不得在下次 apply 时复活
+  const second = makeRoot('group-config-clear-pending-')
+  await applyCharacterGroupPolicy({
+    dataDir: second.root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  clearPendingFeiyuBindings(second.cfgPath)
+  const cleared = JSON.parse(readFileSync(second.cfgPath, 'utf8'))
+  cleared.agents.entries.feiyu = { workspace: 'w' }
+  writeFileSync(second.cfgPath, JSON.stringify(cleared, null, 2), 'utf8')
+  await applyCharacterGroupPolicy({
+    dataDir: second.root,
+    pluginsRoot,
+    group: defaultGroup(),
+    timezone: 'Asia/Shanghai'
+  })
+  const afterClear = JSON.parse(readFileSync(second.cfgPath, 'utf8'))
+  assert(
+    !afterClear.bindings.some((b) => b.agentId === 'feiyu'),
+    '显式清空后暂存绑定不再写回'
+  )
+  return '非 qqbot 绑定恢复 / 不造 qqbot 绑定 / 清空后不复活 ✓'
 })
 
 const result = r.toJSON()

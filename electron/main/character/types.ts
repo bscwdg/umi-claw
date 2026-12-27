@@ -44,6 +44,7 @@ export const CHARACTER_CHANNELS = {
   /** 单槽位预览（dataUrl 懒加载，避免一次 IPC 传 6+12 张大图） */
   petAppearancePreviewSlot: 'character:pet:appearance:preview-slot',
   voiceSend: 'character:voice:send',
+  voiceTargetStatus: 'character:voice:target-status',
   voiceTranscribe: 'character:voice:transcribe',
   usageGet: 'character:usage:get',
   exportData: 'character:export',
@@ -247,6 +248,14 @@ export interface CharacterStatus {
   memorySearchReady: boolean
   /** 当前聊天会话代际（渲染端用它丢弃旧代际的迟到事件） */
   chatGen?: number
+}
+
+export type CharacterVoiceTargetSource = 'config' | 'runtime'
+export type CharacterVoiceTargetReason = 'missing-app-creds' | 'missing-openid' | 'not-wired'
+export interface CharacterVoiceTargetStatus {
+  ready: boolean
+  source: CharacterVoiceTargetSource | null
+  reason: CharacterVoiceTargetReason | null
 }
 
 export type CharacterInteractKind = 'pat' | 'feed'

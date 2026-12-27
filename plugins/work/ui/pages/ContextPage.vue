@@ -10,7 +10,7 @@
       <button class="btn" :disabled="loading" @click="load">{{ loading ? '加载中…' : '刷新' }}</button>
     </header>
 
-    <div v-if="error" class="alert alert-danger">{{ error }}</div>
+    <DismissibleAlert v-if="error" type="danger" @dismiss="error = ''">{{ error }}</DismissibleAlert>
 
     <template v-if="view">
       <!-- 概览 -->
@@ -122,6 +122,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { workApi } from '../../../shared/hostBridge'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 interface SnapshotView {
   scope: string

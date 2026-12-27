@@ -20,7 +20,7 @@ import { filterCharacterHits } from '../character/searchContext'
 import { buildKnowledgeHealth, countCharacterNotes } from '../character/knowledgeHealth'
 import { scrubForLog } from '../character/safety'
 import { buildProactiveConversationKey } from '../character/proactiveWriter'
-import { applyCharacterGroupPolicy } from './characterGroupConfig'
+import { applyCharacterGroupPolicy, clearPendingFeiyuBindings } from './characterGroupConfig'
 
 /** 宿主侧能提供的一切（都是现成对象，不是新造） */
 export interface CharacterHostSources {
@@ -94,13 +94,17 @@ export function buildCharacterDeps(src: CharacterHostSources): CharacterWiringDe
       }
     },
     configPath: openClawPaths.openClawConfig(dataDir),
+    clearPendingGroupBindings: clearPendingFeiyuBindings,
     cli: {
       nodePath,
       cliPath: join(dataDir, 'openclaw', 'node_modules', 'openclaw', 'openclaw.mjs'),
       env: buildOpenClawEnv(dataDir, nodePath, {
         NODE_CONFIG_DIR: openClawPaths.portableHome(dataDir)
       }),
-      cwd: openClawPaths.installDir(dataDir)
+      cwd: openClawPaths.installDir(dataDir),
+      // config patch 冷启动要复制 OpenClaw 插件隔离副本，慢环境实测可超过 60s；
+      // 与 openClawConfigWriter 的 5 分钟预算对齐，避免补丁尚未执行就被误判为失败。
+      timeoutMs: 300_000
     },
     chat: (input) => {
       if (!src.gateway) throw new Error('gateway 客户端尚未初始化')

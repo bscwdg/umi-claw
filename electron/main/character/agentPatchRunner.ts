@@ -8,7 +8,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createOpenClawCliRunner } from '../services/openClawCli'
 import type { CliRunResult, CliRunner, CliRunnerOptions } from '../services/openClawCli'
-import { buildAgentPatch, CHARACTER_AGENT_ID } from './agentConfig'
+import { buildAgentPatch, CHARACTER_AGENT_ID, getAgentRosterConfigError } from './agentConfig'
 
 export { createOpenClawCliRunner }
 export type { CliRunResult, CliRunner, CliRunnerOptions }
@@ -18,6 +18,15 @@ export interface ApplyAgentPatchOptions {
   tmpDir: string
   agentId?: string
   workspace: string
+  /** 当前配置含旧版 default=true 标记时需先 doctor 迁移（config patch 会拒绝已有非法配置） */
+  configPath?: string
+}
+
+/** 只回可分类的失败原因，不把 CLI stderr 原样带进 UI/日志（可能含路径/凭据片段） */
+function cliFailureReason(result: CliRunResult): string {
+  if (result.spawnFailed) return '无法启动 CLI'
+  if (result.timedOut) return '超时'
+  return `exit ${result.code}`
 }
 
 /** 删除 agent 条目（uninstall/all 删除用）：官方 config patch 置 null */
@@ -36,7 +45,9 @@ export async function removeAgentEntry(options: {
       'utf8'
     )
     const result = await options.runner.run(['config', 'patch', '--file', patchPath])
-    if (result.code !== 0) return { ok: false, error: `config patch 失败（exit ${result.code}）` }
+    if (result.code !== 0 || result.timedOut) {
+      return { ok: false, error: `config patch 失败（${cliFailureReason(result)}）` }
+    }
     return { ok: true }
   } catch (error) {
     return { ok: false, error: (error as Error)?.message ?? String(error) }
@@ -61,12 +72,15 @@ export async function applyAgentPatch(
   const agentId = options.agentId ?? CHARACTER_AGENT_ID
   const patchPath = join(options.tmpDir, `character-agent-${agentId}.json5`)
   try {
+    if (options.configPath) {
+      const rosterError = getAgentRosterConfigError(options.configPath)
+      if (rosterError) return { ok: false, error: rosterError }
+    }
     mkdirSync(options.tmpDir, { recursive: true })
     writeFileSync(patchPath, `${JSON.stringify(buildAgentPatch(agentId, options.workspace))}\n`, 'utf8')
     const result = await options.runner.run(['config', 'patch', '--file', patchPath])
-    if (result.code !== 0) {
-      // 只回退出码，不把 CLI stderr 原样带进 UI/日志（可能含路径/凭据片段）
-      return { ok: false, error: `config patch 失败（exit ${result.code}）` }
+    if (result.code !== 0 || result.timedOut) {
+      return { ok: false, error: `config patch 失败（${cliFailureReason(result)}）` }
     }
     return { ok: true }
   } catch (error) {

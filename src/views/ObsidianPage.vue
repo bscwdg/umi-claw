@@ -244,14 +244,19 @@
           {{ truncatedFiles.join('、') }}
         </div>
       </div>
-      <div v-if="embedErrorFiles.length" class="alert alert-danger truncated-tip">
+      <DismissibleAlert
+        v-if="embedErrorFiles.length && dismissedEmbedErrorSignature !== embedErrorSignature"
+        type="danger"
+        class="truncated-tip"
+        @dismiss="dismissedEmbedErrorSignature = embedErrorSignature"
+      >
         <div class="text-sm" style="color: var(--danger); margin-bottom: 4px">
           ⚠ {{ embedErrorFiles.length }} 篇笔记 embedding 失败（这些笔记只有文本索引，语义检索搜不到）
         </div>
         <div class="text-muted text-sm truncated-list">
           <div v-for="e in embedErrorFiles" :key="e.file">{{ e.file }}：{{ e.error }}</div>
         </div>
-      </div>
+      </DismissibleAlert>
 
       <!-- 进度条 -->
       <div v-if="progress" class="progress-wrap">
@@ -343,6 +348,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useToast } from '@/composables/useToast'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 const { showToast } = useToast()
 
@@ -653,6 +659,11 @@ async function confirmRemoveLocalModel() {
 const truncatedFiles = computed(() => status.value.truncatedFiles || [])
 /** 上次索引 embedding 失败的笔记及错误（来自 status） */
 const embedErrorFiles = computed(() => status.value.embedErrors || [])
+const embedErrorSignature = computed(() =>
+  embedErrorFiles.value.map((e) => `${e.file}:${e.error}`).join('\n')
+)
+/** 同一批 embedding 错误被用户关闭后不再打扰；列表变化时重新出现 */
+const dismissedEmbedErrorSignature = ref('')
 
 let offProgress: (() => void) | null = null
 let offLocalProgress: (() => void) | null = null

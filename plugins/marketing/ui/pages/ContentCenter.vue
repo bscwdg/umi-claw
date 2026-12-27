@@ -158,7 +158,13 @@
             <span v-if="marketing.gatewayWaiting" class="text-sm text-muted">
               OpenClaw 正在启动/维护，就绪后会自动开始生成（首次启动可能需要几分钟）…
             </span>
-            <span v-if="genError" class="alert alert-danger err" style="margin-top: 0">{{ genError }}</span>
+            <DismissibleAlert
+              v-if="genError"
+              type="danger"
+              class="err"
+              style="margin-top: 0"
+              @dismiss="genError = ''"
+            >{{ genError }}</DismissibleAlert>
           </div>
         </div>
 
@@ -702,7 +708,7 @@
           </div>
         </template>
 
-        <div v-if="imageError" class="alert alert-danger err">{{ imageError }}</div>
+        <DismissibleAlert v-if="imageError" type="danger" class="err" @dismiss="imageError = ''">{{ imageError }}</DismissibleAlert>
         <div v-if="imageResult" class="text-sm" style="margin-top: 8px">
           <template v-if="imageResult.level === 'L3'">
             <span class="text-muted">未生成图片（{{ imageReasonText }}）。下面是配图提示词，可复制到任意生图工具：</span>
@@ -761,7 +767,7 @@
             >
               用第 {{ (img.promptIndex ?? i) + 1 }} 版当封面
             </button>
-            <div v-if="imageReadError" class="alert alert-danger err">{{ imageReadError }}</div>
+            <DismissibleAlert v-if="imageReadError" type="danger" class="err" @dismiss="imageReadError = ''">{{ imageReadError }}</DismissibleAlert>
             <div v-if="!img.downloadOk && img.url" class="text-sm">{{ img.url }}</div>
           </div>
         </div>
@@ -890,7 +896,7 @@
             @change="saveEffectNote()"
           />
         </div>
-        <div v-if="editError" class="alert alert-danger err">{{ editError }}</div>
+        <DismissibleAlert v-if="editError" type="danger" class="err" @dismiss="editError = ''">{{ editError }}</DismissibleAlert>
 
         <!-- 版本历史 -->
         <div class="versions">
@@ -1002,6 +1008,7 @@ import {
 } from '../store'
 import ModalShell from '../components/ModalShell.vue'
 import CoverStudio from '../components/CoverStudio.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import { IMAGE_PROMPT_MAX, deriveImagePrompt, normalizeImagePrompt } from '../imagePrompt'
 import { stripComposedPrompt, IMAGE_FINAL_PROMPT_MAX } from '../../shared/promptText'
 import {

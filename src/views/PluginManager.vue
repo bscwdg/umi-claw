@@ -47,7 +47,16 @@
       <p v-if="killSwitch.enabled" class="meta kill-switch-on">
         已开启（{{ killSwitch.enabledAt || '时间未知' }}）<span v-if="killSwitch.reason">· 原因：{{ killSwitch.reason }}</span>
       </p>
-      <p v-if="killSwitchError" class="meta kill-switch-error">{{ killSwitchError }}</p>
+      <p v-if="killSwitchError" class="meta kill-switch-error kill-switch-error-row">
+        <span>{{ killSwitchError }}</span>
+        <button
+          type="button"
+          class="btn btn-icon btn-sm btn-ghost"
+          title="关闭"
+          aria-label="关闭"
+          @click="killSwitchError = ''"
+        >✕</button>
+      </p>
       <p v-if="killSwitchNotice" class="meta">{{ killSwitchNotice }}</p>
       <div class="actions">
         <button class="btn" :disabled="killSwitchBusy" @click="toggleKillSwitch">
@@ -67,7 +76,16 @@
           {{ safeMode ? '关闭安全模式' : '开启安全模式' }}
         </button>
       </div>
-      <p v-if="safeModeError" class="meta kill-switch-error">{{ safeModeError }}</p>
+      <p v-if="safeModeError" class="meta kill-switch-error kill-switch-error-row">
+        <span>{{ safeModeError }}</span>
+        <button
+          type="button"
+          class="btn btn-icon btn-sm btn-ghost"
+          title="关闭"
+          aria-label="关闭"
+          @click="safeModeError = ''"
+        >✕</button>
+      </p>
       <p v-if="safeModeNotice" class="meta">{{ safeModeNotice }}</p>
     </section>
 
@@ -122,7 +140,12 @@
         </button>
       </div>
       <p v-if="installNotice" class="meta">{{ installNotice }}</p>
-      <p v-if="installError" class="alert alert-danger error-line">{{ installError }}</p>
+      <DismissibleAlert
+        v-if="installError"
+        type="danger"
+        class="error-line"
+        @dismiss="installError = ''"
+      >{{ installError }}</DismissibleAlert>
       <div v-if="installedList.length" class="table-wrap plugin-table-wrap">
         <table class="table plugin-table">
           <thead>
@@ -203,8 +226,18 @@
     <section class="card card-compact">
       <h3>签名索引</h3>
       <p class="meta">只展示验签通过的索引条目；安装/更新会先下载并二次验签。</p>
-      <p v-if="indexError" class="alert alert-danger error-banner">{{ indexError }}</p>
-      <p v-if="indexInstallError" class="alert alert-danger error-banner">{{ indexInstallError }}</p>
+      <DismissibleAlert
+        v-if="indexError"
+        type="danger"
+        class="error-banner"
+        @dismiss="indexError = ''"
+      >{{ indexError }}</DismissibleAlert>
+      <DismissibleAlert
+        v-if="indexInstallError"
+        type="danger"
+        class="error-banner"
+        @dismiss="indexInstallError = ''"
+      >{{ indexInstallError }}</DismissibleAlert>
       <p v-if="indexInstallNotice" class="meta">{{ indexInstallNotice }}</p>
       <p v-else-if="indexBusy" class="meta">正在读取索引…</p>
       <p v-else-if="!indexUpdates.length" class="meta">暂无可安装/可更新的索引插件。</p>
@@ -223,13 +256,24 @@
       <button class="btn btn-sm btn-ghost" :disabled="indexBusy" @click="loadIndex">刷新索引</button>
     </section>
 
-    <p v-if="loadError" class="alert alert-danger error-banner">
+    <DismissibleAlert
+      v-if="loadError && !loadErrorDismissed"
+      type="danger"
+      class="error-banner"
+      @dismiss="loadErrorDismissed = true"
+    >
       {{ loadError }}
       <button class="btn btn-sm" @click="reload">重试</button>
-    </p>
+    </DismissibleAlert>
 
-    <div v-if="!plugins.length && !loading && !loadError" class="empty-card">
-      没有已登记的插件。把插件放到 <code>resources/plugins/&lt;id&gt;/</code> 并重新构建即可。
+    <div
+      v-if="!plugins.length && !loading && (!loadError || loadErrorDismissed)"
+      class="empty-card"
+    >
+      <template v-if="loadError">插件列表加载失败，请点击「重试」或重新打开本页。</template>
+      <template v-else>
+        没有已登记的插件。把插件放到 <code>resources/plugins/&lt;id&gt;/</code> 并重新构建即可。
+      </template>
     </div>
 
     <!-- 宿主模块：内置在宿主里的能力，不参与插件装卸；这里只做统一入口 -->
@@ -250,7 +294,12 @@
         自检 {{ characterReadyCount }}/{{ CHARACTER_CHECKS.length }} 项就绪。
       </p>
 
-      <p v-if="characterError" class="alert alert-danger error-line">{{ characterError }}</p>
+      <DismissibleAlert
+        v-if="characterError"
+        type="danger"
+        class="error-line"
+        @dismiss="characterError = ''"
+      >{{ characterError }}</DismissibleAlert>
       <p v-if="characterNotice" class="meta">{{ characterNotice }}</p>
 
       <div class="actions">
@@ -300,7 +349,12 @@
         </template>
       </p>
 
-      <p v-if="p.error" class="alert alert-danger error-line">{{ errorSummary(p) }}</p>
+      <DismissibleAlert
+        v-if="p.error"
+        type="danger"
+        class="error-line"
+        @dismiss="p.error = undefined"
+      >{{ errorSummary(p) }}</DismissibleAlert>
 
       <div v-if="permissionMap[p.id]" class="actions">
         <span class="text-muted">
@@ -452,6 +506,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import PluginDetailDialog from '@/views/components/PluginDetailDialog.vue'
 import type { PluginStatus } from '../../electron/main/kernel/lifecycle'
 import type { CharacterStatus } from '../../electron/main/character/types'
@@ -469,6 +524,8 @@ const plugins = ref<PluginStatus[]>([])
 const permissionMap = ref<Record<string, { granted: boolean; requested: unknown }>>({})
 const loading = ref(false)
 const loadError = ref('')
+/** 关闭加载失败提示后保留错误态（避免误显示成「没有插件」），重试/刷新时恢复提示 */
+const loadErrorDismissed = ref(false)
 /** 「重试加载」是否在执行（主进程一次重试所有 failed 插件，全局一个 busy） */
 const retryBusy = ref(false)
 const retryNotice = ref('')
@@ -1071,6 +1128,7 @@ async function retryFailedPlugins(preparing?: string): Promise<void> {
       ? `已重试加载，仍有 ${stillFailed.length} 个插件失败：${stillFailed.map((p) => p.id).join('、')}`
       : ''
   } catch (e) {
+    loadErrorDismissed.value = false
     loadError.value = `重试加载失败：${e instanceof Error ? e.message : String(e)}`
   } finally {
     retryBusy.value = false
@@ -1131,10 +1189,12 @@ function openPluginSettings(path: string): void {
 async function reload(): Promise<void> {
   loading.value = true
   loadError.value = ''
+  loadErrorDismissed.value = false
   retryNotice.value = ''
   try {
     plugins.value = normalizeListPayload(await window.api.plugins.list())
   } catch (e) {
+    loadErrorDismissed.value = false
     loadError.value = `读取插件列表失败：${e instanceof Error ? e.message : String(e)}`
   } finally {
     loading.value = false
@@ -1296,6 +1356,7 @@ async function togglePermission(status: PluginStatus): Promise<void> {
     }
     await loadPermissions()
   } catch (e) {
+    loadErrorDismissed.value = false
     loadError.value = `权限操作失败：${e instanceof Error ? e.message : String(e)}`
   } finally {
     busy.value = ''
@@ -1309,6 +1370,7 @@ async function applyToggle(status: PluginStatus, enabled: boolean): Promise<void
     // 启用/停用会安装/卸载 renderer 路由；contributes 快照必须同步刷新，否则卡片留死链
     await loadContributions()
   } catch (e) {
+    loadErrorDismissed.value = false
     loadError.value = `操作失败：${e instanceof Error ? e.message : String(e)}`
   } finally {
     busy.value = ''
@@ -1448,6 +1510,15 @@ onUnmounted(() => {
 }
 .kill-switch-error {
   color: var(--danger);
+}
+.kill-switch-error-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.kill-switch-error-row .btn {
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 /* 提示条吃全局 .alert.alert-*，这里只补块级间距（正文/表格之间） */
 .error-line,

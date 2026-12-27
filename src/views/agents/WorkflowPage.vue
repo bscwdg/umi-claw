@@ -24,7 +24,7 @@
       </div>
     </header>
 
-    <div v-if="error" class="alert alert-danger">{{ error }}</div>
+    <DismissibleAlert v-if="error" type="danger" @dismiss="error = ''">{{ error }}</DismissibleAlert>
 
     <div class="grid-4 workflow-stats">
       <div class="card workflow-stat">
@@ -798,6 +798,7 @@ import {
 } from '../../../electron/shared/agentsWorkflowLogs'
 import { appendWorkflowLogCache, getWorkflowLogCache } from './workflowLogCache'
 import { formatHarnessModelText } from './acpHarnessInit'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import type {
   WorkflowEventView,
   WorkflowMessageView,

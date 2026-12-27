@@ -25,7 +25,8 @@
       </div>
     </header>
 
-    <div v-if="error" class="alert alert-danger">{{ error }}</div>
+    <DismissibleAlert v-if="error" type="danger" @dismiss="error = ''">{{ error }}</DismissibleAlert>
+    <p v-if="loadFailed && !error" class="hint">部分数据读取失败，列表可能不完整；请重新打开本页或刷新。</p>
 
     <div class="agents-tabs" role="tablist">
       <button
@@ -381,6 +382,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import { showToast } from '@/composables/useToast'
 import { buildSessionChain } from '../../../electron/shared/agentsSessionChain'
 import type {
@@ -438,6 +440,7 @@ const PRIORITY_OPTIONS = ['low', 'normal', 'high', 'urgent'].map((value) => ({
 const tab = ref<'tasks' | 'sessions' | 'subagents'>('tasks')
 const loading = ref(false)
 const error = ref('')
+const loadFailed = ref(false)
 const taskBusy = ref(false)
 const enabling = ref(false)
 const workboardStatus = ref<WorkboardStatusView | null>(null)
@@ -607,6 +610,7 @@ async function load(): Promise<void> {
   }
 
   error.value = errors.join('；')
+  loadFailed.value = errors.length > 0
   loading.value = false
 }
 

@@ -70,7 +70,13 @@
         审批闸门已启用（beta，文件写/删）：危险调用会在这里等待；超时或路由断开会被拒绝（页面关闭不影响路由）。
       </p>
       <p v-if="approvalNotice" class="alert alert-success approval-notice">{{ approvalNotice }}</p>
-      <p v-if="approvalError" class="alert alert-danger approval-error">{{ approvalError }}</p>
+      <DismissibleAlert
+        v-if="approvalError"
+        type="danger"
+        class="approval-error"
+        @dismiss="approvalError = ''"
+      >{{ approvalError }}</DismissibleAlert>
+      <p v-else-if="approvalLoadFailed" class="text-sm text-muted">读取待审批失败，请点击刷新重试</p>
       <p v-else-if="approvalLoaded && !approvals.length" class="text-sm text-muted">没有待审批的工具调用</p>
       <ul v-if="approvals.length" class="approval-list">
         <li
@@ -133,6 +139,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import { useClawStore } from '@/stores/claw'
 import { useApprovalsStore } from '@/stores/approvals'
 import { mergeLogEntries } from './logsMerge'
@@ -159,6 +166,7 @@ interface ApprovalItem {
 }
 const approvals = ref<ApprovalItem[]>([])
 const approvalError = ref('')
+const approvalLoadFailed = ref(false)
 const approvalNotice = ref('')
 const approvalBusy = ref(false)
 const approvalLoaded = ref(false)
@@ -179,8 +187,10 @@ async function fetchApprovals() {
     const result = await window.api.approvals.list()
     approvals.value = result?.approvals ?? []
     approvalError.value = ''
+    approvalLoadFailed.value = false
   } catch (e) {
     approvalError.value = (e as Error)?.message ?? '读取待审批失败'
+    approvalLoadFailed.value = true
     approvals.value = []
   } finally {
     approvalLoaded.value = true

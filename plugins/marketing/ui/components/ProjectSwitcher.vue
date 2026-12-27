@@ -67,7 +67,7 @@
           rows="2"
           placeholder="一句话描述（可选）"
         ></textarea>
-        <div v-if="errorMsg" class="alert alert-danger ps-error">{{ errorMsg }}</div>
+        <DismissibleAlert v-if="errorMsg" type="danger" class="ps-error" @dismiss="errorMsg = ''">{{ errorMsg }}</DismissibleAlert>
         <div class="ps-form-actions">
           <button class="btn btn-sm" :disabled="busy" @click="reset()">取消</button>
           <button class="btn btn-sm btn-primary" :disabled="busy" @click="submit">
@@ -76,7 +76,12 @@
         </div>
       </div>
 
-      <div v-else-if="errorMsg" class="alert alert-danger ps-error">{{ errorMsg }}</div>
+      <DismissibleAlert
+        v-else-if="errorMsg"
+        type="danger"
+        class="ps-error"
+        @dismiss="errorMsg = ''"
+      >{{ errorMsg }}</DismissibleAlert>
     </div>
 
     <!-- 删除确认（§十 v1.10：物理删除、先目录后行） -->
@@ -106,6 +111,7 @@ import { onMounted, ref } from 'vue'
 import { useMarketingStore } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 const store = useMarketingStore()
 const switcher = useProjectSwitcher()

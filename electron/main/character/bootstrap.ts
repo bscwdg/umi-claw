@@ -151,7 +151,7 @@ export async function runBootstrap(deps: BootstrapDeps): Promise<BootstrapReport
   }
 
   // 3) agent 条目（官方 CLI config patch）
-  // 已配置就跳过 CLI：该 CLI 每次启动无条件重跑（超时 60s），会和 clawManager.start() 的
+  // 已配置就跳过 CLI：该 CLI 每次启动无条件重跑（冷启动可能超过 60s，runner 预算按 5 分钟），会和 clawManager.start() 的
   // config sync 同时改 openclaw.json 而撞配置锁；只有严格判据为 true（workspace 精确一致）
   // 时才跳过，让迁移 data 目录后仍能自愈到新路径。
   // 未提供 agentConfiguredStrict 时按「未确认」处理（保守跑一次 CLI），不再回退宽松判据——

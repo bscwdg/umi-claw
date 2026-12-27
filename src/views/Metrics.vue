@@ -10,7 +10,7 @@
       <button class="btn" :disabled="loading" @click="load">刷新</button>
     </header>
 
-    <p v-if="error" class="alert alert-danger metrics-error">{{ error }}</p>
+    <DismissibleAlert v-if="error" type="danger" class="metrics-error" @dismiss="error = ''">{{ error }}</DismissibleAlert>
 
     <section class="card toggle-card">
       <label class="toggle-row">
@@ -106,6 +106,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 interface Summary {
   enabled: boolean

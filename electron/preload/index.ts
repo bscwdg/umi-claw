@@ -83,7 +83,8 @@ import type {
   CharacterSettings,
   CharacterSettingsPatch,
   CharacterState,
-  CharacterStatus
+  CharacterStatus,
+  CharacterVoiceTargetStatus
 } from '../main/character/types'
 import type { BootstrapReport } from '../main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../main/character/chat'
@@ -1430,6 +1431,8 @@ const api = {
           'character:voice:send',
           text ? { text } : {}
         ),
+      targetStatus: () =>
+        call<CharacterVoiceTargetStatus>('character:voice:target-status'),
       /** 入站语音转文字（D8）：主进程返回 { text } 或降级对象；不抛安全原文 */
       transcribe: (input: { pcmBase64: string; sampleRate?: number; language?: string }) =>
         call<

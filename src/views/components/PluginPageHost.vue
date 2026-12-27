@@ -1,9 +1,15 @@
 <template>
   <div class="plugin-page-host">
     <p v-if="loading" class="meta">正在加载插件页面…</p>
-    <p v-else-if="error" class="alert alert-danger plugin-page-error">{{ error }}</p>
+    <DismissibleAlert
+      v-else-if="error"
+      type="danger"
+      class="plugin-page-error"
+      @dismiss="error = ''"
+    >{{ error }}</DismissibleAlert>
+    <p v-else-if="loadFailed" class="meta">插件页面加载失败，请关闭页签后重试。</p>
     <p v-if="toastMessage" class="alert alert-info plugin-toast">{{ toastMessage }}</p>
-    <div ref="mountEl" class="plugin-page-mount" :class="{ hidden: loading || Boolean(error) }"></div>
+    <div ref="mountEl" class="plugin-page-mount" :class="{ hidden: loading || Boolean(error) || loadFailed }"></div>
   </div>
 </template>
 
@@ -18,11 +24,13 @@
 // 它不假装能限制插件权限；uiTrust 只是“是否允许加载”的开关。
 
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 const props = defineProps<{ pluginId: string; entry: string; styles?: string[]; version?: string }>()
 const mountEl = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const error = ref('')
+const loadFailed = ref(false)
 const toastMessage = ref('')
 let cleanup: (() => void) | null = null
 let disposed = false
@@ -51,6 +59,7 @@ function buildCtx() {
 
 function showError(message: string): void {
   error.value = message
+  loadFailed.value = true
   loading.value = false
 }
 

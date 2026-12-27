@@ -19,8 +19,20 @@ import { join } from 'node:path'
 import { runSerializedOpenClawConfigWrite } from '../openClawConfigWriter'
 import { openClawPaths } from '../openClawPaths'
 import { buildGroupPrompt, type GroupSettings } from '../character/groupPolicy'
+import { normalizeAgentId } from './agentIds'
 
 export const GUARD_PLUGIN_ID = 'feiyu-guard'
+
+/**
+ * 修复悬空 feiyu 绑定时暂存的绑定，等 feiyu 条目重建后补回（正常同一轮 bootstrap 完成）。
+ * 只清 qqbot 会让用户已绑定的其它渠道（飞书/微信等）静默消失；内存暂存覆盖当前进程内自愈路径。
+ */
+const removedFeiyuBindingsByConfig = new Map<string, Array<Record<string, unknown>>>()
+
+/** 用户显式清空/删除全部数据后，不能再把之前暂存的悬空绑定复活 */
+export function clearPendingFeiyuBindings(configPath: string): void {
+  removedFeiyuBindingsByConfig.delete(configPath)
+}
 
 /** 群聊配置编译所需的宿主输入 */
 export interface GroupConfigSyncInput {
@@ -80,6 +92,14 @@ export function buildGroupOpenClawPatch(
     bindings?: Array<Record<string, unknown>>
     /** 既有 channels.qqbot.groupPolicy；replyEnabled=true 时若原本是 allowlist 需保留，不能强改成 open */
     groupPolicy?: string
+    /**
+     * openclaw.json 里是否还有 feiyu agent 条目（缺省 true，保持纯函数调用方兼容）。
+     * 条目不存在时绝不能补 feiyu 绑定：否则「删全部 → 清掉条目 → 群策略回写」会制造
+     * bindings 引用不存在 agent 的非法配置，后续官方 config patch 全部被 schema 拒绝。
+     */
+    feiyuAgentPresent?: boolean
+    /** feiyu 条目已恢复，本次需要把之前暂存的绑定写回 */
+    restorePendingBindings?: boolean
   } = {}
 ): { patch: Record<string, unknown>; replacePaths: string[] } {
   const g = input.group
@@ -117,13 +137,26 @@ export function buildGroupOpenClawPatch(
         }
       }
     }
-    if (current.bindings) {
-      patch.bindings = desiredBindings(current.bindings)
+  }
+  const feiyuAgentPresent = current.feiyuAgentPresent !== false
+  // qqbot 未配置时通常不碰 bindings（避免给不存在的渠道补绑定）；但 feiyu 条目缺失时必须清掉
+  // 悬空绑定，否则整份配置仍然非法、bootstrap 的官方 config patch 永远过不了。
+  if (
+    current.bindings &&
+    (qqbotConfigured ||
+      (!feiyuAgentPresent && current.bindings.length > 0) ||
+      current.restorePendingBindings === true)
+  ) {
+    patch.bindings = desiredBindings(current.bindings, {
+      hasFeiyuAgent: feiyuAgentPresent,
+      ensureQqbot: qqbotConfigured
+    })
+    if (qqbotConfigured) {
       // 只有拿得到完整 bindings（来自 openclaw.json）并完成迁移后，才删 feiyu-group agent 条目：
       // 否则会留下「绑定仍引用已删除 agent」的非法配置，官方 schema 会拒掉整单 patch。
       patch.agents = { entries: { 'feiyu-group': null } }
-      replacePaths.push('bindings')
     }
+    replacePaths.push('bindings')
   }
   return { patch, replacePaths }
 }
@@ -151,20 +184,32 @@ function sanitizeBinding(binding: Record<string, unknown>): Record<string, unkno
   return copy
 }
 
-/** 迁移：去掉 feiyu-group 的 route，保留用户手工的其它绑定；确保 feiyu 有 qqbot 渠道绑定 */
-export function desiredBindings(current: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+/**
+ * 迁移：去掉 feiyu-group 的 route，保留用户手工的其它绑定；确保 feiyu 有 qqbot 渠道绑定。
+ * feiyu agent 条目不存在时不补绑定，并把旧的 feiyu 绑定一并清掉（悬空绑定会让整份配置非法）。
+ */
+export function desiredBindings(
+  current: Array<Record<string, unknown>>,
+  options: { hasFeiyuAgent?: boolean; ensureQqbot?: boolean } = {}
+): Array<Record<string, unknown>> {
+  const hasFeiyuAgent = options.hasFeiyuAgent !== false
+  const ensureQqbot = options.ensureQqbot !== false
   const kept: Array<Record<string, unknown>> = []
   for (const raw of current) {
     const binding = sanitizeBinding(raw)
     if (!binding) continue
-    if (binding.agentId === 'feiyu-group') continue
+    const bindingAgentId = normalizeAgentId(binding.agentId) ?? binding.agentId
+    if (bindingAgentId === 'feiyu-group') continue
+    if (!hasFeiyuAgent && bindingAgentId === 'feiyu') continue
     kept.push(binding)
   }
+  if (!hasFeiyuAgent) return kept
   const hasFeiyuQqbot = kept.some((binding) => {
     const match = (binding.match ?? {}) as Record<string, unknown>
-    return binding.agentId === 'feiyu' && match.channel === 'qqbot' && !match.peer && !match.accountId
+    const bindingAgentId = normalizeAgentId(binding.agentId) ?? binding.agentId
+    return bindingAgentId === 'feiyu' && match.channel === 'qqbot' && !match.peer && !match.accountId
   })
-  if (!hasFeiyuQqbot) {
+  if (ensureQqbot && !hasFeiyuQqbot) {
     kept.push({ type: 'route', agentId: 'feiyu', match: { channel: 'qqbot' } })
   }
   return kept
@@ -210,18 +255,49 @@ export async function applyCharacterGroupPolicy(
       if (!before) {
         return { ok: false, error: 'openclaw.json 不存在或无法解析，跳过群聊策略同步' }
       }
-      const bindings = readConfigBindings(before)
       const qqbotRaw = before.channels && typeof before.channels === 'object'
         ? (before.channels as Record<string, unknown>).qqbot
         : undefined
       const qqbot = qqbotRaw && typeof qqbotRaw === 'object' ? (qqbotRaw as Record<string, unknown>) : undefined
       const qqbotConfigured = Boolean(qqbot)
+      const bindingsBefore = readConfigBindings(before)
+      const hasFeiyuAgent = hasAgentEntry(before, 'feiyu')
+      let bindings = bindingsBefore
+      let restorePendingBindings = false
+      if (!hasFeiyuAgent) {
+        const dangling = bindingsBefore.filter(
+          (binding) => normalizeAgentId(binding.agentId) === 'feiyu'
+        )
+        if (dangling.length) {
+          removedFeiyuBindingsByConfig.set(
+            configPath,
+            mergeBindingLists(removedFeiyuBindingsByConfig.get(configPath) ?? [], dangling)
+          )
+        }
+      } else {
+        const pending = removedFeiyuBindingsByConfig.get(configPath)
+        if (pending?.length) {
+          // qqbot 未配置时不恢复 qqbot binding（避免给不存在的渠道造绑定）；其它渠道照常恢复。
+          const restorable = qqbotConfigured
+            ? pending
+            : pending.filter((binding) => {
+                const match = binding.match
+                return !(match && typeof match === 'object' && (match as Record<string, unknown>).channel === 'qqbot')
+              })
+          if (restorable.length) {
+            bindings = mergeBindingLists(bindingsBefore, restorable)
+            restorePendingBindings = true
+          }
+        }
+      }
       const { patch } = buildGroupOpenClawPatch(
         { ...input, qqbotConfigured },
         {
           loadPaths: loadPathsOf(before),
           bindings,
-          groupPolicy: typeof qqbot?.groupPolicy === 'string' ? qqbot.groupPolicy : undefined
+          groupPolicy: typeof qqbot?.groupPolicy === 'string' ? qqbot.groupPolicy : undefined,
+          feiyuAgentPresent: hasFeiyuAgent,
+          restorePendingBindings
         }
       )
       const desired = applyMergePatch(before, patch)
@@ -229,11 +305,55 @@ export async function applyCharacterGroupPolicy(
         return { ok: false, error: '群聊策略合并结果非法，跳过写盘' }
       }
       writeOpenClawConfigAtomic(configPath, desired as Record<string, unknown>)
+      if (hasFeiyuAgent && restorePendingBindings) {
+        removedFeiyuBindingsByConfig.delete(configPath)
+      }
       return { ok: true, patch }
     } catch (error) {
       return { ok: false, error: `群聊策略写盘失败: ${(error as Error)?.message ?? String(error)}` }
     }
   })
+}
+
+/** 与 OpenClaw 的 roster 读取同口径：entries 键做归一化，兼容旧版 agents.list。 */
+function hasAgentEntry(cfg: Record<string, unknown>, agentId: string): boolean {
+  const target = normalizeAgentId(agentId)
+  if (!target) return false
+  const agents = cfg.agents && typeof cfg.agents === 'object'
+    ? (cfg.agents as Record<string, unknown>)
+    : undefined
+  const entries = agents?.entries && typeof agents.entries === 'object'
+    ? (agents.entries as Record<string, unknown>)
+    : undefined
+  if (entries) {
+    for (const [rawId, rawEntry] of Object.entries(entries)) {
+      if (normalizeAgentId(rawId) !== target) continue
+      if (rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry)) return true
+    }
+    return false
+  }
+  if (Array.isArray(agents?.list)) {
+    for (const rawEntry of agents.list) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+      if (normalizeAgentId((rawEntry as Record<string, unknown>).id) === target) return true
+    }
+  }
+  return false
+}
+
+function mergeBindingLists(
+  base: Array<Record<string, unknown>>,
+  extra: Array<Record<string, unknown>>
+): Array<Record<string, unknown>> {
+  const seen = new Set(base.map((binding) => JSON.stringify(binding)))
+  const merged = [...base]
+  for (const binding of extra) {
+    const key = JSON.stringify(binding)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(binding)
+  }
+  return merged
 }
 
 /** 同目录临时文件 + rename，避免半截 JSON 被网关/其它读者看到 */

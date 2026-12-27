@@ -242,9 +242,14 @@
       </p>
 
       <!-- 失败提示：最近一次外发结果 -->
-      <p v-if="pushStatus && !pushStatus.ok" class="alert alert-danger mt-2">
+      <DismissibleAlert
+        v-if="pushStatus && !pushStatus.ok"
+        type="danger"
+        class="mt-2"
+        @dismiss="pushStatus = null"
+      >
         ❌ 上次外发失败（{{ pushStatusLabel }}）：{{ pushStatus.message || '未知原因' }}
-      </p>
+      </DismissibleAlert>
       <p v-else-if="pushStatus && pushStatus.ok" class="alert alert-success mt-2">
         ✅ 上次外发成功（{{ pushStatusLabel }}）
       </p>
@@ -329,6 +334,7 @@ import { workApi, clawApi } from '../../../shared/hostBridge'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '@umi/plugin-sdk/client-official'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import {
   consentGranted,
   openAgreementReview,

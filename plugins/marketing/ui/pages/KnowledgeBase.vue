@@ -107,7 +107,7 @@
           </div>
         </div>
 
-        <div v-if="importError" class="alert alert-danger err">
+        <DismissibleAlert v-if="importError" type="danger" class="err" @dismiss="importError = ''">
           {{ importError }}
           <!-- 05b：扫描件/资料图的「用 AI 识别」——**用户显式触发**，识别结果人工确认后才入库 -->
           <div v-if="canRecognize" class="rec-actions">
@@ -116,7 +116,7 @@
             </button>
             <span class="text-sm text-muted">（{{ recognizeHint }}）</span>
           </div>
-        </div>
+        </DismissibleAlert>
 
         <!-- 05b：识别进行中 / 待确认 -->
         <div v-if="marketing.scanTask && (marketing.scanStreaming || marketing.scanCleanText || marketing.scanErrorMessage)" class="rec-box">
@@ -127,14 +127,20 @@
             <span v-if="marketing.scanStreaming" class="text-sm text-muted">逐页识别中…</span>
             <span v-else-if="marketing.scanAborted" class="text-sm" style="color: var(--yellow)">已停止（保留已识别部分）</span>
           </div>
-          <div v-if="marketing.scanErrorCode" class="alert alert-danger err" style="margin-top: 6px">
+          <DismissibleAlert
+            v-if="marketing.scanErrorCode"
+            type="danger"
+            class="err"
+            style="margin-top: 6px"
+            @dismiss="marketing.clearScanError()"
+          >
             {{ scanErrorText }}
             <div v-if="scanErrorNeedsSetup" class="rec-actions">
               <button class="btn btn-sm" :disabled="gatewayStarting" @click="ensureGatewayReady()">
                 {{ gatewayStarting ? '启动中…' : '启动 OpenClaw 后重试' }}
               </button>
             </div>
-          </div>
+          </DismissibleAlert>
           <pre v-if="marketing.scanCleanText" class="preview rec-preview">{{ marketing.scanCleanText }}</pre>
           <div class="rec-actions">
             <button v-if="marketing.scanStreaming" class="btn" @click="marketing.stopRecognize()">停止识别</button>
@@ -263,7 +269,13 @@
           </p>
           <input class="form-input" style="margin-bottom: 8px" placeholder="标题（默认用文件名）" v-model="confirmTitle" />
           <textarea class="form-textarea" rows="12" v-model="confirmContent"></textarea>
-          <div v-if="confirmError" class="alert alert-danger err" style="margin-top: 8px">{{ confirmError }}</div>
+          <DismissibleAlert
+            v-if="confirmError"
+            type="danger"
+            class="err"
+            style="margin-top: 8px"
+            @dismiss="confirmError = ''"
+          >{{ confirmError }}</DismissibleAlert>
         </div>
         <div class="modal-footer">
           <button class="btn" :disabled="confirmSaving" @click="closeConfirmDialog()">取消</button>
@@ -282,6 +294,7 @@ import { marketingApi } from '../../../shared/hostBridge'
 import { useMarketingStore, MarketingIpcError, PRICE_SUSPECT_REGEX, type KnowledgeAnalysisView } from '../store'
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { useToast } from '@umi/plugin-sdk/client-official'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()

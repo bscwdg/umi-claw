@@ -63,12 +63,17 @@
         </div>
 
         <!-- 失败三态：网关/模型没响应 · 模型一直不出字 · 生成太慢已中止（判别见 domain/streamFailure.ts） -->
-        <div v-if="failure" class="alert alert-danger failure-box">
+        <DismissibleAlert
+          v-if="failure"
+          type="danger"
+          class="failure-box"
+          @dismiss="failure = null"
+        >
           <span>
             {{ failure.text }}<span v-if="failure.detail" class="text-muted text-sm">（{{ failure.detail }}）</span>
           </span>
           <button class="btn btn-primary" :disabled="stream.running.value" @click="retry">重试</button>
-        </div>
+        </DismissibleAlert>
 
         <!-- 操作 -->
         <div class="btn-row">
@@ -91,6 +96,7 @@ import { workApi } from '../../../shared/hostBridge'
 import { useRoute } from 'vue-router'
 import { useWorkStream } from '../composables/useWorkStream'
 import { useToast } from '@umi/plugin-sdk/client-official'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import { describeStreamFailure, type WorkStreamFailureView } from '../../domain/streamFailure'
 
 interface ToolInfo {
@@ -244,4 +250,5 @@ onMounted(async () => {
   white-space: pre-wrap; max-height: 240px; overflow-y: auto;
 }
 .failure-box { justify-content: space-between; }
+.failure-box > span { flex: 1; }
 </style>

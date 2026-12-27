@@ -10,7 +10,7 @@
     </div>
 
     <template v-else>
-      <div v-if="errorText" class="alert alert-danger cover-gap">{{ errorText }}</div>
+      <DismissibleAlert v-if="errorText" type="danger" class="cover-gap" @dismiss="errorText = ''">{{ errorText }}</DismissibleAlert>
 
       <!-- 第一步：输入表单（结果页也允许退回改词重生成，所以 form 在 result 阶段隐藏） -->
       <div v-if="stage !== 'result'" class="cover-form">
@@ -250,6 +250,7 @@ import {
 import { IMAGE_FINAL_PROMPT_MAX } from '../../shared/promptText'
 import { useToast } from '@umi/plugin-sdk/client-official'
 import ModalShell from './ModalShell.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 const emit = defineEmits<{ (e: 'close'): void }>()
 

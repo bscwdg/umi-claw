@@ -21,7 +21,7 @@
       </div>
     </header>
 
-    <div v-if="error" class="alert alert-danger">{{ error }}</div>
+    <DismissibleAlert v-if="error" type="danger" @dismiss="error = ''">{{ error }}</DismissibleAlert>
 
     <section class="card agents-acp">
       <div class="agents-detail-head">
@@ -95,7 +95,7 @@
           </button>
         </div>
       </div>
-      <div v-if="acpError" class="alert alert-danger">{{ acpError }}</div>
+      <DismissibleAlert v-if="acpError" type="danger" @dismiss="acpError = ''">{{ acpError }}</DismissibleAlert>
       <template v-if="acpStatus">
         <p class="text-muted text-sm agents-acp-status">
           ACP：{{ acpStatus.acpEnabled ? '已启用' : '未启用' }} · 后端：{{ acpStatus.backend || '未设置' }}
@@ -428,7 +428,7 @@
                 </div>
               </div>
             </div>
-            <p v-if="chatError" class="alert alert-danger">{{ chatError }}</p>
+            <DismissibleAlert v-if="chatError" type="danger" @dismiss="chatError = ''">{{ chatError }}</DismissibleAlert>
             <textarea
               v-model="chatDraft"
               class="form-textarea"
@@ -564,8 +564,13 @@
 
           <section class="agents-section">
             <h3 class="agents-section-title">渠道绑定</h3>
-            <div v-if="channelsError" class="alert alert-danger">{{ channelsError }}</div>
+            <DismissibleAlert
+              v-if="channelsError"
+              type="danger"
+              @dismiss="channelsError = ''"
+            >{{ channelsError }}</DismissibleAlert>
             <p v-if="channelsLoading && !channels.length" class="text-muted text-sm">正在读取渠道…</p>
+            <p v-else-if="channelsLoadFailed" class="text-muted text-sm">读取渠道绑定失败，请点击「刷新」重试。</p>
             <p v-else-if="!channels.length" class="text-muted text-sm">当前没有可用的外部渠道配置。</p>
             <template v-else>
               <div class="agents-check-list">
@@ -632,6 +637,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import AgentConnectWizard from './AgentConnectWizard.vue'
 import { showToast } from '@/composables/useToast'
 import { executeAcpHarnessInit, executeAcpInstall } from './acpHarnessInit'
@@ -749,6 +755,7 @@ const channels = ref<AgentChannelView[]>([])
 const channelDraft = ref<string[]>([])
 const channelsLoading = ref(false)
 const channelsError = ref('')
+const channelsLoadFailed = ref(false)
 let channelRequest = 0
 
 const chatOpen = ref(false)
@@ -833,16 +840,19 @@ async function loadChannels(agentId: string): Promise<void> {
   const request = ++channelRequest
   channelsLoading.value = true
   channelsError.value = ''
+  channelsLoadFailed.value = false
   try {
     const list = await window.api.agents.channels.get(agentId)
     if (request !== channelRequest) return
     channels.value = list
     channelDraft.value = list.filter((channel) => channel.bound).map((channel) => channel.id)
+    channelsLoadFailed.value = false
   } catch (value) {
     if (request !== channelRequest) return
     channels.value = []
     channelDraft.value = []
     channelsError.value = errorMessage(value, '读取渠道绑定失败')
+    channelsLoadFailed.value = true
   } finally {
     if (request === channelRequest) channelsLoading.value = false
   }
@@ -858,6 +868,7 @@ watch(
       channels.value = []
       channelDraft.value = []
       channelsError.value = ''
+      channelsLoadFailed.value = false
       return
     }
     editName.value = agent.name

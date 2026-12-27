@@ -101,9 +101,14 @@
     </section>
 
     <section v-else-if="activeTab === 'keys'" class="tab-panel">
-      <div v-if="settings && !settings.encryptionAvailable" class="alert alert-danger notice">
+      <DismissibleAlert
+        v-if="settings && !settings.encryptionAvailable && !encryptionUnavailableDismissed"
+        type="danger"
+        class="notice"
+        @dismiss="encryptionUnavailableDismissed = true"
+      >
         系统安全存储不可用，API Key 无法持久化。请检查系统凭据服务后重试。
-      </div>
+      </DismissibleAlert>
 
       <article class="card key-card">
         <div class="section-head">
@@ -515,7 +520,12 @@
               跨主机查询不会发送该实例的 API Key。
               注意跨主机地址只用于查询音色，实际合成仍发往上面的服务地址。
             </p>
-            <p v-if="externalProfilesError" class="alert alert-danger external-form-error">{{ externalProfilesError }}</p>
+            <DismissibleAlert
+              v-if="externalProfilesError"
+              type="danger"
+              class="external-form-error"
+              @dismiss="externalProfilesError = ''"
+            >{{ externalProfilesError }}</DismissibleAlert>
             <div v-if="externalProfiles.length" class="profiles-result">
               <p class="profiles-result-head">
                 查询到 {{ externalProfiles.length }} 个音色<span v-if="externalProfilesSource">（{{ externalProfilesSource }}）</span>，点击可用音色直接填入
@@ -591,7 +601,12 @@
             </p>
           </div>
           <p v-if="externalFormNotice" class="alert external-form-result" :class="externalFormNoticeKind === 'ok' ? 'alert-success' : 'alert-warning'">{{ externalFormNotice }}</p>
-          <p v-if="externalFormError" class="alert alert-danger external-form-error">{{ externalFormError }}</p>
+          <DismissibleAlert
+            v-if="externalFormError"
+            type="danger"
+            class="external-form-error"
+            @dismiss="externalFormError = ''"
+          >{{ externalFormError }}</DismissibleAlert>
           <div class="form-group external-form-actions">
             <button class="btn" :disabled="busy || externalDraftProbing" @click="closeExternalForm">
               取消
@@ -924,6 +939,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import type {
   VoiceCatalogFile,
   VoiceCatalogVoice,
@@ -1018,6 +1034,7 @@ function reconcileOf(record: VoiceCloneRecord): VoiceReconcileItem | undefined {
 }
 const busy = ref(false)
 const error = ref('')
+const encryptionUnavailableDismissed = ref(false)
 const notice = ref('')
 const ttsKeyInput = ref('')
 const cloneKeyInput = ref('')

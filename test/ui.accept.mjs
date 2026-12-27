@@ -6014,6 +6014,142 @@ function reAddDir(dir) {
   return readdirSync(dir).filter((n) => n.endsWith('.vue')).map((n) => join(dir, n))
 }
 
+await r.check('U59', '错误提示统一可关闭：DismissibleAlert 带 ✕，页面级 alert-danger 不得再写裸元素', async () => {
+  const componentSrc = readFileSync(join(repoRoot, 'src/views/components/DismissibleAlert.vue'), 'utf8')
+  assert(
+    componentSrc.includes('title="关闭"') &&
+      componentSrc.includes('aria-label="关闭"') &&
+      componentSrc.includes("emit('dismiss')"),
+    'DismissibleAlert 必须渲染带 title/aria-label 的关闭按钮并 emit dismiss'
+  )
+  const allowRaw = new Set([
+    'src/views/components/DiagnosticErrorBar.vue',
+    'src/views/voice/VoicePage.vue',
+    'src/views/components/ApprovalDialog.vue',
+    'src/views/components/ModelPickerModal.vue',
+    'src/views/components/PluginDetailDialog.vue',
+    'src/views/components/UserAgreementModal.vue',
+    'src/views/agents/AgentConnectWizard.vue'
+  ])
+  const vueFiles = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.vue')) vueFiles.push(full)
+    }
+  }
+  walk(join(repoRoot, 'src'))
+  walk(join(repoRoot, 'plugins'))
+  const offenders = vueFiles
+    .filter((full) => !allowRaw.has(full.slice(repoRoot.length + 1).replace(/\\/g, '/')))
+    .filter((full) => readFileSync(full, 'utf8').includes('class="alert alert-danger'))
+    .map((full) => full.slice(repoRoot.length + 1))
+  assertEq(offenders.length, 0, '以下页面仍用裸 alert-danger（应改用 DismissibleAlert）：' + offenders.join('; '))
+  const character = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
+  assert(
+    /<DismissibleAlert[\s\S]{0,200}?v-if="chatChannelsError"[\s\S]{0,200}?@dismiss="chatChannelsError = ''"/.test(character),
+    '聊天渠道错误条必须可关闭'
+  )
+  assert(
+    character.includes("上次读取聊天渠道失败，请点击「重新检查」重试。"),
+    '关闭聊天渠道错误后要保留「读取失败」占位，不能伪装成没有渠道'
+  )
+  assert(
+    character.includes('chatChannelsLoading && !chatChannels.length'),
+    '聊天渠道首次读取中必须显示加载态，不能在 IPC 返回前误报「上次读取失败」'
+  )
+  return '统一关闭按钮 + 页面级错误条治理通过'
+})
+
+await r.check('U60', 'DismissibleAlert 真挂载：页面错误条点 ✕ 后清除调用方错误态', async () => {
+  setIpc({
+    'work:context:snapshot': {
+      ok: false,
+      error: { code: 'DB_ERROR', message: '读取上下文失败' }
+    }
+  })
+  const bundle = compileVuePage(resolvePage('PLUGIN_UI_WORK/ContextPage.vue'), 'ui-context-error-close', {
+    routerStub: stubs.routerStub,
+    realComponents: ['DismissibleAlert.vue']
+  })
+  const mod = await import(pathToFileURL(bundle).href)
+  const res = await mountPage(mod.default, { api })
+  if (res.mountError) throw new Error('挂载异常: ' + res.mountError.message)
+  assert(res.html.includes('读取上下文失败'), '页面渲染错误条')
+  const walk = (node, out = []) => {
+    if (node?.tag === 'button') out.push(node)
+    for (const child of node?.children ?? []) walk(child, out)
+    return out
+  }
+  const close = walk(res.root).find((button) =>
+    (button.children ?? []).some((child) => child.tag === '#text' && String(child.text ?? '').trim() === '✕')
+  )
+  assert(close, 'DismissibleAlert 渲染 ✕ 关闭按钮')
+  assertEq(close.props?.title, '关闭', '关闭按钮 title 可读')
+  assertEq(close.props?.['aria-label'], '关闭', '关闭按钮 aria-label 可读')
+  close.props?.onClick?.()
+  for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+  assert(!serialize(res.root).includes('读取上下文失败'), '点 ✕ 后错误条消失')
+  res.app.unmount()
+  return '真实组件关闭交互 ✓'
+})
+
+await r.check('U61', '大肥鱼页展示对话内语音状态：关闭/不可用时提示原因并给语音页入口', async () => {
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'character', 'CharacterPage.vue'), 'utf8')
+  assert(
+    pageSrc.includes("window.api.fish.voice.openclaw.status()"),
+    '角色页必须读取 OpenClaw 对话内语音状态（不能只看 TTS/QQ 渠道）'
+  )
+  assert(
+    pageSrc.includes('const conversationVoiceReady') &&
+      pageSrc.includes('<span class="k">对话内语音</span>'),
+    '连接自检必须展示「对话内语音」就绪位'
+  )
+  assert(
+    pageSrc.includes('对话内语音（OpenClaw）当前关闭：QQ 里她只会回文字'),
+    '对话内语音关闭时必须在互动区展示提示'
+  )
+  assert(
+    pageSrc.includes('对话内语音已开启，但当前不可用'),
+    '已开启但通道不可用时必须展示原因'
+  )
+  assert(
+    pageSrc.includes('当前通道：{{ conversationVoiceChannelLabel }}'),
+    '生效后要展示当前通道'
+  )
+  assert(
+    pageSrc.includes("bridge: '火山本地桥接（Agent Plan Key）'"),
+    'OpenClaw bridge 通道要有中文标签（不能显示裸 bridge）'
+  )
+  return '对话内语音状态/提示/入口 ✓'
+})
+
+await r.check('U62', '大肥鱼页语音条目标状态：无 QQ openid 时入口禁用并提示先发 QQ 消息', async () => {
+  const pageSrc = readFileSync(join(repoRoot, 'src', 'character', 'CharacterPage.vue'), 'utf8')
+  assert(
+    pageSrc.includes('window.api.character.voice.targetStatus()'),
+    '角色页必须读取 QQ 语音条目标状态（不能只看 TTS/渠道）'
+  )
+  assert(
+    pageSrc.includes(':disabled="busy || !status.enabled || !voiceTarget.ready"'),
+    '没有 QQ 私聊 openid 时「发一条语音」必须禁用'
+  )
+  assert(
+    pageSrc.includes('还没有发现 QQ 私聊 openid') && pageSrc.includes('重新检查'),
+    '缺 openid 时必须给出可执行提示与重新检查入口'
+  )
+  assert(
+    !pageSrc.includes('语音条没发出去（已降级文字）'),
+    '手动测试按钮失败文案不得再谎称已降级文字'
+  )
+  assert(
+    pageSrc.includes('<template v-if="!voiceSendReady">'),
+    '「需要 TTS/QQ 渠道」提示必须是独立 v-if 分支，不能挂到新增的 v-if 上导致语音就绪时误显示'
+  )
+  return '目标状态/禁用/提示/文案 ✓'
+})
+
 const result = r.toJSON({})
 
 const ok = printResult(result)

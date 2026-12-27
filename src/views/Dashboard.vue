@@ -81,9 +81,9 @@
     </div>
 
     <!-- Error Message -->
-    <div v-if="errorMsg" class="alert alert-danger">
+    <DismissibleAlert v-if="errorMsg" type="danger" @dismiss="errorMsg = ''">
       ⚠️ {{ errorMsg }}
-    </div>
+    </DismissibleAlert>
 
     <!-- 营销摘要由 plugins/marketing 的插槽贡献：停用营销后整块消失（D4 / Phase 4 收口） -->
     <template v-for="(slotComp, slotIndex) in pluginSlots['dashboard.marketing'] ?? []" :key="'mkt-' + (slotComp?.name || slotComp?.__name || slotIndex)">
@@ -167,6 +167,7 @@ import { useConfigStore } from '@/stores/config'
 import { useToast } from '@/composables/useToast'
 import { pluginSlots } from '@/renderer/pluginUi'
 import SessionUsageCard from '@/views/components/SessionUsageCard.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 const router = useRouter()
 const clawStore = useClawStore()

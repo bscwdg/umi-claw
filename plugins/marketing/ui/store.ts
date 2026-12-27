@@ -2694,6 +2694,7 @@ export const useMarketingStore = defineStore('marketing', () => {
     scanErrorMessage,
     recognizeScan,
     stopRecognize,
+    clearScanError: scanResetError,
     clearScan,
     commitRecognized,
     disposeScan,

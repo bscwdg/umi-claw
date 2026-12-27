@@ -13,6 +13,8 @@ export const CHARACTER_AGENT_MODEL = `openclaw/${CHARACTER_AGENT_ID}`
 
 export interface AgentPatchPayload {
   agents: {
+    /** OpenClaw 2026.12 起多 agent roster 必须显式声明 ownership（否则整份配置被判非法） */
+    ownership: 'explicit'
     entries: Record<
       string,
       {
@@ -30,11 +32,15 @@ export function isValidAgentId(id: string): boolean {
   return /^[a-z][a-z0-9-]{0,31}$/.test(id)
 }
 
-export function buildAgentPatch(agentId: string, workspace: string): AgentPatchPayload {
+export function buildAgentPatch(
+  agentId: string,
+  workspace: string
+): AgentPatchPayload {
   if (!isValidAgentId(agentId)) throw new Error(`非法 agent id: ${agentId}`)
   if (!workspace) throw new Error('workspace 不能为空')
   return {
     agents: {
+      ownership: 'explicit',
       entries: {
         [agentId]: {
           workspace,
@@ -45,6 +51,66 @@ export function buildAgentPatch(agentId: string, workspace: string): AgentPatchP
       }
     }
   }
+}
+
+/**
+ * OpenClaw 2026.12 的 roster 可用性（不写、不改）：存在 legacy default 标记、或多 agent
+ * 但缺 ownership='explicit'，当前配置都会被 schema 判非法。bootstrap 的严格判据要把它算作
+ * 未就绪，否则 feiyu 条目已存在时会被跳过自愈，留下永远过不了网关校验的配置。
+ */
+export function getAgentRosterConfigError(configPath: string): string | null {
+  try {
+    const parsed = JSON.parse(stripBom(readFileSync(configPath, 'utf8'))) as {
+      agents?: { ownership?: unknown; entries?: unknown }
+    }
+    const agents = parsed?.agents
+    if (!agents || typeof agents !== 'object' || Array.isArray(agents)) return null
+    if (Array.isArray((agents as Record<string, unknown>).list)) {
+      return '当前配置含旧版 agents.list，需先运行 openclaw doctor --fix 迁移'
+    }
+    const entries = agents?.entries
+    const ownerExplicit = agents.ownership === 'explicit'
+    // 无 ownership 时，缺失/空 entries 是 OpenClaw 2026.12 的合法隐式 main 形态；
+    // ownership='explicit' 却缺 entries 才是 schema 非法。
+    if (entries === undefined || entries === null) {
+      return ownerExplicit
+        ? '当前配置声明 agents.ownership="explicit" 但缺少 agents.entries，需先运行 openclaw doctor --fix 迁移'
+        : null
+    }
+    if (typeof entries !== 'object' || Array.isArray(entries)) {
+      return '当前配置的 agents.entries 不合法，需先运行 openclaw doctor --fix 迁移'
+    }
+    const values = Object.values(entries)
+    if (!values.length) {
+      return ownerExplicit
+        ? '当前配置声明 agents.ownership="explicit" 但 agents.entries 为空，需先运行 openclaw doctor --fix 迁移'
+        : null
+    }
+    if (
+      values.some(
+        (entry) => !entry || typeof entry !== 'object' || Array.isArray(entry)
+      )
+    ) {
+      return '当前配置的 agents.entries 含非法条目，需先运行 openclaw doctor --fix 迁移'
+    }
+    const hasLegacyDefault = values.some(
+      (entry) => typeof (entry as Record<string, unknown>).default === 'boolean'
+    )
+    if (hasLegacyDefault) {
+      return '当前配置含旧版 agents.entries.<id>.default 标记，需先运行 openclaw doctor --fix 迁移'
+    }
+    if (values.length > 1 && agents.ownership !== 'explicit') {
+      return '当前配置存在多 agent 但缺少 agents.ownership="explicit"，需先运行 openclaw doctor --fix 迁移'
+    }
+    return null
+  } catch {
+    // 读不出/无法解析的配置交给后续 CLI 自己报错；这里不把它误报成 roster 规则问题
+    return null
+  }
+}
+
+export function isAgentRosterConfigValid(configPath: string): boolean {
+  return getAgentRosterConfigError(configPath) === null
 }
 
 export interface AgentEntryReadResult {

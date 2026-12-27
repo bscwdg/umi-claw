@@ -8,7 +8,7 @@
 // 用法：node test/character.core.accept.mjs（npm run accept:character）
 
 import { pathToFileURL } from 'node:url'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Recorder, __dirname, assert, assertDeepEq, assertEq, bundleEntry, printResult, repoRoot, tmpDir, writeJson } from './_lib.mjs'
 
@@ -25,6 +25,7 @@ const memoryAdminMod = await import(pathToFileURL(bundleEntry('electron/main/cha
 const channelBindingsMod = await import(pathToFileURL(bundleEntry('electron/main/character/channelBindings.ts', 'character-channel-bindings.mjs')).href)
 const petAppearanceMod = await import(pathToFileURL(bundleEntry('electron/main/character/petAppearance.ts', 'character-pet-appearance.mjs')).href)
 const agentConfigMod = await import(pathToFileURL(bundleEntry('electron/main/character/agentConfig.ts', 'character-agent-config.mjs')).href)
+const agentPatchRunnerMod = await import(pathToFileURL(bundleEntry('electron/main/character/agentPatchRunner.ts', 'character-agent-patch-runner.mjs')).href)
 const bootstrapMod = await import(pathToFileURL(bundleEntry('electron/main/character/bootstrap.ts', 'character-bootstrap.mjs')).href)
 const chatMod = await import(pathToFileURL(bundleEntry('electron/main/character/chat.ts', 'character-chat.mjs')).href)
 const relationshipMod = await import(pathToFileURL(bundleEntry('electron/main/character/relationship.ts', 'character-relationship.mjs')).href)
@@ -39,6 +40,7 @@ const recentChatMod = await import(pathToFileURL(bundleEntry('electron/main/char
 const memoryMod = await import(pathToFileURL(bundleEntry('electron/main/character/memoryJob.ts', 'character-memory.mjs')).href)
 const voicePolicyMod = await import(pathToFileURL(bundleEntry('electron/main/character/voicePolicy.ts', 'character-voice-policy.mjs')).href)
 const qqVoiceMod = await import(pathToFileURL(bundleEntry('electron/main/character/qqVoice.ts', 'character-qq-voice.mjs')).href)
+const voiceTargetMod = await import(pathToFileURL(bundleEntry('electron/main/character/voiceTarget.ts', 'character-voice-target.mjs')).href)
 const safetyMod = await import(pathToFileURL(bundleEntry('electron/main/character/safety.ts', 'character-safety.mjs')).href)
 const searchContextMod = await import(pathToFileURL(bundleEntry('electron/main/character/searchContext.ts', 'character-search-context.mjs')).href)
 const characterKvMod = await import(pathToFileURL(bundleEntry('electron/main/services/characterKv.ts', 'character-kv.mjs')).href)
@@ -65,8 +67,16 @@ const {
   writeKnowledgeFiles,
   readKnowledgeNote
 } = knowledgeMod
-const { buildAgentPatch, isAgentWorkspaceStrict, readAgentEntry } = agentConfigMod
+const {
+  buildAgentPatch,
+  getAgentRosterConfigError,
+  isAgentRosterConfigValid,
+  isAgentWorkspaceStrict,
+  readAgentEntry
+} = agentConfigMod
+const { applyAgentPatch } = agentPatchRunnerMod
 const { runBootstrap } = bootstrapMod
+const { pickQqVoiceOpenid } = voiceTargetMod
 const {
   CharacterChatService,
   EmotionStreamFilter,
@@ -115,7 +125,7 @@ const {
   validateDiary
 } = memoryMod
 const { decideVoice, isVoiceRequest } = voicePolicyMod
-const { deliverVoice, extractWavPcm, nextMsgSeq, QQ_VOICE_MSG_TYPE } = qqVoiceMod
+const { deliverVoice, extractWavPcm, nextMsgSeq, QQ_VOICE_MSG_TYPE, QQ_VOICE_FILE_TYPE } = qqVoiceMod
 const {
   buildExportPayload,
   CRISIS_REDIRECT,
@@ -519,6 +529,7 @@ await recorder.check('C10', '受管写入：用户改过的不覆盖、STATE 归
 await recorder.check('C11', 'agent 补丁构造与配置读回（官方 config patch 载荷）', async () => {
   const patch = buildAgentPatch('feiyu', 'D:/data/workspace-feiyu')
   assertEq(patch.agents.entries.feiyu.workspace, 'D:/data/workspace-feiyu', '补丁含 workspace')
+  assertEq(patch.agents.ownership, 'explicit', '多 agent roster 显式声明 ownership（否则后续配置被判非法）')
   // 性能默认值：不带 skills / 关内置 memory 检索（实测 prompt 19.6k→12.7k，TTFT 6.8s→5.3s）
   assertEq(JSON.stringify(patch.agents.entries.feiyu.skills), '[]', 'lean：不加载 skills')
   assertEq(patch.agents.entries.feiyu.memory.search.enabled, false, 'lean：关内置 memory 检索')
@@ -3143,8 +3154,7 @@ await recorder.check('C54', 'QQ 语音：access_token → 上传(file_type=3) �
       return { ok: true, status: 200, json: async () => ({ access_token: 'tok' }) }
     }
     if (String(url).includes('/files')) {
-      const body = init.body
-      return { ok: true, status: 200, json: async () => ({ file_info: 'fi_1', form: body instanceof FormData ? 'formdata' : 'other' }) }
+      return { ok: true, status: 200, json: async () => ({ file_info: 'fi_1' }) }
     }
     return { ok: true, status: 200, json: async () => ({ id: 'msg_1' }) }
   }
@@ -3161,6 +3171,16 @@ await recorder.check('C54', 'QQ 语音：access_token → 上传(file_type=3) �
   assertEq(result.seq, 1, 'msg_seq=1')
   assertEq(calls.length, 3, '三步调用')
   const sendCall = calls.find((c) => c.url.endsWith('/messages'))
+  const uploadCall = calls.find((c) => c.url.endsWith('/files'))
+  const uploadPayload = JSON.parse(uploadCall.init.body)
+  assertEq(uploadCall.init.headers['Content-Type'], 'application/json', '上传必须 JSON（不是 multipart/form-data）')
+  assertEq(uploadPayload.file_type, QQ_VOICE_FILE_TYPE, 'file_type=3')
+  assertEq(uploadPayload.srv_send_msg, false, 'srv_send_msg=false（只上传后自行发送）')
+  assertEq(
+    uploadPayload.file_data,
+    Buffer.from([7, 7, 7]).toString('base64'),
+    'SILK 以 base64 file_data 上传'
+  )
   const payload = JSON.parse(sendCall.init.body)
   assertEq(payload.msg_type, QQ_VOICE_MSG_TYPE, 'msg_type=7')
   assertEq(payload.media.file_info, 'fi_1', '带 file_info')
@@ -5362,6 +5382,10 @@ await recorder.check('C97', '生产接线：wiring 默认注入 proactiveSender�
   )
   assert(/deps\.sendProactive\s*\?\?/.test(wiringSrc), '生产缺省必须回落到默认 sender')
   assert(
+    /timeoutMs:\s*300_000/.test(hostSrc),
+    'character CLI 使用 5 分钟预算（config patch 冷启动可能超过 60s）'
+  )
+  assert(
     /proactiveSender\.send\(message\.text,\s*message\.conversationId\)/.test(wiringSrc),
     'external 分支必须把 conversationId 一起传给 sender；不接线就会退化成只发气泡或换会话'
   )
@@ -5467,9 +5491,17 @@ await recorder.check('C99', '群聊单 agent 接线：wiring 注入 syncGroupPol
     /requestGroupPolicySync\(event\.payload\)/.test(wiringSrc),
     'settings 事件必须触发群策略同步（保存设置即生效）'
   )
+  const syncCalls = wiringSrc.match(/requestGroupPolicySync\(await manager\.getSettings\(\)\)/g) ?? []
+  assert(syncCalls.length >= 2, 'bootstrap 前后各触发一次群策略同步')
+  const preSync = wiringSrc.indexOf('await requestGroupPolicySync(await manager.getSettings())')
+  const runBootstrapCall = wiringSrc.indexOf('const report = await runBootstrap({')
   assert(
-    /requestGroupPolicySync\(await manager\.getSettings\(\)\)/.test(wiringSrc),
-    'bootstrap 完成后必须触发一次群策略同步'
+    preSync >= 0 && runBootstrapCall >= 0 && preSync < runBootstrapCall,
+    'bootstrap 前先同步群策略，清理历史失败遗留的悬空 feiyu 绑定'
+  )
+  assert(
+    wiringSrc.indexOf('await requestGroupPolicySync(await manager.getSettings())', runBootstrapCall) > runBootstrapCall,
+    'bootstrap 完成后必须再触发一次群策略同步'
   )
   assert(
     /const sync = deps\.syncGroupPolicy[\s\S]{0,80}if \(!sync\) return/.test(wiringSrc),
@@ -5591,6 +5623,174 @@ await recorder.check('C100', '删除全部数据：清理 4.4 双 agent 遗留 w
   rmSync(dataDir, { recursive: true, force: true })
   rmSync(failDir, { recursive: true, force: true })
   return '遗留路径/scope 门禁/存在删除/缺失不报错/失败收集/接线 ✓'
+})
+
+await recorder.check('C101', 'QQ 语音条 openid 运行期发现：只要最近 QQ 私聊，不认群聊/其它渠道', async () => {
+  const direct = pickQqVoiceOpenid([
+    { channel: 'qqbot', target: 'qqbot:c2c:OPENID_A', kind: 'direct', updatedAt: 10 },
+    { channel: 'feishu', target: 'feishu:ou_x', kind: 'direct', updatedAt: 99 }
+  ])
+  assertEq(direct, 'OPENID_A', '从最近 qqbot 私聊目标解析 openid（其它渠道不参与）')
+
+  const newer = pickQqVoiceOpenid([
+    { channel: 'qqbot', target: 'qqbot:c2c:OLD', kind: 'direct', updatedAt: 10 },
+    { channel: 'qqbot', target: 'qqbot:c2c:NEW', kind: 'direct', updatedAt: 20 }
+  ])
+  assertEq(newer, 'NEW', '同渠道多私聊取最近一条')
+
+  const groupOnly = pickQqVoiceOpenid([
+    { channel: 'qqbot', target: 'qqbot:group:GROUP_1', kind: 'group', updatedAt: 100 }
+  ])
+  assertEq(groupOnly, null, '只有群聊时不能把群当作语音条 C2C 目标')
+
+  const directBeatsGroup = pickQqVoiceOpenid([
+    { channel: 'qqbot', target: 'qqbot:group:GROUP_1', kind: 'group', updatedAt: 100 },
+    { channel: 'qqbot', target: 'qqbot:c2c:OPENID_A', kind: 'direct', updatedAt: 10 }
+  ])
+  assertEq(directBeatsGroup, 'OPENID_A', '私聊优先于更晚的群聊')
+
+  const wiringSrc = readFileSync(join(repoRoot, 'electron/main/character/wiring.ts'), 'utf8')
+  assert(
+    wiringSrc.includes('pickQqVoiceOpenid') && wiringSrc.includes('resolveVoiceCreds'),
+    'wiring 必须接运行期 openid 发现，不能只读配置 openid'
+  )
+  assert(
+    wiringSrc.includes('voiceTargetStatus'),
+    'wiring 必须给渲染端提供语音条目标就绪状态'
+  )
+  return 'qqbot 私聊最近 openid / 群聊排除 / 私聊优先 ✓'
+})
+
+await recorder.check('C102', 'agent roster 可用性：legacy 标记与多 agent 缺 ownership 都要求 doctor，合法配置才写补丁', async () => {
+  const dir = mkdtempSync(join(tmpDir, 'character-agent-legacy-'))
+  const cfgPath = join(dir, 'openclaw.json')
+  writeFileSync(cfgPath, JSON.stringify({ agents: { entries: { main: { default: true } } } }), 'utf8')
+  assert(
+    /agents\.entries\.<id>\.default/.test(getAgentRosterConfigError(cfgPath) ?? ''),
+    '识别旧 default 标记'
+  )
+  assertEq(isAgentRosterConfigValid(cfgPath), false, 'legacy marker 配置视为不可用')
+
+  let legacyRunnerCalled = false
+  const appliedLegacy = await applyAgentPatch({
+    runner: {
+      run: async () => {
+        legacyRunnerCalled = true
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    },
+    tmpDir: join(dir, 'tmp-legacy'),
+    workspace: 'D:/data/workspace-feiyu',
+    configPath: cfgPath
+  })
+  assertEq(appliedLegacy.ok, false, 'legacy 配置不假装补丁成功')
+  assert(
+    /openclaw doctor --fix/.test(appliedLegacy.error ?? ''),
+    '返回可读的 doctor 迁移提示'
+  )
+  assertEq(legacyRunnerCalled, false, 'legacy 配置在写补丁前被拦截')
+
+  writeFileSync(cfgPath, JSON.stringify({ agents: { defaults: {} } }), 'utf8')
+  assertEq(getAgentRosterConfigError(cfgPath), null, 'agents 存在但无 entries 是隐式 main，合法')
+  assertEq(isAgentRosterConfigValid(cfgPath), true, '隐式 main roster 可用')
+  writeFileSync(cfgPath, JSON.stringify({ agents: { entries: {} } }), 'utf8')
+  assertEq(getAgentRosterConfigError(cfgPath), null, '无 ownership 的空 entries 合法')
+  assertEq(isAgentRosterConfigValid(cfgPath), true, '空 entries 隐式 main 可用')
+  let implicitCaptured = ''
+  const appliedImplicit = await applyAgentPatch({
+    runner: {
+      run: async (args) => {
+        implicitCaptured = readFileSync(args[3], 'utf8')
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    },
+    tmpDir: join(dir, 'tmp-implicit'),
+    workspace: 'D:/data/workspace-feiyu',
+    configPath: cfgPath
+  })
+  assertEq(appliedImplicit.ok, true, '隐式 main 配置不会被前置拦截，会调用补丁 runner')
+  assertEq(JSON.parse(implicitCaptured).agents.ownership, 'explicit', '隐式 main 补丁写 explicit')
+
+  writeFileSync(cfgPath, JSON.stringify({ agents: { ownership: 'explicit' } }), 'utf8')
+  assert(
+    /openclaw doctor --fix/.test(getAgentRosterConfigError(cfgPath) ?? ''),
+    'explicit 但缺 entries 需 doctor'
+  )
+  writeFileSync(cfgPath, JSON.stringify({ agents: { ownership: 'explicit', entries: {} } }), 'utf8')
+  assert(
+    /openclaw doctor --fix/.test(getAgentRosterConfigError(cfgPath) ?? ''),
+    'explicit 且 entries 为空需 doctor'
+  )
+  writeFileSync(
+    cfgPath,
+    JSON.stringify({ agents: { entries: { main: { default: false } } } }),
+    'utf8'
+  )
+  assert(
+    /default 标记/.test(getAgentRosterConfigError(cfgPath) ?? ''),
+    'default=false 也是 legacy marker'
+  )
+
+  writeFileSync(cfgPath, JSON.stringify({ agents: { entries: { main: {} } } }), 'utf8')
+  assertEq(getAgentRosterConfigError(cfgPath), null, '单 agent 无 marker 可用')
+  assertEq(isAgentRosterConfigValid(cfgPath), true, '单 agent 无 marker 可用')
+  let captured2 = ''
+  const appliedModern = await applyAgentPatch({
+    runner: {
+      run: async (args) => {
+        captured2 = readFileSync(args[3], 'utf8')
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    },
+    tmpDir: join(dir, 'tmp-modern'),
+    workspace: 'D:/data/workspace-feiyu',
+    configPath: cfgPath
+  })
+  assertEq(appliedModern.ok, true, '无 legacy 标记的补丁写出成功（runner 由测试注入）')
+  assertEq(JSON.parse(captured2).agents.ownership, 'explicit', '无 legacy 标记时写 explicit')
+
+  writeFileSync(
+    cfgPath,
+    JSON.stringify({ agents: { entries: { main: {}, other: {} } } }),
+    'utf8'
+  )
+  assertEq(isAgentRosterConfigValid(cfgPath), false, '多 agent 缺 ownership 视为不可用')
+  assert(
+    /openclaw doctor --fix/.test(getAgentRosterConfigError(cfgPath) ?? ''),
+    '多 agent 缺 ownership 也要给出 doctor 提示'
+  )
+  let blockedRunnerCalled = false
+  const blocked = await applyAgentPatch({
+    runner: {
+      run: async () => {
+        blockedRunnerCalled = true
+        return { code: 0, stdout: '', stderr: '' }
+      }
+    },
+    tmpDir: join(dir, 'tmp-blocked'),
+    workspace: 'D:/data/workspace-feiyu',
+    configPath: cfgPath
+  })
+  assertEq(blocked.ok, false, '多 agent 缺 ownership 的现有配置在补丁前被拦截')
+  assert(/openclaw doctor --fix/.test(blocked.error ?? ''), '拦截返回 doctor 迁移提示')
+  assertEq(blockedRunnerCalled, false, '被拦截时不调用 CLI')
+
+  const timedOut = await applyAgentPatch({
+    runner: { run: async () => ({ code: -1, stdout: '', stderr: '', timedOut: true }) },
+    tmpDir: join(dir, 'tmp-timeout'),
+    workspace: 'D:/data/workspace-feiyu'
+  })
+  assertEq(timedOut.ok, false, '超时失败')
+  assertEq(timedOut.error, 'config patch 失败（超时）', '超时分类可见')
+  const spawnFailed = await applyAgentPatch({
+    runner: { run: async () => ({ code: -1, stdout: '', stderr: '', spawnFailed: true }) },
+    tmpDir: join(dir, 'tmp-spawn'),
+    workspace: 'D:/data/workspace-feiyu'
+  })
+  assertEq(spawnFailed.error, 'config patch 失败（无法启动 CLI）', '启动失败分类可见')
+
+  rmSync(dir, { recursive: true, force: true })
+  return 'legacy 需 doctor / 多 agent 缺 ownership 需 doctor / 合法配置写 explicit / 失败分类 ✓'
 })
 
 const characterResult = recorder.toJSON()

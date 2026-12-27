@@ -49,11 +49,12 @@ export interface ProactiveSender {
 const CONVERSATION_LIMIT = 20
 
 /** SQLite 只读读取：只取渠道/目标/类型/时间/账号/线程，不取消息正文 */
-function readConversationsFromDb(
+export function readConversationsFromDb(
   nodePath: string,
   dbPath: string,
   channels: readonly string[],
-  logger: (message: string) => void
+  logger: (message: string) => void,
+  label = '主动消息'
 ): Promise<ProactiveConversation[]> {
   return new Promise((resolve) => {
     if (!channels.length) {
@@ -61,12 +62,12 @@ function readConversationsFromDb(
       return
     }
     if (!existsSync(nodePath)) {
-      logger('[character] 主动消息读会话失败：便携 Node 不存在')
+      logger(`[character] ${label}读会话失败：便携 Node 不存在`)
       resolve([])
       return
     }
     if (!existsSync(dbPath)) {
-      logger('[character] 主动消息读会话失败：agent 会话库不存在（她还没在外部渠道说过话）')
+      logger(`[character] ${label}读会话失败：agent 会话库不存在（她还没在外部渠道说过话）`)
       resolve([])
       return
     }
@@ -95,7 +96,7 @@ function readConversationsFromDb(
       },
       (error, stdout) => {
         if (error) {
-          logger('[character] 主动消息读会话失败：会话库无法只读打开（可能被占用或表结构不符）')
+          logger(`[character] ${label}读会话失败：会话库无法只读打开（可能被占用或表结构不符）`)
           resolve([])
           return
         }
@@ -121,7 +122,7 @@ function readConversationsFromDb(
           }
           resolve(out)
         } catch {
-          logger('[character] 主动消息读会话失败：会话库返回内容无法解析')
+          logger(`[character] ${label}读会话失败：会话库返回内容无法解析`)
           resolve([])
         }
       }

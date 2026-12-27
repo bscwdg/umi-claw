@@ -29,9 +29,9 @@
       </div>
     </div>
 
-    <div v-if="loadError" class="alert alert-danger">
+    <DismissibleAlert v-if="loadError" type="danger" @dismiss="loadError = null">
       ⚠️ 商家列表加载失败：{{ loadError }}。热点数据仍可尝试加载，请检查本地数据库后重试。
-    </div>
+    </DismissibleAlert>
 
     <!-- 未选商家 -->
     <div v-if="!marketing.currentProjectId" class="card empty-card">
@@ -297,6 +297,7 @@ import { useMarketingStore, type HotTopic, type HotScheduleSettings } from '../s
 import { useProjectSwitcher } from '../composables/useProjectSwitcher'
 import { setContentPrefill, useToast } from '@umi/plugin-sdk/client-official'
 import ModalShell from '../components/ModalShell.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 
 const marketing = useMarketingStore()
 const switcher = useProjectSwitcher()

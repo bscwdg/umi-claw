@@ -10,13 +10,20 @@ import { CharacterManager } from './manager'
 import { registerCharacterIpc, type CharacterIpcDisposer } from './ipc'
 import { CharacterStore } from './store'
 import { applyAgentPatch, createOpenClawCliRunner, removeAgentEntry } from './agentPatchRunner'
-import { createProactiveSender } from './proactiveSender'
-import { CHARACTER_AGENT_ID, CHARACTER_AGENT_MODEL, isAgentWorkspaceStrict, readAgentEntry } from './agentConfig'
+import { createProactiveSender, readConversationsFromDb } from './proactiveSender'
+import {
+  CHARACTER_AGENT_ID,
+  CHARACTER_AGENT_MODEL,
+  isAgentRosterConfigValid,
+  isAgentWorkspaceStrict,
+  readAgentEntry
+} from './agentConfig'
 import { loadPersonaTemplates, runBootstrap } from './bootstrap'
 import { parseLifeDeck, type LifeDeck } from './contentCards'
 import { createEmptyContentDeck, parseContentDeck, type ContentDeck } from './contentEngine'
 import { deliverVoice, type QqBotCreds } from './qqVoice'
 import { sendQqProactiveText, parseQqC2cOpenid } from './qqProactiveText'
+import { pickQqVoiceOpenid } from './voiceTarget'
 import { readRecentChat } from './recentChat'
 import { legacyGroupCleanupPaths, removePathsCollectingFailures } from './legacyGroupCleanup'
 import { isVoiceRequest } from './voicePolicy'
@@ -112,6 +119,8 @@ export interface CharacterWiringDeps {
   personaSourceDir: string
   /** openclaw.json 路径（只读校验 agent 条目） */
   configPath: string
+  /** 用户显式清空渠道或删除全部数据时，清掉群策略自愈暂存的旧 feiyu 绑定 */
+  clearPendingGroupBindings?: (configPath: string) => void
   /** 官方 CLI 子进程配置 */
   cli: CharacterCliConfig
   /** gateway 聊天函数（index.ts 用 workGatewayClient.createChatStream 注入；缺省则聊天不可用） */
@@ -530,6 +539,7 @@ async function registerCharacterInternal(
             logger(`[character] 清理渠道绑定失败，已中止删除全部: ${message}`)
             throw new Error(`清理渠道绑定失败，未完成删除全部：${message}`)
           }
+          deps.clearPendingGroupBindings?.(deps.configPath)
           if (removeAgentEntryFn) {
             try {
               const result = (await removeAgentEntryFn()) as { ok?: boolean; error?: string } | undefined
@@ -625,7 +635,10 @@ async function registerCharacterInternal(
     const isAgentConfiguredStrict = (): boolean => {
       const entry = readAgentEntry(deps.configPath, CHARACTER_AGENT_ID)
       if (!entry.exists || !entry.workspace) return false
-      return isAgentWorkspaceStrict(entry.workspace, workspaceDir)
+      return (
+        isAgentWorkspaceStrict(entry.workspace, workspaceDir) &&
+        isAgentRosterConfigValid(deps.configPath)
+      )
     }
     manager.setStatusProviders({
       ...(deps.gatewayReady ? { gatewayReady: deps.gatewayReady } : {}),
@@ -696,6 +709,62 @@ async function registerCharacterInternal(
     }
 
     // 语音条（C08）：TTS 16k WAV → SILK → QQ；失败降级文字，不重试
+    const voiceAgentDbPath = join(
+      deps.dataDir,
+      'config',
+      '.openclaw',
+      'agents',
+      CHARACTER_AGENT_ID,
+      'agent',
+      'openclaw-agent.sqlite'
+    )
+    type VoiceTargetReason = 'missing-app-creds' | 'missing-openid' | 'not-wired'
+    const resolveVoiceCreds = async (): Promise<{
+      creds: QqBotCreds | null
+      source: 'config' | 'runtime' | null
+      reason: VoiceTargetReason | null
+    }> => {
+      if (!deps.voice) {
+        return { creds: null, source: null, reason: 'not-wired' }
+      }
+      // 显式配置/环境变量里的完整凭据优先；没有 openid 时按计划从最近 QQ 私聊会话发现。
+      const configured = deps.voice.creds() ?? null
+      if (configured) return { creds: configured, source: 'config', reason: null }
+      const app = deps.qqAppCreds?.() ?? null
+      if (!app) return { creds: null, source: null, reason: 'missing-app-creds' }
+      const conversations = await readConversationsFromDb(
+        deps.cli.nodePath,
+        voiceAgentDbPath,
+        ['qqbot'],
+        logger,
+        '语音条'
+      )
+      const openid = pickQqVoiceOpenid(conversations)
+      if (!openid) return { creds: null, source: null, reason: 'missing-openid' }
+      return {
+        creds: { appId: app.appId, clientSecret: app.clientSecret, openid },
+        source: 'runtime',
+        reason: null
+      }
+    }
+    const voiceCredsErrorMessage = (reason: VoiceTargetReason | null): string => {
+      if (reason === 'missing-openid') return 'QQ 私聊 openid 未发现（先在 QQ 给大肥鱼发一句话）'
+      if (reason === 'missing-app-creds') return 'QQ 凭据不完整（appId/clientSecret）'
+      if (reason === 'not-wired') return '语音服务未接线'
+      return 'QQ 凭据不完整'
+    }
+    const voiceTargetStatus = async (): Promise<{
+      ready: boolean
+      source: 'config' | 'runtime' | null
+      reason: VoiceTargetReason | null
+    }> => {
+      const resolved = await resolveVoiceCreds()
+      return {
+        ready: Boolean(resolved.creds),
+        source: resolved.source,
+        reason: resolved.reason
+      }
+    }
     let voiceSeq = 0
     // 串行化语音发送：msg_seq 的读取-自增不能并发（QQ 会因重复 seq 拒收）
     let voiceQueue: Promise<unknown> = Promise.resolve()
@@ -705,9 +774,17 @@ async function registerCharacterInternal(
         ): Promise<{ delivered: boolean; channel: 'qq' | 'text'; error?: string }> => {
           const run = voiceQueue.then(async () => {
             try {
+              const resolved = await resolveVoiceCreds()
+              if (!resolved.creds) {
+                return {
+                  delivered: false,
+                  channel: 'text' as const,
+                  error: voiceCredsErrorMessage(resolved.reason)
+                }
+              }
               const result = await deliverVoice({
                 text,
-                creds: deps.voice!.creds(),
+                creds: resolved.creds,
                 speakPcm: deps.voice!.speakPcm,
                 encodeSilk: deps.voice!.encodeSilk,
                 seq: voiceSeq
@@ -872,6 +949,7 @@ async function registerCharacterInternal(
       pet,
       chat: chatService,
       deliverVoice: deliverVoiceFn,
+      voiceTargetStatus,
       // 入站语音转文字：所有渠道共用；失败在 IPC 层转成「没听清」降级文案
       stt: deps.stt
         ? {
@@ -913,8 +991,16 @@ async function registerCharacterInternal(
       // 4.3：外部渠道聊天（OpenClaw bindings）；渠道配置只经官方 CLI，不直接写 openclaw.json
       chatChannels: {
         list: () => listChatChannels(runner),
-        set: (channels) => setChatChannels(runner, channels),
-        clear: () => clearChatChannels(runner)
+        set: async (channels) => {
+          const result = await setChatChannels(runner, channels)
+          deps.clearPendingGroupBindings?.(deps.configPath)
+          return result
+        },
+        clear: async () => {
+          const result = await clearChatChannels(runner)
+          deps.clearPendingGroupBindings?.(deps.configPath)
+          return result
+        }
       },
       // 4.3 P4 桌宠形象：用户直接导入栅格图（PNG/JPEG/WebP/GIF），不提供 SVG
       petAppearance: {
@@ -1228,6 +1314,9 @@ async function registerCharacterInternal(
       // 引导期间挂起 settings 触发的群策略同步（避免与下面 ensureAgentEntry 的 CLI patch 并发写配置）
       bootstrapping = true
       try {
+        // 先同步一次群策略，清掉历史失败遗留的悬空 feiyu 绑定：
+        // 官方 config patch 会先校验现有配置，binding 引用不存在的 agent 时 patch 根本无法自愈。
+        await requestGroupPolicySync(await manager.getSettings())
         const report = await runBootstrap({
           workspaceDir,
           personaSourceDir: deps.personaSourceDir,
@@ -1235,7 +1324,13 @@ async function registerCharacterInternal(
           getState: () => manager.getState(),
           obsidianVaultPath: deps.obsidianVaultPath?.(),
           ensureAgentEntry: (ws) =>
-            applyAgentPatch({ runner, tmpDir, agentId: CHARACTER_AGENT_ID, workspace: ws }),
+            applyAgentPatch({
+              runner,
+              tmpDir,
+              agentId: CHARACTER_AGENT_ID,
+              workspace: ws,
+              configPath: deps.configPath
+            }),
           agentConfigured: isAgentConfigured,
           // 跳不跳 CLI 用严格判据；宽松判据只供状态展示（agentReady），两者不要混用
           agentConfiguredStrict: isAgentConfiguredStrict,

@@ -128,12 +128,14 @@
             >
               {{ dataDirNotice }}
             </div>
-            <div
+            <DismissibleAlert
               v-if="dataDirError"
-              class="alert alert-danger data-dir-error"
+              type="danger"
+              class="data-dir-error"
+              @dismiss="dataDirError = ''"
             >
               {{ dataDirError }}
-            </div>
+            </DismissibleAlert>
           </div>
           <div class="flex gap-2" style="margin-left: auto">
             <button
@@ -312,7 +314,12 @@
         </div>
       </div>
 
-      <div v-if="progress?.error" class="alert alert-danger error-msg">
+      <DismissibleAlert
+        v-if="progress?.error"
+        type="danger"
+        class="error-msg"
+        @dismiss="envSetup.dismissCard()"
+      >
         ❌ {{ progress.error }}
         <button
           class="btn btn-sm mt-3"
@@ -320,7 +327,7 @@
         >
           重新尝试
         </button>
-      </div>
+      </DismissibleAlert>
 
       <div
         v-if="progress?.done && !progress?.error"
@@ -364,6 +371,7 @@ import { ref, computed, onMounted, watch } from "vue";
 import { useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
 import ConfirmDialog from "@/views/components/ConfirmDialog.vue";
+import DismissibleAlert from "@/views/components/DismissibleAlert.vue";
 import { openWizard } from "@/composables/useWizardGate";
 import { isPluginEnabled } from "@/renderer/pluginUi";
 import { useEnvSetupStore, type EnvTaskKind } from "@/stores/envSetup";

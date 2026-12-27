@@ -10,7 +10,7 @@
       </button>
     </header>
 
-    <p v-if="error" class="alert alert-danger">{{ error }}</p>
+    <DismissibleAlert v-if="error" type="danger" @dismiss="error = ''">{{ error }}</DismissibleAlert>
     <p v-if="toast" class="alert alert-success">{{ toast }}</p>
 
     <CollapsibleCard title="大肥鱼归档">
@@ -198,6 +198,16 @@
           </button>
         </div>
         <div>
+          <span class="k">对话内语音</span><span class="v">{{ flag(conversationVoiceReady) }}</span>
+          <button
+            v-if="!conversationVoiceReady"
+            class="btn btn-sm btn-outline"
+            @click="go('/voice')"
+          >
+            去配置
+          </button>
+        </div>
+        <div>
           <span class="k">记忆检索</span><span class="v">{{ flag(status.memorySearchReady) }}</span>
           <button v-if="!status.memorySearchReady" class="btn btn-sm btn-outline" @click="go('/obsidian')">去配置</button>
         </div>
@@ -216,9 +226,16 @@
       <p v-if="!status.enabled" class="hint">
         当前已停用：可以先「断开聊天渠道」，或重新启用后再勾选保存。
       </p>
-      <p v-if="chatChannelsError" class="alert alert-danger">{{ chatChannelsError }}</p>
+      <DismissibleAlert
+        v-if="chatChannelsError"
+        type="danger"
+        @dismiss="chatChannelsError = ''"
+      >{{ chatChannelsError }}</DismissibleAlert>
+      <p v-else-if="chatChannelsLoading && !chatChannels.length" class="hint">正在读取聊天渠道…</p>
       <div v-else-if="!chatChannels.length">
-        <p class="hint">还没有已配置的聊天渠道。</p>
+        <p class="hint">
+          {{ chatChannelsLoaded ? '还没有已配置的聊天渠道。' : '上次读取聊天渠道失败，请点击「重新检查」重试。' }}
+        </p>
         <div class="row">
           <button class="btn btn-outline" @click="go('/channelsPage')">去渠道接入</button>
         </div>
@@ -376,7 +393,11 @@
         </button>
       </div>
       <p v-if="contentHint" class="hint">{{ contentHint }}</p>
-      <p v-if="contentLibraryError" class="alert alert-danger">{{ contentLibraryError }}</p>
+      <DismissibleAlert
+        v-if="contentLibraryError"
+        type="danger"
+        @dismiss="contentLibraryError = ''"
+      >{{ contentLibraryError }}</DismissibleAlert>
 
       <!-- 话题 -->
       <ul v-if="contentTab === 'topics'" class="corpus-list">
@@ -531,12 +552,20 @@
         <button class="btn" :disabled="busy || !status.enabled" @click="interact('pat')">摸摸头</button>
         <button class="btn" :disabled="busy || !status.enabled" @click="interact('feed')">投喂</button>
         <!-- 语音入口只读能力位：TTS Key 或 QQ 渠道缺任何一项，按钮直接不出现（不是点了才报错） -->
-        <button v-if="voiceSendReady" class="btn" :disabled="busy || !status.enabled" @click="sendVoice">
+        <button
+          v-if="voiceSendReady"
+          class="btn"
+          :disabled="busy || !status.enabled || !voiceTarget.ready"
+          @click="sendVoice"
+        >
           发一条语音
         </button>
       </div>
-      <p v-if="voiceSendReady" class="hint">语音条已就绪（TTS Key + QQ 渠道都已配置）。</p>
-      <template v-else>
+      <p v-if="voiceSendReady" class="hint">{{ voiceTargetHint }}</p>
+      <div v-if="voiceSendReady && !voiceTarget.ready" class="row">
+        <button class="btn btn-sm btn-outline" @click="refreshCapabilities">重新检查</button>
+      </div>
+      <template v-if="!voiceSendReady">
         <p class="hint">语音入口需要 TTS Key 与 QQ 渠道都就绪；配置好后这里才会出现「发一条语音」。</p>
         <div class="row">
           <button v-if="!capabilities.character.ttsReady" class="btn btn-sm btn-outline" @click="go('/voice')">
@@ -547,6 +576,15 @@
           </button>
         </div>
       </template>
+      <p v-if="conversationVoice.tts === 'off'" class="hint">
+        对话内语音（OpenClaw）当前关闭：QQ 里她只会回文字。要语音回复请到「语音」页开启并重启网关。
+      </p>
+      <p v-else-if="!conversationVoiceReady" class="hint">
+        对话内语音已开启，但当前不可用：{{ conversationVoice.reason || '未检测到可用通道' }}。请到「语音」页处理。
+      </p>
+      <p v-else class="hint">
+        对话内语音已开启（{{ conversationVoiceSettingLabel }}），当前通道：{{ conversationVoiceChannelLabel }}。
+      </p>
     </CollapsibleCard>
 
     <CollapsibleCard title="桌宠形象" default-collapsed>
@@ -1086,12 +1124,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
+import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import CharacterSettings from './CharacterSettings.vue'
 import FishState from './art/FishState.vue'
 import { deriveCapabilities } from './capabilities'
 import type { BootstrapReport } from '../../electron/main/character/bootstrap'
 import type { CharacterChatStreamEvent } from '../../electron/main/character/chat'
-import type { CharacterSettings as CharacterSettingsShape, CharacterSettingsPatch } from '../../electron/main/character/types'
+import type {
+  CharacterSettings as CharacterSettingsShape,
+  CharacterSettingsPatch,
+  CharacterVoiceTargetStatus
+} from '../../electron/main/character/types'
 import type {
   AppearancePackView,
   AppearanceSlot,
@@ -1135,6 +1178,59 @@ const voiceFacts = ref<{ hasTtsKey: boolean; hasCloneKey: boolean; sttReady: boo
   hasCloneKey: false,
   sttReady: false
 })
+const voiceTarget = ref<CharacterVoiceTargetStatus>({
+  ready: false,
+  source: null,
+  reason: null
+})
+const voiceTargetHint = computed(() => {
+  if (voiceTarget.value.ready) {
+    return voiceTarget.value.source === 'runtime'
+      ? '语音条已就绪（TTS Key + QQ 渠道 + 从最近 QQ 私聊发现的 openid）。'
+      : '语音条已就绪（TTS Key + QQ 渠道 + 已配置的 QQ openid）。'
+  }
+  if (voiceTarget.value.reason === 'missing-openid') {
+    return 'TTS 与 QQ 渠道已配置，但还没有发现 QQ 私聊 openid：请先在 QQ 里给大肥鱼发一句话，再回来点「重新检查」。'
+  }
+  if (voiceTarget.value.reason === 'missing-app-creds') {
+    return 'QQ App 凭据不完整：请先在渠道页配置 QQ 机器人的 AppID / AppSecret。'
+  }
+  if (voiceTarget.value.reason === 'not-wired') return '语音服务未接线。'
+  return '语音条暂不可用，请确认 TTS Key 与 QQ 渠道配置。'
+})
+type ConversationTts = 'off' | 'tagged' | 'inbound' | 'always'
+const conversationVoice = ref<{
+  tts: ConversationTts
+  effective: string | null
+  reason: string
+}>({
+  tts: 'off',
+  effective: null,
+  reason: ''
+})
+const conversationVoiceSettingLabel = computed(() => {
+  const labels: Record<ConversationTts, string> = {
+    off: '关闭',
+    tagged: '仅在回复里带语音标记时',
+    inbound: '只在你发语音时回语音',
+    always: '每条回复都发语音'
+  }
+  return labels[conversationVoice.value.tts]
+})
+const conversationVoiceChannelLabel = computed(() => {
+  const labels: Record<string, string> = {
+    bridge: '火山本地桥接（Agent Plan Key）',
+    'tts-local-cli': '火山本地桥接（Agent Plan Key）',
+    volcengine: '火山标准接口（语音控制台 Key）',
+    'local-external': '本地 TTS 实例'
+  }
+  return conversationVoice.value.effective
+    ? labels[conversationVoice.value.effective] ?? conversationVoice.value.effective
+    : '—'
+})
+const conversationVoiceReady = computed(
+  () => conversationVoice.value.tts !== 'off' && Boolean(conversationVoice.value.effective)
+)
 const activatedCloneCount = ref(0)
 const configuredChannelKeys = ref<string[]>([])
 const capabilities = computed(() =>
@@ -1332,6 +1428,7 @@ const chatChannels = ref<ChatChannelView[]>([])
 const chatChannelSelection = ref<string[]>([])
 const chatChannelsBusy = ref(false)
 const chatChannelsLoaded = ref(false)
+const chatChannelsLoading = ref(false)
 const chatChannelsHint = ref('')
 const chatChannelsError = ref('')
 const petVisible = ref(false)
@@ -1504,13 +1601,40 @@ async function refreshCapabilities(): Promise<void> {
   let hasTtsKey = false
   let hasCloneKey = false
   let sttReady = false
+  let conversationTts: ConversationTts = 'off'
   try {
     const voiceSettings = await window.api.fish.voice.settings.get()
     hasTtsKey = voiceSettings?.hasTtsKey === true
     hasCloneKey = voiceSettings?.hasCloneKey === true
     sttReady = voiceSettings?.sttReady === true
+    if (
+      voiceSettings?.conversationTts === 'tagged' ||
+      voiceSettings?.conversationTts === 'inbound' ||
+      voiceSettings?.conversationTts === 'always'
+    ) {
+      conversationTts = voiceSettings.conversationTts
+    }
   } catch {
     // 语音模块未初始化（IPC 未注册）→ 按未配置
+  }
+  let targetStatus: CharacterVoiceTargetStatus = { ready: false, source: null, reason: null }
+  try {
+    targetStatus = await window.api.character.voice.targetStatus()
+  } catch {
+    // 目标状态读不到 → 视为未就绪（入口禁用 + 提示重新检查），不阻断其它配置读取
+  }
+  let conversationStatus: { effective: string | null; reason: string } = {
+    effective: null,
+    reason: ''
+  }
+  try {
+    const status = await window.api.fish.voice.openclaw.status()
+    conversationStatus = {
+      effective: status?.effective ?? null,
+      reason: status?.reason ?? ''
+    }
+  } catch {
+    // 对话内语音状态读不到 → 显示未就绪，不阻断角色页其它内容
   }
   let activatedCount = 0
   try {
@@ -1531,6 +1655,8 @@ async function refreshCapabilities(): Promise<void> {
     // 渠道模块未接线 → 按未配置
   }
   voiceFacts.value = { hasTtsKey, hasCloneKey, sttReady }
+  voiceTarget.value = targetStatus
+  conversationVoice.value = { tts: conversationTts, ...conversationStatus }
   activatedCloneCount.value = activatedCount
   configuredChannelKeys.value = channelKeys
 }
@@ -1602,6 +1728,7 @@ async function applyEnabled(next: boolean): Promise<void> {
 
 /** 读取已配置渠道 + 当前绑定归属（渠道级；群聊白名单仍由渠道自身控制） */
 async function refreshChatChannels(): Promise<void> {
+  chatChannelsLoading.value = true
   try {
     const list = await window.api.character.chatChannels.list()
     chatChannels.value = list
@@ -1614,6 +1741,8 @@ async function refreshChatChannels(): Promise<void> {
     chatChannels.value = []
     chatChannelsLoaded.value = false
     chatChannelsError.value = (e as Error)?.message || '读取聊天渠道失败'
+  } finally {
+    chatChannelsLoading.value = false
   }
 }
 
@@ -1675,7 +1804,7 @@ async function sendVoice(): Promise<void> {
     const result = await window.api.character.voice.send('本鱼在呢。')
     if (!result.delivered) {
       error.value = result.error
-        ? `语音条没发出去（已降级文字）：${result.error}`
+        ? `语音条没发出去：${result.error}`
         : `这次没发语音：${VOICE_REASON_TEXT[result.reason ?? ''] ?? result.reason ?? '未知原因'}`
       return
     }
