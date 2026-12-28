@@ -379,10 +379,11 @@ await suite.check('S5', '删除归档到 stickers-archive；pickByEmotion 跳过
   return '归档删除/情绪挑选正确'
 })
 
-// ── S6 QQ 主动发送：上传 file_type=1 → 发 msg_type=7 ────────────────────────
-await suite.check('S6', 'QQ 主动发图：上传 file_type=1，发送 msg_type=7 + media.file_info', async () => {
+// ── S6 QQ 主动发送：JSON file_data(file_type=1) 上传 → 发 msg_type=7 ────────────
+await suite.check('S6', 'QQ 主动发图：JSON file_data 上传 file_type=1，发送 msg_type=7 + media.file_info', async () => {
   const root = mkRoot('send')
-  const file = writeTempFile(join(root, 'src'), 's.png', pngBytes(21))
+  const srcBytes = pngBytes(21)
+  const file = writeTempFile(join(root, 'src'), 's.png', srcBytes)
   const calls = []
   const fetchImpl = async (url, init) => {
     calls.push({ url: String(url), init })
@@ -398,20 +399,40 @@ await suite.check('S6', 'QQ 主动发图：上传 file_type=1，发送 msg_type=
     creds: { appId: 'sticker-app-active', clientSecret: 's'.repeat(32), openid: 'openid-1' },
     filePath: file,
     format: 'png',
-    fileName: 's.png',
     fetchImpl
   })
   assertEq(result.ok, true, '发送成功')
   assertEq(result.messageId, 'msg_sticker_1', '返回 message id')
   const uploadCall = calls.find((call) => call.url.endsWith('/files'))
   assert(uploadCall, '有上传调用')
-  assert(uploadCall.init.body instanceof FormData, '上传用 multipart FormData')
-  assertEq(String(uploadCall.init.body.get('file_type')), String(QQ_STICKER_FILE_TYPE), 'file_type=1')
-  assertEq(String(uploadCall.init.body.get('srv_send_msg')), 'false', '只上传不自动发')
-  assert(uploadCall.init.body.get('file'), '带 file')
+  assertEq(
+    uploadCall.url,
+    'https://api.sgroup.qq.com/v2/users/openid-1/files',
+    '上传必须走 C2C /v2/users/<openid>/files'
+  )
+  assertEq(uploadCall.init.method, 'POST', '上传用 POST')
+  assertEq(uploadCall.init.headers['Content-Type'], 'application/json', '上传必须 JSON（不是 multipart/form-data）')
+  assert(
+    String(uploadCall.init.headers.Authorization ?? '').startsWith('QQBot '),
+    '上传带 QQBot 鉴权头'
+  )
+  assert(typeof uploadCall.init.body === 'string', '上传 body 是 JSON 字符串')
+  const uploadPayload = JSON.parse(uploadCall.init.body)
+  assertEq(uploadPayload.file_type, 1, 'file_type=1（图片，字面量锁协议）')
+  assertEq(uploadPayload.srv_send_msg, false, 'srv_send_msg=false：只上传不自动发')
+  assert(typeof uploadPayload.file_data === 'string' && uploadPayload.file_data.length > 0, 'file_data 为非空 base64')
+  assertEq(uploadPayload.file_data, srcBytes.toString('base64'), 'file_data 精确等于原图 base64（无多余字符）')
+  assert(!('url' in uploadPayload), '本地图片上传不带 url 字段')
   const sendCall = calls.find((call) => call.url.endsWith('/messages'))
+  assertEq(
+    sendCall.url,
+    'https://api.sgroup.qq.com/v2/users/openid-1/messages',
+    '发送必须走同一 C2C openid 的 /messages'
+  )
   const payload = JSON.parse(sendCall.init.body)
-  assertEq(payload.msg_type, QQ_STICKER_MSG_TYPE, 'msg_type=7')
+  assertEq(payload.msg_type, 7, 'msg_type=7（字面量锁协议）')
+  assertEq(QQ_STICKER_FILE_TYPE, 1, 'QQ_STICKER_FILE_TYPE 常量=1')
+  assertEq(QQ_STICKER_MSG_TYPE, 7, 'QQ_STICKER_MSG_TYPE 常量=7')
   assertEq(payload.media.file_info, 'fi_sticker_1', '带 file_info')
   assertEq('msg_id' in payload, false, '主动消息不带 msg_id')
   assertEq('msg_seq' in payload, false, '主动消息不带 msg_seq')

@@ -6890,3 +6890,19 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **验收**：`character-appearance` **38/38**；dev 真机（remote debugging）实测 `.pet-actions` 静止时为 `opacity:0 / pointer-events:none`，派发鼠标 hover 后为 `opacity:1 / pointer-events:auto`；鼠标点击后移出窗口即隐藏；Tab 不再聚焦这三个按钮（无残留键盘焦点导致的常显）。
 
 **已知边界**：桌宠三按钮为纯鼠标 hover 入口，不参与键盘 Tab；键盘/无障碍用户使用页头与侧栏快捷条。触屏或无 hover 设备不会显示这三个按钮，未做单独触屏适配。未跑全量 accept/electron-builder。
+
+## 2026-12-28 · 表情包 QQ 直发协议契约修正（JSON file_data，断言单独先行）
+
+**背景（用户反馈）**：大肥鱼「表情包 → 发送测试」报错 `QQ 凭据未配置：…QQ 凭据不完整（appId/clientSecret/openid）`，并询问侧栏桌宠操作块折叠与渠道内发表情包。只读核查发现三层问题：① `wiring` 两处贴纸直发裸用 `deps.voice.creds()`（要求配置里显式存在 `openid`），未复用语音 `resolveVoiceCreds` 从最近 QQ 私聊会话发现 openid 的回落；② `stickerSender` 上传用 multipart `FormData`（`file` 域），与本项目语音实测口径（`qqVoice.ts` / `doc/voice/QQBOT-VOICE.md` §3.1：收 JSON + `file_data` base64，multipart 会 400）及官方 `@tencent-connect/qqbot-nodejs` SDK（`media.ts` 发 JSON `file_data`/`url`）冲突；③ 主动补图目标与文字实际收件目标解耦、`pickAndReserve`+`markUsed` 导致 `use` 双加与失败占冷却。侧栏 `.pet-quick` 需按方案 B（紧凑触发条 + 悬停浮出按钮）改造；渠道内缺受控发表情包入口。
+
+**原断言错在哪（AGENTS.md §9.10 / §11.3 单独提交说明）**：
+
+- `test/sticker.accept.mjs` S6 原断言 `uploadCall.init.body instanceof FormData`、`body.get('file_type')`、`body.get('srv_send_msg') === 'false'`、`body.get('file')` 非空（断言文案写死 multipart；用例标题本身只写 file_type/msg_type，未写 multipart），**锁定的是实现方式（multipart）而不是平台协议真源**，并且把未经验证的 FormData 写法误当成了正确契约（对比 `test/character.core.accept.mjs` 对语音上传的断言方向恰好相反：明确断言 `Content-Type` 为 `application/json` 且校验 `file_data` base64）。
+- 修正后 S6 断言：上传 URL 精确为 `/v2/users/openid-1/files`、`POST`、`Content-Type: application/json`、上传带 `QQBot ` 鉴权头、body 为 JSON 字符串、`file_type === 1`、`srv_send_msg === false`、`file_data` 精确等于原图 base64（防止畸形 base64 被 `Buffer.from` 忽略字符后假绿）、不带 `url` 字段；发送 URL 精确为同一 openid 的 `/messages`、`msg_type === 7`、并直接断言两个协议常量字面量为 1/7；同时去掉 S6 里只为 FormData 文件名准备的 `fileName` 入参。S1–S5、S7–S23 的既有断言**未改**。
+
+**TDD 顺序与自测记录**：
+
+- 本提交只含 S6 契约断言修正与本说明（不含实现）。
+- 契约先行对旧实现实测（`node test/sticker.accept.mjs`，改动 S6 后、实现改动前）：`sticker: 22/23 通过，失败 1`，唯一失败为 S6：`断言失败: 上传必须 JSON（不是 multipart/form-data） — 期望 "application/json"，实际 undefined`（旧实现仍发 `FormData`）；其余 S1–S5、S7–S23 全绿，证明红的原因精确落在被修正的错误断言上。实现提交后同命令实测 **23/23 全绿**，并另加行为级断言 `test/sticker-delivery.accept.mjs`（凭据发现/冷却回滚/目标消费/协议细节）。
+- 独立对抗核对（轻量级，纯测试断言+文档）发现并已逐条修正：P2-1 原说明把「断言文案写死 multipart」误写成「标题写死 multipart」→ 已改准确；P2-2 S6 漏锁上传 URL/openid/鉴权头/method 且 `Buffer.from(...).equals` 可能被畸形 base64 假绿、协议常量用实现常量自比 → 已补精确 URL、`POST`、`Authorization: QQBot `、`file_data` 字符串精确相等、`file_type/msg_type` 字面量断言与常量 1/7 断言；P2-3 正文「预期仅 S6 失败」与「实测」混用 → 已改为真实命令与实际 22/23 输出，并补实现后 23/23 实测。
+- 遵循 AGENTS.md §12：每个提交前自测与独立子代理审查记录见各提交正文；本批改动范围不含用户工作区中 `src/App.vue` 既有的「多 Agent 导航组顺序」未提交改动（保留在工作区，不纳入提交）。
