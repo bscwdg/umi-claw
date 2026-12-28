@@ -2790,27 +2790,34 @@ await r.check('A37', '详细设置草稿：外部显示/收起仍同步 pet.visi
   return '设置草稿同步可见性 ✓'
 })
 
-await r.check('A38', '桌宠快捷按钮默认隐藏，悬停/键盘聚焦才显示', () => {
+await r.check('A38', '桌宠快捷按钮默认隐藏，仅悬停显示', () => {
   const src = readFileSync(join(repoRoot, 'src', 'character', 'PetWindow.vue'), 'utf8')
+  const css = src.replace(/\/\*[\s\S]*?\*\//g, '')
   assert(
-    /\.pet-actions\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/.test(src),
+    /\.pet-actions\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/.test(css),
     '桌宠摸/喂/收默认 opacity 0 且不接受指针'
   )
   assert(
-    /\.pet-root:hover\s+\.pet-actions,\s*\.pet-root:has\(\.pet-actions :focus-visible\)\s+\.pet-actions\s*\{[^}]*opacity:\s*1;[^}]*pointer-events:\s*auto;/.test(
-      src
+    /\.pet-root:hover\s+\.pet-actions\s*\{[^}]*opacity:\s*1;[^}]*pointer-events:\s*auto;/.test(
+      css
     ),
-    '悬浮或键盘 focus-visible 才显示并可点击'
+    '仅悬浮才显示并可点击'
   )
   assert(
-    !src.includes(':focus-within .pet-actions'),
-    '鼠标点击后的 focus 不维持按钮显示'
+    !/:focus/.test(css) && !/opacity:\s*0?\.35/.test(css),
+    '不再由键盘焦点维持按钮显示'
+  )
+  const actionButtons = src.match(/<button\s+class="mini"[^>]*>/g) ?? []
+  assertEq(actionButtons.length, 3, '桌宠摸/喂/收三个按钮存在')
+  assert(
+    actionButtons.every((button) => button.includes('tabindex="-1"')),
+    '三个按钮不进 Tab 顺序（键盘快捷入口由页头/侧栏承担）'
   )
   assert(
     /\.pet-root\.clickThrough\s+\.pet-actions,[\s\S]{0,220}opacity:\s*0;[\s\S]{0,80}pointer-events:\s*none;/.test(
-      src
+      css
     ),
-    '点击穿透时（含 hover/focus-visible）强制隐藏按钮'
+    '点击穿透时（含 hover）强制隐藏按钮'
   )
   return '快捷按钮悬停显示 ✓'
 })

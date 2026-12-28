@@ -6883,10 +6883,10 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 ## 2026-12-28 · 桌宠快捷按钮悬停显示
 
-**背景**：桌宠窗口的「摸 / 喂 / 收」三按钮原本以 0.35 透明度常驻，容易抢角色的视觉。
+**背景**：桌宠窗口的「摸 / 喂 / 收」三按钮原本以 0.35 透明度常驻，容易抢角色的视觉；用户口径是“鼠标放上才显示”。
 
-**实现**：`PetWindow.vue` 的 `.pet-actions` 默认 `opacity: 0` + `pointer-events: none`；`.pet-root:hover .pet-actions, .pet-root:has(.pet-actions :focus-visible) .pet-actions` 时恢复 `opacity:1` + `pointer-events:auto`。鼠标点击后按钮虽保留 focus 但不会触发 `focus-visible`，移出窗口即隐藏；键盘 Tab 聚焦可见/可点。`.pet-root.clickThrough` 下的普通/hover/focus-visible 选择器统一强制隐藏，避免点击穿透时出现看似可点但点不动的按钮。`character-appearance` 增 A38 静态锁。
+**实现**：`PetWindow.vue` 的 `.pet-actions` 默认 `opacity: 0` + `pointer-events: none`；只有 `.pet-root:hover .pet-actions` 恢复 `opacity:1` + `pointer-events:auto`。三个按钮加 `tabindex="-1"`，不再由键盘 focus/focus-visible 维持显示；键盘用户继续用页头/侧栏的快捷入口。`.pet-root.clickThrough` 下的普通/hover 选择器强制隐藏，避免点击穿透时出现看似可点但点不动的按钮。`character-appearance` 增 A38 静态锁。
 
-**验收**：`character-appearance` **38/38**；dev 真机（remote debugging）实测 `.pet-actions` 静止时为 `opacity:0 / pointer-events:none`，派发鼠标 hover 后为 `opacity:1 / pointer-events:auto`；mouse click 后 `:focus-visible` 不成立，hover 消失后按钮已隐藏；Tab 聚焦时 `focus-visible=true`、按钮显示。
+**验收**：`character-appearance` **38/38**；dev 真机（remote debugging）实测 `.pet-actions` 静止时为 `opacity:0 / pointer-events:none`，派发鼠标 hover 后为 `opacity:1 / pointer-events:auto`；鼠标点击后移出窗口即隐藏；Tab 不再聚焦这三个按钮（无残留键盘焦点导致的常显）。
 
-**已知边界**：纯 CSS hover/focus-visible；触屏或无 hover 设备需先聚焦才能稳定显示，未做单独的触屏适配。未跑全量 accept/electron-builder。
+**已知边界**：桌宠三按钮为纯鼠标 hover 入口，不参与键盘 Tab；键盘/无障碍用户使用页头与侧栏快捷条。触屏或无 hover 设备不会显示这三个按钮，未做单独触屏适配。未跑全量 accept/electron-builder。

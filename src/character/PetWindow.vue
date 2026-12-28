@@ -60,9 +60,9 @@
         <div v-if="bubble" class="bubble no-drag" @click="dismissBubble">{{ bubble }}</div>
       </transition>
       <div class="pet-actions no-drag">
-        <button class="mini" title="摸摸头" @click.stop="onPat">摸</button>
-        <button class="mini" title="投喂" @click.stop="onFeed">喂</button>
-        <button class="mini" title="收起" @click.stop="onHide">收</button>
+        <button class="mini" title="摸摸头" tabindex="-1" @click.stop="onPat">摸</button>
+        <button class="mini" title="投喂" tabindex="-1" @click.stop="onFeed">喂</button>
+        <button class="mini" title="收起" tabindex="-1" @click.stop="onHide">收</button>
       </div>
       <div v-if="clickThrough" class="through-hint">穿透中 · Ctrl+Alt+F 恢复</div>
     </div>
@@ -1089,14 +1089,12 @@ function showBubble(text: string, duration = 6000): void {
   pointer-events: none;
   transition: opacity 0.15s ease;
 }
-.pet-root:hover .pet-actions,
-.pet-root:has(.pet-actions :focus-visible) .pet-actions {
+.pet-root:hover .pet-actions {
   opacity: 1;
   pointer-events: auto;
 }
 .pet-root.clickThrough .pet-actions,
-.pet-root.clickThrough:hover .pet-actions,
-.pet-root.clickThrough:has(.pet-actions :focus-visible) .pet-actions {
+.pet-root.clickThrough:hover .pet-actions {
   opacity: 0;
   pointer-events: none;
 }
