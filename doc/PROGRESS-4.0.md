@@ -7070,3 +7070,17 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
   4) 触屏/键盘未真机验证 → 属实→已写入边界（live 仅真实鼠标）。
   5) 自定义形象不跟随（固定 `PET_PORTRAIT_URL`）→ 属实→已登记边界。
   6) 键盘失败路径焦点（settings.set 失败后焦点落 body）→ 接受为非阻断低概率（成功路径 dock 移除无残留，失败有错误 toast）。
+
+## 2026-12-28 · 侧栏桌宠收起态入口调整（放大一倍 + 去掉悬停底盒）
+
+**背景**：用户看真机悬停截图后反馈：收起态小角色/入口太小，要放大一倍；悬停时「放她自由」外面还有一个盒子（按钮悬停的 `--bg-elevated` 底色 + `--border-muted` 边框），要去掉。
+
+**契约变更（原断言错在哪）**：`test/pet-dock.accept.mjs` D2/D3 原锁 `btn btn-sm`、20px 立绘、rest `translateX(var(--space-4))`、悬停 `background: var(--bg-elevated)/border-color: var(--border-muted)`、提示 `--text-xs`——这些是上一轮“20px + 带底色胶囊”的取舍，与用户新要求（放大一倍、不要盒子）冲突。按 §9.10 先单独改断言（test-only 提交，实现前应红）：
+- D2：入口按钮改 `btn btn-lg`（放大一档仍走全局按钮尺寸体系）。
+- D3：立绘 40px（2x）；rest 探出改为 `translateX(var(--space-8))`（放大后仍只露侧边）；悬停/聚焦 `gap: var(--space-2)` 且 `background: transparent; border-color: transparent`（不画盒子，并断言 hover 规则里没有 `--bg-elevated`）；提示字号 `--text-title`（20px）；提示自身无 background/border。
+
+**实现**：`src/App.vue` `.pet-dock-trigger` 改 `btn btn-lg`；CSS 立绘 40px、rest `translateX(var(--space-8))`、悬停/聚焦只滑回+加 gap，背景/边框始终透明（去掉 `--bg-elevated`/`--border-muted` 悬停底盒）；`.pet-dock-tip` 字号改 `--text-title`。其余结构、显示隐藏、点击与无障碍语义不变。
+
+**自测**：待实现后补（见提交信息）。
+
+**对抗审查**：待填（r1）。

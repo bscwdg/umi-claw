@@ -74,8 +74,8 @@ await suite.check('D1', '显示时侧栏无桌宠入口；仅收起后渲染 .pe
   return '显示隐藏与结构 ✓'
 })
 
-await suite.check('D2', '小角色从侧边探出：按钮挂 .btn/.btn-sm、立绘用大肥鱼 portrait、可访问名称「放她自由」', () => {
-  assert(dockBlock.includes('class="btn btn-sm pet-dock-trigger"'), '入口按钮挂全局 btn + btn-sm（不裸造按钮类）')
+await suite.check('D2', '小角色放大：按钮挂 .btn/.btn-lg、立绘用大肥鱼 portrait、可访问名称「放她自由」', () => {
+  assert(dockBlock.includes('class="btn btn-lg pet-dock-trigger"'), '入口按钮挂全局 btn + btn-lg（放大一档，不裸造按钮类）')
   assert(dockBlock.includes('type="button"'), '按钮类型明确')
   assert(dockBlock.includes('aria-label="放她自由：显示大肥鱼桌宠"'), '可访问名称说明点击会显示桌宠')
   assert(
@@ -101,7 +101,7 @@ await suite.check('D2', '小角色从侧边探出：按钮挂 .btn/.btn-sm、立
   return '按钮/立绘/文案 ✓'
 })
 
-await suite.check('D3', '悬停/聚焦滑出与「露出一个侧边」：纯 CSS（rest 探出 → hover/focus 滑出并显字），token 合规', () => {
+await suite.check('D3', '放大后悬停/聚焦滑出：立绘 2x、提示更大、悬停不出现底盒（透明），token 合规', () => {
   const dock = ruleBody(cssNoComments, '.pet-dock {')
   const trigger = ruleBody(cssNoComments, '.pet-dock-trigger {')
   const tip = ruleBody(cssNoComments, '.pet-dock-tip {')
@@ -113,16 +113,23 @@ await suite.check('D3', '悬停/聚焦滑出与「露出一个侧边」：纯 CS
     '.pet-dock 右对齐并裁切（右侧露出小角色的一部分，形成「侧边」）'
   )
   assert(
-    /transform:\s*translateX\(var\(--space-4\)\)/.test(trigger) &&
+    /transform:\s*translateX\(var\(--space-8\)\)/.test(trigger) &&
       /background:\s*transparent;/.test(trigger) &&
       /border-color:\s*transparent;/.test(trigger),
-    'rest 状态向右探出一截（translateX space-4）且无按钮底色/边框'
+    'rest 状态向右探出一截（translateX space-8，放大后仍只露侧边）且无按钮底色/边框'
   )
+  const hoverRule = ruleBody(cssNoComments, '.pet-dock:hover .pet-dock-trigger')
   assert(
-    /\.pet-dock:hover \.pet-dock-trigger,\s*\.pet-dock-trigger:focus-visible\s*\{[^}]*gap:\s*var\(--space-1\);[^}]*background:\s*var\(--bg-elevated\);[^}]*border-color:\s*var\(--border-muted\);[^}]*transform:\s*translateX\(0\);/s.test(
+    /\.pet-dock:hover \.pet-dock-trigger,\s*\.pet-dock-trigger:focus-visible\s*\{[^}]*gap:\s*var\(--space-2\);[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;[^}]*transform:\s*translateX\(0\);/s.test(
       cssNoComments
     ),
-    '悬停或键盘聚焦时滑回原位、显底色/边框并留出提示间距'
+    '悬停或键盘聚焦时滑回原位、保持透明（无底盒）并留出更大间距'
+  )
+  assert(
+    /background:\s*transparent;/.test(hoverRule) &&
+      /border-color:\s*transparent;/.test(hoverRule) &&
+      !/background:\s*var\(--bg-elevated\)/.test(hoverRule),
+    '悬停/聚焦不画底色盒子（旧版 --bg-elevated 胶囊已去掉）'
   )
   assert(
     /max-width:\s*0;/.test(tip) && /opacity:\s*0;/.test(tip) && /white-space:\s*nowrap;/.test(tip),
@@ -135,16 +142,20 @@ await suite.check('D3', '悬停/聚焦滑出与「露出一个侧边」：纯 CS
     '悬停/聚焦时提示滑出显示（max-width 96px + opacity 1）'
   )
   assert(
-    /width:\s*20px;/.test(portrait) && /height:\s*20px;/.test(portrait) && /object-fit:\s*contain;/.test(portrait),
-    '小角色立绘缩到 20px 并保持比例'
+    /width:\s*40px;/.test(portrait) && /height:\s*40px;/.test(portrait) && /object-fit:\s*contain;/.test(portrait),
+    '小角色立绘放大到 40px（约 2x）并保持比例'
   )
   assert(!/font-size:/.test(trigger) && !/line-height:/.test(trigger), '不重写按钮字号/行高（U38 语义）')
   assert(!/\.pet-quick/.test(cssNoComments), '旧 .pet-quick* 样式已清理')
   assert(!/\.popover[.\s]/.test(cssNoComments), '不覆写全局 .popover 类')
   assert(!/\sstyle="/.test(dockBlock), '无静态 inline style')
   assert(
-    /font-size:\s*var\(--text-xs\);/.test(tip) && /color:\s*var\(--text-primary\);/.test(tip),
-    '提示文字走主题 token'
+    /font-size:\s*var\(--text-title\);/.test(tip) && /color:\s*var\(--text-primary\);/.test(tip),
+    '「放她自由」文字放大到 --text-title 并走主题 token'
+  )
+  assert(
+    !/background:/.test(tip) && !/border/.test(tip),
+    '提示文字本身无背景/边框（不再出现盒子）'
   )
   return '滑出/裁切/样式 ✓'
 })
