@@ -10,7 +10,7 @@ import { CharacterManager } from './manager'
 import { registerCharacterIpc, type CharacterIpcDisposer } from './ipc'
 import { CharacterStore } from './store'
 import { applyAgentPatch, createOpenClawCliRunner, removeAgentEntry } from './agentPatchRunner'
-import { createProactiveSender, readConversationsFromDb } from './proactiveSender'
+import { createProactiveSender, readConversationsFromDb, readConversationsFromDbStrict } from './proactiveSender'
 import {
   CHARACTER_AGENT_ID,
   CHARACTER_AGENT_MODEL,
@@ -23,7 +23,13 @@ import { parseLifeDeck, type LifeDeck } from './contentCards'
 import { createEmptyContentDeck, parseContentDeck, type ContentDeck } from './contentEngine'
 import { deliverVoice, type QqBotCreds } from './qqVoice'
 import { sendQqProactiveText, parseQqC2cOpenid } from './qqProactiveText'
-import { pickQqVoiceOpenid } from './voiceTarget'
+import {
+  maskQqOpenid,
+  pickProactiveStickerOpenid,
+  pickQqVoiceOpenid,
+  qqCredsErrorDetail,
+  resolveQqC2cCreds
+} from './voiceTarget'
 import { readRecentChat } from './recentChat'
 import { legacyGroupCleanupPaths, removePathsCollectingFailures } from './legacyGroupCleanup'
 import { isVoiceRequest } from './voicePolicy'
@@ -256,7 +262,7 @@ async function registerCharacterInternal(
     const workspaceDir = join(deps.dataDir, 'config', '.openclaw', 'workspace-feiyu')
 
     // 4.4 表情包：图片落 <dataDir>/character/stickers/，元数据 stickers.json；
-    // 发送复用 qqVoice 的 token/multipart 栈（credential 只读 openclaw.json）
+    // 发送复用 qqVoice 的 token/JSON 上传栈（credential 只读 openclaw.json）
     const stickerStore = createStickerStore({ dataDir: deps.dataDir, now: deps.now })
     // 内置许可表情只播种一次；标记记在 KV，用户删除后不复活。资源缺失/索引被替换时
     // 只降级为「没有内置图」，不能阻断角色模块初始化（红线 2）。
@@ -374,6 +380,37 @@ async function registerCharacterInternal(
     }
     // 官方 CLI 子进程（渠道绑定 / 引导 / 主动外发共用；先于 manager 创建，供外发闭包使用）
     const runner = createOpenClawCliRunner(deps.cli)
+    // QQ 会话库路径（语音/表情包共用；只读，由便携 Node 的 node:sqlite 打开）
+    const voiceAgentDbPath = join(
+      deps.dataDir,
+      'config',
+      '.openclaw',
+      'agents',
+      CHARACTER_AGENT_ID,
+      'agent',
+      'openclaw-agent.sqlite'
+    )
+    // 表情包发送/目标查询：优先配置里的完整凭据，否则 App 凭据 + 最近 QQ 私聊会话发现的 openid
+    // （PLAN-FISH-CHARACTER §5.7：openid 不要求用户手填，运行期从会话发现；与语音条同口径）
+    let warnedCustomProactiveSticker = false
+    const resolveStickerCreds = (targetOpenid?: string | null) =>
+      resolveQqC2cCreds({
+        configuredCreds: deps.voice?.creds() ?? null,
+        appCreds: deps.qqAppCreds?.() ?? null,
+        ...(targetOpenid ? { targetOpenid } : {}),
+        readConversations: async () => {
+          // 区分「没有会话」与「读取失败」：后者直接抛给纯函数报 conversation-read-failed
+          const result = await readConversationsFromDbStrict(
+            deps.cli.nodePath,
+            voiceAgentDbPath,
+            ['qqbot'],
+            logger,
+            '表情包'
+          )
+          if (!result.ok) throw new Error(result.reason ?? 'read-failed')
+          return result.conversations
+        }
+      })
     const proactiveSender = createProactiveSender({
       dataDir: deps.dataDir,
       nodePath: deps.cli.nodePath,
@@ -471,22 +508,42 @@ async function registerCharacterInternal(
         }),
       // 文字送达后偶尔补一张表情包（仅 QQ 外部渠道；无匹配/无凭据/用户关了表情包返回 false，不重试）
       sendProactiveSticker: async ({ emotion }) => {
+        // 先取走「刚发送成功的文字」实际目标：必须跟文字发同一个 QQ 私聊会话（不是配置里固定的 openid）
+        const deliveredTarget = proactiveSender.consumeLastDeliveredTarget()
         try {
           const settings = await manager.getSettings()
           if (!settings.stickers?.enabled) return false
         } catch {
           return false
         }
+        const openid = pickProactiveStickerOpenid(deliveredTarget)
+        if (!openid) {
+          // 可选依赖 deps.sendProactive 被自定义注入时无法提供实际目标 → 补图明确跳过（只告警一次）
+          if (deps.sendProactive && !warnedCustomProactiveSticker) {
+            warnedCustomProactiveSticker = true
+            logger('[character] 主动表情包跳过：自定义 sendProactive 未提供实际目标会话，无法保证同会话补图')
+          }
+          return false
+        }
+        const credsResolution = await resolveStickerCreds(openid)
+        if (!credsResolution.creds) {
+          logger(`[character] 主动表情包未发送：${qqCredsErrorDetail(credsResolution.reason)}`)
+          return false
+        }
         // 先原子占用冷却再发网络：避免网络窗口内聊天自动配图又挑到同一张
         const record = await stickerStore.pickAndReserve(emotion)
         if (!record) return false
         const result = await sendSticker({
-          creds: deps.voice?.creds() ?? null,
+          creds: credsResolution.creds,
           filePath: join(stickerStore.paths().dir, record.file),
-          format: record.format,
-          fileName: record.file
+          format: record.format
         })
         if (!result.ok) {
+          await stickerStore.releaseReservation(
+            record.id,
+            record.cooldownUntil,
+            record.previousCooldownUntil
+          )
           logger(`[character] 主动表情包发送失败：${result.reason ?? 'unknown'}`)
           return false
         }
@@ -751,15 +808,6 @@ async function registerCharacterInternal(
     }
 
     // 语音条（C08）：TTS 16k WAV → SILK → QQ；失败降级文字，不重试
-    const voiceAgentDbPath = join(
-      deps.dataDir,
-      'config',
-      '.openclaw',
-      'agents',
-      CHARACTER_AGENT_ID,
-      'agent',
-      'openclaw-agent.sqlite'
-    )
     type VoiceTargetReason = 'missing-app-creds' | 'missing-openid' | 'not-wired'
     const resolveVoiceCreds = async (): Promise<{
       creds: QqBotCreds | null
@@ -1253,15 +1301,56 @@ async function registerCharacterInternal(
           if (!record.enabled) {
             return { ok: false, reason: 'sticker-disabled', id: record.id, name: record.name }
           }
-          // 与语音条同源：openclaw.json 的 qqbot 凭据（deps.voice.creds），不新写一套读取逻辑
+          // 与语音条同源：优先配置里的完整凭据，否则 App 凭据 + 最近 QQ 私聊会话发现的 openid
+          // （不要求用户手填 openid；找不到会话时明确返回 missing-openid，不让人去渠道页白配）
+          const credsResolution = await resolveStickerCreds()
+          if (!credsResolution.creds) {
+            return {
+              ok: false,
+              reason:
+                credsResolution.reason === 'missing-openid'
+                  ? 'missing-openid'
+                  : credsResolution.reason === 'conversation-read-failed'
+                    ? 'conversation-read-failed'
+                    : 'no-creds',
+              detail: qqCredsErrorDetail(credsResolution.reason),
+              id: record.id,
+              name: record.name
+            }
+          }
           const result = await sendSticker({
-            creds: deps.voice?.creds() ?? null,
+            creds: credsResolution.creds,
             filePath: join(stickerStore.paths().dir, record.file),
-            format: record.format,
-            fileName: record.file
+            format: record.format
           })
           if (result.ok) await stickerStore.markUsed(record.id)
-          return { ...result, id: record.id, name: record.name }
+          return {
+            ...result,
+            id: record.id,
+            name: record.name,
+            targetPreview: maskQqOpenid(credsResolution.creds.openid)
+          }
+        },
+        // 发送测试目标提示（只读查询，不发送；遮罩 openid，避免把完整标识带到渲染端）
+        sendTarget: async () => {
+          const credsResolution = await resolveStickerCreds()
+          if (!credsResolution.creds) {
+            return {
+              ok: false,
+              reason:
+                credsResolution.reason === 'missing-openid'
+                  ? 'missing-openid'
+                  : credsResolution.reason === 'conversation-read-failed'
+                    ? 'conversation-read-failed'
+                    : 'no-creds',
+              detail: qqCredsErrorDetail(credsResolution.reason)
+            }
+          }
+          return {
+            ok: true,
+            targetPreview: maskQqOpenid(credsResolution.creds.openid),
+            source: credsResolution.source
+          }
         },
         // 聊天回复自动配图：默认开（settings.stickers.enabled），命中冷却/无合适图返回 null，不阻塞回复
         pickForMood: async (mood: string, replyId?: string) => {
@@ -1273,10 +1362,20 @@ async function registerCharacterInternal(
             const targetMood = mood || (await manager.getState()).mood
             const emotion = mapMoodToEmotion(targetMood)
             if (!emotion) return null
-            // 先原子占用冷却（pick+reserve 同一把锁），再读缩略图；预览失败也不重发
+            // 先原子占用冷却（pick+reserve 同一把锁），再读缩略图；预览失败回滚冷却、不计数
             const record = await stickerStore.pickAndReserve(emotion)
             if (!record) return null
-            return await stickerStore.previewTarget(record.id)
+            const preview = await stickerStore.previewTarget(record.id)
+            if (!preview) {
+              await stickerStore.releaseReservation(
+                record.id,
+                record.cooldownUntil,
+                record.previousCooldownUntil
+              )
+              return null
+            }
+            await stickerStore.markUsed(record.id)
+            return preview
           } catch {
             return null
           }

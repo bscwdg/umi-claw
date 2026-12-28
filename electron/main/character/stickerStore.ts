@@ -36,6 +36,8 @@ export const CHARACTER_STICKER_CHANNELS = {
   update: 'character:stickers:update',
   delete: 'character:stickers:delete',
   send: 'character:stickers:send',
+  /** 查询发送测试当前目标（QQ 私聊 openid 遮罩值；只读，不发送） */
+  sendTarget: 'character:stickers:sendTarget',
   /** 聊天回复按心情自动挑一张（命中冷却/停用则返回 null，不阻塞回复） */
   mood: 'character:stickers:mood'
 } as const
@@ -78,6 +80,11 @@ export interface StickerRecord {
   lastUsedAt: number
   /** 冷却到期时间：聊天/主动/手动挑选都按它避免 10 分钟内重发同一张 */
   cooldownUntil: number
+}
+
+/** pickAndReserve 的返回值：绑定本次占用的冷却值与占用前的旧值，失败时按 CAS 回滚 */
+export interface StickerReservation extends StickerRecord {
+  previousCooldownUntil: number
 }
 
 export interface StickerImportFailure {
@@ -123,8 +130,22 @@ export interface StickerStore {
   previewTarget(id: string): Promise<{ filePath: string; name: string; format: StickerFormat; size: number } | null>
   /** 按情绪挑一张（enabled + 未在冷却；优先用得少、最近没用过的） */
   pickByEmotion(emotion: string): Promise<StickerRecord | null>
-  /** 原子「挑选 + 占用冷却」：同一张图发送前先占住，避免并发挑到同一张 */
-  pickAndReserve(emotion: string, at?: number): Promise<StickerRecord | null>
+  /**
+   * 原子「挑选 + 占用冷却」：同一张图发送前先占住，避免并发挑到同一张。
+   * 只占冷却，不在这里加 use；发送成功后由 markUsed 记账（失败用 releaseReservation 回滚）。
+   */
+  pickAndReserve(emotion: string, at?: number): Promise<StickerReservation | null>
+  /**
+   * 发送失败时回滚/退避 pickAndReserve 占用的冷却（CAS：仅当当前 cooldownUntil 仍等于
+   * expectedCooldownUntil 时才处理，避免覆盖并发期间别的新占用）。
+   * 失败不增加 use，但会推进 lastUsedAt 并写入 STICKER_COOLDOWN_MS 退避：否则坏图/反复
+   * 失败的图在按 use/lastUsedAt 排序时永远最优先（其它贴纸饿死），且可能立刻重发同一张。
+   */
+  releaseReservation(
+    id: string,
+    expectedCooldownUntil: number,
+    restoreCooldownUntil: number
+  ): Promise<void>
   markUsed(id: string, now?: number): Promise<void>
   /** 表情包根路径（备份/导入复用，避免两份路径推导逻辑） */
   paths(): { dir: string; metaPath: string; archiveRoot: string }
@@ -567,19 +588,39 @@ export function createStickerStore(options: StickerStoreOptions): StickerStore {
 
     async pickAndReserve(emotion: string, at?: number) {
       return withLock(async () => {
-        const records = readAllSync()
-        const t = typeof at === 'number' && Number.isFinite(at) ? Math.floor(at) : now()
-        const picked = selectStickerForEmotion(records, emotion, t)
-        if (!picked) return null
-        // 选取与写冷却必须在同一把锁里：否则并发两次 pick 会拿到同一张
         const list = readAllSync()
+        const t = typeof at === 'number' && Number.isFinite(at) ? Math.floor(at) : now()
+        const picked = selectStickerForEmotion(list, emotion, t)
+        if (!picked) return null
         const record = list.find((item) => item.id === picked.id)
         if (!record) return null
-        record.use += 1
-        record.lastUsedAt = t
+        const previousCooldownUntil = record.cooldownUntil
+        // 只占冷却：use 在真实发送成功后由 markUsed +1，失败则回滚冷却（不白扣额度）
         record.cooldownUntil = t + STICKER_COOLDOWN_MS
         writeAllSync(list)
-        return { ...record }
+        return { ...record, previousCooldownUntil }
+      })
+    },
+
+    releaseReservation(
+      id: string,
+      expectedCooldownUntil: number,
+      restoreCooldownUntil: number
+    ) {
+      return withLock(async () => {
+        const list = readAllSync()
+        const record = list.find((item) => item.id === id)
+        if (!record) return
+        if (record.cooldownUntil !== expectedCooldownUntil) return
+        const t = now()
+        const restored =
+          Number.isFinite(restoreCooldownUntil) && restoreCooldownUntil >= 0
+            ? Math.floor(restoreCooldownUntil)
+            : 0
+        // 失败不记 use；推进 lastUsedAt 让下一次挑选轮换到别的贴纸，并保留一段退避冷却
+        record.lastUsedAt = Math.max(record.lastUsedAt, t)
+        record.cooldownUntil = Math.max(restored, t + STICKER_COOLDOWN_MS)
+        writeAllSync(list)
       })
     },
 
@@ -603,7 +644,8 @@ export function createStickerStore(options: StickerStoreOptions): StickerStore {
         record.use += 1
         record.lastUsedAt = typeof at === 'number' && Number.isFinite(at) ? Math.floor(at) : now()
         // 冷却必须落盘：否则 pickByEmotion 的 cooldownUntil 过滤形同虚设（同图会连续发）
-        record.cooldownUntil = record.lastUsedAt + STICKER_COOLDOWN_MS
+        // 用 max：不缩短并发期间别处已占用的更长冷却
+        record.cooldownUntil = Math.max(record.cooldownUntil, record.lastUsedAt + STICKER_COOLDOWN_MS)
         writeAllSync(list)
       })
     }

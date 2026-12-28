@@ -1,13 +1,16 @@
 // electron/main/character/stickerSender.ts —— QQ C2C 表情包直发（4.4）
 //
 // 链路（官方 API，和 qqVoice 同一条凭证/请求栈）：
-//   1) POST /v2/users/{openid}/files  multipart：file_type=1（图片）+ file_data/file → file_info
+//   1) POST /v2/users/{openid}/files  JSON：file_type=1（图片）+ file_data(base64) → file_info
 //   2) POST /v2/users/{openid}/messages  msg_type=7 + media:{file_info}
 //      - 主动消息：不带 msg_id / event_id / msg_seq
 //      - 被动回复：带 msg_id（或 event_id）+ msg_seq
 //
 // 为什么复用 qqVoice 的 getAccessToken/fetchWithTimeout：凭据缓存、超时、Authorization
 // 头只有一份真源；换渠道/换实现时不会出现「语音能发、图片发不出」的凭证漂移。
+// 上传格式为什么必须是 JSON file_data（不是 multipart）：见 qqVoice.ts 注释与
+// doc/voice/QQBOT-VOICE.md §3.1 实测口径，以及官方 qqbot-nodejs SDK media.ts 的同款请求体；
+// 早期 multipart 写法会被平台直接 400。
 //
 // 失败只返回明确 reason（不重试、不换通道）：上层（UI/主动消息）据此决定降级文案。
 // 日志/返回值都不带 token 与 clientSecret。
@@ -27,13 +30,6 @@ export const QQ_STICKER_MSG_TYPE = 7
 export const QQ_STICKER_FILE_TYPE = 1
 export const STICKER_SEND_MAX_BYTES = STICKER_MAX_BYTES
 
-const STICKER_MIME: Record<StickerFormat, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp'
-}
-
 export interface SendStickerInput {
   /** 与 qqVoice 同源（wiring 从 openclaw.json 的 qqbot 配置读取后注入） */
   creds: QqBotCreds | null
@@ -41,8 +37,6 @@ export interface SendStickerInput {
   filePath: string
   /** 记录里的格式（实际以魔数为准，不一致直接拒绝） */
   format?: StickerFormat
-  /** 上传时的文件名（默认取 filePath 的 basename） */
-  fileName?: string
   /** 被动回复：消息 id（与 eventId 二选一） */
   msgId?: string
   /** 被动回复：事件 id（与 msgId 二选一） */
@@ -127,7 +121,6 @@ export async function sendSticker(input: SendStickerInput): Promise<SendStickerR
   const fetchImpl = input.fetchImpl ?? fetch
   const apiBase = input.apiBase ?? QQ_API_BASE
   const tokenBase = input.tokenBase ?? QQ_TOKEN_BASE
-  const fileName = input.fileName?.trim() || `sticker.${actualFormat}`
 
   let token: string
   try {
@@ -142,33 +135,33 @@ export async function sendSticker(input: SendStickerInput): Promise<SendStickerR
 
   let fileInfo = ''
   try {
-    const form = new FormData()
-    form.append('file_type', String(QQ_STICKER_FILE_TYPE))
     // srv_send_msg=false：只上传不自动发，拿到 file_info 后再自行控制 msg_id/msg_seq
-    form.append('srv_send_msg', 'false')
-    const buffer = bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength
-    ) as ArrayBuffer
-    form.append('file', new Blob([buffer], { type: STICKER_MIME[actualFormat] }), fileName)
+    // file_data 传 base64 字符串（不是 multipart 的 file 域）
+    const uploadBody = JSON.stringify({
+      file_type: QQ_STICKER_FILE_TYPE,
+      srv_send_msg: false,
+      file_data: bytes.toString('base64')
+    })
     const upload = await fetchWithTimeout(
       fetchImpl,
       `${apiBase}/v2/users/${encodeURIComponent(creds.openid)}/files`,
       {
         method: 'POST',
-        headers: { Authorization: `QQBot ${token}` },
-        body: form
+        headers: { Authorization: `QQBot ${token}`, 'Content-Type': 'application/json' },
+        body: uploadBody
       }
     )
     const uploaded = (await upload.json().catch(() => null)) as
-      | { file_info?: string; file_uuid?: string; message?: string }
+      | { file_info?: string; file_uuid?: string; message?: string; code?: number }
       | null
     fileInfo = uploaded?.file_info ?? uploaded?.file_uuid ?? ''
     if (!upload.ok || !fileInfo) {
+      const code = typeof uploaded?.code === 'number' ? `（code ${uploaded.code}）` : ''
+      const message = uploaded?.message ? `：${String(uploaded.message).slice(0, 120)}` : ''
       return {
         ok: false,
         reason: 'upload-failed',
-        detail: `HTTP ${upload.status}${uploaded?.message ? `：${uploaded.message}` : ''}`
+        detail: `HTTP ${upload.status}${code}${message}`
       }
     }
   } catch (error) {
@@ -201,13 +194,15 @@ export async function sendSticker(input: SendStickerInput): Promise<SendStickerR
       }
     )
     const sent = (await send.json().catch(() => null)) as
-      | { id?: string; message?: string }
+      | { id?: string; message?: string; code?: number }
       | null
     if (!send.ok) {
+      const code = typeof sent?.code === 'number' ? `（code ${sent.code}）` : ''
+      const message = sent?.message ? `：${String(sent.message).slice(0, 120)}` : ''
       return {
         ok: false,
         reason: 'send-failed',
-        detail: `HTTP ${send.status}${sent?.message ? `：${sent.message}` : ''}`,
+        detail: `HTTP ${send.status}${code}${message}`,
         fileInfo
       }
     }

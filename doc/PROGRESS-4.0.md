@@ -6906,3 +6906,42 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 契约先行对旧实现实测（`node test/sticker.accept.mjs`，改动 S6 后、实现改动前）：`sticker: 22/23 通过，失败 1`，唯一失败为 S6：`断言失败: 上传必须 JSON（不是 multipart/form-data） — 期望 "application/json"，实际 undefined`（旧实现仍发 `FormData`）；其余 S1–S5、S7–S23 全绿，证明红的原因精确落在被修正的错误断言上。实现提交后同命令实测 **23/23 全绿**，并另加行为级断言 `test/sticker-delivery.accept.mjs`（凭据发现/冷却回滚/目标消费/协议细节）。
 - 独立对抗核对（轻量级，纯测试断言+文档）发现并已逐条修正：P2-1 原说明把「断言文案写死 multipart」误写成「标题写死 multipart」→ 已改准确；P2-2 S6 漏锁上传 URL/openid/鉴权头/method 且 `Buffer.from(...).equals` 可能被畸形 base64 假绿、协议常量用实现常量自比 → 已补精确 URL、`POST`、`Authorization: QQBot `、`file_data` 字符串精确相等、`file_type/msg_type` 字面量断言与常量 1/7 断言；P2-3 正文「预期仅 S6 失败」与「实测」混用 → 已改为真实命令与实际 22/23 输出，并补实现后 23/23 实测。
 - 遵循 AGENTS.md §12：每个提交前自测与独立子代理审查记录见各提交正文；本批改动范围不含用户工作区中 `src/App.vue` 既有的「多 Agent 导航组顺序」未提交改动（保留在工作区，不纳入提交）。
+
+## 2026-12-28 · 表情包发送测试/主动补图修复（openid 运行期发现 + JSON file_data + 同会话目标 + 冷却计数）
+
+**背景**：用户点「表情包 → 发送测试」报 QQ 凭据不完整（appId/clientSecret/openid）；只读核查发现本机 appId/32 位 clientSecret 已配齐、缺的是 openid（渠道表单无此字段），而语音发送已有「App 凭据 + 最近 QQ 私聊会话发现 openid」回落，表情包两处直发却裸用 `deps.voice.creds()`；同时贴纸上传是 multipart（与实测 JSON file_data 冲突）、测试发送固定 openid 且收件人不可见、主动补图不继承文字实际目标且 `pickAndReserve`+`markUsed` 令 use 双加、失败占冷却。
+
+**实现**：
+- `voiceTarget.ts`：新增纯函数 `resolveQqC2cCreds`（配置完整凭据优先 / 指定目标 openid 优先 / App 凭据 + 最近 QQ 私聊会话发现 / 明确 missing-app-creds|missing-openid|conversation-read-failed，不抛异常）、`maskQqOpenid`（极短值不露完整）、`qqCredsErrorDetail`、`pickProactiveStickerOpenid`；保留 `pickQqVoiceOpenid` 语义不变。语音 `resolveVoiceCreds` 仍独立实现（未合并，已知漂移点，见边界）。
+- `stickerSender.ts`：上传改 JSON `file_data` base64（`Content-Type: application/json`、file_type=1、srv_send_msg=false）；错误 detail 带 HTTP 状态/QQ code/message 且不泄漏密钥；删除 FormData/fileName 路径。
+- `stickerStore.ts`：`pickAndReserve` 只占冷却（不在此加 use），返回 `previousCooldownUntil`；`releaseReservation` CAS 后**推进 lastUsedAt + 写 10 分钟退避（不计 use）**，防止坏图/反复失败图永远优先、其它贴纸饿死或超时后立刻重发；`markUsed` 用 `max(cooldown, lastUsedAt+10min)` 不缩短新冷却；新增通道 `character:stickers:sendTarget`。
+- `proactiveSender.ts`：`send` 开始清空旧目标、成功才记录实际 `ProactiveTarget`（QQ 直发/CLI 均记录，失败/跳过为空）；新增单次消费 `consumeLastDeliveredTarget(maxAgeMs)`（120s 过期；测试可注入 now）；新增 `readConversationsFromDbStrict`（失败原因 node-missing/read-failed/parse-failed；`db-missing` 视为「还没聊过」正常空会话），旧 `readConversationsFromDb` 委托它并保持失败回空数组。
+- `wiring.ts`：提出 `voiceAgentDbPath`、`resolveStickerCreds`（读会话走严格接口，失败抛给纯函数报 conversation-read-failed）；主动补图消费文字实际目标，用 `pickProactiveStickerOpenid` 仅接受 `qqbot + direct` 同 openid（不再落到配置固定 openid/其它渠道）；自定义 `deps.sendProactive` 不提供实际目标时日志明确说明并跳过（不静默）；失败 `releaseReservation`、成功 `markUsed` 只 +1；手动测试失败细分 no-creds/missing-openid/conversation-read-failed 并返回遮罩 `targetPreview`；`pickForMood` 预览失败同样退避、成功 `markUsed`；新增 `sendTarget` 查询。
+- `ipc.ts` / `preload/index.ts` / `CharacterPage.vue`：新增 sendTarget 查询与提示（`发送测试目标：QQ 私聊 xxxx…xxxx`），失败文案区分 App 凭据 / 无会话 / 读会话失败；查询失败显示「暂时无法读取」不再停在「读取中…」；成功 toast 带遮罩目标。
+- 验收：新增 `test/sticker-delivery.accept.mjs`（D1 凭据解析+主动目标判定 / D2 遮罩与文案（含极短值） / D3 发送器 JSON+错误 / D4 冷却占用-失败退避轮换-计数 / D5 CAS 真场景 / D6 主动目标消费（含生产 QQ sendDirect 分支） / D7 接线锁 / D8 严格/兼容读取器），注册进 run-all；S6 契约断言已于前一提交单独修正。
+
+**自测**：
+- `typecheck:node`、`typecheck:web` 0 错；`check:boundary`、`check:style-tokens` 通过。
+- `test/sticker.accept.mjs` 23/23；`test/sticker-delivery.accept.mjs` 8/8；`test/character.core.accept.mjs` 117/117（C93/C97/C101 既有锁未破；本提交不含后续批次的清理路径变更）。
+- 仅静态/本地 mock，未向真实 QQ 发送任何消息；真实 QQ 主动消息额度/权限环境未真机验证（已知边界）。
+
+**已知边界**：
+- 真实 QQ JSON `file_data` 兼容性依据是项目语音实测口径与官方 qqbot-nodejs SDK 同款请求体，测试不连真实 QQ；上传/发送失败 reason 与 detail 透出到 UI，但不自动重试。
+- 手动「发送测试」仍是 QQ C2C 主动消息（无 msg_id，受 QQ 主动消息额度/权限约束）；目标优先用配置里的完整凭据（含 openid），否则从 feiyu 会话库最近 QQ 私聊发现 openid（32 位只展示前 4 后 4）；暂不支持在 UI 选择多账号/群目标；读会话失败报 conversation-read-failed（不再误报缺 openid）。
+- 失败不记 use，但推进 lastUsedAt 并退避 10 分钟（与现有冷却一致）；超时但 QQ 实际已收到的模糊失败会延后 10 分钟再重试，避免立刻重复发同一张。
+- 语音 `resolveVoiceCreds` 仍保留独立实现（复用 `pickQqVoiceOpenid`），未与 `resolveQqC2cCreds` 合并；读会话失败在语音路径仍可能表现为 missing-openid（既有行为，未在本批扩大改动）。
+- 主动补图只在刚成功外发文字的同一 QQ 私聊会话触发（非 QQ、群聊、非 direct、无目标一律不发）；冷却/使用计数在主进程内串行，跨进程（网关工具）另有独立状态（后续批次）。
+
+**对抗审查（Batch B，agent-4）**：独立只读子代理在冻结 worktree（base 27fd477 + 11 文件 patch）审查并要求修改：
+- P1 失败回滚导致坏贴纸永远主导挑选（use 不加、lastUsedAt 不动、冷却回 0）→ 属实已修：失败推进 lastUsedAt + 10 分钟退避（不计 use），新增双贴纸失败轮换断言；插件 `feiyu-sticker` 后续同样处理。
+- P2-1 D5 假绿（markUsed 后 sanitize 按 lastUsedAt 回填掩盖无 CAS）→ 属实已修：改测「第一次失败退避 → 第二次新占用（冷却更大且 lastUsedAt 未变）→ 旧回滚迟到」，并改用 lastUsedAt 断言，删 CAS 会红。
+- P2-2 D6 未覆盖生产 QQ sendDirect 分支 → 属实已修：补 sendDirect 成功记录/失败清空/单次消费断言。
+- P2-3 D7 仅字符串锁 → 属实已修：提取纯函数 `pickProactiveStickerOpenid` 并行为断言（C2C/群/飞书/空），接线锁改为查实际调用链与 `creds: credsResolution.creds`、自定义 sendProactive 告警、严格读取器。
+- P2-4 极短 openid 遮罩泄漏完整值 → 属实已修：≤4 位返回 `***`、5–8 位只露 1 位。
+- P2-5 注入 `deps.sendProactive` 时补图静默禁用 → 属实已修：明确日志告警一次 + 边界注释。
+- P2-6 目标查询 catch 置 null 导致一直「读取中…」→ 属实已修：catch 置 `query-failed` 并显示「暂时无法读取」。
+- P2-7 读会话失败与无会话都报 missing-openid → 属实已修：新增严格读取器，读失败报 `conversation-read-failed` + 独立 UI 文案（语音路径未合并，登记边界）。
+- P2-8 文档/注释与实现不符 → 属实已修：本 PROGRESS 手动目标描述改为「配置完整凭据优先，否则会话发现」；`voiceTarget.ts` 头注释明确语音未合并。
+- 前提不成立（不接受修改）：32 位 secret 门槛在生产输入（characterHost）已过滤、群聊不会被当私聊（direct + c2c 双重校验）、JSON `file_data` 与实测/SDK 一致、`markUsed` max 不破 S13、`sendTarget` 为只读查询。
+- 首次执行副本结果：sticker 23/23、sticker-delivery 7/7、character.core 117/117、双 typecheck 0；修订后 reviewer 复核。
+- 第二轮复核确认 P1/P2-1~6/P2-8 已解决；新发现 P2：`readConversationsFromDbStrict` 把 `db-missing` 当读取失败（新用户首次会被误导重试）→ 已修：`db-missing` 返回 ok+空会话映射 `missing-openid`，仅 node-missing/read-failed/parse-failed 报 `conversation-read-failed`；D8 增补 db-missing→missing-openid 断言，D1 补「有目标 openid 不读会话」，UI/注释文案同步。

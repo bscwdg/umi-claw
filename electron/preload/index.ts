@@ -1492,7 +1492,17 @@ const api = {
           id?: string
           name?: string
           messageId?: string
+          targetPreview?: string
         }>('character:stickers:send', target),
+      /** 发送测试当前目标（最近 QQ 私聊会话，openid 已遮罩） */
+      sendTarget: () =>
+        call<{
+          ok: boolean
+          targetPreview?: string
+          source?: string | null
+          reason?: string
+          detail?: string
+        }>('character:stickers:sendTarget'),
       /** 聊天回复按心情自动配图：宿主按 settings.stickers.enabled 与 10 分钟冷却挑选，无合适图返回 null */
       mood: (mood: string, replyId?: string) =>
         call<{ dataUrl: string | null; thumbnail: boolean; name: string } | null>(

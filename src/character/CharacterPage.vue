@@ -860,6 +860,7 @@
         文字主动消息送达后约五分之一会按当下情绪补一张表情包；应用内聊天回复也会按心情自动配 1 张（每轮最多 1 张、同图 10 分钟冷却，可在设置关闭）。
         这里也可以「发送测试」直接验证 QQ 发图链路。
       </p>
+      <p class="hint">{{ stickerTargetHint }}</p>
       <div class="row">
         <button class="btn" :disabled="busy || stickersBusy" @click="pickStickers">导入表情包</button>
         <span class="hint">共 {{ stickerList.length }} / 200 张</span>
@@ -2303,10 +2304,38 @@ const stickerList = ref<StickerView[]>([])
 const stickerPreviews = ref<Record<string, string>>({})
 const stickersBusy = ref(false)
 const stickersHint = ref('')
+/** 发送测试当前目标提示（宿主只返回遮罩后的 openid） */
+interface StickerSendTargetView {
+  ok: boolean
+  targetPreview?: string
+  source?: string | null
+  reason?: string
+  detail?: string
+}
+const stickerSendTarget = ref<StickerSendTargetView | null>(null)
+const stickerTargetHint = computed(() => {
+  const t = stickerSendTarget.value
+  if (!t) return '发送测试目标：读取中…（发到最近一次 QQ 私聊会话，属于主动消息）'
+  if (t.ok && t.targetPreview) {
+    return `发送测试目标：QQ 私聊 ${t.targetPreview}（主动消息；发送成功后才计使用次数）`
+  }
+  if (t.reason === 'missing-openid') {
+    return '发送测试目标：暂未发现 QQ 私聊会话——先在 QQ 私聊给大肥鱼发一句话'
+  }
+  if (t.reason === 'conversation-read-failed') {
+    return '发送测试目标：读取 QQ 会话记录失败（运行时或会话库异常），请稍后刷新重试'
+  }
+  if (t.reason === 'query-failed') {
+    return '发送测试目标：暂时无法读取（稍后刷新重试）'
+  }
+  return '发送测试目标：QQ 应用凭据未配置——请到「连接自检」→ 外部渠道填写 QQ 机器人 AppID / AppSecret'
+})
 /** 一次最多给多少张拉缩略图：再多就只显示占位（页面不是图库，别把主进程读图拖慢） */
 const STICKER_PREVIEW_LIMIT = 60
 const STICKER_SEND_REASON: Record<string, string> = {
-  'no-creds': 'QQ 凭据未配置：先到「连接自检」→ 外部渠道配置 QQ 机器人',
+  'no-creds': 'QQ 应用凭据未配置：先到「连接自检」→ 外部渠道填写 QQ 机器人 AppID / AppSecret',
+  'missing-openid': '还没有发现 QQ 私聊会话：先在 QQ 私聊给大肥鱼发一句话',
+  'conversation-read-failed': '读取 QQ 会话记录失败（运行时或会话库异常），请稍后重试',
   'sticker-not-found': '找不到这张表情包（可能已被删除）',
   'sticker-disabled': '这张表情包未启用，先勾选「启用」',
   'file-missing': '表情包文件丢失（可能被手动删除，建议重新导入）',
@@ -2331,6 +2360,7 @@ function toStickerView(record: {
 }
 
 async function refreshStickers(): Promise<void> {
+  void refreshStickerSendTarget()
   try {
     const list = await window.api.character.stickers.list()
     stickerList.value = list.map((record) => toStickerView(record))
@@ -2353,6 +2383,16 @@ async function refreshStickers(): Promise<void> {
   } catch {
     stickerList.value = []
     stickerPreviews.value = {}
+  }
+}
+
+/** 查询发送测试当前目标（只读；查询失败显示「暂时无法读取」而不是停在读取中） */
+async function refreshStickerSendTarget(): Promise<void> {
+  try {
+    stickerSendTarget.value = await window.api.character.stickers.sendTarget()
+  } catch {
+    // 查询本身失败：显示「暂时无法读取」而不是永远停在「读取中…」
+    stickerSendTarget.value = { ok: false, reason: 'query-failed' }
   }
 }
 
@@ -2440,7 +2480,12 @@ async function sendSticker(item: StickerView): Promise<void> {
     try {
       const result = await window.api.character.stickers.send({ id: item.id })
       if (result.ok) {
-        showToast(`已发送「${item.name}」到 QQ`)
+        showToast(
+          result.targetPreview
+            ? `已发送「${item.name}」到 QQ 私聊（${result.targetPreview}）`
+            : `已发送「${item.name}」到 QQ`
+        )
+        void refreshStickerSendTarget()
         await refreshStickers()
         return
       }

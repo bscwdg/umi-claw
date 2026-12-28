@@ -102,6 +102,8 @@ export interface CharacterIpcDeps {
     update: (payload: unknown) => Promise<unknown>
     delete: (id: string) => Promise<unknown>
     send: (target: unknown) => Promise<unknown>
+    /** 发送测试当前目标（只读查询，不发送） */
+    sendTarget?: () => Promise<unknown>
     /** 聊天回复按心情挑一张（宿主侧已判 settings.stickers.enabled 与 10 分钟冷却）；无合适图返回 null */
     pickForMood: (mood: string, replyId?: string) => Promise<unknown>
   }
@@ -620,6 +622,14 @@ export function registerCharacterIpc(
       | null
     if (!target) return null
     return { ...buildStickerPreview(target), name: target.name ?? '' }
+  })
+  // 发送目标提示：只查最近 QQ 私聊会话，不发消息
+  handle(CHARACTER_STICKER_CHANNELS.sendTarget, () => {
+    const stickers = requireStickers()
+    if (typeof stickers.sendTarget !== 'function') {
+      return { ok: false, reason: 'no-creds', detail: '表情包发送目标查询未接线' }
+    }
+    return stickers.sendTarget()
   })
 
   // ── 用户主动消息语料库：内置只读 + 用户语料查看/导入/删除 ──

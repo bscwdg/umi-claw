@@ -29,6 +29,8 @@ export interface ProactiveSenderOptions {
   runner: CliRunner
   agentId?: string
   logger?: (message: string) => void
+  /** 测试注入时钟（判断最近一次外发目标的时效） */
+  now?: () => number
   /** 测试注入：默认读 feiyu 的 agent 库（channels = 已绑定渠道，只查这些） */
   readConversations?: (
     agentId: string,
@@ -43,32 +45,48 @@ export interface ProactiveSenderOptions {
 export interface ProactiveSender {
   /** 发送一条主动消息；false = 没发出去（调用方降级气泡） */
   send(text: string, conversationId?: string): Promise<boolean>
+  /**
+   * 单次消费「最近一次成功外发的实际目标」；供主动补图/后续联动发到同一个会话。
+   * 每次 send 开始都会清空旧目标（失败后不会拿到上一次的目标），超时或没有目标返回 null。
+   */
+  consumeLastDeliveredTarget(maxAgeMs?: number): ProactiveTarget | null
 }
 
 /** 每个渠道取最近多少条：按渠道分别查，避免「全局 LIMIT」把绑定渠道的会话挤掉 */
 const CONVERSATION_LIMIT = 20
 
-/** SQLite 只读读取：只取渠道/目标/类型/时间/账号/线程，不取消息正文 */
-export function readConversationsFromDb(
+export interface ReadConversationsResult {
+  ok: boolean
+  conversations: ProactiveConversation[]
+  reason?: 'node-missing' | 'read-failed' | 'parse-failed'
+}
+
+/**
+ * SQLite 只读读取（带失败原因）：只取渠道/目标/类型/时间/账号/线程，不取消息正文。
+ * 供需要区分「没有会话」与「读取失败」的调用方使用（如表情包凭据解析）；不抛异常。
+ */
+export function readConversationsFromDbStrict(
   nodePath: string,
   dbPath: string,
   channels: readonly string[],
   logger: (message: string) => void,
   label = '主动消息'
-): Promise<ProactiveConversation[]> {
+): Promise<ReadConversationsResult> {
   return new Promise((resolve) => {
     if (!channels.length) {
-      resolve([])
+      resolve({ ok: true, conversations: [] })
       return
     }
     if (!existsSync(nodePath)) {
       logger(`[character] ${label}读会话失败：便携 Node 不存在`)
-      resolve([])
+      resolve({ ok: false, conversations: [], reason: 'node-missing' })
       return
     }
     if (!existsSync(dbPath)) {
-      logger(`[character] ${label}读会话失败：agent 会话库不存在（她还没在外部渠道说过话）`)
-      resolve([])
+      logger(`[character] ${label}尚无外部会话：agent 会话库不存在（她还没在外部渠道说过话）`)
+      // 会话库不存在 = 她还没在外部渠道说过话（正常初始态），不是读取错误：
+      // 返回 ok+空会话，让上层走 missing-openid 的「先私聊发一句」指引，而不是报读失败让用户反复重试
+      resolve({ ok: true, conversations: [] })
       return
     }
     const script = [
@@ -97,7 +115,7 @@ export function readConversationsFromDb(
       (error, stdout) => {
         if (error) {
           logger(`[character] ${label}读会话失败：会话库无法只读打开（可能被占用或表结构不符）`)
-          resolve([])
+          resolve({ ok: false, conversations: [], reason: 'read-failed' })
           return
         }
         try {
@@ -120,19 +138,34 @@ export function readConversationsFromDb(
               ...(threadId ? { threadId } : {})
             })
           }
-          resolve(out)
+          resolve({ ok: true, conversations: out })
         } catch {
           logger(`[character] ${label}读会话失败：会话库返回内容无法解析`)
-          resolve([])
+          resolve({ ok: false, conversations: [], reason: 'parse-failed' })
         }
       }
     )
   })
 }
 
+/** 兼容旧调用方：失败按空会话返回（不暴露失败原因）；需要区分时用 readConversationsFromDbStrict */
+export async function readConversationsFromDb(
+  nodePath: string,
+  dbPath: string,
+  channels: readonly string[],
+  logger: (message: string) => void,
+  label = '主动消息'
+): Promise<ProactiveConversation[]> {
+  const result = await readConversationsFromDbStrict(nodePath, dbPath, channels, logger, label)
+  return result.conversations
+}
+
 export function createProactiveSender(options: ProactiveSenderOptions): ProactiveSender {
   const agentId = options.agentId ?? CHARACTER_AGENT_ID
   const logger = options.logger ?? (() => undefined)
+  const now = options.now ?? (() => Date.now())
+  /** 最近一次文字成功外发的目标（单次消费，避免补图/后续动作发错会话） */
+  let lastDelivered: { target: ProactiveTarget; at: number } | null = null
   const dbPath = join(
     options.dataDir,
     'config',
@@ -171,6 +204,8 @@ export function createProactiveSender(options: ProactiveSenderOptions): Proactiv
 
   return {
     async send(text: string, conversationId?: string): Promise<boolean> {
+      // 新一轮发送先清旧目标：任何分支失败/跳过都不会让调用方拿到上一次的成功目标
+      lastDelivered = null
       const message = text.trim()
       if (!message) return false
       const channels = await boundChannels()
@@ -197,6 +232,7 @@ export function createProactiveSender(options: ProactiveSenderOptions): Proactiv
       if (target.channel === 'qqbot' && options.sendDirect) {
         const sent = await options.sendDirect(target, message)
         if (!sent) logger('[character] 主动消息 QQ 直发失败（CLI 不支持 qqbot，不重试）')
+        else lastDelivered = { target, at: now() }
         return sent
       }
       const args = [
@@ -217,7 +253,18 @@ export function createProactiveSender(options: ProactiveSenderOptions): Proactiv
         logger(`[character] 主动消息外发失败（exit ${result.code}）`)
         return false
       }
+      lastDelivered = { target, at: now() }
       return true
+    },
+
+    consumeLastDeliveredTarget(maxAgeMs = 120_000): ProactiveTarget | null {
+      const entry = lastDelivered
+      lastDelivered = null
+      if (!entry) return null
+      const limit = Number.isFinite(maxAgeMs) && maxAgeMs >= 0 ? maxAgeMs : 120_000
+      const age = now() - entry.at
+      if (age < 0 || age > limit) return null
+      return entry.target
     }
   }
 }

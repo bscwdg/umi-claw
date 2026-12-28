@@ -193,6 +193,8 @@ const ACCEPT = [
   // 5.0：大肥鱼统一资料包（人格/知识/主动消息/记忆 一键导入导出 + zip-slip/上限）
   ['character-pack', 'test/character-pack.accept.mjs'],
   ['sticker', 'test/sticker.accept.mjs'],
+  // 表情包 QQ 发送链路行为（凭据发现/冷却回滚/目标消费/JSON file_data）
+  ['sticker-delivery', 'test/sticker-delivery.accept.mjs'],
   ['plugin', 'test/plugin.accept.mjs'],
   // 5.0：失败插件重试编排（pluginRetry：单飞 / dispose 后复核 / afterEnable 失败隔离）
   ['plugin-retry', 'test/plugin-retry.accept.mjs'],
