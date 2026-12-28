@@ -7041,4 +7041,32 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **红/绿（断言先行）**：契约提交后、实现前，`pet-dock` 与 `character-appearance` A36 红；实现提交后转绿（见提交信息/自测）。
 
-**实现/自测/审查**：见实现提交与下方追加。
+**实现**：
+- `src/App.vue`：删除旧紧凑触发条、Teleport 三按钮浮层、`usePetQuickFlyout` 接线/生命周期清理与侧栏 `quickCharacterInteract`（摸/喂仍保留在桌宠窗与大肥鱼页）；新增 `.pet-dock`（`v-if="characterNavKnown && characterNavEnabled && !characterPetVisible"`）：按钮 `btn btn-sm pet-dock-trigger`，内含 `pet-dock-tip`「放她自由」+ `PET_PORTRAIT_URL` 立绘 20px；点击复用 `toggleCharacterPetVisible`（收起态下即显示桌宠），busy 期间禁用。
+- 样式：`.pet-dock` 右对齐 + `overflow:hidden`；按钮默认 `translateX(var(--space-4))` 只从侧栏右缘探出小半（露出侧边）；悬停/`:focus-visible` 滑回并显 `--bg-elevated` 底与 `--border-muted` 边框；提示默认 `max-width:0/opacity:0`，悬停/聚焦展开 96px；全部走 token、不覆写按钮尺寸、无静态 style/Teleport。
+- 删除 `src/character/petQuickFlyout.ts`（旧方案 B 状态机已无引用）。
+
+**自测**：
+- `typecheck:node`/`typecheck:web` 0 错；`typecheck:vue` 42<52；`check:boundary`、`check:style-tokens` 通过；`npm run build` 通过。
+- `test/pet-dock.accept.mjs` 4/4；`test/character-appearance.accept.mjs` 38/38（A36 新契约通过）；`test/ui.accept.mjs` 62/62；`test/theme-contrast.accept.mjs` 9/9。
+- dev 真机 CDP（脚本 D:\t-petdock-live\cdp-dock.mjs，主窗 9222；隐藏/最小化用 `Page.setWebLifecycleState active`+`Emulation.setFocusEmulationEnabled` 让真实鼠标可达；只操作大肥鱼页显示/收起按钮与侧边小角色，不动摸/喂）：**7/7 PASS**——初始显示态 `.pet-dock`=0/旧 `.pet-quick`=0；大肥鱼页点击「收起桌宠」→ 小角色出现、立绘加载、提示默认 opacity=0/宽 0、按钮右移 16px 且右缘被 dock 裁掉（露出侧边）；真实鼠标悬停 → 提示 opacity=1/宽 48px、按钮滑回原位、底色非透明；移开 → 提示收起、按钮回 +16px；再次悬停真实点击 → 桌宠重新显示、入口消失；结束恢复初始状态。截图 D:\t-petdock-live\dock-rest.png（收起态探出）、dock-hover.png（悬停「放她自由」）、dock-shown.png（显示态无入口）。
+
+**已知边界**：
+- 悬停/滑出为纯 CSS（`:hover`/`:focus-visible`），无 JS 计时器；live 真机仅用真实鼠标验证，触屏/键盘未真机实测（按原生 button + focus-visible 设计，触屏点击应直接显示桌宠）。
+- 桌宠显示时侧栏不再提供「收起」入口；收起仍可用桌宠窗「收」按钮或大肥鱼页头「收起桌宠」（测试锁定两者保留）。
+- 收起态小角色固定使用内建立绘 `PET_PORTRAIT_URL`，不跟随自定义形象/六态；底部整行是悬停热区（好点中）；`.pet-dock` 的 `overflow:hidden` 会裁掉 focus ring 右/下外扩（非阻断，键盘聚焦仍会滑出提示）。
+- 定位是用户原话「变小放在这里、露出一个侧边」的取舍：rest 在侧栏右缘探出约 20px 立绘的 80%（右缘略裁）；若希望只露更窄的侧边，可调 `--space-4`→`--space-5/6`。
+- 仅主壳侧栏；未跑全量 accept/electron-builder。
+
+**对抗审查（实现，agent-5）**：独立只读子代理在冻结副本（base `dc681db` + 3 文件）复核，结论 **无问题（可提交）**：
+- 用户语义：显示态 `.pet-dock`=0/旧 `.pet-quick`=0；收起态 20px 立绘在右缘探出、悬停/聚焦滑出「放她自由」、点击复用 `toggleCharacterPetVisible`；核对三张真机截图与描述一致。
+- 回归/死代码：`petQuickFlyout.ts` 已删；`src/plugins/scripts/test` 无 `petQuick*`/`quickCharacterInteract`/`source:'sidebar'` 生产残留；A36 与 D1-D4 覆盖；页面/桌宠窗收起保留；`watch`/cleanup 正常。
+- 门禁：U38/U39/U47/U48、style-tokens、boundary、theme 9/9、typecheck:web 0、typecheck:vue 42<52；无静态 style/裸色/rem/裸圆角/覆写 `.popover`；不覆写按钮字号/行高。
+- 变异：10 个变异全部红（删 `!characterPetVisible`、删 `@click`、删 CSS hover 滑出、恢复 `petQuickFlyout.ts`、删 disabled、换回旧 handler、删 `overflow:hidden`、`translateX(0)`、提示常显、删 aria-label）。
+- 非阻断观察处置：
+  1) hover 整行热区偏宽 → 接受：底部整行可触发滑出，热区更大更好点中；不改已审契约值。
+  2) rest 立绘只被裁约 5px（视觉基本完整）→ 接受为当前取舍；若用户要更窄“侧边”再调 `--space-4`→`--space-5/6`（已在边界注明）。
+  3) `.pet-dock overflow:hidden` 裁掉 focus ring 右/下外扩 → 接受（非阻断，键盘聚焦仍滑出并显示提示）。
+  4) 触屏/键盘未真机验证 → 属实→已写入边界（live 仅真实鼠标）。
+  5) 自定义形象不跟随（固定 `PET_PORTRAIT_URL`）→ 属实→已登记边界。
+  6) 键盘失败路径焦点（settings.set 失败后焦点落 body）→ 接受为非阻断低概率（成功路径 dock 移除无残留，失败有错误 toast）。

@@ -82,34 +82,22 @@
           </template>
         </nav>
 
-        <!-- 桌宠全局快捷入口：只在大肥鱼启用时出现；显示/收起与互动都走角色 API -->
-        <!-- 方案 B：侧栏只留一行紧凑触发条，鼠标悬停/点击后在浮层显示三个操作按钮（浮层 Teleport 避免侧栏 overflow 裁剪） -->
+        <!-- 桌宠收起后的侧边小角色：显示中整块不渲染；收起后只从侧栏右缘探出小半，
+             鼠标悬停/键盘聚焦滑出「放她自由」，点击即可重新显示桌宠 -->
         <div
-          v-if="characterNavKnown && characterNavEnabled"
-          ref="petQuickRootRef"
-          class="pet-quick"
-          aria-label="桌宠快捷操作"
-          @mouseenter="onPetQuickTriggerEnter"
-          @mouseleave="onPetQuickTriggerLeave"
+          v-if="characterNavKnown && characterNavEnabled && !characterPetVisible"
+          class="pet-dock"
         >
-          <div class="pet-quick-head">
-            <button
-              ref="petQuickTriggerRef"
-              type="button"
-              class="btn btn-icon btn-sm pet-quick-trigger"
-              aria-label="大肥鱼桌宠快捷操作"
-              aria-controls="pet-quick-flyout"
-              :aria-expanded="petQuickFlyoutVisible"
-              :title="petQuickTriggerTitle"
-              @click="togglePetQuickPin"
-            >
-              <span aria-hidden="true">🐟</span>
-            </button>
-            <router-link to="/character" class="pet-quick-title" title="打开大肥鱼">大肥鱼桌宠</router-link>
-            <span class="pet-quick-state" :class="{ off: !characterPetVisible }">
-              {{ characterPetVisible ? '显示中' : '已收起' }}
-            </span>
-          </div>
+          <button
+            type="button"
+            class="btn btn-sm pet-dock-trigger"
+            aria-label="放她自由：显示大肥鱼桌宠"
+            :disabled="characterQuickBusy"
+            @click="toggleCharacterPetVisible"
+          >
+            <span class="pet-dock-tip" aria-hidden="true">放她自由</span>
+            <img class="pet-dock-portrait" :src="PET_PORTRAIT_URL" alt="" draggable="false" />
+          </button>
         </div>
 
         <!-- 底部信息 -->
@@ -212,52 +200,6 @@
       @step="approvalsStore.stepDialog($event)"
     />
 
-    <!-- 侧栏桌宠快捷操作浮层：脱离侧栏 overflow:hidden 裁剪，悬停显示、移出延时收起 -->
-    <Teleport to="body">
-      <div
-        v-if="petQuickFlyoutVisible"
-        id="pet-quick-flyout"
-        ref="petQuickPopoverRef"
-        class="popover pet-quick-flyout"
-        role="group"
-        aria-label="桌宠快捷操作"
-        :style="petQuickFlyoutStyle"
-        @mouseenter="cancelPetQuickClose"
-        @mouseleave="schedulePetQuickClose"
-        @focusin="cancelPetQuickClose"
-        @focusout="onPetQuickFocusOut"
-      >
-        <div class="pet-quick-actions">
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="characterQuickBusy"
-            :title="characterPetVisible ? '收起桌宠' : '显示桌宠'"
-            @click="toggleCharacterPetVisible"
-          >
-            {{ characterPetVisible ? '收起' : '显示' }}
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="characterQuickBusy || !characterPetVisible"
-            :title="characterPetVisible ? '摸摸头' : '先显示桌宠'"
-            @click="quickCharacterInteract('pat')"
-          >
-            摸
-          </button>
-          <button
-            class="btn btn-sm"
-            type="button"
-            :disabled="characterQuickBusy || !characterPetVisible"
-            :title="characterPetVisible ? '投喂' : '先显示桌宠'"
-            @click="quickCharacterInteract('feed')"
-          >
-            喂
-          </button>
-        </div>
-      </div>
-    </Teleport>
   </div>
 </template>
 
@@ -277,7 +219,7 @@ import UserAgreementModal from '@/views/components/UserAgreementModal.vue'
 import WizardModal from '@/views/components/WizardModal.vue'
 import { wizardVisible } from '@/composables/useWizardGate'
 import { useToast } from '@/composables/useToast'
-import { usePetQuickFlyout } from '@/character/petQuickFlyout'
+import { PET_PORTRAIT_URL } from '@/character/pet/assets'
 import {
   buildRuntimeProbeBanner,
   type RuntimeProbeBannerView
@@ -432,28 +374,6 @@ const characterNavKnown = ref(false)
 const characterNavEnabled = ref(true)
 const characterPetVisible = ref(false)
 const characterQuickBusy = ref(false)
-// 侧栏桌宠快捷操作（方案 B）：紧凑触发条 + 悬停/点击浮出按钮；状态机在 petQuickFlyout.ts（可行为测试）
-const {
-  rootRef: petQuickRootRef,
-  triggerRef: petQuickTriggerRef,
-  popoverRef: petQuickPopoverRef,
-  visible: petQuickFlyoutVisible,
-  flyoutStyle: petQuickFlyoutStyle,
-  triggerTitle: petQuickTriggerTitle,
-  onTriggerEnter: onPetQuickTriggerEnter,
-  onTriggerLeave: onPetQuickTriggerLeave,
-  onFlyoutEnter: cancelPetQuickClose,
-  onFlyoutLeave: schedulePetQuickClose,
-  onFlyoutFocusOut: onPetQuickFocusOut,
-  onTriggerClick: togglePetQuickPin,
-  onRouteChange: onPetQuickRouteChange,
-  attach: attachPetQuickGlobals,
-  dispose: disposePetQuickFlyout,
-  restoreFocusIfLost: restorePetQuickFocusIfLost
-} = usePetQuickFlyout({
-  petVisible: characterPetVisible,
-  busy: characterQuickBusy
-})
 const navGroups = computed(() => [
   // 工作域导航由 plugins/work/renderer.ts 贡献（Phase 2 装箱）
 
@@ -508,7 +428,6 @@ let closeCleanup: (() => void) | null = null
 let autoSpeakCleanup: (() => void) | null = null
 let characterCleanup: (() => void) | null = null
 let characterNavCleanup: (() => void) | null = null
-let petQuickCleanup: (() => void) | null = null
 let approvalPushCleanup: (() => void) | null = null
 let approvalOpenCleanup: (() => void) | null = null
 
@@ -547,20 +466,6 @@ async function toggleCharacterPetVisible(): Promise<void> {
     showToast(`桌宠操作失败：${(e as Error)?.message ?? e}`, 'error')
   } finally {
     characterQuickBusy.value = false
-    restorePetQuickFocusIfLost()
-  }
-}
-
-async function quickCharacterInteract(kind: 'pat' | 'feed'): Promise<void> {
-  if (characterQuickBusy.value || !characterNavEnabled.value) return
-  characterQuickBusy.value = true
-  try {
-    await api.character.interact({ kind, source: 'sidebar' })
-  } catch (e) {
-    showToast(`互动失败：${(e as Error)?.message ?? e}`, 'error')
-  } finally {
-    characterQuickBusy.value = false
-    restorePetQuickFocusIfLost()
   }
 }
 
@@ -657,18 +562,6 @@ onMounted(async () => {
     window.removeEventListener('focus', onFocusRefresh)
     characterNavCleanup = null
   }
-  // 侧栏桌宠快捷操作浮层：只在主壳注册全局关闭/定位监听（桌宠窗不挂）
-  const detachPetQuickGlobals = attachPetQuickGlobals()
-  const stopPetQuickRouteWatch = watch(
-    () => route.path,
-    () => onPetQuickRouteChange()
-  )
-  petQuickCleanup = () => {
-    detachPetQuickGlobals()
-    disposePetQuickFlyout()
-    stopPetQuickRouteWatch()
-    petQuickCleanup = null
-  }
   // §八 Day1：首启先过用户协议（阻断式，只出现一次）。
   // 不 await：弹窗在状态回来后自己弹，绝不阻塞应用启动（硬规则 17）。
   void ensureFirstRunWizard()
@@ -722,7 +615,6 @@ onUnmounted(() => {
   autoSpeakCleanup?.()
   characterCleanup?.()
   characterNavCleanup?.()
-  petQuickCleanup?.()
   approvalPushCleanup?.()
   approvalOpenCleanup?.()
 })
@@ -963,72 +855,62 @@ async function onAgreementAgreed(): Promise<void> {
   justify-content: space-between;
 }
 
-.pet-quick {
-  border-top: 1px solid var(--border-muted);
-  padding-top: var(--space-2);
+/* 桌宠收起后的侧边小角色：显示中整块不渲染；收起时从侧栏右缘探出小半，
+   悬停/键盘聚焦滑出并显示「放她自由」，点击显示桌宠。 */
+.pet-dock {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.pet-quick-head {
-  display: flex;
+  justify-content: flex-end;
   align-items: center;
-  gap: var(--space-2);
-}
-
-.pet-quick-trigger {
-  flex-shrink: 0;
-}
-
-.pet-quick-title {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  text-decoration: none;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-muted);
 }
 
-.pet-quick-title:hover {
-  color: var(--text-primary);
+.pet-dock-trigger {
+  gap: 0;
+  background: transparent;
+  border-color: transparent;
+  transform: translateX(var(--space-4));
+  transition:
+    transform var(--duration-normal) var(--ease-out),
+    gap var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
 }
 
-.pet-quick-state {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
-.pet-quick-state.off {
-  color: var(--warning);
-}
-
-.pet-quick-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.pet-quick-actions .btn {
-  flex: 1;
-}
-
-.pet-quick-flyout {
-  width: 192px;
+.pet-dock:hover .pet-dock-trigger,
+.pet-dock-trigger:focus-visible {
   gap: var(--space-1);
+  background: var(--bg-elevated);
+  border-color: var(--border-muted);
+  transform: translateX(0);
 }
 
-/* 浮层与触发条之间的透明鼠标桥：鼠标从侧栏移到按钮上时不因空隙触发 mouseleave */
-.pet-quick-flyout::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: calc(-1 * var(--space-2));
-  height: var(--space-2);
+.pet-dock-tip {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  transition:
+    max-width var(--duration-normal) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
+}
+
+.pet-dock:hover .pet-dock-tip,
+.pet-dock-trigger:focus-visible .pet-dock-tip {
+  max-width: 96px;
+  opacity: 1;
+}
+
+.pet-dock-portrait {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  flex-shrink: 0;
+  pointer-events: none;
 }
 
 /* Content */
