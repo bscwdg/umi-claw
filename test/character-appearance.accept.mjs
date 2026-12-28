@@ -4,10 +4,10 @@
 // 六态槽位、情绪上限、魔数/大小/格式校验、旧单张形象兼容（双向）、pack.json 坏数据降级、
 // 路径穿越/原型键/非法槽位拒绝、删槽位原子性、懒加载预览、动作/行为采样与 IPC/preload/UI 接线锁；
 // A19-A24 覆盖 Codex V1/V2 宠物包校验/存储/当前包/帧表/优先级/失败回退与删除全部行为清理；
-// A25-A37 覆盖窗口拖拽/落下回弹/自动散步纯物理、控制器移动/夹取、指针事件链、
+// A25-A38 覆盖窗口拖拽/落下回弹/自动散步纯物理、控制器移动/夹取、指针事件链、
 // 60–110s 定时、初始非贴地/设置改尺寸/工作区变化贴地、快速跨屏松手与动作优先级、
 // 桌宠 preload 首帧注入透明根样式、页面/侧栏互动事件触发桌宠动作且桌宠来源去重、
-// 大肥鱼页/侧栏显示收起与快捷互动接线、设置草稿对可见性的同步。
+// 大肥鱼页/侧栏显示收起与快捷互动接线、设置草稿对可见性的同步、桌宠快捷按钮悬停显示。
 //
 // 用法：node test/character-appearance.accept.mjs
 
@@ -2788,6 +2788,31 @@ await r.check('A37', '详细设置草稿：外部显示/收起仍同步 pet.visi
   assertEq(saved.at(-1)?.pet?.visible, false, '保存 patch 使用最新可见性')
   mounted.app?.unmount()
   return '设置草稿同步可见性 ✓'
+})
+
+await r.check('A38', '桌宠快捷按钮默认隐藏，悬停/键盘聚焦才显示', () => {
+  const src = readFileSync(join(repoRoot, 'src', 'character', 'PetWindow.vue'), 'utf8')
+  assert(
+    /\.pet-actions\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/.test(src),
+    '桌宠摸/喂/收默认 opacity 0 且不接受指针'
+  )
+  assert(
+    /\.pet-root:hover\s+\.pet-actions,\s*\.pet-root:has\(\.pet-actions :focus-visible\)\s+\.pet-actions\s*\{[^}]*opacity:\s*1;[^}]*pointer-events:\s*auto;/.test(
+      src
+    ),
+    '悬浮或键盘 focus-visible 才显示并可点击'
+  )
+  assert(
+    !src.includes(':focus-within .pet-actions'),
+    '鼠标点击后的 focus 不维持按钮显示'
+  )
+  assert(
+    /\.pet-root\.clickThrough\s+\.pet-actions,[\s\S]{0,220}opacity:\s*0;[\s\S]{0,80}pointer-events:\s*none;/.test(
+      src
+    ),
+    '点击穿透时（含 hover/focus-visible）强制隐藏按钮'
+  )
+  return '快捷按钮悬停显示 ✓'
 })
 
 rmSync(root, { recursive: true, force: true })

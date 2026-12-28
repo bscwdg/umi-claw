@@ -1085,11 +1085,20 @@ function showBubble(text: string, duration = 6000): void {
   z-index: 2;
   display: flex;
   gap: 4px;
-  opacity: 0.35;
+  opacity: 0;
+  pointer-events: none;
   transition: opacity 0.15s ease;
 }
-.pet-root:hover .pet-actions {
+.pet-root:hover .pet-actions,
+.pet-root:has(.pet-actions :focus-visible) .pet-actions {
   opacity: 1;
+  pointer-events: auto;
+}
+.pet-root.clickThrough .pet-actions,
+.pet-root.clickThrough:hover .pet-actions,
+.pet-root.clickThrough:has(.pet-actions :focus-visible) .pet-actions {
+  opacity: 0;
+  pointer-events: none;
 }
 .mini {
   width: 22px;
