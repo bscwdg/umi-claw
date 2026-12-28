@@ -3,7 +3,7 @@
 // §13.1-2：桌宠窗口不复用主窗的全量 preload —— 只给角色需要的只读状态、设置读取、
 // 互动与隐藏；work/marketing/terminal/voice 等宿主 IPC 一概不暴露。
 
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import type { CharacterChatStreamEvent } from '../main/character/chat'
 import type {
   AppearancePackView,
@@ -13,6 +13,16 @@ import type {
 import type { ActivePetPackView } from '../main/character/petPack'
 import type { PetWindowMetrics } from '../main/character/petWindow'
 import type { CharacterEvent, CharacterSettings, CharacterState } from '../main/character/types'
+
+// 桌宠窗口首帧透明：preload 在页面脚本前注入根节点透明样式。只有桌宠专用
+// preload 会加载这里，主窗的 html/body/#app 主题底色不受影响。
+try {
+  webFrame.insertCSS('html, body, #app { background: transparent !important; }', {
+    cssOrigin: 'user'
+  })
+} catch (error) {
+  console.error('[pet] 透明背景注入失败', error)
+}
 
 class PetCallError extends Error {
   code: string

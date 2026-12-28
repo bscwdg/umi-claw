@@ -4,8 +4,9 @@
 // 六态槽位、情绪上限、魔数/大小/格式校验、旧单张形象兼容（双向）、pack.json 坏数据降级、
 // 路径穿越/原型键/非法槽位拒绝、删槽位原子性、懒加载预览、动作/行为采样与 IPC/preload/UI 接线锁；
 // A19-A24 覆盖 Codex V1/V2 宠物包校验/存储/当前包/帧表/优先级/失败回退与删除全部行为清理；
-// A25-A33 覆盖窗口拖拽/落下回弹/自动散步纯物理、控制器移动/夹取、指针事件链、
-// 60–110s 定时、初始非贴地/设置改尺寸/工作区变化贴地、快速跨屏松手与动作优先级。
+// A25-A34 覆盖窗口拖拽/落下回弹/自动散步纯物理、控制器移动/夹取、指针事件链、
+// 60–110s 定时、初始非贴地/设置改尺寸/工作区变化贴地、快速跨屏松手与动作优先级、
+// 桌宠 preload 首帧注入透明根样式。
 //
 // 用法：node test/character-appearance.accept.mjs
 
@@ -2429,6 +2430,132 @@ await r.check('A33', '物理动作优先级：摸/喂互动不被行走、停下
     '物理优先级高于日常动作、低于互动'
   )
   return '物理动作不吞互动 ✓'
+})
+
+await r.check('A34', '桌宠窗口透明：专用 preload 首帧注入透明根样式，主窗保持主题', async () => {
+  const styleCss = readFileSync(join(repoRoot, 'src', 'assets', 'style.css'), 'utf8')
+  const cssCode = styleCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  assert(
+    /html,\s*body,\s*#app\s*\{[^}]*background:\s*var\(--bg-base\)/.test(cssCode),
+    '主窗根节点仍保留主题底色'
+  )
+  assert(
+    !/html,\s*body,\s*#app\s*\{[^}]*background:\s*transparent/.test(cssCode),
+    'style.css 不得全局覆盖根节点为透明'
+  )
+
+  const preloadStub = join(root, 'pet-preload-electron-stub.mjs').replace(/\\/g, '/')
+  writeFileSync(
+    preloadStub,
+    [
+      'export const webFrame = { insertCSS: (css, options) => { (globalThis.__petCssCalls ??= []).push({ css, options }); return "stub" } }',
+      'export const contextBridge = { exposeInMainWorld: (name, value) => { (globalThis.__petExposed ??= []).push({ name, value }) } }',
+      'export const ipcRenderer = { invoke: async () => ({ ok: true, data: null }), on: () => undefined, off: () => undefined }',
+      'export default { webFrame, contextBridge, ipcRenderer }'
+    ].join('\n'),
+    'utf8'
+  )
+  const previousWindow = globalThis.window
+  const previousCssCalls = globalThis.__petCssCalls
+  const previousExposed = globalThis.__petExposed
+  const previousIsolated = process.contextIsolated
+  globalThis.window = {}
+  try {
+    for (const isolated of [true, false]) {
+      globalThis.__petCssCalls = []
+      globalThis.__petExposed = []
+      process.contextIsolated = isolated
+      const preloadBundle = bundleEntry(
+        'electron/preload/pet.ts',
+        `pet-preload-transparency-${isolated ? 'isolated' : 'plain'}.mjs`,
+        { alias: [`electron=${preloadStub}`] }
+      )
+      await import(pathToFileURL(preloadBundle).href)
+      const calls = globalThis.__petCssCalls
+      assertEq(calls.length, 1, `contextIsolated=${isolated} 注入一次透明根样式`)
+      assertEq(
+        calls[0].css,
+        'html, body, #app { background: transparent !important; }',
+        '透明根样式覆盖 html/body/#app'
+      )
+      assertEq(calls[0].options?.cssOrigin, 'user', '透明样式使用 user origin + !important')
+      const exposed = globalThis.__petExposed
+      const api = isolated
+        ? exposed.find((item) => item.name === 'api')?.value
+        : globalThis.window.api
+      assert(api?.character, `contextIsolated=${isolated} 仍暴露 character API`)
+      assert(
+        typeof api.character.status === 'function' &&
+          typeof api.character.settings?.set === 'function' &&
+          typeof api.character.pet?.window?.metrics === 'function',
+        `contextIsolated=${isolated} API 方法完整`
+      )
+      if (isolated) {
+        assertEq(exposed.length, 1, 'contextIsolation 下通过 contextBridge 暴露一次')
+        assertEq(exposed[0].name, 'api', '暴露名仍为 api')
+      }
+    }
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+    if (previousCssCalls === undefined) delete globalThis.__petCssCalls
+    else globalThis.__petCssCalls = previousCssCalls
+    if (previousExposed === undefined) delete globalThis.__petExposed
+    else globalThis.__petExposed = previousExposed
+    if (previousIsolated === undefined) delete process.contextIsolated
+    else process.contextIsolated = previousIsolated
+  }
+
+  const mainPreload = readFileSync(join(repoRoot, 'electron', 'preload', 'index.ts'), 'utf8')
+  const mainPreloadCode = mainPreload
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[ \t])\/\/[^\n]*/gm, '$1')
+  assert(
+    !/\bwebFrame\b|\binsertCSS\b/.test(mainPreloadCode),
+    '主窗 preload 不注入透明背景'
+  )
+
+  const controllerStub = join(repoRoot, 'test', 'fixtures', 'pet-electron-stub.mjs').replace(/\\/g, '/')
+  const controllerMod = await import(
+    pathToFileURL(
+      bundleEntry('electron/main/character/petWindow.ts', 'pet-window-controller-transparency.mjs', {
+        alias: [`electron=${controllerStub}`]
+      })
+    ).href
+  )
+  globalThis.__petFakeDisplays = [
+    {
+      bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 0, y: 0, width: 1920, height: 1050 }
+    }
+  ]
+  globalThis.__petFakeWindows = []
+  const controller = new controllerMod.PetWindowController({
+    preloadPath: 'test-preload.js',
+    prodRendererUrl: 'app://renderer/index.html#/character-pet',
+    initialState: {
+      x: 0,
+      y: 0,
+      width: 280,
+      height: 330,
+      clickThrough: false,
+      visible: true,
+      saved: false
+    },
+    onPositionChange: () => Promise.resolve(),
+    onAction: () => undefined
+  })
+  controller.show()
+  const win = globalThis.__petFakeWindows[0]
+  assert(win, '桌宠控制器创建了窗口')
+  assertEq(win.options.transparent, true, 'BrowserWindow transparent')
+  assertEq(win.options.backgroundColor, '#00000000', 'BrowserWindow 透明底色')
+  assertEq(win.options.webPreferences?.contextIsolation, true, 'BrowserWindow 开启 contextIsolation')
+  assertEq(win.options.webPreferences?.preload, 'test-preload.js', 'BrowserWindow 使用桌宠 preload')
+  controller.close()
+  delete globalThis.__petFakeDisplays
+  delete globalThis.__petFakeWindows
+  return '透明窗口 preload/原生选项 ✓'
 })
 
 rmSync(root, { recursive: true, force: true })

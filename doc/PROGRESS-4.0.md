@@ -6829,3 +6829,26 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 全量 `store.reset('all')` 会清种子标记；当前既有删除流程并不物理清空用户贴纸目录，下次启动会按现有哈希补齐缺失的内置帧（不重复、不覆盖用户同哈希记录）。四张 CC0 示例未内置，用户可自行导入并确认许可；库已满 200 张时内置帧被跳过，腾出空间后下次启动补。旧备份缺种子标记时恢复会显式置空；若备份本身不带表情元数据则不重置标记。元数据写入失败会撤销已导入记录；这两条分别由 S10、S23 行为断言覆盖。
 - 内置索引是静态资源，不跟随上游自动更新；后续新增帧通过提升 `stickers.v1.json` 版本与新增 id 再播种。`context`/源帧等元数据保留在索引与许可说明，未在角色页展示；情绪映射把 neutral/smug/joy/teasing→happy、flustered→shy、annoyed→angry、sad→sad、sleepy→sleepy，源情绪保留在 `sourceEmotion`。
 - 极端磁盘故障下，元数据 `store.update` 与回滚 `store.remove` 同时失败时，记录可能保留英文默认名/空情绪/空标签，并在下次启动被当作 present；`store.remove` 自身中途失败也可能出现记录与文件不一致。单次 update 失败的回滚/重试由 S23 行为覆盖；update+remove 双失败属已知极窄磁盘故障边界（r2 登记）。
+
+## 2026-12-28 · 桌宠窗口透明背景修复
+
+**现象**：桌宠窗口只有角色，但四周露出了 280×330 的黑色矩形；把窗口放到白底页面（HARNESS/浏览器）上尤其明显。
+
+**原因**：`BrowserWindow` 已是 `transparent: true` + `backgroundColor: '#00000000'`，`.pet-root` 也是透明，但渲染端入口共用的 `html, body, #app { background: var(--bg-base) }` 仍是主题深色；裸页面路由只替换主体，没有去掉根节点底色，于是页面内容透明、根画布不透明。
+
+**实现**：
+
+- `electron/preload/pet.ts` 在页面脚本前用 `webFrame.insertCSS('html, body, #app { background: transparent !important; }', { cssOrigin: 'user' })` 注入根节点透明样式，保证窗口首个绘制不露出深色；try/catch 失败不影响桌宠最小 API 暴露。
+- 主窗的渲染端 preload 不注入透明样式，`style.css` 的 `html, body, #app { background: var(--bg-base) }` 原样保留；透明只作用于桌宠专用 preload 所在窗口。
+- `character-appearance` 增 A34 行为锁：用 electron stub 在 `contextIsolated=true`（生产 contextBridge 分支）和 `false`（兜底分支）下分别实际加载桌宠 preload，断言 `webFrame.insertCSS` 只调用一次且传入 `html, body, #app { background: transparent !important; }` + `cssOrigin:'user'`，仍暴露含 status/settings.set/pet.window.metrics 的最简 character API；用控制器桩断言 BrowserWindow `transparent`/`backgroundColor:#00000000`/`contextIsolation:true`/preload；同时锁主窗 preload 代码不含 `webFrame`/`insertCSS`、主窗根主题规则仍在、`html, body, #app` 组合根选择器未被透明覆盖。
+
+**验收**：
+
+- `character-appearance` **34/34**（A34）、`ui` **62/62**、`theme-contrast` **9/9**；typecheck node/web/vue（43<52）、`npm run build`、`check:boundary`、`check:style-tokens` 通过。
+- dev 真机（`remoteDebuggingPort=9222`）：`/character-pet` 的 computed `html/body/#app/pet-root` 都是 `rgba(0,0,0,0)`，`html.className` 为空（实现已不含路由类）；页面截图 `pet-shot-dev.png` 四角 alpha=0、非透明像素只在角色/宠窗控件区域；13:19 的全屏截图 `screen-pet-final.png` 把桌宠放在白底 DSH 页面上验证，窗口四周不再出现黑矩形。
+- 冷启动采样：停掉旧 dev 进程后从头拉起（含 14.87s 主进程构建/加载阶段）；按桌宠 bounds x=305,y=720,280×330 区域对左上/右下两个窗口内、底层为白色的角点约 15fps 连续采样 42s（脚本 `data/tmp/pet-first-frame-capture.py`，采样结果记录 `data/tmp/pet-first-frame-final.txt`），634 帧均无低亮像素（无黑帧）；采样后 metrics 仍为同 bounds（均为本地未提交证据）。
+
+**已知边界**：
+
+- 只修复桌宠窗口透明底色；主窗仍走 `app-shell`/主题底色。透明仅由桌宠专用 preload 的 user-origin CSS 注入实现；若 `webFrame.insertCSS` 失败会记录 `console.error`，没有第二层路由类兜底。Windows 真机验证；macOS/Linux 的透明窗口合成与阴影未做真机验证。冷启动采样只覆盖两个角点约 15fps，不等价于逐帧录屏所有像素。
+- A34 的样式负向锁只覆盖 `html, body, #app` 组合根选择器；单个 `html`/`body`/`#app` 的全局透明、`background-color` 写法、主 preload 用计算属性/转义标识符调用，以及 `webFrame.insertCSS` 抛错契约未扫描或未单测（r4 P3；当前生产代码无这些写法）。A34 的“首帧”验证的是 preload 模块求值时注入；相对首绘的精确时序由 preload 生命周期和冷启动采样支撑，不是 A34 的时序断言。未覆盖最小化/隐藏后再次显示。
