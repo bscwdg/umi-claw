@@ -7071,15 +7071,15 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
   5) 自定义形象不跟随（固定 `PET_PORTRAIT_URL`）→ 属实→已登记边界。
   6) 键盘失败路径焦点（settings.set 失败后焦点落 body）→ 接受为非阻断低概率（成功路径 dock 移除无残留，失败有错误 toast）。
 
-## 2026-12-28 · 侧栏桌宠收起态入口调整（放大一倍 + 去掉悬停底盒）
+## 2026-12-28 · 侧栏桌宠收起态入口调整（放大一倍 + 去悬停底盒；字回 14px + 去条带盒子）
 
-**背景**：用户看真机悬停截图后反馈：收起态小角色/入口太小，要放大一倍；悬停时「放她自由」外面还有一个盒子（按钮悬停的 `--bg-elevated` 底色 + `--border-muted` 边框），要去掉。
+**背景**：用户两次真机反馈：① 收起态小角色/入口太小，要放大一倍；悬停时「放她自由」外面还有一个盒子（按钮 `--bg-elevated` 底色 + `--border-muted` 边框），要去掉。② 后又反馈字不用那么大；收起态“他下面的盒子也还在”。核查：按钮 root 背景/边框在 rest/hover computed 均 `rgba(0,0,0,0)`（无填充底盒）；用户看到的条带来自 `.pet-dock` 自身上边框+上内边距与 `.sidebar-footer` 上边框围出的空行——因此去掉 `.pet-dock` 的 `border-top`/`padding-top`（分隔只保留 footer 自身的上边框），并把提示字号从 20px 回调到正常 14px。
 
-**契约变更（原断言错在哪）**：`test/pet-dock.accept.mjs` D2/D3 原锁 `btn btn-sm`、20px 立绘、rest `translateX(var(--space-4))`、悬停 `background: var(--bg-elevated)/border-color: var(--border-muted)`、提示 `--text-xs`——这些是上一轮“20px + 带底色胶囊”的取舍，与用户新要求（放大一倍、不要盒子）冲突。按 §9.10 先单独改断言（test-only 提交，实现前应红）：
-- D2：入口按钮改 `btn btn-lg`（放大一档仍走全局按钮尺寸体系）。
-- D3：立绘 40px（2x）；rest 探出改为 `translateX(var(--space-8))`（放大后仍只露侧边）；悬停/聚焦 `gap: var(--space-2)` 且 `background: transparent; border-color: transparent`（不画盒子，并断言 hover 规则里没有 `--bg-elevated`）；提示字号 `--text-title`（20px）；提示自身无 background/border。
+**契约变更（原断言错在哪）**：`test/pet-dock.accept.mjs` D2/D3 原锁 `btn btn-sm`、20px 立绘、rest `translateX(var(--space-4))`、悬停 `background: var(--bg-elevated)/border-color: var(--border-muted)`、提示 `--text-xs`——这些是上一轮“20px + 带底色胶囊”的取舍，与用户新要求冲突。上一契约提交 `2ff46a5` 先改为 `btn btn-lg`/40px/space-8/透明无盒/`--text-title`；本轮按用户第二次反馈再单独改断言（test-only，实现前应红）：
+- D2：入口按钮 `btn btn-lg`（放大一档仍走全局按钮尺寸体系，不变）。
+- D3：立绘 40px（2x）；rest `translateX(var(--space-8))`；悬停/聚焦 `gap: var(--space-2)` 且 `background/border-color: transparent`（无底盒，断言 hover 规则无 `--bg-elevated`）；提示字号改回 `--text-base`（14px，不再 20px）；提示自身无 background/border；新增断言 `.pet-dock` 规则不含 `border`/`padding`（去掉围住角色的条带/盒子）。
 
-**实现**：`src/App.vue` `.pet-dock-trigger` 改 `btn btn-lg`；CSS 立绘 40px、rest `translateX(var(--space-8))`、悬停/聚焦只滑回+加 gap，背景/边框始终透明（去掉 `--bg-elevated`/`--border-muted` 悬停底盒）；`.pet-dock-tip` 字号改 `--text-title`。其余结构、显示隐藏、点击与无障碍语义不变。
+**实现**：`src/App.vue` `.pet-dock-trigger` 为 `btn btn-lg`、悬停/聚焦背景/边框透明；`.pet-dock-tip` 字号 `--text-base`；`.pet-dock` 去掉 `border-top` 与 `padding-top`（只保留 flex-end/裁切对齐）；立绘 40px、rest `translateX(var(--space-8))`。其余结构、显示隐藏、点击与无障碍语义不变。
 
 **自测**：待实现后补（见提交信息）。
 

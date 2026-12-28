@@ -113,6 +113,10 @@ await suite.check('D3', '放大后悬停/聚焦滑出：立绘 2x、提示更大
     '.pet-dock 右对齐并裁切（右侧露出小角色的一部分，形成「侧边」）'
   )
   assert(
+    !/border/.test(dock) && !/padding/.test(dock),
+    '.pet-dock 不再有边框/内边距（去掉围住角色的条带/盒子；底部仍由 footer 分隔线收口）'
+  )
+  assert(
     /transform:\s*translateX\(var\(--space-8\)\)/.test(trigger) &&
       /background:\s*transparent;/.test(trigger) &&
       /border-color:\s*transparent;/.test(trigger),
@@ -150,8 +154,8 @@ await suite.check('D3', '放大后悬停/聚焦滑出：立绘 2x、提示更大
   assert(!/\.popover[.\s]/.test(cssNoComments), '不覆写全局 .popover 类')
   assert(!/\sstyle="/.test(dockBlock), '无静态 inline style')
   assert(
-    /font-size:\s*var\(--text-title\);/.test(tip) && /color:\s*var\(--text-primary\);/.test(tip),
-    '「放她自由」文字放大到 --text-title 并走主题 token'
+    /font-size:\s*var\(--text-base\);/.test(tip) && /color:\s*var\(--text-primary\);/.test(tip),
+    '「放她自由」文字用正常 14px（--text-base）并走主题 token，不再放大'
   )
   assert(
     !/background:/.test(tip) && !/border/.test(tip),
