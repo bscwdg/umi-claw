@@ -5581,12 +5581,14 @@ await recorder.check('C99', '群聊单 agent 接线：wiring 注入 syncGroupPol
   return '单 agent 接线/残留清理/分层 ✓'
 })
 
-await recorder.check('C100', '删除全部数据：清理 4.4 双 agent 遗留 workspace/agentDir + guard 计数状态', async () => {
+await recorder.check('C100', '删除全部数据：清理 4.4 双 agent 遗留 workspace/agentDir + guard 计数状态 + 表情包渠道状态/媒体暂存', async () => {
   const dataDir = join(tmpDir, `character-legacy-group-${Date.now()}`)
   const openclawDir = join(dataDir, 'config', '.openclaw')
   const workspaceDir = join(openclawDir, 'workspace-feiyu-group')
   const agentDir = join(openclawDir, 'agents', 'feiyu-group')
   const guardState = join(dataDir, 'character', 'group-guard-state.json')
+  const stickerState = join(dataDir, 'character', 'sticker-channel-state.json')
+  const stickerMedia = join(openclawDir, 'media', 'feiyu-stickers')
   // 对照组：正常的 feiyu workspace，删遗留时不能被误删
   const keepWorkspace = join(openclawDir, 'workspace-feiyu')
 
@@ -5598,12 +5600,19 @@ await recorder.check('C100', '删除全部数据：清理 4.4 双 agent 遗留 w
   writeFileSync(join(agentDir, 'openclaw-agent.sqlite'), 'x', 'utf8')
   mkdirSync(join(dataDir, 'character'), { recursive: true })
   writeFileSync(guardState, '{"version":1}', 'utf8')
+  writeFileSync(stickerState, '{"version":1,"entries":{}}', 'utf8')
+  mkdirSync(stickerMedia, { recursive: true })
+  writeFileSync(join(stickerMedia, 'sticker-1.png'), 'png', 'utf8')
   mkdirSync(join(keepWorkspace, 'fish'), { recursive: true })
   writeFileSync(join(keepWorkspace, 'fish', 'STATE.md'), '保留', 'utf8')
 
-  // 路径计算：all = 3 条固定目标；values/memory 不碰配置目录
+  // 路径计算：all = 5 条固定目标（旧 workspace/agentDir/guard 状态 + feiyu-sticker 渠道状态/媒体暂存）；values/memory 不碰配置目录
   const allPaths = legacyGroupCleanupPaths(dataDir, 'all')
-  assertDeepEq(allPaths, [workspaceDir, agentDir, guardState], 'scope=all 清理 3 个遗留目标（顺序固定）')
+  assertDeepEq(
+    allPaths,
+    [workspaceDir, agentDir, guardState, stickerState, stickerMedia],
+    'scope=all 清理 5 个遗留目标（顺序固定：旧遗留 + 表情包渠道状态/媒体暂存）'
+  )
   assertEq(LEGACY_GROUP_AGENT_ID, 'feiyu-group', '遗留 agentId 常量为 4.4 的 feiyu-group')
   for (const scope of ['values', 'memory']) {
     assertDeepEq(legacyGroupCleanupPaths(dataDir, scope), [], `scope=${scope} 不清理配置目录`)
@@ -5612,8 +5621,12 @@ await recorder.check('C100', '删除全部数据：清理 4.4 双 agent 遗留 w
   // 非 all 真的不碰：按 scope 算出的空计划执行删除，遗留必须原样保留
   removePathsCollectingFailures(legacyGroupCleanupPaths(dataDir, 'memory'))
   assert(
-    existsSync(workspaceDir) && existsSync(agentDir) && existsSync(guardState),
-    '非 all 不删除任何遗留（workspace/agentDir/guard 状态都还在）'
+    existsSync(workspaceDir) &&
+      existsSync(agentDir) &&
+      existsSync(guardState) &&
+      existsSync(stickerState) &&
+      existsSync(stickerMedia),
+    '非 all 不删除任何遗留（workspace/agentDir/guard 状态/表情包渠道状态与暂存都还在）'
   )
 
   // 存在 → 全部删除，且对照组保留
@@ -5622,6 +5635,8 @@ await recorder.check('C100', '删除全部数据：清理 4.4 双 agent 遗留 w
   assert(!existsSync(workspaceDir), 'workspace-feiyu-group 已删除（含嵌套 memory）')
   assert(!existsSync(agentDir), 'agents/feiyu-group 已删除')
   assert(!existsSync(guardState), 'group-guard-state.json 已删除')
+  assert(!existsSync(stickerState), 'sticker-channel-state.json 已删除（渠道表情包冷却状态）')
+  assert(!existsSync(stickerMedia), 'media/feiyu-stickers 已删除（渠道表情包媒体暂存）')
   assert(existsSync(join(keepWorkspace, 'fish', 'STATE.md')), '正常的 workspace-feiyu 不受影响')
 
   // 不存在 → 不报错（rmSync force 语义：视为已清理）

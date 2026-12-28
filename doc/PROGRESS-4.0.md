@@ -6973,3 +6973,13 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - P2（属实→已修）：`petQuickSuppressed` 为死状态（所有 hover 入口先清零）→ 删除，`visible = pinned || hover`。
 - 非阻断已修：hover 打开 Esc 无条件抢焦点 → 仅焦点在触发区/浮层内才还焦点（T3）；`.pet-quick-trigger` 字号覆写绕过 U38 语义 → 删除覆写（只 flex-shrink，Q4 加锁）。
 - 审查 scope/base/冻结：base `2ea9c8f`；r1 patch `D:\t-batchC-review\review.patch`（4 文件）→ r2（含 composable/行为验收 6 文件）；隔离 worktree `D:\t-batchC-review-wt`（node_modules junction，独立 TEMP）；审查期间主仓未改 scope 内文件（Batch D 不在 scope）；r2 复核结论见提交信息。
+
+## 2026-12-28 · 删除全部数据清理契约扩展（feiyu-sticker 渠道状态/媒体暂存；断言先行）
+
+**背景**：随包 OpenClaw 工具插件 `feiyu-sticker` 接入后新增两类运行期用户数据：`<dataDir>/character/sticker-channel-state.json`（渠道发图冷却/使用计数，独立于宿主 `stickers.json`）与 `<dataDir>/config/.openclaw/media/feiyu-stickers/`（发送前暂存的贴纸副本）。按「删除全部数据」必须清干净的原则，`legacyGroupCleanupPaths(scope=all)` 需要一并清理。
+
+**原断言错在哪**：C100 的 `assertDeepEq(allPaths, [workspaceDir, agentDir, guardState])` 锁死 3 条路径，未覆盖新增的运行期状态与媒体暂存——实现扩展清理路径后该断言会失败；若只改实现不改断言，就无法证明「删除全部」真的把新数据清掉。按 §9.10 / §11.3 先在独立提交修正断言（test-first），随后实现提交让 C100 转绿。
+
+**改动**：`test/character.core.accept.mjs` C100 期望 5 条（顺序固定：旧 `workspace-feiyu-group`、`agents/feiyu-group`、`group-guard-state.json`、`sticker-channel-state.json`、`media/feiyu-stickers`）；夹具真实创建两份新数据并断言 `scope=all` 删除后的状态；非 all 范围断言它们保留。
+
+**证据（断言先行）**：在 `c5eb3ab` 的隔离副本（不含本批实现）跑 `node test/character.core.accept.mjs` → C100 红（期望 5 条、实际 3 条）；实现提交后 main 与副本 `character.core` → 117/117 绿。
