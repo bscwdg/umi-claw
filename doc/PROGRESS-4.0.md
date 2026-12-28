@@ -6945,3 +6945,31 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 前提不成立（不接受修改）：32 位 secret 门槛在生产输入（characterHost）已过滤、群聊不会被当私聊（direct + c2c 双重校验）、JSON `file_data` 与实测/SDK 一致、`markUsed` max 不破 S13、`sendTarget` 为只读查询。
 - 首次执行副本结果：sticker 23/23、sticker-delivery 7/7、character.core 117/117、双 typecheck 0；修订后 reviewer 复核。
 - 第二轮复核确认 P1/P2-1~6/P2-8 已解决；新发现 P2：`readConversationsFromDbStrict` 把 `db-missing` 当读取失败（新用户首次会被误导重试）→ 已修：`db-missing` 返回 ok+空会话映射 `missing-openid`，仅 node-missing/read-failed/parse-failed 报 `conversation-read-failed`；D8 增补 db-missing→missing-openid 断言，D1 补「有目标 openid 不读会话」，UI/注释文案同步。
+
+## 2026-12-28 · 侧栏桌宠快捷操作折叠（方案 B：紧凑触发条 + 悬停浮出按钮）
+
+**背景**：用户截图反馈侧栏底部「大肥鱼桌宠」操作块（显示中/收起/摸/喂）占位变大，希望可折叠/侧边小图标、鼠标放上显示按钮；用户明确选择方案 B。
+
+**实现**：
+- `src/character/petQuickFlyout.ts`（新增）：浮层状态机 composable（可注入 timers/viewport/document/window，纯 Vue 响应式、无 DOM 依赖）——`visible = pinned || hover`（去掉无效 suppressed 死状态）；悬停触发条/浮层展开、移出 160ms 延时收起、跨入浮层取消计时；点击触发钮按 `pinned` 判断：未固定一律固定展开并聚焦首个可用按钮（修复真实鼠标 hover 已打开时点击反而关闭、触屏首击空转），已固定点击关闭；Esc 仅当焦点在触发区/浮层内才还焦点（hover 打开且焦点在别处不抢焦点）；点外部同时排除触发区与 Teleport 浮层两个根；busy 动作按钮 disabled 引起的 focusout 不关闭，动作完成后焦点丢失补回首个可用按钮；定位 fixed 在触发条上方/视口夹取/上方放不下翻下/resize 重定位；`attach` 挂 pointerdown/keydown/resize 并返回清理（移除监听+清计时器）。
+- `src/App.vue`：模板只做绑定（紧凑触发条 `.pet-quick` 高约 37px、`<Teleport to="body">` 的 `.popover.pet-quick-flyout`、原按钮文案/禁用/标题与 A36 字面量保留）；`onMounted`（`isPetWindow` 提前 return 后）`attachPetQuickGlobals()` + 路由 watch 调 `onRouteChange`，`petQuickCleanup` 移除监听/清计时器/停 watch；`toggleCharacterPetVisible`/`quickCharacterInteract` finally 里 `restorePetQuickFocusIfLost()`；删掉触发钮 font-size/line-height 覆写（只 flex-shrink:0，避免 U38 语义旁路）；未改 `PetWindow.vue`。
+- 验收：`test/pet-quick-hover.accept.mjs` Q1-Q5（紧凑条/Teleport 结构与 A36 字面量、App 接线与状态机边界、样式 token/不覆写 .popover/鼠标桥、既有契约）；新增 `test/pet-quick-flyout.accept.mjs` T1-T8 行为验收（假时钟+假 DOM：hover/160ms/跨入浮层取消、hover 已开点击 pin 与触屏首击、Esc 焦点策略、外部点击双根、busy focusout 与补焦点、定位夹取/翻下/默认尺寸/resize、attach/detach/路由、标题）；两套均注册 run-all。
+
+**自测**：
+- `typecheck:node`、`typecheck:web` 0 错；`typecheck:vue` 42<52 基线；`check:boundary`、`check:style-tokens` 通过（App.vue inlineStyle 未增）。
+- `test/pet-quick-hover.accept.mjs` 5/5；`test/pet-quick-flyout.accept.mjs` 8/8；`test/character-appearance.accept.mjs` 38/38（A36/A37/A38 未破）；`test/ui.accept.mjs` 62/62（U38/U39/U47/U48 通过）；`test/theme-contrast.accept.mjs` 9/9。
+- dev 真机（electron-vite dev --remoteDebuggingPort 9222，主窗口 `#/channelsPage`；隐藏/最小化窗口用 CDP `Page.setWebLifecycleState active` + `Emulation.setFocusEmulationEnabled` 让真实输入可达，不改窗口最小化状态；脚本 D:\t-batchC-live\cdp-mouse.mjs 用 `Input.dispatchMouseEvent`/`dispatchKeyEvent` 真实鼠标键盘，只点触发钮与内容空白，不点动作按钮）：10/10 PASS——初始关闭；hover 展开；**hover 已打开时真实点击触发钮仍固定展开且聚焦「收起」**（P1 回归）；已固定再点触发钮关闭；移出后 150ms 仍开、延时后收起；固定后移出仍保持；真实 Esc 关闭且焦点回触发钮；固定后真实点击外部关闭；结束无浮层。浮层实测 left=12, top=910, w=192, h=38, position=fixed, z=2050（触发条上方）；截图 D:\t-batchC-live\c-flyout-pinned.png。另有 CDP 事件级诊断（D:\t-batchC-live\cdp-diag.mjs）：hover 后 JS click 同样 pin+聚焦、再点关闭。
+
+**已知边界**：
+- 仅在主壳侧栏生效；触屏首击已由状态机按「hover 已开→click pin」兼容，真实触屏硬件未测（审查者在 Chrome 159 headless 模拟过 touch 事件序列）；键盘 Tab 到触发钮后 Enter/Space 点击同效；浮层 `role=group` 非 modal，不锁焦点。
+- 浮层固定宽 192px 适配 220px 侧栏；主窗最小宽 900px 下不越界；窗口隐藏/最小化时 160ms 计时器受 Chromium 后台节流可能延迟约 1s；真实鼠标注入前需 CDP 生命周期/焦点仿真（环境限制非产品逻辑）。
+- 用户工作区既有的「多 Agent 导航组移到 OpenClaw 组后」未提交改动不纳入本提交，提交时仅暂存方案 B hunks，原改动保留在工作区。
+- 未跑全量 accept/electron-builder；真机只验证了主窗 `#/channelsPage` 路由下的交互。
+
+**对抗审查（Batch C，agent-5）**：
+- P1（属实→已修）：真实鼠标/触屏首击在 hover 已打开时点击触发钮反而关闭（旧 `toggle` 用 visible 判定；旧 live 脚本先 mouseleave 再 `element.click()` 形成假证据）→ 状态机按 `pinned` 判定，hover 已开点击即 pin；T2 行为断言 + 真实鼠标 CDP 10/10 复测。
+- P2（属实→已修）：点击动作按钮 busy→disabled 的 focusout 关闭浮层并丢焦点 → busy 时 focusout 不关闭，动作 finally 后 `restoreFocusIfLost` 补回首个可用按钮；T5 断言。
+- P2（属实→已修）：Q1-Q5 字符串锁过弱（13 变异仅 4 红）→ 抽出 `petQuickFlyout.ts` 状态机 + T1-T8 假时钟/假 DOM 行为验收；Q3 改为接线与状态机边界锁。
+- P2（属实→已修）：`petQuickSuppressed` 为死状态（所有 hover 入口先清零）→ 删除，`visible = pinned || hover`。
+- 非阻断已修：hover 打开 Esc 无条件抢焦点 → 仅焦点在触发区/浮层内才还焦点（T3）；`.pet-quick-trigger` 字号覆写绕过 U38 语义 → 删除覆写（只 flex-shrink，Q4 加锁）。
+- 审查 scope/base/冻结：base `2ea9c8f`；r1 patch `D:\t-batchC-review\review.patch`（4 文件）→ r2（含 composable/行为验收 6 文件）；隔离 worktree `D:\t-batchC-review-wt`（node_modules junction，独立 TEMP）；审查期间主仓未改 scope 内文件（Batch D 不在 scope）；r2 复核结论见提交信息。
