@@ -7081,6 +7081,9 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **实现**：`src/App.vue` `.pet-dock-trigger` 为 `btn btn-lg`、悬停/聚焦背景/边框透明；`.pet-dock-tip` 字号 `--text-base`；`.pet-dock` 去掉 `border-top` 与 `padding-top`（只保留 flex-end/裁切对齐）；立绘 40px、rest `translateX(var(--space-8))`。其余结构、显示隐藏、点击与无障碍语义不变。
 
-**自测**：待实现后补（见提交信息）。
+**自测**：
+- `typecheck:node`/`typecheck:web` 0 错；`typecheck:vue` 42<52；`check:style-tokens`、`check:boundary` 通过；`npm run build` 通过。
+- `test/pet-dock.accept.mjs` 4/4（D2 btn-lg/40px；D3 space-8/透明无盒/dock 无 border·padding/提示 `--text-base`）；`character-appearance.accept.mjs` 38/38（A36 不受影响）；`ui.accept.mjs` 62/62；`theme-contrast.accept.mjs` 9/9。
+- dev 真机 CDP（D:\t-petdock-live\cdp-dock.mjs；初始收起态、结束还原收起）：**7/7 PASS**——显示态无入口；收起后 40px 立绘，`.pet-dock` computed `borderTopWidth=0px/paddingTop=0px`（无条带盒子），rest 提示 14px 且 opacity=0/宽 0、按钮探出 32px；真实鼠标悬停 → 提示 14px/宽 56px、按钮滑回、按钮与提示背景/边框 computed 均 `rgba(0,0,0,0)`（无底盒）；移开缩回；真实点击显示桌宠、入口消失；恢复初始收起态。新截图 D:\t-petdock-live\dock-rest.png、dock-hover.png、dock-rest-zoom.png、dock-hover-zoom.png。
 
-**对抗审查**：待填（r1）。
+**对抗审查**：见提交信息（独立只读子代理 agent-5 复核；含变异与真机截图核对）。

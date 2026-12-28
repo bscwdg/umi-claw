@@ -90,7 +90,7 @@
         >
           <button
             type="button"
-            class="btn btn-sm pet-dock-trigger"
+            class="btn btn-lg pet-dock-trigger"
             aria-label="放她自由：显示大肥鱼桌宠"
             :disabled="characterQuickBusy"
             @click="toggleCharacterPetVisible"
@@ -862,27 +862,23 @@ async function onAgreementAgreed(): Promise<void> {
   justify-content: flex-end;
   align-items: center;
   overflow: hidden;
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-muted);
 }
 
 .pet-dock-trigger {
   gap: 0;
   background: transparent;
   border-color: transparent;
-  transform: translateX(var(--space-4));
+  transform: translateX(var(--space-8));
   transition:
     transform var(--duration-normal) var(--ease-out),
-    gap var(--duration-fast) var(--ease-out),
-    background var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
+    gap var(--duration-fast) var(--ease-out);
 }
 
 .pet-dock:hover .pet-dock-trigger,
 .pet-dock-trigger:focus-visible {
-  gap: var(--space-1);
-  background: var(--bg-elevated);
-  border-color: var(--border-muted);
+  gap: var(--space-2);
+  background: transparent;
+  border-color: transparent;
   transform: translateX(0);
 }
 
@@ -891,7 +887,7 @@ async function onAgreementAgreed(): Promise<void> {
   opacity: 0;
   overflow: hidden;
   white-space: nowrap;
-  font-size: var(--text-xs);
+  font-size: var(--text-base);
   color: var(--text-primary);
   transition:
     max-width var(--duration-normal) var(--ease-out),
@@ -906,8 +902,8 @@ async function onAgreementAgreed(): Promise<void> {
 
 .pet-dock-portrait {
   display: block;
-  width: 20px;
-  height: 20px;
+  width: 40px;
+  height: 40px;
   object-fit: contain;
   flex-shrink: 0;
   pointer-events: none;
