@@ -12,7 +12,12 @@ import type {
 } from '../main/character/petAppearance'
 import type { ActivePetPackView } from '../main/character/petPack'
 import type { PetWindowMetrics } from '../main/character/petWindow'
-import type { CharacterEvent, CharacterSettings, CharacterState } from '../main/character/types'
+import type {
+  CharacterEvent,
+  CharacterInteractSource,
+  CharacterSettings,
+  CharacterState
+} from '../main/character/types'
 
 // 桌宠窗口首帧透明：preload 在页面脚本前注入根节点透明样式。只有桌宠专用
 // preload 会加载这里，主窗的 html/body/#app 主题底色不受影响。
@@ -49,7 +54,8 @@ const character = {
     get: () => call<CharacterSettings>('character:settings:get'),
     set: (patch: Partial<CharacterSettings>) => call<CharacterSettings>('character:settings:set', patch)
   },
-  interact: (input: { kind: 'pat' | 'feed' }) => call<CharacterState>('character:interact', input),
+  interact: (input: { kind: 'pat' | 'feed'; source?: CharacterInteractSource }) =>
+    call<CharacterState>('character:interact', input),
   pet: {
     hide: () => call('character:window:pet', { action: 'hide' }),
     window: {

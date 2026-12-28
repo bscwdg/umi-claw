@@ -312,13 +312,32 @@ await recorder.check('C4', '启用后互动累计、上限封顶、事件可订�
   assertEq(events.some((e) => e.type === 'settings'), true, '设置变更事件已发')
   assertEq(manager.getStatus().ready, true, '启用后 ready=true')
 
-  const afterPat = await manager.interact({ kind: 'pat' })
+  const afterPat = await manager.interact({ kind: 'pat', source: 'page' })
   assertEq(afterPat.intimacy, 1, '摸头 +1 亲密度（D1 口径）')
   assertEq(afterPat.familiarity, 0, '摸头不加熟悉度')
-  const afterFeed = await manager.interact({ kind: 'feed' })
+  const afterFeed = await manager.interact({ kind: 'feed', source: 'pet' })
   assertEq(afterFeed.intimacy, 2, '投喂再 +1 亲密度')
   assertEq(afterFeed.lastInteractionAt > 0, true, '记下最近互动时间')
   assertEq(events.some((e) => e.type === 'state'), true, '状态变更事件已发')
+  assert(
+    events.some(
+      (e) => e.type === 'interact' && e.payload.kind === 'pat' && e.payload.source === 'page'
+    ),
+    '页面来源互动动作事件已发'
+  )
+  assert(
+    events.some(
+      (e) => e.type === 'interact' && e.payload.kind === 'feed' && e.payload.source === 'pet'
+    ),
+    '桌宠来源互动动作事件已发'
+  )
+  await manager.interact({ kind: 'pat' })
+  assert(
+    events.some(
+      (e) => e.type === 'interact' && e.payload.kind === 'pat' && e.payload.source === 'unknown'
+    ),
+    '缺省来源归一化为 unknown（桌宠仍会播反应）'
+  )
 
   for (let i = 0; i < 120; i += 1) await manager.interact({ kind: 'pat' })
   const capped = await manager.getState()

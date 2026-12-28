@@ -6852,3 +6852,31 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 - 只修复桌宠窗口透明底色；主窗仍走 `app-shell`/主题底色。透明仅由桌宠专用 preload 的 user-origin CSS 注入实现；若 `webFrame.insertCSS` 失败会记录 `console.error`，没有第二层路由类兜底。Windows 真机验证；macOS/Linux 的透明窗口合成与阴影未做真机验证。冷启动采样只覆盖两个角点约 15fps，不等价于逐帧录屏所有像素。
 - A34 的样式负向锁只覆盖 `html, body, #app` 组合根选择器；单个 `html`/`body`/`#app` 的全局透明、`background-color` 写法、主 preload 用计算属性/转义标识符调用，以及 `webFrame.insertCSS` 抛错契约未扫描或未单测（r4 P3；当前生产代码无这些写法）。A34 的“首帧”验证的是 preload 模块求值时注入；相对首绘的精确时序由 preload 生命周期和冷启动采样支撑，不是 A34 的时序断言。未覆盖最小化/隐藏后再次显示。
+
+## 2026-12-28 · 大肥鱼互动联动与桌宠快捷入口
+
+**背景**：大肥鱼页的互动只更新关系数值，桌宠窗口看不到动作；桌宠点「收」后只有「详细设置 → 桌宠」能重新显示，页头/侧栏没有快捷入口。
+
+**实现**：
+
+- `CharacterInteractSource`（pet/page/sidebar/tray/unknown）+ `CharacterEvent` 新增 `interact` 事件；`manager.interactImpl` 在关系事件之后发 `{ kind, source }`（未知来源归一化为 unknown），保留状态事件用于数值刷新。
+- `CharacterPage.vue` 页头加「显示桌宠 / 收起桌宠」按钮，直接写 `settings.pet.visible`（不走详细设置保存）；「当前状态」增加桌宠状态；互动卡移到「当前状态」之后，桌宠收起时提示“互动仍更新关系数值”；页面互动带 `source:'page'`。
+- `PetWindow.vue` 统一 `playInteractionReaction`：页面/侧栏来源的 `interact` 事件播放对应动作/气泡；桌宠自己的 `source:'pet'` 跳过广播，避免和本地反应重复播放；桌宠自身摸/喂带 `source:'pet'`。
+- `App.vue` 侧栏底部新增「大肥鱼桌宠」快捷条（状态、显示/收起、摸、喂、点标题到大肥鱼页）；显示状态由 status/settings 事件同步，桌宠收起时摸/喂禁用并提示先显示；侧栏互动带 `source:'sidebar'`。未做托盘入口。
+- `CharacterSettings.vue` 同步外部 `props.settings.pet.visible` 到 `draft.pet.visible`，即使详细设置里有未保存的其他字段，之后保存也不会把最新可见性覆盖回旧值。
+- 验收：`character.core` C4 增加 page/pet/unknown 来源的 `interact` 事件断言；`character-appearance` 增 A35（真实挂载 PetWindow 的页面/侧栏互动事件触发 `playInteractionReaction`、非 pet 来源动作、pet 来源去重、桌宠按钮携带 `source:'pet'`）、A36（页头按钮/直接写可见性/互动卡顺序/侧栏快捷条接线锁）与 A37（真实挂载 CharacterSettings：dirty 草稿下外部显示/收起仍同步 `draft.pet.visible`，保存 patch 不被覆盖）。
+
+**验收**：
+
+- `character-appearance` **37/37**、`character.core` **117/117**、`ui` **62/62**、`character-state` **7/7**、`theme-contrast` **9/9**；typecheck node/web/vue（42<52）、`npm run build`、`check:boundary`、`check:style-tokens` 通过。
+- dev 真机（fresh restart）：页头显示/收起、侧栏显示/收起、外部 settings 事件均同步页头按钮/当前状态/侧栏状态；桌宠「收」后可用页头重新显示；页面「摸摸头」与侧栏「摸」使亲密度持续 +1（最终一轮 11→12→13）且页面实时刷新，互动卡已位于当前状态之后，收起时侧栏摸/喂禁用。
+
+**已知边界**：
+
+- 本轮全局入口选择侧栏底部快捷条，未做托盘子菜单；主窗关闭或最小化到托盘时没有桌宠快捷恢复入口（后续可加托盘）。
+- 桌宠收起时页面互动卡仍可更新关系数值，但不显示桌宠动作；侧栏摸/喂禁用，必须先显示桌宠。
+- 互动动画通过 PetWindow 的 activePlayer 执行；A35 使用内置 PetCanvas 桩覆盖事件/动作链路，Codex 包路径复用同一 activePlayer 接口但没有新增单独运行时断言。每日互动上限的专门 UI 提示仍未做。
+- 页头/侧栏触发的远端互动目前只播放动作/气泡，不调用桌宠自己按钮的 `preparePetForInteraction`，因此不会打断正在进行的自动散步；达到每日上限时仍会播放动作但数值不增加。
+- `CharacterPage` 在 settings 尚未回读的极短窗口内可能先按 `petVisible=false` 渲染页头/当前状态；侧栏快捷条已延后到 settings 读取后再出现。
+- 侧栏快捷条在 `settings.get` 异常时会保留上一次可见性（首次即 false），直到下一次 focus 或 settings 事件；这是异常路径的已知降级，不影响正常启动/显式显示收起。
+- 未跑全量 accept/electron-builder。

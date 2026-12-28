@@ -96,7 +96,7 @@ type AppearancePackView = {
 }
 type CharacterEvent = {
   type?: string
-  payload?: { text?: string } | null
+  payload?: { text?: string; kind?: string; source?: string } | null
 }
 type PetCanvasApi = {
   interact(kind: string): boolean
@@ -778,6 +778,14 @@ onMounted(async () => {
       await reconcilePetWindowGeometry()
       return
     }
+    if (typed && typed.type === 'interact') {
+      const kind = typed.payload?.kind
+      // 桌宠自己的按钮会先本地反应，来源 pet 的广播跳过，避免同一动作播两次。
+      if ((kind === 'pat' || kind === 'feed') && typed.payload?.source !== 'pet') {
+        playInteractionReaction(kind)
+      }
+      return
+    }
     await refresh()
   })
   offEmotion = window.api.character.onEmotion((payload) => {
@@ -939,24 +947,28 @@ function onCodexFailed(): void {
 
 async function onPat(): Promise<void> {
   preparePetForInteraction()
-  await applyInteraction('pat', 'pet')
+  await applyInteraction('pat')
 }
 
 async function onFeed(): Promise<void> {
   preparePetForInteraction()
-  await applyInteraction('feed', 'feed')
+  await applyInteraction('feed')
 }
 
-async function applyInteraction(kind: 'pat' | 'feed', localKind: 'pet' | 'feed'): Promise<void> {
-  const fallback = kind === 'pat' ? QUIPS.pat : QUIPS.feed
+/** 桌面宠物的互动反应：页面/侧栏/托盘与桌宠自己的按钮共用，来源判断在事件层做。 */
+function playInteractionReaction(kind: 'pat' | 'feed'): void {
   const player = activePlayer()
   if (!player) {
-    showBubble(pick(fallback))
-  } else {
-    player.interact(localKind)
+    showBubble(pick(kind === 'pat' ? QUIPS.pat : QUIPS.feed))
+    return
   }
+  player.interact(kind === 'pat' ? 'pet' : 'feed')
+}
+
+async function applyInteraction(kind: 'pat' | 'feed'): Promise<void> {
+  playInteractionReaction(kind)
   try {
-    state.value = await window.api.character.interact({ kind })
+    state.value = await window.api.character.interact({ kind, source: 'pet' })
   } catch {
     if (!activePlayer()) showBubble(pick(QUIPS.idle))
   }

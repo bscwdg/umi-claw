@@ -451,6 +451,15 @@ watch(
   { immediate: true }
 )
 
+// 桌宠可由页头/侧栏/桌宠窗口外部收起或显示；即使详细设置里还有未保存的其他字段，
+// 也要同步「显示桌宠」，避免之后点保存把最新可见性覆盖回旧值。
+watch(
+  () => props.settings?.pet.visible,
+  (visible) => {
+    if (typeof visible === 'boolean') draft.pet.visible = visible
+  }
+)
+
 function save(): void {
   const taboo = tabooText.value
     .split(/[，,]/)

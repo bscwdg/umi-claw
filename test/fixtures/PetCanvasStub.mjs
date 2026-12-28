@@ -9,7 +9,15 @@ export default defineComponent({
   },
   emits: ['bubble', 'failed', 'ready'],
   setup(props, { emit, expose }) {
-    expose({ interact: () => true, play: () => true, setMode: () => true })
+    expose({
+      interact: (kind) => {
+        const list = (globalThis.__petCanvasStubInteracts ??= [])
+        list.push(kind)
+        return true
+      },
+      play: () => true,
+      setMode: () => true
+    })
     onMounted(() => {
       globalThis.__petCanvasStubMounts = (globalThis.__petCanvasStubMounts || 0) + 1
       if (globalThis.__petCanvasStubMode === 'fail') emit('failed')

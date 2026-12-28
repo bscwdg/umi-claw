@@ -82,6 +82,45 @@
           </template>
         </nav>
 
+        <!-- 桌宠全局快捷入口：只在大肥鱼启用时出现；显示/收起与互动都走角色 API -->
+        <div v-if="characterNavKnown && characterNavEnabled" class="pet-quick" aria-label="桌宠快捷操作">
+          <div class="pet-quick-head">
+            <router-link to="/character" class="pet-quick-title">🐟 大肥鱼桌宠</router-link>
+            <span class="pet-quick-state" :class="{ off: !characterPetVisible }">
+              {{ characterPetVisible ? '显示中' : '已收起' }}
+            </span>
+          </div>
+          <div class="pet-quick-actions">
+            <button
+              class="btn btn-sm"
+              type="button"
+              :disabled="characterQuickBusy"
+              :title="characterPetVisible ? '收起桌宠' : '显示桌宠'"
+              @click="toggleCharacterPetVisible"
+            >
+              {{ characterPetVisible ? '收起' : '显示' }}
+            </button>
+            <button
+              class="btn btn-sm"
+              type="button"
+              :disabled="characterQuickBusy || !characterPetVisible"
+              :title="characterPetVisible ? '摸摸头' : '先显示桌宠'"
+              @click="quickCharacterInteract('pat')"
+            >
+              摸
+            </button>
+            <button
+              class="btn btn-sm"
+              type="button"
+              :disabled="characterQuickBusy || !characterPetVisible"
+              :title="characterPetVisible ? '投喂' : '先显示桌宠'"
+              @click="quickCharacterInteract('feed')"
+            >
+              喂
+            </button>
+          </div>
+        </div>
+
         <!-- 底部信息 -->
         <div class="sidebar-footer">
           <div class="text-sm text-muted">v{{ version }}</div>
@@ -352,6 +391,8 @@ async function retryImport(pluginId: string): Promise<void> {
 // 大肥鱼停用后自动隐藏侧栏入口（仍可从「插件管理 → 宿主模块」重新启用）。
 const characterNavKnown = ref(false)
 const characterNavEnabled = ref(true)
+const characterPetVisible = ref(false)
+const characterQuickBusy = ref(false)
 const navGroups = computed(() => [
   // 工作域导航由 plugins/work/renderer.ts 贡献（Phase 2 装箱）
 
@@ -413,10 +454,49 @@ let approvalOpenCleanup: (() => void) | null = null
 async function refreshCharacterNav(): Promise<void> {
   try {
     const status = await api.character.status()
-    characterNavKnown.value = true
     characterNavEnabled.value = Boolean(status.enabled)
+    if (!status.enabled) {
+      characterPetVisible.value = false
+      characterNavKnown.value = true
+      return
+    }
+    try {
+      const settings = await api.character.settings.get()
+      characterPetVisible.value = Boolean(settings.pet?.visible)
+    } catch {
+      // 设置读取失败不阻止导航入口；下一次 focus/事件再读
+    }
+    characterNavKnown.value = true
   } catch {
     // 模块未就绪/未注册：保持默认显示，让用户能进页面看到具体错误
+  }
+}
+
+async function toggleCharacterPetVisible(): Promise<void> {
+  if (characterQuickBusy.value || !characterNavEnabled.value) return
+  characterQuickBusy.value = true
+  try {
+    const settings = await api.character.settings.set({
+      pet: { visible: !characterPetVisible.value }
+    })
+    characterPetVisible.value = Boolean(settings.pet?.visible)
+    showToast(characterPetVisible.value ? '桌宠已显示' : '桌宠已收起')
+  } catch (e) {
+    showToast(`桌宠操作失败：${(e as Error)?.message ?? e}`, 'error')
+  } finally {
+    characterQuickBusy.value = false
+  }
+}
+
+async function quickCharacterInteract(kind: 'pat' | 'feed'): Promise<void> {
+  if (characterQuickBusy.value || !characterNavEnabled.value) return
+  characterQuickBusy.value = true
+  try {
+    await api.character.interact({ kind, source: 'sidebar' })
+  } catch (e) {
+    showToast(`互动失败：${(e as Error)?.message ?? e}`, 'error')
+  } finally {
+    characterQuickBusy.value = false
   }
 }
 
@@ -804,6 +884,50 @@ async function onAgreementAgreed(): Promise<void> {
   border-top: 1px solid var(--border-muted);
   display: flex;
   justify-content: space-between;
+}
+
+.pet-quick {
+  border-top: 1px solid var(--border-muted);
+  padding-top: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pet-quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.pet-quick-title {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+
+.pet-quick-title:hover {
+  color: var(--text-primary);
+}
+
+.pet-quick-state {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.pet-quick-state.off {
+  color: var(--warning);
+}
+
+.pet-quick-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.pet-quick-actions .btn {
+  flex: 1;
 }
 
 /* Content */

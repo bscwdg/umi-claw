@@ -268,8 +268,12 @@ export interface CharacterVoiceTargetStatus {
 }
 
 export type CharacterInteractKind = 'pat' | 'feed'
+/** 互动来源：桌宠本体/大肥鱼页/侧栏快捷条/托盘；未知来源归一化为 unknown */
+export type CharacterInteractSource = 'pet' | 'page' | 'sidebar' | 'tray' | 'unknown'
 export type CharacterChatSession = 'main' | 'night'
-export type CharacterInteractInput = { kind: CharacterInteractKind } | { kind: 'dismiss'; bubbleId: string }
+export type CharacterInteractInput =
+  | { kind: CharacterInteractKind; source?: CharacterInteractSource }
+  | { kind: 'dismiss'; bubbleId: string }
 
 /** 桌宠窗口尺寸（DIP）；大小档位来自设置 pet.size */
 export const PET_SIZE_MAP: Record<'small' | 'medium' | 'large', { width: number; height: number }> = {
@@ -376,6 +380,11 @@ export type CharacterEvent =
   | { type: 'settings'; payload: CharacterSettings; at: number }
   | { type: 'emotion'; payload: { emotion: string; visualState: string }; at: number }
   | { type: 'bubble'; payload: { text: string }; at: number }
+  | {
+      type: 'interact'
+      payload: { kind: CharacterInteractKind; source: CharacterInteractSource }
+      at: number
+    }
   | { type: 'reset'; payload: { scope: string }; at: number }
 
 export const DEFAULT_CHARACTER_SETTINGS: CharacterSettings = {

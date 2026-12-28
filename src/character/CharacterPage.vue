@@ -5,9 +5,19 @@
         <h2>大肥鱼</h2>
         <p class="page-sub">住在 Umi Claw 里的鱼。默认关闭；启用后她会带着自己的生活和记忆陪你。</p>
       </div>
-      <button class="btn" :class="status.enabled ? 'btn-danger' : 'btn-primary'" :disabled="busy" @click="toggleEnabled">
-        {{ status.enabled ? '停用她' : '启用她' }}
-      </button>
+      <div class="row">
+        <button
+          class="btn btn-outline"
+          :disabled="busy || !status.enabled"
+          :title="petVisible ? '把桌宠收起到后台' : '把桌宠显示到桌面'"
+          @click="togglePetVisibility"
+        >
+          {{ petVisible ? '收起桌宠' : '显示桌宠' }}
+        </button>
+        <button class="btn" :class="status.enabled ? 'btn-danger' : 'btn-primary'" :disabled="busy" @click="toggleEnabled">
+          {{ status.enabled ? '停用她' : '启用她' }}
+        </button>
+      </div>
     </header>
 
     <DismissibleAlert v-if="error" type="danger" @dismiss="error = ''">{{ error }}</DismissibleAlert>
@@ -46,10 +56,60 @@
         <div><span class="k">熟悉度</span><span class="v">{{ state.familiarity }} / 100</span></div>
         <div><span class="k">亲密度</span><span class="v">{{ state.intimacy }} / 100</span></div>
         <div><span class="k">心情</span><span class="v">{{ state.mood || '平静' }}</span></div>
+        <div>
+          <span class="k">桌宠</span>
+          <span class="v">{{ petVisible ? '显示中' : status.enabled ? '已收起' : '未启用' }}</span>
+        </div>
       </div>
       <div class="row mt-3">
-        <span class="hint">桌宠已恢复：内置开源大肥鱼动作；显示 / 尺寸 / 点击穿透可在「详细设置 → 桌宠」调整。</span>
+        <span class="hint">
+          {{ status.enabled ? (petVisible ? '桌宠正在桌面显示；' : '桌宠已收起；可用页头或侧栏快捷条显示；') : '启用她后可显示桌面桌宠；' }}
+          尺寸 / 点击穿透可在「详细设置 → 桌宠」调整。
+        </span>
       </div>
+    </CollapsibleCard>
+
+    <CollapsibleCard title="互动">
+      <div class="row">
+        <button class="btn" :disabled="busy || !status.enabled" @click="interact('pat')">摸摸头</button>
+        <button class="btn" :disabled="busy || !status.enabled" @click="interact('feed')">投喂</button>
+        <!-- 语音入口只读能力位：TTS Key 或 QQ 渠道缺任何一项，按钮直接不出现（不是点了才报错） -->
+        <button
+          v-if="voiceSendReady"
+          class="btn"
+          :disabled="busy || !status.enabled || !voiceTarget.ready"
+          @click="sendVoice"
+        >
+          发一条语音
+        </button>
+      </div>
+      <p v-if="status.enabled && !petVisible" class="hint">
+        桌宠当前已收起；互动仍会更新关系数值，显示桌宠后可看到动作。
+      </p>
+      <p v-if="voiceSendReady" class="hint">{{ voiceTargetHint }}</p>
+      <div v-if="voiceSendReady && !voiceTarget.ready" class="row">
+        <button class="btn btn-sm btn-outline" @click="refreshCapabilities">重新检查</button>
+      </div>
+      <template v-if="!voiceSendReady">
+        <p class="hint">语音入口需要 TTS Key 与 QQ 渠道都就绪；配置好后这里才会出现「发一条语音」。</p>
+        <div class="row">
+          <button v-if="!capabilities.character.ttsReady" class="btn btn-sm btn-outline" @click="go('/voice')">
+            去配置 TTS
+          </button>
+          <button v-if="!capabilities.character.qqVoiceReady" class="btn btn-sm btn-outline" @click="go('/channelsPage')">
+            去接 QQ 渠道
+          </button>
+        </div>
+      </template>
+      <p v-if="conversationVoice.tts === 'off'" class="hint">
+        对话内语音（OpenClaw）当前关闭：QQ 里她只会回文字。要语音回复请到「语音」页开启并重启网关。
+      </p>
+      <p v-else-if="!conversationVoiceReady" class="hint">
+        对话内语音已开启，但当前不可用：{{ conversationVoice.reason || '未检测到可用通道' }}。请到「语音」页处理。
+      </p>
+      <p v-else class="hint">
+        对话内语音已开启（{{ conversationVoiceSettingLabel }}），当前通道：{{ conversationVoiceChannelLabel }}。
+      </p>
     </CollapsibleCard>
 
     <CollapsibleCard title="首启三问">
@@ -545,46 +605,6 @@
           </template>
         </li>
       </ul>
-    </CollapsibleCard>
-
-    <CollapsibleCard title="互动">
-      <div class="row">
-        <button class="btn" :disabled="busy || !status.enabled" @click="interact('pat')">摸摸头</button>
-        <button class="btn" :disabled="busy || !status.enabled" @click="interact('feed')">投喂</button>
-        <!-- 语音入口只读能力位：TTS Key 或 QQ 渠道缺任何一项，按钮直接不出现（不是点了才报错） -->
-        <button
-          v-if="voiceSendReady"
-          class="btn"
-          :disabled="busy || !status.enabled || !voiceTarget.ready"
-          @click="sendVoice"
-        >
-          发一条语音
-        </button>
-      </div>
-      <p v-if="voiceSendReady" class="hint">{{ voiceTargetHint }}</p>
-      <div v-if="voiceSendReady && !voiceTarget.ready" class="row">
-        <button class="btn btn-sm btn-outline" @click="refreshCapabilities">重新检查</button>
-      </div>
-      <template v-if="!voiceSendReady">
-        <p class="hint">语音入口需要 TTS Key 与 QQ 渠道都就绪；配置好后这里才会出现「发一条语音」。</p>
-        <div class="row">
-          <button v-if="!capabilities.character.ttsReady" class="btn btn-sm btn-outline" @click="go('/voice')">
-            去配置 TTS
-          </button>
-          <button v-if="!capabilities.character.qqVoiceReady" class="btn btn-sm btn-outline" @click="go('/channelsPage')">
-            去接 QQ 渠道
-          </button>
-        </div>
-      </template>
-      <p v-if="conversationVoice.tts === 'off'" class="hint">
-        对话内语音（OpenClaw）当前关闭：QQ 里她只会回文字。要语音回复请到「语音」页开启并重启网关。
-      </p>
-      <p v-else-if="!conversationVoiceReady" class="hint">
-        对话内语音已开启，但当前不可用：{{ conversationVoice.reason || '未检测到可用通道' }}。请到「语音」页处理。
-      </p>
-      <p v-else class="hint">
-        对话内语音已开启（{{ conversationVoiceSettingLabel }}），当前通道：{{ conversationVoiceChannelLabel }}。
-      </p>
     </CollapsibleCard>
 
     <CollapsibleCard title="桌宠形象" default-collapsed>
@@ -1519,7 +1539,9 @@ const chatChannelsLoaded = ref(false)
 const chatChannelsLoading = ref(false)
 const chatChannelsHint = ref('')
 const chatChannelsError = ref('')
-const petVisible = ref(false)
+const petVisible = computed(() =>
+  Boolean(status.value.enabled && settingsRaw.value?.pet.visible)
+)
 const lifeDoc = ref('')
 const proactiveEnabled = ref(false)
 const memoryStatus = ref({ done: false, attempts: 0, lastError: '' })
@@ -1656,6 +1678,8 @@ onMounted(async () => {
   offEvent = window.api.character.onEvent((event) => {
     // 主动消息外发失败时会降级成 bubble；主窗口也提示，避免用户错过。
     if (event.type === 'bubble') showToast(event.payload.text)
+    // 互动事件只负责桌宠动作；数值/设置刷新由管理器先发的 state 事件承担。
+    if (event.type === 'interact') return
     void refresh()
     if (event.type === 'reset') {
       // 删除全部/重置会改用户形象与宠物包目录；角色页不能继续展示旧列表或「已启用」。
@@ -1795,6 +1819,16 @@ async function toggleEnabled(): Promise<void> {
     },
     () => applyEnabled(false)
   )
+}
+
+async function togglePetVisibility(): Promise<void> {
+  if (!status.value.enabled) return
+  await run(async () => {
+    const next = !petVisible.value
+    settingsRaw.value = await window.api.character.settings.set({ pet: { visible: next } })
+    await refresh()
+    showToast(next ? '桌宠已显示' : '桌宠已收起')
+  })
 }
 
 async function applyEnabled(next: boolean): Promise<void> {
@@ -3160,7 +3194,7 @@ async function clearChat(): Promise<void> {
 }
 
 async function interact(kind: 'pat' | 'feed'): Promise<void> {  await run(async () => {
-    state.value = await window.api.character.interact({ kind })
+    state.value = await window.api.character.interact({ kind, source: 'page' })
   })
 }
 

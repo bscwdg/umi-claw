@@ -4,9 +4,10 @@
 // 六态槽位、情绪上限、魔数/大小/格式校验、旧单张形象兼容（双向）、pack.json 坏数据降级、
 // 路径穿越/原型键/非法槽位拒绝、删槽位原子性、懒加载预览、动作/行为采样与 IPC/preload/UI 接线锁；
 // A19-A24 覆盖 Codex V1/V2 宠物包校验/存储/当前包/帧表/优先级/失败回退与删除全部行为清理；
-// A25-A34 覆盖窗口拖拽/落下回弹/自动散步纯物理、控制器移动/夹取、指针事件链、
+// A25-A37 覆盖窗口拖拽/落下回弹/自动散步纯物理、控制器移动/夹取、指针事件链、
 // 60–110s 定时、初始非贴地/设置改尺寸/工作区变化贴地、快速跨屏松手与动作优先级、
-// 桌宠 preload 首帧注入透明根样式。
+// 桌宠 preload 首帧注入透明根样式、页面/侧栏互动事件触发桌宠动作且桌宠来源去重、
+// 大肥鱼页/侧栏显示收起与快捷互动接线、设置草稿对可见性的同步。
 //
 // 用法：node test/character-appearance.accept.mjs
 
@@ -64,7 +65,7 @@ const {
 const { clips, sample, blinkAt } = motionMod
 const { Companion } = behaviorMod
 const { PET_ATLAS_NAMES, PET_ATLAS_COLUMNS } = assetsMod
-const { FISH_KEYS, mergePetPositionForSync, resolvePetWindowBounds } = boundsMod
+const { DEFAULT_CHARACTER_SETTINGS, FISH_KEYS, mergePetPositionForSync, resolvePetWindowBounds } = boundsMod
 const {
   PET_PACK_DIR,
   PET_PACK_MANIFEST,
@@ -2556,6 +2557,237 @@ await r.check('A34', '桌宠窗口透明：专用 preload 首帧注入透明根�
   delete globalThis.__petFakeDisplays
   delete globalThis.__petFakeWindows
   return '透明窗口 preload/原生选项 ✓'
+})
+
+await r.check('A35', '桌宠互动联动：页面/侧栏动作事件触发桌宠反应，桌宠来源不重复', async () => {
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/PetWindow.vue', 'ui-pet-window-interaction', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true,
+    componentOverrides: {
+      './art/PetCanvas.vue': join(repoRoot, 'test', 'fixtures', 'PetCanvasStub.mjs')
+    }
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const interactCalls = []
+  const emptyPack = {
+    states: { idle: null, happy: null, sleepy: null, sulk: null, eat: null, caught: null },
+    emotions: []
+  }
+  const handlers = { onEvent: null, onEmotion: null }
+  const api = {
+    character: {
+      onEvent(cb) {
+        handlers.onEvent = cb
+        return () => {}
+      },
+      onEmotion(cb) {
+        handlers.onEmotion = cb
+        return () => {}
+      },
+      settings: { get: async () => ({ pet: { clickThrough: false } }) },
+      state: async () => ({ mood: '平静', familiarity: 0, intimacy: 0 }),
+      interact: async (input) => {
+        interactCalls.push(input)
+        return { mood: '平静', familiarity: 0, intimacy: 0 }
+      },
+      pet: {
+        hide: async () => {},
+        appearance: {
+          get: async () => ({ kind: 'builtin' }),
+          pack: async () => emptyPack,
+          previewSlot: async () => null
+        }
+      }
+    }
+  }
+  const flush = async () => {
+    for (let i = 0; i < 30; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  globalThis.__petCanvasStubMode = 'ready'
+  globalThis.__petCanvasStubMounts = 0
+  globalThis.__petCanvasStubUnmounts = 0
+  globalThis.__petCanvasStubInteracts = []
+  const mounted = await mountPage(pageMod.default, { api, flush: 30 })
+  assert(!mounted.mountError, `PetWindow 互动联动挂载异常：${String(mounted.mountError)}`)
+  const interactions = globalThis.__petCanvasStubInteracts
+  function* walk(node) {
+    if (!node) return
+    yield node
+    for (const child of node.children ?? []) yield* walk(child)
+  }
+
+  await handlers.onEvent({ type: 'interact', payload: { kind: 'pat', source: 'page' } })
+  await flush()
+  assertEq(
+    JSON.stringify(interactions),
+    JSON.stringify(['pet']),
+    '大肥鱼页来源的互动事件触发桌宠动作'
+  )
+
+  await handlers.onEvent({ type: 'interact', payload: { kind: 'feed', source: 'pet' } })
+  await flush()
+  assertEq(
+    JSON.stringify(interactions),
+    JSON.stringify(['pet']),
+    '桌宠自己来源不重复播放（桌宠按钮已本地反应）'
+  )
+
+  await handlers.onEvent({ type: 'interact', payload: { kind: 'feed', source: 'sidebar' } })
+  await flush()
+  assertEq(
+    JSON.stringify(interactions),
+    JSON.stringify(['pet', 'feed']),
+    '侧栏来源的互动事件触发桌宠动作'
+  )
+
+  const patButton = [...walk(mounted.root)].find(
+    (node) =>
+      node.tag === 'button' &&
+      [...walk(node)].some((leaf) => (leaf.text ?? '').includes('摸'))
+  )
+  assert(patButton, '找到桌宠自己的摸按钮')
+  patButton.props.onClick({ stopPropagation() {} })
+  await flush()
+  assert(
+    interactCalls.some((call) => call.kind === 'pat' && call.source === 'pet'),
+    '桌宠按钮调用接口时携带 source:pet'
+  )
+  assertEq(
+    JSON.stringify(interactions),
+    JSON.stringify(['pet', 'feed', 'pet']),
+    '桌宠按钮仍先本地播放反应'
+  )
+
+  mounted.app?.unmount()
+  delete globalThis.__petCanvasStubInteracts
+  delete globalThis.__petCanvasStubMode
+  delete globalThis.__petCanvasStubMounts
+  delete globalThis.__petCanvasStubUnmounts
+  return '互动联动/去重 ✓'
+})
+
+await r.check('A36', '大肥鱼页/侧栏桌宠快捷：显示收起状态与快捷互动接线', () => {
+  const page = readFileSync(join(repoRoot, 'src', 'character', 'CharacterPage.vue'), 'utf8')
+  const app = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf8')
+  assert(
+    /<button(?=[^>]*class="[^"]*btn-outline[^"]*")(?=[^>]*@click="togglePetVisibility")[^>]*>\s*\{\{\s*petVisible \? '收起桌宠' : '显示桌宠'\s*\}\}/.test(
+      page
+    ),
+    '大肥鱼页头有显示/收起桌宠按钮'
+  )
+  assert(
+    /const petVisible = computed\(\(\) =>\s*Boolean\(status\.value\.enabled && settingsRaw\.value\?\.pet\.visible\)\s*\)/.test(
+      page
+    ),
+    '桌宠可见性由 enabled + settings.pet.visible 派生'
+  )
+  const toggleStart = page.indexOf('async function togglePetVisibility')
+  assert(toggleStart >= 0, '存在 togglePetVisibility')
+  const toggleSlice = page.slice(toggleStart, toggleStart + 500)
+  assert(
+    /window\.api\.character\.settings\.set\(\{ pet: \{ visible: next \} \}\)/.test(toggleSlice),
+    '页头按钮直接写 settings.pet.visible（不依赖详细设置保存）'
+  )
+  assert(page.includes("source: 'page'"), '大肥鱼页互动携带 page 来源')
+  const statusIdx = page.indexOf('<CollapsibleCard title="当前状态">')
+  const interactIdx = page.indexOf('<CollapsibleCard title="互动">')
+  const firstRunIdx = page.indexOf('<CollapsibleCard title="首启三问">')
+  assert(
+    statusIdx >= 0 && interactIdx > statusIdx && interactIdx < firstRunIdx,
+    '互动卡移到当前状态之后、首启三问之前'
+  )
+  assert(
+    page.includes('桌宠当前已收起；互动仍会更新关系数值，显示桌宠后可看到动作。'),
+    '桌宠收起时页面明确说明互动数值仍生效'
+  )
+  assert(
+    app.includes('characterPetVisible') &&
+      app.includes('toggleCharacterPetVisible') &&
+      app.includes('quickCharacterInteract') &&
+      app.includes('@click="toggleCharacterPetVisible"') &&
+      app.includes("@click=\"quickCharacterInteract('pat')\"") &&
+      app.includes("@click=\"quickCharacterInteract('feed')\"") &&
+      app.includes('source: \'sidebar\'') &&
+      app.includes('class="pet-quick"'),
+    '侧栏底部有桌宠全局快捷条并接 Sidebar 来源互动'
+  )
+  const navStart = app.indexOf('async function refreshCharacterNav')
+  const navSlice = app.slice(navStart, navStart + 900)
+  assert(
+    /const settings = await api\.character\.settings\.get\(\)/.test(navSlice) &&
+      /characterPetVisible\.value = Boolean\(settings\.pet\?\.visible\)/.test(navSlice),
+    '侧栏快捷条从角色设置同步桌宠可见性'
+  )
+  assert(
+    /:disabled="characterQuickBusy \|\| !characterPetVisible"/.test(app),
+    '桌宠收起时侧栏快捷摸/喂禁用（先显示桌宠）'
+  )
+  const settingsSrc = readFileSync(
+    join(repoRoot, 'src', 'character', 'CharacterSettings.vue'),
+    'utf8'
+  )
+  assert(
+    /watch\(\s*\(\) => props\.settings\?\.pet\.visible,\s*\(visible\) => \{[\s\S]{0,160}draft\.pet\.visible = visible/.test(
+      settingsSrc
+    ),
+    '外部显示/收起即使详细设置有未保存修改也会同步 draft.pet.visible'
+  )
+  return '页头/侧栏快捷联动 ✓'
+})
+
+await r.check('A37', '详细设置草稿：外部显示/收起仍同步 pet.visible，保存不覆盖', async () => {
+  const makeSettings = (visible) => {
+    const settings = JSON.parse(JSON.stringify(DEFAULT_CHARACTER_SETTINGS))
+    settings.pet.visible = visible
+    return settings
+  }
+  const stubs = writeStubs()
+  const bundle = compileVuePage('src/character/CharacterSettings.vue', 'ui-character-settings-dirty', {
+    routerStub: stubs.routerStub,
+    stubRelativeVue: true
+  })
+  const pageMod = await import(pathToFileURL(bundle).href)
+  const saved = []
+  const mounted = await mountPage(pageMod.default, {
+    props: {
+      settings: makeSettings(true),
+      enabled: true,
+      capabilities: {
+        ttsReady: false,
+        cloneReady: false,
+        qqVoiceReady: false,
+        sttReady: false
+      },
+      usage: null,
+      onSave: (patch) => saved.push(patch)
+    },
+    flush: 30
+  })
+  assert(!mounted.mountError, `CharacterSettings 挂载异常：${String(mounted.mountError)}`)
+  const instance = mounted.app._instance
+  instance.setupState.dirty = true
+  instance.setupState.draft.relationship.address = '未保存称呼'
+  instance.props.settings = makeSettings(false)
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  assertEq(
+    instance.setupState.draft.pet.visible,
+    false,
+    'dirty 时外部收起仍同步到 draft.pet.visible'
+  )
+  assertEq(instance.setupState.dirty, true, '同步可见性不清除其它未保存字段的 dirty')
+  assertEq(
+    instance.setupState.draft.relationship.address,
+    '未保存称呼',
+    '同步可见性不覆盖其它未保存字段'
+  )
+  const beforeSave = saved.length
+  instance.setupState.save()
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+  assertEq(saved.length, beforeSave + 1, '保存事件已发出')
+  assertEq(saved.at(-1)?.pet?.visible, false, '保存 patch 使用最新可见性')
+  mounted.app?.unmount()
+  return '设置草稿同步可见性 ✓'
 })
 
 rmSync(root, { recursive: true, force: true })

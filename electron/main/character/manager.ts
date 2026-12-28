@@ -11,6 +11,7 @@ import {
   mergeCharacterSettings,
   type CharacterEvent,
   type CharacterInteractInput,
+  type CharacterInteractSource,
   type CharacterPetState,
   type CharacterResetOptions,
   type CharacterSettings,
@@ -591,10 +592,21 @@ export class CharacterManager {
       throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '未知的互动类型')
     }
     if (kind === 'dismiss') return { ...state }
+    const requestedSource = (input as { source?: unknown }).source
+    const source: CharacterInteractSource =
+      requestedSource === 'pet' ||
+      requestedSource === 'page' ||
+      requestedSource === 'sidebar' ||
+      requestedSource === 'tray'
+        ? requestedSource
+        : 'unknown'
     const result = await this.applyRelationshipEventImpl(
       { type: kind === 'pat' ? 'interact.pat' : 'interact.feed' },
       kind === 'pat' ? '被摸头了' : '吃饱了'
     )
+    // 关系数值由 state 事件同步；interact 事件只负责桌宠的反应动作/气泡，避免页面、
+    // 侧栏、托盘各自再造一套本地动画。来源用于桌宠忽略自己按钮造成的重复播放。
+    this.emit({ type: 'interact', payload: { kind, source }, at: this.now() })
     return { ...result.state }
   }
 
