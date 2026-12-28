@@ -86,7 +86,9 @@ export function buildCharacterDeps(src: CharacterHostSources): CharacterWiringDe
             'resources',
             'openclaw-plugins'
           ),
-          group: settings.group
+          group: settings.group,
+          // 角色模块停用或设置页关闭表情包时，渠道发图工具也只拒绝发送（不必卸载插件路径）
+          stickersEnabled: settings.enabled !== false && settings.stickers?.enabled !== false
         })
         if (!result.ok) src.logger(`[character] 群聊策略同步失败: ${result.error}`)
       } catch (error) {

@@ -1,0 +1,20 @@
+{
+  "name": "feiyu-sticker",
+  "version": "1.0.0",
+  "description": "Umi Claw 随包 OpenClaw 工具插件：feiyu agent 的 QQ 会话表情包发送（feiyu_send_sticker），复用官方 ctx.delivery.send，仅只读宿主贴纸库并使用独立渠道状态。",
+  "type": "module",
+  "peerDependencies": {
+    "openclaw": ">=2026.11.1"
+  },
+  "openclaw": {
+    "extensions": ["./index.mjs"],
+    "compat": {
+      "pluginApi": ">=2026.11.1",
+      "minGatewayVersion": "2026.11.1"
+    },
+    "build": {
+      "openclawVersion": "2026.11.1",
+      "pluginSdkVersion": "2026.11.1"
+    }
+  }
+}

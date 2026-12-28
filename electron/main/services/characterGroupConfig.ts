@@ -9,6 +9,9 @@
 //      亲密词过滤 / 群语音开关与日上限 / 群聊不写记忆（群策略只在群会话生效，私聊放行）；
 //      另有 feiyu 语音通道合规：feiyu 会话的 edge-tts/say.py/手工上传野链路 exec
 //      不分群私聊一律阻断（非 feiyu 会话放行），规则内建在插件 policy.mjs，不经本配置下发。
+//   3) plugins.load.paths + plugins.entries["feiyu-sticker"] —— 随包工具插件：把
+//      feiyu agent 的 QQ 会话可用的表情包发图工具 feiyu_send_sticker 同步进网关配置
+//      （贴纸库路径/元数据/独立渠道状态/媒体暂存目录 + 开关与群聊回复总闸）。
 // 新增群策略字段要同步五处：本文件编译、character/groupPolicy.ts 的模型、types.ts 的
 // GROUP_PATCH_KEYS（否则 UI 局部补丁不生效）、src/character/CharacterSettings.vue 的
 // draft/保存列表、插件 policy.mjs 的读取/执行。写盘一律走 openClawConfigWriter 的串行队列。
@@ -22,6 +25,7 @@ import { buildGroupPrompt, type GroupSettings } from '../character/groupPolicy'
 import { normalizeAgentId } from './agentIds'
 
 export const GUARD_PLUGIN_ID = 'feiyu-guard'
+export const STICKER_PLUGIN_ID = 'feiyu-sticker'
 
 /**
  * 修复悬空 feiyu 绑定时暂存的绑定，等 feiyu 条目重建后补回（正常同一轮 bootstrap 完成）。
@@ -44,6 +48,8 @@ export interface GroupConfigSyncInput {
   now?: () => number
   /** qqbot 渠道是否已配置；未配置时只装 guard 插件、不写 channels/bindings（避免造出半截渠道配置） */
   qqbotConfigured?: boolean
+  /** 表情包总开关（设置页 stickers.enabled 与角色模块启用态；缺省 true 兼容既有纯函数调用） */
+  stickersEnabled?: boolean
 }
 
 export interface GroupConfigSyncResult {
@@ -55,6 +61,10 @@ export interface GroupConfigSyncResult {
 
 export function guardPluginDir(pluginsRoot: string): string {
   return join(pluginsRoot, GUARD_PLUGIN_ID)
+}
+
+export function stickerPluginDir(pluginsRoot: string): string {
+  return join(pluginsRoot, STICKER_PLUGIN_ID)
 }
 
 /** guard 插件配置（与插件 policy.mjs 的 parseGuardConfig 一一对应） */
@@ -76,6 +86,25 @@ export function buildGuardConfig(input: GroupConfigSyncInput): Record<string, un
       },
       memoryIsolated: g.memoryIsolated,
       historyLimit: g.historyLimit
+    }
+  }
+}
+
+/**
+ * feiyu-sticker 工具插件配置（与插件 policy.mjs 的 parseStickerToolConfig 对应）。
+ * 插件只读 metaPath/stickersDir；渠道冷却/计数写自己的 statePath；选中的图片暂存到
+ * <config>/.openclaw/media/feiyu-stickers（同时在核心媒体与 qqbot 插件本地路径白名单内）。
+ */
+export function buildStickerPluginConfig(input: GroupConfigSyncInput): Record<string, unknown> {
+  return {
+    version: 1,
+    stickersDir: join(input.dataDir, 'character', 'stickers'),
+    metaPath: join(input.dataDir, 'character', 'stickers.json'),
+    statePath: join(input.dataDir, 'character', 'sticker-channel-state.json'),
+    mediaCacheDir: join(openClawPaths.configDir(input.dataDir), 'media', 'feiyu-stickers'),
+    stickersEnabled: input.stickersEnabled !== false,
+    policy: {
+      replyEnabled: input.group.replyEnabled
     }
   }
 }
@@ -104,7 +133,8 @@ export function buildGroupOpenClawPatch(
 ): { patch: Record<string, unknown>; replacePaths: string[] } {
   const g = input.group
   const pluginDir = guardPluginDir(input.pluginsRoot)
-  const loadPaths = [...new Set([...(current.loadPaths ?? []), pluginDir])]
+  const stickerDir = stickerPluginDir(input.pluginsRoot)
+  const loadPaths = [...new Set([...(current.loadPaths ?? []), pluginDir, stickerDir])]
   const qqbotConfigured = input.qqbotConfigured !== false
 
   const patch: Record<string, unknown> = {
@@ -114,6 +144,10 @@ export function buildGroupOpenClawPatch(
         [GUARD_PLUGIN_ID]: {
           enabled: true,
           config: buildGuardConfig(input)
+        },
+        [STICKER_PLUGIN_ID]: {
+          enabled: true,
+          config: buildStickerPluginConfig(input)
         }
       }
     }

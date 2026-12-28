@@ -1,0 +1,52 @@
+{
+  "id": "feiyu-sticker",
+  "name": "Feiyu Sticker",
+  "description": "大肥鱼 QQ 表情包发送工具 feiyu_send_sticker：仅对 feiyu agent 的 qqbot 会话暴露；按情绪/关键词从本地表情包库挑一张，经官方 ctx.delivery.send 发到当前私聊/群聊会话（不改宿主元数据、不碰凭据、不绕出站链路）。配置 version≠1 或路径不全时不注册工具（fail-closed）。",
+  "version": "1.0.0",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": ["feiyu_send_sticker"]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": true,
+    "properties": {
+      "version": {
+        "type": "number",
+        "description": "配置版本，当前只支持 1；其它版本不注册发图工具。"
+      },
+      "stickersDir": {
+        "type": "string",
+        "description": "表情包图片目录（<dataDir>/character/stickers），只读。"
+      },
+      "metaPath": {
+        "type": "string",
+        "description": "宿主表情包元数据 stickers.json（插件只读，宿主是唯一写者）。"
+      },
+      "statePath": {
+        "type": "string",
+        "description": "渠道发图冷却/使用计数状态文件（本插件独占、原子写）。"
+      },
+      "mediaCacheDir": {
+        "type": "string",
+        "description": "把选中图片暂存到的媒体白名单目录（<config>/.openclaw/media/feiyu-stickers）。"
+      },
+      "stickersEnabled": {
+        "type": "boolean",
+        "description": "表情包总开关（含设置页 stickers.enabled 与角色模块启用态）；false 时工具拒绝发送。"
+      },
+      "policy": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "replyEnabled": {
+            "type": "boolean",
+            "description": "QQ 群聊总开关；false 时群聊会话里工具拒绝发送表情包。"
+          }
+        }
+      }
+    }
+  }
+}

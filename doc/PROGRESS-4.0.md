@@ -6983,3 +6983,49 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **改动**：`test/character.core.accept.mjs` C100 期望 5 条（顺序固定：旧 `workspace-feiyu-group`、`agents/feiyu-group`、`group-guard-state.json`、`sticker-channel-state.json`、`media/feiyu-stickers`）；夹具真实创建两份新数据并断言 `scope=all` 删除后的状态；非 all 范围断言它们保留。
 
 **证据（断言先行）**：在 `c5eb3ab` 的隔离副本（不含本批实现）跑 `node test/character.core.accept.mjs` → C100 红（期望 5 条、实际 3 条）；实现提交后 main 与副本 `character.core` → 117/117 绿。
+
+## 2026-12-28 · 渠道内大肥鱼主动发表情包（feiyu-sticker OpenClaw 工具插件）
+
+**目标**：让大肥鱼在 QQ 私聊/群聊被唤起时可从宿主表情库挑一张发到**当前会话**，走受控 LLM 工具（不经过野 exec/平台 API、不写死 openid），带 10 分钟冷却、群策略（群回复关闭时不发）、发送失败回滚，并在工具提示词中说明用法。
+
+**实现**：
+- 新随包 OpenClaw 原生插件 `resources/openclaw-plugins/feiyu-sticker/`（`plugins.load.paths` 加载，不走 npm）：
+  - `policy.mjs`（零依赖纯策略）：配置 version≠1 或四路径不全 → `parseStickerToolConfig` 返回 null（入口不注册工具，fail-closed）；贴纸记录消毒（路径穿越/非法格式/停用记录丢弃）；中文/英文情绪规范化（否定优先）、关键词选图、宿主+渠道冷却过滤与使用轮换；工具描述按当前表情库动态生成情绪张数；参数白名单（emotion/keyword，无目标/路径参数）；QQ 目标类型解析（c2c/group 才允许，channel/unknown 拒绝）。
+  - `runner.mjs`：进程内串行锁 + 独立渠道状态文件（原子写、按最近使用有界 ≤400、活跃占用优先保留；读 state 用 `Object.create(null)` 并过滤 `__proto__/prototype/constructor` 键）；选图-占渠道冷却（唯一 reservationId 令牌 CAS）→ 文件校验（`realpath` 校验在 stickersDir 真实路径内、存在、≤10MB，防符号链接/联接目录越界）→ 暂存到 `<dataDir>/config/.openclaw/media/feiyu-stickers/<id>.<ext>`（OpenClaw 核心 + qqbot 插件媒体白名单目录）→ **只走官方 `ctx.delivery.send({ mediaUrl })`**；成功后 use+1/刷新冷却，失败回滚并推进 lastSentAt + 10 分钟退避（不计 use，防坏图饿死/重复）；缺投递能力/群关闭/频道目标/异常都转诚实文本不抛；绝不写宿主 stickers.json；投递/执行异常写日志前脱敏（本地路径、≥16 位十六进制 ID → `<path>/<id>`）。
+  - `plugin.mjs`/`index.mjs`/`openclaw.plugin.json`/`package.json`：仅 feiyu 的 qqbot 会话（agentId=feiyu 或 sessionKey `agent:feiyu` 兜底、channel=qqbot 且有 to）拿到 `feiyu_send_sticker` 工具；`registerTool` factory 动态 description + promptGuidance（选情绪、成功后不要重复发、失败如实说、不要 MEDIA:/exec/qqbot_platform_api 自己拼发图）；无 `registerTool` 或配置无效时不注册、不抛。
+- 宿主接线：
+  - `characterGroupConfig.ts`：导出 `STICKER_PLUGIN_ID='feiyu-sticker'`、`stickerPluginDir`、`buildStickerPluginConfig`；`plugins.load.paths` 同时保留 guard 与 sticker（去重）；`plugins.entries['feiyu-sticker']={enabled:true, config}`（version=1、stickersDir/metaPath/statePath/mediaCacheDir、stickersEnabled、policy.replyEnabled）；保留既有插件条目/路径/凭证；`GroupConfigSyncInput.stickersEnabled?`。
+  - `characterHost.ts`：策略同步传 `stickersEnabled = settings.enabled !== false && settings.stickers?.enabled !== false`（宿主表情包总开关关闭 → 工具拒绝）。
+  - `legacyGroupCleanup.ts`：删除全部数据清理 `character/sticker-channel-state.json` 与 `.openclaw/media/feiyu-stickers`（C100 契约已在 `c5ee12f` 单独先行修正；本批实现后 character.core 117/117 绿）。
+  - 打包：`resources` 整目录已由 package.json `extraResources` 带入，无需改构建配置。
+- 验收：新增 `test/feiyu-sticker.accept.mjs`（F1 manifest/package；F2 配置 fail-closed/记录消毒（含保留键）；F3 情绪/关键词/冷却/停用/摘要与目标判定（裸目标+群 sessionKey 不误判）；F4 工具注册门控（main/飞书/webchat/空 to 不给工具，feiyu qqbot 私聊与群聊拿到）；F5 execute 成功（仅 `{mediaUrl}`、暂存字节一致、成功 use=1/冷却/提示不重复）；F6 范围闸门（群 replyEnabled 控制、channel/unknown/delivery 缺失/总开关拒绝且不投递）；F7 失败（delivery 抛错/文件缺失回滚并退避、坏状态/坏元数据降级不抛）；F8 并发占用/CAS 令牌；F9 宿主配置编译（load.paths+entries 合并保留既有、宿主产物能被插件解析）；F10 接线锁（characterHost 传开关、清理路径、插件不碰凭据/不写 stickers.json）；F11 失败轮换；F12 加固（stageFile 越界拒绝/合法暂存、state 原型键过滤、投递日志脱敏）），注册进 run-all。
+
+**自测**：
+- `typecheck:node`、`typecheck:web` 0 错；`typecheck:vue` 42<52；`check:boundary`、`check:style-tokens` 通过；`npm run build` 通过。
+- `test/feiyu-sticker.accept.mjs` 12/12；`test/group-config.accept.mjs` 20/20；`test/guard-plugin.accept.mjs` 44/44；`test/character.core.accept.mjs` 117/117；`test/sticker.accept.mjs` 23/23；`test/sticker-delivery.accept.mjs` 8/8；`test/character-appearance.accept.mjs` 38/38；`test/ui.accept.mjs` 62/62；`test/theme-contrast.accept.mjs` 9/9；`test/pet-quick-hover.accept.mjs` 5/5；`test/pet-quick-flyout.accept.mjs` 8/8。
+- 仅 fake ctx/fake api/mock delivery，不连真实 QQ/网关；未真机发 QQ 图（已知边界）。
+
+**已知边界**：
+- 工具配置随 `applyCharacterGroupPolicy` 写 openclaw.json，网关按既有机制（重启/热加载）生效；宿主表情包开关或群回复开关变化后若网关未重载插件配置，工具执行仍可能按旧配置，需要重启网关（与 guard 同一路径机制）。
+- 依赖 OpenClaw 官方 `ctx.delivery.send`（messageAction 投递能力）；已核对正常回复 run 会 mint messageActionTurnCapability，但若某类会话没有该能力，工具返回「当前会话不支持直接发送图片」而不退化成 MEDIA:/路径。
+- 真实 QQ 协议/额度/冷却与群策略以网关实际运行环境为准；只支持 QQ 私聊/群聊，拒绝频道（Guild）与未知目标；图片发送失败不降级成文件；扩展名决定 QQ 图片类型（webp 也算图）。
+- 暂存媒体目录只增不自动清理（同一 id 覆盖；删除全部数据或手动清理 `.openclaw/media/feiyu-stickers` 可清）；渠道状态 ≤400 条按最近使用裁剪（活跃占用优先保留）；状态文件损坏时按空状态继续（冷却可能失效一次，但不会阻止发送/影响宿主）。
+- 若启用 umi-approval，`feiyu_send_sticker` 名称含 send 可能按既有外发审批策略要求确认（既有策略，不在本插件内绕过）。
+- 打开「删除全部数据」后，宿主重新同步群策略写入新配置；插件状态/暂存目录由清理逻辑删除。
+- 贴纸库元数据（name/emotion/tags 来自本地 stickers.json）视为**本地信任数据**：会进入工具描述与成功文本；导入不可信来源的贴纸包存在本地提示注入面（未做更强名称白名单，已登记）。
+- 插件配置四路径（stickersDir/metaPath/statePath/mediaCacheDir）来自宿主写入的 openclaw.json，视为本地信任边界；本地篡改 openclaw.json 已可执行插件代码，插件不额外校验落点是否在 dataDir 内。
+- 被动回复核对：qqbot 未配置 replyToMode 时，OpenClaw `resolveConfiguredReplyToMode` 默认返回 `all`；插件 `ctx.delivery.send` 的 toolContext 带 `currentMessageId`，`runMessageAction` 隐式 replyTo 使 qqbot `sendMedia` 带被动 msg_id（不是无 msg_id 主动消息）。若用户显式设 `channels.qqbot.replyToMode: off`、或 msg_id 超窗/被平台拒绝，qqbot 插件按既有逻辑回退主动消息，可能受 QQ 主动消息额度/风控限制（`docs/channels/qqbot.md` 已提示）。
+- 既有现象（非本批引入）：qqbot 2.0.5 的 `groups.resolveToolPolicy: restricted` 映射 `{allow:[]}`，当前 OpenClaw `createToolPolicyMatcher` 把空 allow 视为无限制；因此群 `toolPolicy` 既有限制实际不拦工具（群闸门由本插件 `policy.replyEnabled` 承担）。既有退役字段建议另立迁移单到 `tools.deny`，不在本批混改。
+
+**对抗审查（Batch D，agent-6）**：独立只读子代理在冻结副本（base `c5ee12f` + 12 文件）审查，核对本机 OpenClaw 2026.12.18 / qqbot 2.0.5 源码并跑套件与 9 个变异，结论：**无 P0/P1，可提交**（仅非阻断 P2）：
+- 真实集成核对（均属实）：manifest/package 形状可加载；`registerTool` factory 返回 null 合法、`api.pluginConfig`/`promptGuidance` 与 guard 同形；工具上下文字段（agentId/sessionKey/messageChannel/deliveryContext/delivery）存在；正常 QQ 回复 run 会 mint messageActionTurnCapability，且 qqbot `outbound.deliveryMode='direct'` 满足 `createPluginToolDelivery` 条件；`ctx.delivery.send` 的投递失败会 reject（qqbot sendMedia 抛错 → runMessageAction/sendMessage 抛给插件 → 我们的 catch 回滚），不存在“resolve 却失败当成功”的边界；媒体白名单（核心 `<configDir>/media` + qqbot `<workspace 父>/.openclaw/media`）覆盖暂存目录；仅 mediaUrl 不传 text 走图片发送分支；群 `toolPolicy restricted` 当前不拦工具（既有限制失效，见边界）；真实 QQ 目标带 `qqbot:c2c:/qqbot:group:` 前缀，分类正确。
+- P2-1 stageFile 防御无断言/未 realpath → **属实→已修**：`stageFile` 改为 `realpathSync` 校验源在 stickersDir 真实路径内；F12 直打 `_internal.stageFile` 越界（`../outside.png`）断言拒绝 + 合法暂存成功（删前缀/realpath 检查会红）。
+- r2 复核发现 F12 越界夹具把文件写到了 `root/outside.png`（`../` 相对 stickersDir 实际解析到 `root/data/character/outside.png`，文件不存在 → 删 containment 仍绿）→ **属实→已修**：夹具改写到 stickersDir 上级，并新增 Windows directory junction 断言（字面量前缀在 stickersDir 内、realpath 指向目录外）；r3 复核删除 containment / 去掉 realpath 的变异均应红（结果见提交信息）。日志脱敏同时扩展到含空格盘符路径与 UNC 路径。
+- P2-2 贴纸元数据提示注入面 → **属实但非阻断→登记边界**：本地 stickers.json 视为本地信任数据（见边界）；未做更强名称白名单。
+- P2-3 日志可能带上游错误里的 openid/本地路径 → **属实→已修**：`redactForLog` 将本地路径/≥16 位十六进制 ID 替换为 `<path>/<id>` 后再写日志；F12 断言不泄原文。
+- P2-4 `__proto__/constructor` 键原型污染 → **属实→已修**：贴纸 id 与 state 键拒绝保留键、state entries 用 `Object.create(null)`；F12 断言原型未污染、键被过滤；F2 补保留键记录过滤。
+- P2-5 config 路径信任边界 → **属实→登记边界**：见边界（本地 openclaw.json 信任）。
+- P2-6 裸 32hex 判 c2c 启发式 → **前提部分不成立**（真实 qqbot 目标带前缀，reviewer 实测）；**仍加固→已修**：裸 hex/UUID 先看 sessionKey 群/频道再决定，避免未来裸目标把群误判私聊；F3 加断言。
+- P2-7 F10 源码字符串锁 → **非阻断接受**：接线行为由 F9 配置编译、C100 清理契约与 F12 行为补充；后续可继续转行为断言（登记）。
+- 变异结果（agent-6 副本 9 个）：M1 删 channel 检查红(F4)、M2 删群 replyEnabled 红(F6)、M3 删失败回滚红(F7/F11)、M4 send 多传 text 红(F5/F10)、M5 删 stageFile 前缀检查原本仍绿 → 已由 F12 覆盖；M6 删 CAS 红(F8)、M7 删 config fail-closed 红(F2/F4)、M8/M9 删宿主接线/清理路径红(F10+C100)。
+- 复核结果（agent-6）：feiyu-sticker 11/11（加固前）、group-config 20/20、guard-plugin 44/44、character.core 117/117；加固后 r2 复核见提交信息。

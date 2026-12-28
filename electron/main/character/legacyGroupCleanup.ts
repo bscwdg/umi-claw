@@ -30,7 +30,11 @@ export function legacyGroupCleanupPaths(dataDir: string, scope: DeleteScope): st
     // openclaw CLI 给 feiyu-group 自动建的 agentDir（agent 条目已由群策略迁移摘除）
     join(openclawDir, 'agents', LEGACY_GROUP_AGENT_ID),
     // 4.5 feiyu-guard 的群语音日计数状态（落在 character 数据目录下）
-    join(dataDir, 'character', 'group-guard-state.json')
+    join(dataDir, 'character', 'group-guard-state.json'),
+    // 渠道表情包发图工具的冷却/使用计数状态
+    join(dataDir, 'character', 'sticker-channel-state.json'),
+    // 渠道发图暂存到媒体白名单的副本目录（可随时重建）
+    join(openclawDir, 'media', 'feiyu-stickers')
   ]
 }
 
