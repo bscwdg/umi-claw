@@ -7029,3 +7029,16 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - P2-7 F10 源码字符串锁 → **非阻断接受**：接线行为由 F9 配置编译、C100 清理契约与 F12 行为补充；后续可继续转行为断言（登记）。
 - 变异结果（agent-6 副本 9 个）：M1 删 channel 检查红(F4)、M2 删群 replyEnabled 红(F6)、M3 删失败回滚红(F7/F11)、M4 send 多传 text 红(F5/F10)、M5 删 stageFile 前缀检查原本仍绿 → 已由 F12 覆盖；M6 删 CAS 红(F8)、M7 删 config fail-closed 红(F2/F4)、M8/M9 删宿主接线/清理路径红(F10+C100)。
 - 复核结果（agent-6）：feiyu-sticker 11/11（加固前）、group-config 20/20、guard-plugin 44/44、character.core 117/117；加固后 r2 复核见提交信息。
+
+## 2026-12-28 · 侧栏桌宠入口重做（显示时隐藏 / 收起后侧边小角色「放她自由」）
+
+**背景**：用户反馈上一版侧栏桌宠快捷块（紧凑触发条 + 「大肥鱼桌宠 显示中」+ 三按钮 Teleport 浮层）在桌宠显示时仍占一行、观感丑且与桌宠窗口冲突；要求桌宠显示时侧栏不显示这一块，等大肥鱼收起后把桌宠角色缩小放在该位置、只露出一个侧边，鼠标悬停显示「放她自由」，点击即可重新显示桌宠。
+
+**契约变更（原断言错在哪）**：
+- `test/character-appearance.accept.mjs` A36 原断言要求侧栏常驻 `class="pet-quick"`、`quickCharacterInteract('pat'/'feed')`、`source: 'sidebar'`、`:disabled="characterQuickBusy || !characterPetVisible"`；旧 `test/pet-quick-hover.accept.mjs`（Q1-Q5）与 `test/pet-quick-flyout.accept.mjs`（T1-T8）锁定三按钮 Teleport 浮层与 hover/固定状态机。这些是上一版方案 B 的契约，与本轮用户明确的新交互冲突：显示中不能出现入口、收起态只需一个「放她自由」入口，不再保留侧栏摸/喂。
+- 本提交（断言先行）更新 A36 为：`.pet-dock` 仅在 `characterPetVisible=false` 时渲染；立绘 `PET_PORTRAIT_URL`；文案「放她自由」；点击复用 `toggleCharacterPetVisible`；旧 pet-quick 触发条/Teleport 浮层/quickCharacterInteract/source:'sidebar' 移除；旧状态机文件 `src/character/petQuickFlyout.ts` 随实现删除；大肥鱼页/桌宠窗原有显示收起与摸/喂入口保持。
+- 删除 `test/pet-quick-hover.accept.mjs`、`test/pet-quick-flyout.accept.mjs`，新增 `test/pet-dock.accept.mjs`（D1 显示隐藏/结构 + 旧组件移除；D2 按钮/立绘/文案；D3 悬停/聚焦滑出与侧边裁切样式；D4 接线与页面/桌宠窗保留），并在 run-all 替换注册。
+
+**红/绿（断言先行）**：契约提交后、实现前，`pet-dock` 与 `character-appearance` A36 红；实现提交后转绿（见提交信息/自测）。
+
+**实现/自测/审查**：见实现提交与下方追加。

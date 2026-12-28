@@ -125,9 +125,8 @@ const ACCEPT = [
   ['character-state', 'test/character-state.accept.mjs'],
   // D5：形象包（六态 6 张 + 情绪 ≤12 张、单图 ≤8MB）
   ['character-appearance', 'test/character-appearance.accept.mjs'],
-  // 侧栏桌宠快捷操作方案 B（紧凑触发条 + 悬停/点击 Teleport 浮层）
-  ['pet-quick-hover', 'test/pet-quick-hover.accept.mjs'],
-  ['pet-quick-flyout', 'test/pet-quick-flyout.accept.mjs'],
+  // 侧栏桌宠收起态迷你入口（显示时隐藏 + 悬停/聚焦「放她自由」）
+  ['pet-dock', 'test/pet-dock.accept.mjs'],
   // D6：每日四类模型调用计数 + token 估算（成本可见）
   ['character-usage', 'test/character-usage.accept.mjs'],
   // D7：§13.5 合规与边界（素材许可/打包来源/知识库边界/停用 gate/套件注册）

@@ -2667,7 +2667,7 @@ await r.check('A35', '桌宠互动联动：页面/侧栏动作事件触发桌宠
   return '互动联动/去重 ✓'
 })
 
-await r.check('A36', '大肥鱼页/侧栏桌宠快捷：显示收起状态与快捷互动接线', () => {
+await r.check('A36', '大肥鱼页/侧栏桌宠：显示态隐藏入口、收起态侧边小角色（放她自由）接线', () => {
   const page = readFileSync(join(repoRoot, 'src', 'character', 'CharacterPage.vue'), 'utf8')
   const app = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf8')
   assert(
@@ -2704,13 +2704,17 @@ await r.check('A36', '大肥鱼页/侧栏桌宠快捷：显示收起状态与快
   assert(
     app.includes('characterPetVisible') &&
       app.includes('toggleCharacterPetVisible') &&
-      app.includes('quickCharacterInteract') &&
       app.includes('@click="toggleCharacterPetVisible"') &&
-      app.includes("@click=\"quickCharacterInteract('pat')\"") &&
-      app.includes("@click=\"quickCharacterInteract('feed')\"") &&
-      app.includes('source: \'sidebar\'') &&
-      app.includes('class="pet-quick"'),
-    '侧栏底部有桌宠全局快捷条并接 Sidebar 来源互动'
+      app.includes('class="pet-dock"') &&
+      app.includes('放她自由') &&
+      app.includes('PET_PORTRAIT_URL'),
+    '侧栏桌宠入口：仅收起时显示侧边小角色（放她自由），显示时整块隐藏'
+  )
+  assert(
+    !app.includes('quickCharacterInteract') &&
+      !app.includes('petQuickFlyoutVisible') &&
+      !app.includes('class="pet-quick"'),
+    '旧侧栏三按钮快捷条/浮层已移除（互动仍保留在桌宠窗与大肥鱼页）'
   )
   const navStart = app.indexOf('async function refreshCharacterNav')
   const navSlice = app.slice(navStart, navStart + 900)
@@ -2719,10 +2723,7 @@ await r.check('A36', '大肥鱼页/侧栏桌宠快捷：显示收起状态与快
       /characterPetVisible\.value = Boolean\(settings\.pet\?\.visible\)/.test(navSlice),
     '侧栏快捷条从角色设置同步桌宠可见性'
   )
-  assert(
-    /:disabled="characterQuickBusy \|\| !characterPetVisible"/.test(app),
-    '桌宠收起时侧栏快捷摸/喂禁用（先显示桌宠）'
-  )
+  assert(/:disabled="characterQuickBusy"/.test(app), '显示桌宠请求进行中禁用侧边小角色入口')
   const settingsSrc = readFileSync(
     join(repoRoot, 'src', 'character', 'CharacterSettings.vue'),
     'utf8'
