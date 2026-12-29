@@ -16,6 +16,7 @@ import { buildOpenClawEnv, openClawPaths } from '../openClawPaths'
 import type { ObsidianManager } from '../obsidian/obsidianManager'
 import type { VoiceManager } from '../fish/voice'
 import type { CharacterWiringDeps } from '../character/wiring'
+import type { DeviceBridgeControl } from '../device/bridgeConfig'
 import { filterCharacterHits } from '../character/searchContext'
 import { buildKnowledgeHealth, countCharacterNotes } from '../character/knowledgeHealth'
 import { scrubForLog } from '../character/safety'
@@ -33,6 +34,8 @@ export interface CharacterHostSources {
   configManager: Pick<ConfigManager, 'getConfig' | 'getOpenClawChannels'>
   obsidianManager: ObsidianManager | null
   voiceManager: Pick<VoiceManager, 'speak' | 'readAudio' | 'transcribe' | 'isSttReady'> | null
+  /** 大肥鱼配套硬件设备桥（P3；设备桥服务在 startup/deviceBridge.ts） */
+  deviceBridge?: DeviceBridgeControl
   /** 全应用唯一的网关客户端（缺省则聊天/日记不可用） */
   gateway: GatewayClient | null
   gatewayReady: () => boolean
@@ -63,6 +66,7 @@ export function buildCharacterDeps(src: CharacterHostSources): CharacterWiringDe
 
   return {
     kv: src.kv,
+    ...(src.deviceBridge ? { deviceBridge: src.deviceBridge } : {}),
     ...(bulkKv
       ? {
           kvBulk: {

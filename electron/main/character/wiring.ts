@@ -107,6 +107,7 @@ import {
   type CharacterChatSession,
   type CharacterSettings
 } from './types'
+import type { DeviceBridgeControl } from '../device/bridgeConfig'
 
 /** 点击穿透的逃生热键（穿透开启时注册；关掉即注销） */
 export const CLICK_THROUGH_SHORTCUT = 'CommandOrControl+Alt+F'
@@ -189,6 +190,8 @@ export interface CharacterWiringDeps {
   }
   /** STT 是否就绪（语音页开关 + Key）；缺省按未就绪 */
   sttReady?: () => boolean
+  /** 大肥鱼配套硬件设备桥（P3；由宿主 startup 注入） */
+  deviceBridge?: DeviceBridgeControl
   memorySearchReady?: () => boolean
   /**
    * 群聊策略同步（4.5）：把 settings.group 编译成 OpenClaw 配置（qqbot groups + guard 插件）。
@@ -506,6 +509,9 @@ async function registerCharacterInternal(
           if (bootstrapping) groupSyncAfterBootstrap = true
           else void requestGroupPolicySync(event.payload)
           void syncPet()
+          void deps.deviceBridge?.applySettings(event.payload.deviceBridge).catch((error) =>
+            logger(`[character] 设备桥设置同步失败: ${(error as Error)?.message ?? String(error)}`)
+          )
         }
         if (event.type === 'reset') void chatService?.reloadGeneration().catch(() => undefined)
         // 桌宠窗口也要收到状态/设置事件（尺寸/表情/可见性同步）
@@ -1204,6 +1210,7 @@ async function registerCharacterInternal(
       chat: chatService,
       deliverVoice: deliverVoiceFn,
       voiceTargetStatus,
+      deviceBridge: deps.deviceBridge,
       // 入站语音转文字：所有渠道共用；失败在 IPC 层转成「没听清」降级文案
       stt: deps.stt
         ? {

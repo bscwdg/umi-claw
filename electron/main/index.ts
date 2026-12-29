@@ -107,7 +107,7 @@ import {
   createVoiceManager,
   registerVoiceIpc
 } from './fish/voice'
-import { registerCharacter } from './character/wiring'
+import { registerCharacter, type CharacterWiringResult } from './character/wiring'
 import { buildCharacterDeps } from './services/characterHost'
 import { createConsentService } from './services/consent'
 import { createAbortRegistry } from './services/abortRegistry'
@@ -1616,6 +1616,7 @@ app.whenReady().then(async () => {
     voiceManager,
     env: process.env,
     isPackaged: app.isPackaged,
+    isCharacterEnabled: () => characterManager?.isEnabled() ?? false,
     hostVersion: app.getVersion(),
     logger: (message) => console.log(message)
   })
@@ -1692,6 +1693,7 @@ app.whenReady().then(async () => {
         configManager,
         obsidianManager,
         voiceManager,
+        deviceBridge: deviceBridgeStartup ?? undefined,
         gateway: workGatewayClient,
         gatewayReady: () => Boolean(clawManager?.getStatus().ready),
         onEvent: (event) => {
@@ -1732,6 +1734,23 @@ app.whenReady().then(async () => {
       deleteAllCleanupPaths: (scope) =>
         approvalAuditCleanupPaths(configManager.getDataDir(), scope === 'all')
     })
+    // 角色就绪后把 voiceTurn 交给设备桥，并按角色设置里的 deviceBridge 启停服务
+    const wireDeviceBridge = (character: CharacterWiringResult): void => {
+      void (async () => {
+        await deviceBridgeStartup?.attachVoiceTurn(character.voiceTurn ?? null)
+        if (!character.manager) return
+        try {
+          const settings = await character.manager.getSettings()
+          await deviceBridgeStartup?.applySettings(settings.deviceBridge)
+        } catch (error) {
+          console.log(
+            `[device] 同步角色设备桥设置失败: ${(error as Error)?.message ?? String(error)}`
+          )
+        }
+      })().catch((error) => {
+        console.log(`[device] 角色就绪后接线设备桥失败: ${(error as Error)?.message ?? String(error)}`)
+      })
+    }
     // 启动体验：角色初始化最多等 3s；超时先开窗口，角色后台就绪后再接线
     let characterTimeoutId: NodeJS.Timeout | null = null
     const characterTimeout = new Promise<'timeout'>((resolve) => {
@@ -1750,7 +1769,7 @@ app.whenReady().then(async () => {
           }
           characterManager = character.manager
           characterDispose = character.dispose
-          void deviceBridgeStartup?.attachVoiceTurn(character.voiceTurn ?? null)
+          wireDeviceBridge(character)
         })
         .catch((error) => {
           characterManager = null
@@ -1767,7 +1786,7 @@ app.whenReady().then(async () => {
     } else {
       characterManager = characterResult.manager
       characterDispose = characterResult.dispose
-      void deviceBridgeStartup?.attachVoiceTurn(characterResult.voiceTurn ?? null)
+      wireDeviceBridge(characterResult)
     }
   } catch (error) {
     characterManager = null

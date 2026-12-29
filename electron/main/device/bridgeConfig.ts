@@ -16,3 +16,43 @@ export function isLoopbackHost(host: string): boolean {
   const normalized = host.trim().toLowerCase()
   return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1' || normalized === '[::1]'
 }
+
+export interface DeviceBridgeSettings {
+  enabled: boolean
+  bindLan: boolean
+  port: number
+}
+
+export const DEFAULT_DEVICE_BRIDGE_SETTINGS: DeviceBridgeSettings = {
+  enabled: false,
+  bindLan: false,
+  port: 17321
+}
+
+export function normalizeDeviceBridgeSettings(raw: unknown): DeviceBridgeSettings {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const port = Number(src.port)
+  return {
+    enabled: src.enabled === true,
+    bindLan: src.bindLan === true,
+    port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : DEFAULT_DEVICE_BRIDGE_SETTINGS.port
+  }
+}
+
+export interface DeviceBridgeStatus {
+  available: boolean
+  running: boolean
+  host: string
+  port: number
+  connections: number
+  envOverride: boolean
+  devTokenConfigured: boolean
+  settingsEnabled: boolean
+  bindLan: boolean
+  reason?: 'dev-only' | 'disabled' | 'character-disabled' | 'dev-token-missing' | 'voice-not-ready' | 'error'
+}
+
+export interface DeviceBridgeControl {
+  status: () => DeviceBridgeStatus
+  applySettings: (settings: DeviceBridgeSettings) => Promise<DeviceBridgeStatus>
+}

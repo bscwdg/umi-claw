@@ -11,6 +11,11 @@ import {
   normalizeGroupSettings,
   type GroupSettings
 } from './groupPolicy'
+import {
+  DEFAULT_DEVICE_BRIDGE_SETTINGS,
+  normalizeDeviceBridgeSettings,
+  type DeviceBridgeSettings
+} from '../device/bridgeConfig'
 
 /** IPC 通道（宿主 `character:*` 命名空间，与插件租约互不冲突） */
 export const CHARACTER_CHANNELS = {
@@ -18,6 +23,7 @@ export const CHARACTER_CHANNELS = {
   stateGet: 'character:state:get',
   settingsGet: 'character:settings:get',
   settingsSet: 'character:settings:set',
+  deviceStatus: 'character:device:status',
   interact: 'character:interact',
   reset: 'character:reset',
   bootstrapRun: 'character:bootstrap:run',
@@ -191,6 +197,8 @@ export interface CharacterSettings {
     address: string
     taboo: string[]
   }
+  /** 大肥鱼配套硬件设备桥（P3；默认关） */
+  deviceBridge: DeviceBridgeSettings
 }
 
 /** 设置补丁：每层都是 Partial（mergeCharacterSettings 逐键校验），供 IPC/preload 精确表达嵌套 partial */
@@ -409,7 +417,8 @@ export const DEFAULT_CHARACTER_SETTINGS: CharacterSettings = {
   stickers: { enabled: true },
   pet: { visible: true, size: 'medium', clickThrough: false },
   safety: { aiDisclosure: true, crisisRedirect: true, ageConfirmed: false },
-  relationship: { mode: 'companion', userName: '', address: '你', taboo: [] }
+  relationship: { mode: 'companion', userName: '', address: '你', taboo: [] },
+  deviceBridge: { ...DEFAULT_DEVICE_BRIDGE_SETTINGS }
 }
 
 export function createDefaultCharacterState(now: number): CharacterState {
@@ -551,6 +560,11 @@ export function mergeCharacterSettings(
         .filter(Boolean)
         .slice(0, 30)
     }
+  }
+
+  const deviceBridge = src.deviceBridge as Record<string, unknown> | undefined
+  if (deviceBridge && typeof deviceBridge === 'object') {
+    out.deviceBridge = normalizeDeviceBridgeSettings({ ...out.deviceBridge, ...deviceBridge })
   }
 
   return out

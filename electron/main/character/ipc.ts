@@ -33,6 +33,7 @@ import type { CharacterManager } from './manager'
 import type { PetWindowController } from './petWindow'
 import type { CharacterChatService } from './chat'
 import { traceIpcCall } from '../services/trace'
+import type { DeviceBridgeControl } from '../device/bridgeConfig'
 
 export type CharacterIpcDisposer = () => void
 
@@ -48,6 +49,8 @@ export interface CharacterIpcDeps {
   ) => Promise<{ delivered: boolean; channel: 'qq' | 'text'; error?: string }>
   /** QQ 语音条凭据就绪状态（显式配置 / 运行期从最近 QQ 私聊发现 openid） */
   voiceTargetStatus?: () => Promise<CharacterVoiceTargetStatus>
+  /** 大肥鱼配套硬件设备桥（P3；由宿主 startup 注入） */
+  deviceBridge?: DeviceBridgeControl
   /** 人格包导出/导入（4.3）：由 wiring 提供 workspace 读写 */
   persona?: {
     export: () => Promise<unknown>
@@ -257,6 +260,12 @@ export function registerCharacterIpc(
   handle(CHARACTER_CHANNELS.stateGet, () => manager.getState())
   handle(CHARACTER_CHANNELS.settingsGet, () => manager.getSettings())
   handle(CHARACTER_CHANNELS.settingsSet, (patch) => manager.updateSettings(patch))
+  handle(CHARACTER_CHANNELS.deviceStatus, () => {
+    if (!deps.deviceBridge) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '设备桥未接线')
+    }
+    return deps.deviceBridge.status()
+  })
   // 4.3：外部渠道聊天绑定（渠道消息 → feiyu agent）；写操作只允许在启用态
   handle(CHARACTER_CHANNELS.chatChannelsList, () => {
     if (!deps.chatChannels) {

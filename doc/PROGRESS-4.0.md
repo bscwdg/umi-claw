@@ -7116,3 +7116,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **已知边界/后续**：
 - 默认只监听 `127.0.0.1`，开发 token 仅 `!app.isPackaged`；P2 Wi-Fi 联调可显式 `UMI_DEVICE_BRIDGE_HOST` 开放局域网（开发态、明文 ws，风险已确认；连接级限流暂缓到 P3）；真实配对 UI/持久化 `device-bridge.json` 在 P3；P4 做 serialport 打包态 spike；P5 云中继。
 - 真实 WS 心跳断连、wiring 角色停用门禁的行为测试（非零依赖 accept）留作后续加固；本轮 B8 源码锁 + B9 错误映射 + B10 边界行为覆盖核心路径。
+
+## 2026-12-29 · 大肥鱼「硬件设备」设置区（P3 首版）
+
+**背景**：用户要求在大肥鱼设置页加「硬件设备」区并默认折叠；设备桥 UI 归大肥鱼宿主，不单独做官方插件。当前已完成可见状态/开关/端口/刷新/保存，真实配对/设备列表/云端配置仍后置。
+
+**实现**：
+- 新增 `src/character/CharacterHardware.vue`（`CollapsibleCard title="硬件设备" :default-collapsed="true"`）；`CharacterPage.vue` 引入并传入 `deviceBridgeStatus` / `hardwareBusy`，保存后刷新状态。
+- `CharacterSettings` 新增 `deviceBridge: { enabled, bindLan, port }`（默认 `false / false / 17321`），`mergeCharacterSettings` 走 `normalizeDeviceBridgeSettings`；旧设置缺字段自动补默认。
+- 设备桥生命周期抽到 `electron/main/device/bridgeController.ts`（纯逻辑，可注入 service 工厂）；`startup/deviceBridge.ts` 只注入真实 WS 服务。支持默认关闭、角色启用门控、打包态 `dev-only` 门控、`UMI_DEVICE_BRIDGE_HOST/PORT` 覆盖、host/port 变化重启、启动失败状态。
+- `character:device:status` 通道 + `window.api.character.device.status()`；设置变化统一由 `manager settings` 事件触发 `applySettings`，覆盖保存/重载/重置/删除全部数据。
+- 安全：dev token 不返回渲染端，只显示是否配置；默认回环；打包态不启动；dev 环境变量覆盖在 UI 有提示。
+
+**自测**：
+- `typecheck:node` / `typecheck:web` 0 错；`typecheck:vue` 42<52；`npm run build` 通过；`check:boundary`、`check:style-tokens` 通过。
+- `character-hardware` 5/5（含控制器行为：默认关闭/设置启停/host+port 重启/角色门控/打包门控/env 覆盖）；`device-bridge` 11/11；`character.redteam` 11/11；`ui.accept` 62/62；`character.core` 117/117。
+- dev CDP 实测：角色页存在「硬件设备」卡片且默认折叠（`display:none`，按钮“展开”）；展开显示“设备桥状态：运行中 · 0.0.0.0（请用电脑局域网 IP 连接）:17321 · 已连接 0 台”及开关/局域网/端口/刷新/保存。
+
+**对抗审查**：
+- 独立只读子代理 `hardware-ui-reviewer` 首轮指出：character.redteam R8 通道全表漏新通道（阻断）、ui.accept U39 同排按钮尺寸混档（阻断）、打包态设置路径绕过 `!app.isPackaged`、非 settingsSet 路径不同步设备桥、env PORT 被设置覆盖、控制器缺行为测试、端口空值保存成 1、保存中可继续编辑、日志回环判断回退 → 逐条属实并已修（补红队表/按钮改 md 档/打包 dev-only 门控/settings 事件统一同步/env port 覆盖/控制器抽离+H5/端口回退+busy 禁用/`isLoopbackHost`）。
+- 复核结论：**可提交**；残余仅为非阻断测试覆盖建议（start 失败、队列重入、wiring settings 事件集成路径未单测）。
+- 审查 scope：base `5118b77`，本轮硬件设备 UI/控制器/设置/IPC/preload/测试文件；两张根目录 PNG 不在 scope、未提交。

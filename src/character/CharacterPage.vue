@@ -976,6 +976,16 @@
       @save="saveDetailSettings"
     />
 
+    <CharacterHardware
+      ref="hardwareRef"
+      :settings="settingsRaw"
+      :status="deviceBridgeStatus"
+      :enabled="status.enabled"
+      :busy="hardwareBusy"
+      @save="saveHardwareSettings"
+      @refresh="refreshDeviceBridgeStatus"
+    />
+
     <CollapsibleCard title="隐私与安全">
       <label class="check-row">
         <input v-model="ageConfirmed" type="checkbox" @change="saveAgeConfirm" />
@@ -1234,6 +1244,7 @@ import ConfirmDialog from '@/views/components/ConfirmDialog.vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
 import DismissibleAlert from '@/views/components/DismissibleAlert.vue'
 import CharacterSettings from './CharacterSettings.vue'
+import CharacterHardware from './CharacterHardware.vue'
 import { PET_PORTRAIT_URL } from './pet/assets'
 import { deriveCapabilities } from './capabilities'
 import type { BootstrapReport } from '../../electron/main/character/bootstrap'
@@ -1251,6 +1262,7 @@ import type {
 import type { PetPackView } from '../../electron/main/character/petPack'
 import type { UsageSummary } from '../../electron/main/character/usage'
 import type { ContentOverview } from '../../electron/main/character/contentStore'
+import type { DeviceBridgeStatus } from '../../electron/main/device/bridgeConfig'
 
 interface ChatBubble {
   role: 'user' | 'assistant'
@@ -1361,6 +1373,9 @@ const modeDraft = ref<'companion' | 'sister' | 'lover'>('companion')
 const tabooDraft = ref('')
 const settingsRaw = ref<CharacterSettingsShape | null>(null)
 const settingsRef = ref<InstanceType<typeof CharacterSettings> | null>(null)
+const hardwareRef = ref<InstanceType<typeof CharacterHardware> | null>(null)
+const deviceBridgeStatus = ref<DeviceBridgeStatus | null>(null)
+const hardwareBusy = ref(false)
 const personaFileInput = ref<HTMLInputElement | null>(null)
 const personaHint = ref('')
 const topicsFileInput = ref<HTMLInputElement | null>(null)
@@ -1802,8 +1817,21 @@ async function refresh(): Promise<void> {
       lastError: memory.lastError ?? ''
     }
     bootstrapReport.value = await window.api.character.bootstrap.status()
+    try {
+      deviceBridgeStatus.value = await window.api.character.device.status()
+    } catch {
+      deviceBridgeStatus.value = null
+    }
   } catch (e) {
     error.value = (e as Error)?.message || '读取角色状态失败'
+  }
+}
+
+async function refreshDeviceBridgeStatus(): Promise<void> {
+  try {
+    deviceBridgeStatus.value = await window.api.character.device.status()
+  } catch {
+    deviceBridgeStatus.value = null
   }
 }
 
@@ -1927,6 +1955,17 @@ async function saveDetailSettings(patch: CharacterSettingsPatch): Promise<void> 
     showToast('设置已保存')
   })
   settingsRef.value?.setSaving(false)
+}
+
+async function saveHardwareSettings(patch: CharacterSettingsPatch): Promise<void> {
+  hardwareBusy.value = true
+  await run(async () => {
+    await window.api.character.settings.set(patch)
+    await refresh()
+    hardwareRef.value?.markSaved()
+    showToast('硬件设备设置已保存')
+  })
+  hardwareBusy.value = false
 }
 
 async function sendVoice(): Promise<void> {
