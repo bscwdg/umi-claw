@@ -382,8 +382,10 @@ export function registerCharacterIpc(
       }
       const chat = deps.chat
       if (!chat) throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '聊天尚未接线')
+      const input = (payload ?? {}) as { text?: unknown; session?: unknown }
       const result = await chat.send(
-        (payload ?? {}) as { text?: unknown; session?: unknown },
+        // 渲染端不能指定来源：IPC 永远是应用来源，设备桥在宿主侧单独传 device
+        { text: input.text, session: input.session, source: 'app' },
         (streamEvent) => {
           if (event.sender.isDestroyed()) return
           const channel =

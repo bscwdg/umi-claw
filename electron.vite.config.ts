@@ -16,6 +16,12 @@ export default defineConfig({
     },
     build: {
       outDir: 'dist-electron/main',
+      rollupOptions: {
+        // ws 的 bufferutil/utf-8-validate 是可选 peer 依赖，打进主进程包会被
+        // Vite 变成「未安装就抛错」的桩；external 后由 Node 从 node_modules 加载，
+        // electron-builder 会自动带上生产依赖（node_modules/ws）。
+        external: ['ws']
+      },
       lib: {
         entry: {
           index: resolve(__dirname, 'electron/main/index.ts'),

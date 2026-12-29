@@ -13,6 +13,7 @@ import { CHARACTER_AGENT_MODEL } from './agentConfig'
 
 export const CHAT_SESSIONS: CharacterChatSession[] = ['main', 'night']
 const MAX_INPUT_LENGTH = 4000
+export type CharacterChatSource = 'app' | 'device'
 
 export interface CharacterChatDelta {
   index: number
@@ -64,8 +65,14 @@ export interface CharacterChatServiceOptions {
   screenInput?: (text: string) => { blocked: boolean; reply?: string }
   /** 输出侧过滤（独占/卖惨表达改写） */
   filterOutput?: (text: string) => string
-  /** 一轮聊天成功结束：交给关系引擎记账（refId=runId 保证幂等）；附带本轮用户输入 */
-  onMessage?: (text: string, refId: string, userText: string, promptText: string) => void
+  /** 一轮聊天成功结束：交给关系引擎记账（refId=runId 保证幂等）；附带本轮用户输入和来源 */
+  onMessage?: (
+    text: string,
+    refId: string,
+    userText: string,
+    promptText: string,
+    source: CharacterChatSource
+  ) => void
   /** 本轮失败/被中止时回调（成本可见：失败调用也要计数） */
   onFailure?: (userText: string, reason: 'error' | 'cancelled') => void
   onEmotion?: (emotion: string, visualState: string) => void
@@ -209,7 +216,7 @@ export class CharacterChatService {
   }
 
   async send(
-    input: { text?: unknown; session?: unknown },
+    input: { text?: unknown; session?: unknown; source?: CharacterChatSource },
     emit: (event: CharacterChatStreamEvent) => void
   ): Promise<{ runId: string; conversationKey: string; gen: number }> {
     const text = typeof input?.text === 'string' ? input.text.trim() : ''
@@ -218,6 +225,8 @@ export class CharacterChatService {
     const screened = this.options.screenInput?.(text)
     const session = (input?.session as CharacterChatSession) ?? 'main'
     const conversationKey = this.conversationKey(session)
+    // 来源只允许内部组装者传入；IPC 层固定 app，设备桥固定 device（渲染端不得自行指定）
+    const source: CharacterChatSource = input?.source === 'device' ? 'device' : 'app'
     if (screened?.blocked) {
       const runId = `chat-${this.options.now?.() ?? Date.now()}-${(this.seq += 1)}`
       const reply = screened.reply ?? '这个话题我不接，先照顾好自己。'
@@ -260,7 +269,7 @@ export class CharacterChatService {
       )
     }
     this.active.set(runId, handle)
-    void this.pump(runId, handle, emit, text, content)
+    void this.pump(runId, handle, emit, text, content, source)
     return { runId, conversationKey, gen: this.gen }
   }
 
@@ -310,7 +319,8 @@ export class CharacterChatService {
     handle: CharacterChatHandle,
     emit: (event: CharacterChatStreamEvent) => void,
     userText: string,
-    promptText: string
+    promptText: string,
+    source: CharacterChatSource
   ): Promise<void> {
     const filter = new EmotionStreamFilter()
     const outFilter = this.options.filterOutput
@@ -369,7 +379,7 @@ export class CharacterChatService {
       })
       if (!cancelled) {
         try {
-          this.options.onMessage?.(finalText, runId, userText, promptText)
+          this.options.onMessage?.(finalText, runId, userText, promptText, source)
         } catch (error) {
           this.options.logger?.(
             `[character] 关系记账失败: ${(error as Error)?.message ?? String(error)}`

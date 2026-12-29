@@ -114,6 +114,7 @@ import { createAbortRegistry } from './services/abortRegistry'
 import { registerConsentIpc } from './ipc/host/consent'
 import { CharacterKvStore } from './services/characterKv'
 import { startRuntimeProbe, type RuntimeProbeState } from './services/runtimeProbe'
+import { createDeviceBridgeStartup, type DeviceBridgeStartup } from './startup/deviceBridge'
 import type { CharacterManager } from './character/manager'
 import { AppError, ERROR_CODES } from './services/errors'
 import { resolveConversationKey } from './services/conversationKeyRegistry'
@@ -137,6 +138,8 @@ let voiceManager: VoiceManager | null = null
 /** 大肥鱼角色（宿主模块；默认关，初始化失败只降级自身） */
 let characterManager: CharacterManager | null = null
 let characterDispose: (() => Promise<void>) | null = null
+/** 大肥鱼设备桥（P1 仅开发态 + 本机 + 开发 token；角色就绪后启动） */
+let deviceBridgeStartup: DeviceBridgeStartup | null = null
 /** 应用是否已进入退出流程：角色后台初始化迟到的完成必须 dispose 而不是回填 */
 let appShuttingDown = false
 
@@ -1608,6 +1611,14 @@ app.whenReady().then(async () => {
       }`
     )
   }
+  // ── 大肥鱼设备桥（P1：仅开发态 + 本机 + 开发 token）──
+  deviceBridgeStartup = createDeviceBridgeStartup({
+    voiceManager,
+    env: process.env,
+    isPackaged: app.isPackaged,
+    hostVersion: app.getVersion(),
+    logger: (message) => console.log(message)
+  })
   // ── 大肥鱼角色（宿主模块；默认关，失败只降级自身）──
   // 数据落 <dataDir>/character/kv.json（WP4 C4.2）；知识库/世界书/日记走既有 Obsidian，
   // 不新增知识库服务。
@@ -1739,6 +1750,7 @@ app.whenReady().then(async () => {
           }
           characterManager = character.manager
           characterDispose = character.dispose
+          void deviceBridgeStartup?.attachVoiceTurn(character.voiceTurn ?? null)
         })
         .catch((error) => {
           characterManager = null
@@ -1755,6 +1767,7 @@ app.whenReady().then(async () => {
     } else {
       characterManager = characterResult.manager
       characterDispose = characterResult.dispose
+      void deviceBridgeStartup?.attachVoiceTurn(characterResult.voiceTurn ?? null)
     }
   } catch (error) {
     characterManager = null
@@ -1880,6 +1893,9 @@ async function runQuitCleanupSteps(): Promise<void> {
     }
   }
   try {
+    // 设备桥先停：取消在途语音回合并关闭监听，再停角色
+    await step('停止设备桥', () => deviceBridgeStartup?.stop(), 2000)
+    deviceBridgeStartup = null
     // 角色模块先落状态（IPC disposer + 将来的窗口/定时器）
     await step('停用角色模块', () => characterDispose?.(), 1500)
     if (characterManager) {

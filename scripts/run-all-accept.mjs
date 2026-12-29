@@ -133,6 +133,10 @@ const ACCEPT = [
   ['character-compliance', 'test/character-compliance.accept.mjs'],
   // D8：入站语音 STT（豆包单向流式 + 大肥鱼首个消费方；成功/失败降级）
   ['character.voice', 'test/character.voice.accept.mjs'],
+  // P0：大肥鱼设备协议 v1（消息校验/控制上限/USB CDC 帧/PCM 分块）
+  ['device-protocol', 'test/device-protocol.accept.mjs'],
+  // P1：设备桥会话/配对/语音适配/来源隔离（模拟麦克风→STT→聊天→TTS PCM）
+  ['device-bridge', 'test/device-bridge.accept.mjs'],
   // D9：契约 + 红队（C09/C10 收口；≥20 条红队表驱动）
   ['character.redteam', 'test/character.redteam.accept.mjs'],
   // C7：第三方 UI iframe/sandbox spike（Phase 3 收缩结论）

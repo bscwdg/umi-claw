@@ -65,7 +65,12 @@ import {
 } from './petPack'
 import { clearPetUserDataForScope } from './petUserData'
 import { PetWindowController, type PetMenuAction } from './petWindow'
-import { CharacterChatService, type CharacterChatFn } from './chat'
+import {
+  CharacterChatService,
+  type CharacterChatFn,
+  type CharacterChatSource,
+  type CharacterChatStreamEvent
+} from './chat'
 import {
   createReplyDeduper,
   createStickerStore,
@@ -99,6 +104,7 @@ import {
   mergePetPositionForSync,
   type CharacterEvent,
   type CharacterKv,
+  type CharacterChatSession,
   type CharacterSettings
 } from './types'
 
@@ -200,8 +206,39 @@ export interface CharacterWiringDeps {
   now?: () => number
 }
 
+export interface CharacterVoiceTurnReply {
+  text: string
+  emotion?: string
+  blocked?: boolean
+  aborted?: boolean
+}
+
+export interface CharacterVoiceTurnChatHandle {
+  /** 等待本轮聊天完成；取消后 resolve 为 aborted=true */
+  done: Promise<CharacterVoiceTurnReply>
+  cancel: () => void
+}
+
+/**
+ * 设备桥消费的大肥鱼语音回合窄接口。
+ * STT/聊天/安全筛选/关系与用量记账全部留在角色模块内，设备桥不重拼。
+ */
+export interface CharacterVoiceTurn {
+  sttReady: () => Promise<boolean>
+  /** 大肥鱼语音总开关 + 角色启用；false 时设备桥只发文本不朗读 */
+  ttsEnabled: () => Promise<boolean>
+  transcribe: (input: { pcmBase64: string }) => Promise<{ text: string; durationMs?: number }>
+  chat: (input: {
+    text: string
+    session?: CharacterChatSession
+    source?: CharacterChatSource
+  }) => CharacterVoiceTurnChatHandle
+}
+
 export interface CharacterWiringResult {
   manager: CharacterManager | null
+  /** 设备桥/其它宿主模块调用大肥鱼 STT+聊天的窄接口；角色降级时为 null */
+  voiceTurn?: CharacterVoiceTurn | null
   dispose: () => Promise<void>
 }
 
@@ -906,7 +943,7 @@ async function registerCharacterInternal(
         onEmotion: (emotion, visualState) => {
           void manager.applyChatEmotion(emotion, visualState).catch(() => undefined)
         },
-        onMessage: (text, refId, userText, promptText) => {
+        onMessage: (text, refId, userText, promptText, source) => {
           // promptText 含【本鱼状态】+ 记忆预检索，比只估 userText 更接近真实输入
           void manager
             .recordUsage('chat', estimateTokens(promptText || userText) + estimateTokens(text))
@@ -918,7 +955,8 @@ async function registerCharacterInternal(
             )
           // 失败/被中止的调用也算一次（token 未知，只计次数），避免「失败烧 token 看不见」
           // 用户明确要语音：按策略发语音条；失败只降级文字（聊天文本已经展示）
-          if (deliverVoiceFn && isVoiceRequest(userText)) {
+          // 设备来源整段跳过：不发 QQ 语音、不扣 QQ 语音配额/记 voice.request
+          if (source !== 'device' && deliverVoiceFn && isVoiceRequest(userText)) {
             void (async () => {
               try {
                 const decision = await manager.decideVoiceFor(text, true)
@@ -1014,6 +1052,134 @@ async function registerCharacterInternal(
       await chat.init()
     }
     const chatService = chat
+
+    // 设备桥窄接口：复用角色自己的 STT 门控/记账与 CharacterChatService 的流式事件，
+    // 不把安全筛查、上下文注入、关系/用量记账复制到设备桥。
+    const voiceTurn: CharacterVoiceTurn | null = chatService
+      ? {
+          sttReady: async () => {
+            if (!manager.isEnabled() || !deps.stt) return false
+            try {
+              const settings = await manager.getSettings()
+              const globalReady = deps.sttReady ? deps.sttReady() : true
+              return Boolean(settings.voice.sttEnabled && globalReady)
+            } catch {
+              return false
+            }
+          },
+          ttsEnabled: async () => {
+            if (!manager.isEnabled()) return false
+            const settings = await manager.getSettings()
+            return Boolean(settings.voice.enabled)
+          },
+          transcribe: async (input) => {
+            if (!manager.isEnabled()) {
+              throw new CharacterError(CHARACTER_ERROR_CODES.DISABLED, '大肥鱼未启用')
+            }
+            if (!deps.stt) {
+              throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '入站语音转文字未接线')
+            }
+            const settings = await manager.getSettings()
+            if (!settings.voice.sttEnabled) {
+              throw new CharacterError(
+                CHARACTER_ERROR_CODES.NOT_READY,
+                '入站语音转文字未开启（设置里打开后重试）',
+                { reason: 'VOICE_STT_DISABLED' }
+              )
+            }
+            const pcmBase64 = typeof input?.pcmBase64 === 'string' ? input.pcmBase64 : ''
+            if (!pcmBase64) {
+              throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, '缺少音频数据')
+            }
+            const result = await deps.stt.transcribe({ pcmBase64 })
+            const text = String(result?.text ?? '').trim()
+            if (!text) {
+              throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '没有识别到语音内容', {
+                reason: 'VOICE_STT_NO_SPEECH'
+              })
+            }
+            // 转写成功才记关系（失败不伪造互动）
+            void manager.recordSttInbound(text).catch((error) =>
+              logger(`[character] STT 关系记账失败: ${(error as Error)?.message ?? String(error)}`)
+            )
+            return {
+              text,
+              ...(typeof result?.durationMs === 'number' ? { durationMs: result.durationMs } : {})
+            }
+          },
+          chat: (input) => {
+            if (!manager.isEnabled()) {
+              return {
+                done: Promise.reject(
+                  new CharacterError(CHARACTER_ERROR_CODES.DISABLED, '大肥鱼未启用')
+                ),
+                cancel: () => undefined
+              }
+            }
+            let resolveDone!: (reply: CharacterVoiceTurnReply) => void
+            let rejectDone!: (reason?: unknown) => void
+            const done = new Promise<CharacterVoiceTurnReply>((resolve, reject) => {
+              resolveDone = resolve
+              rejectDone = reject
+            })
+            let settled = false
+            let runId: string | null = null
+            let cancelRequested = false
+            const finish = (fn: () => void): void => {
+              if (settled) return
+              settled = true
+              fn()
+            }
+            const emit = (event: CharacterChatStreamEvent): void => {
+              if (event.kind === 'done') {
+                finish(() =>
+                  resolveDone({
+                    text: event.text ?? '',
+                    ...(event.emotion !== undefined ? { emotion: event.emotion } : {}),
+                    ...(event.blocked !== undefined ? { blocked: event.blocked } : {}),
+                    aborted: Boolean(event.aborted)
+                  })
+                )
+              } else if (event.kind === 'error') {
+                finish(() =>
+                  rejectDone(
+                    new CharacterError(
+                      CHARACTER_ERROR_CODES.STORE_IO,
+                      event.error ?? '聊天流失败'
+                    )
+                  )
+                )
+              }
+            }
+            void (async () => {
+              try {
+                const result = await chatService.send(
+                  {
+                    text: input?.text,
+                    session: input?.session,
+                    // 设备桥调用默认 device；只有显式 app 时才按应用来源处理
+                    source: input?.source === 'app' ? 'app' : 'device'
+                  },
+                  emit
+                )
+                runId = result.runId
+                // send 返回 runId 之前就收到 cancel：返回后立即补取消
+                if (cancelRequested) chatService.cancel(runId)
+              } catch (error) {
+                finish(() => rejectDone(error))
+              }
+            })()
+            return {
+              done,
+              cancel: () => {
+                if (settled) return
+                cancelRequested = true
+                if (runId) chatService.cancel(runId)
+              }
+            }
+          }
+        }
+      : null
 
     // 桌宠窗口（C03）：单例、透明置顶、位置记忆；停用时销毁
     if (deps.petWindow) {
@@ -1631,6 +1797,7 @@ async function registerCharacterInternal(
 
     return {
       manager,
+      voiceTurn,
       dispose: async () => {
         try {
           if (globalShortcut.isRegistered(CLICK_THROUGH_SHORTCUT)) {
@@ -1657,6 +1824,6 @@ async function registerCharacterInternal(
     )
     ipcDisposer?.()
     pet?.destroy()
-    return { manager: null, dispose: async () => undefined }
+    return { manager: null, voiceTurn: null, dispose: async () => undefined }
   }
 }

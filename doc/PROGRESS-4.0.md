@@ -7087,3 +7087,32 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - dev 真机 CDP（D:\t-petdock-live\cdp-dock.mjs；初始收起态、结束还原收起）：**7/7 PASS**——显示态无入口；收起后 40px 立绘，`.pet-dock` computed `borderTopWidth=0px/paddingTop=0px`（无条带盒子），rest 提示 14px 且 opacity=0/宽 0、按钮探出 32px；真实鼠标悬停 → 提示 14px/宽 56px、按钮滑回、按钮与提示背景/边框 computed 均 `rgba(0,0,0,0)`（无底盒）；移开缩回；真实点击显示桌宠、入口消失；恢复初始收起态。新截图 D:\t-petdock-live\dock-rest.png、dock-hover.png、dock-rest-zoom.png、dock-hover-zoom.png。
 
 **对抗审查**：见提交信息（独立只读子代理 agent-5 复核；含变异与真机截图核对）。
+
+## 2026-12-29 · 大肥鱼设备桥 P0/P1 主机侧（协议 + 模拟设备 + 宿主 WebSocket 桥）
+
+**背景**：按 `D:\esp\projects\feiyu_device_bridge_plan.md`，先做主机侧 P0/P1：设备协议、电脑端模拟设备、宿主设备桥，跑通“模拟麦克风 PCM → 豆包 STT → 大肥鱼聊天 → 云端 TTS PCM → 模拟播放”。设备桥 UI 归大肥鱼设置页（不单独做官方插件）。
+
+**实现**：
+- 新增 `doc/DEVICE-PROTOCOL.md`（v1：帧格式/消息/鉴权/配对/错误码/限制/心跳/安全边界）。
+- 新增纯核心 `electron/main/device/{protocol,errors,pairing,session,voicePipeline}.ts`；WS 传输 `services/deviceBridge.ts`；启动装配 `startup/deviceBridge.ts`；模拟设备 `scripts/device-sim.mjs`。
+- `CharacterChatService` 增加内部来源标识 `CharacterChatSource`（`source: 'app' | 'device'`）；IPC 固定 `app`，设备桥固定 `device`；设备来源整段跳过 QQ 语音条（含语音配额/`voice.request`），保留普通关系/用量记账。
+- `CharacterWiringResult.voiceTurn` 窄接口：STT 包装（角色启用/STT 开关/记账/空语音原因）、聊天 `done` Promise + `cancel()`、`ttsEnabled`；角色停用时 STT/chat/TTS 均被拒。
+- 设备 TTS 强制云端 `format:'pcm'`、`sampleRate:16000`，复用 `character/qqVoice.ts` 的 `extractWavPcm` 去 WAV 头并校验 16k/单声道/16bit；`voice.enabled=false` 只发 `reply_text`+`idle`。
+- 新增依赖 `ws`（`electron-builder` 会收集生产依赖）；`electron.vite.config.ts` main 仅 external `ws`（避免 Vite 把 `bufferutil` 可选 peer 变成运行时抛错桩）。
+- `test/device-protocol.accept.mjs`（6 项）、`test/device-bridge.accept.mjs`（10 项）已注册 `scripts/run-all-accept.mjs`；零 npm 依赖，bundle 真源码。
+
+**自测**：
+- `npm run typecheck:node` / `typecheck:web` 0 错；`check:boundary` 通过；`check:style-tokens` 通过；`npm run build` 通过。
+- `device-protocol` 6/6；`device-bridge` 10/10；`character.core` 117/117；`character.voice` 9/9。
+- 真实端到端（2026-12-29，dev 进程 `UMI_DEVICE_BRIDGE=1` + `UMI_DEVICE_BRIDGE_DEV_TOKEN` + 127.0.0.1:17321）：`device-sim.mjs` 读 16k WAV，STT 得到“嗯，本鱼在呢。”，大肥鱼回复“（从贝壳后面探出头）在就在嘛，怎么还抢本鱼的台词。宝宝，过来，给你看今天捡到的怪东西。”，TTS 输出 319968 字节 PCM（WAV 320012 字节，16kHz/mono/16bit），已写入 `test/.tmp/device-real-reply.wav`。
+- 已知环境现象：OpenClaw 网关冷启动（86 插件约 6 分钟）期间聊天会 `CHAT_FAILED`；网关 ready 后重跑成功，不是设备桥代码路径问题。
+
+**对抗审查**：
+- 第一轮独立只读子代理 `device-reviewer` 列出必须修正 #1–#9（真实 STT 无语音错误码、握手文档、AUTH_FAILED 关闭连接、心跳契约、>64KB 帧、TTS 关闭语义、voiceTurn 角色停用门禁、模拟器错误退出、关键行为测试）→ 逐条属实并已修（`errors.ts` 映射、文档握手/心跳、`DeviceSessionTransport.close`、`lastActivity` 心跳、`handleOversizeFrame`、`device-sim` 非零退出、B2/B4/B6/B9/B10 行为断言）。
+- 第二轮独立只读子代理 `device-rechecker` 指出 2 个 P1（>16KB 控制帧未关连接、failAuth 未 dispose/测试固化错误行为）和文档配对 P1 不可达、测试缺口、截断按 UTF-16 的问题 → 已修（parse 失败/鉴权失败均 close+dispose、B2 改为断言 AUTH_FAILED 后补 token 不再 ready、文档标注配对为 P3、截断改为 12KB JSON 字节预算并补 ASCII/emoji/控制字符断言、新增 B10 边界断言）。
+- 第三轮最终复核：**可提交**，无 P0/P1；剩余建议级：真实 ws 心跳/wiring 停用门禁行为测试尚未纳入零依赖 accept（心跳由 lastActivity 逻辑与手工验证覆盖，后续补自动化）；已在下方登记。
+- 审查 scope：base `baaa202`，本轮全部设备桥 P0/P1 文件；审查期间未改 scope 内文件；两张根目录未跟踪 PNG 不在 scope，未提交。
+
+**已知边界/后续**：
+- P1 只监听 `127.0.0.1`，开发 token 仅 `!app.isPackaged`；真实配对 UI/持久化 `device-bridge.json` 在 P3；P2 开放 LAN 前补 TLS/威胁模型落地与限流；P4 做 serialport 打包态 spike；P5 云中继。
+- 真实 WS 心跳断连、wiring 角色停用门禁的行为测试（非零依赖 accept）留作后续加固；本轮 B8 源码锁 + B9 错误映射 + B10 边界行为覆盖核心路径。
