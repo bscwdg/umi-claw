@@ -38,6 +38,7 @@ import { buildMemoryContext, recallDates } from './memoryRecall'
 import { composePersonaFiles, exportPersonaPackage, importPersonaPackage, writeManagedFiles } from './persona'
 import { validateKnowledgeImport, writeKnowledgeFiles } from './knowledgeImport'
 import { archiveWorkspaceMemory, deleteMemory, listMemories, readMemory, saveMemoryDiary } from './memoryAdmin'
+import { devicePairingFilePath } from '../device/pairingStore'
 import {
   clearAllChatChannels,
   clearChatChannels,
@@ -715,6 +716,19 @@ async function registerCharacterInternal(
         failedRemovals.push(
           ...removePathsCollectingFailures(legacyGroupCleanupPaths(deps.dataDir, scope))
         )
+        // 删除全部：先清内存里的配对记录，再由宿主清理配对文件；写盘失败也强制清内存
+        if (scope === 'all') {
+          try {
+            const cleared = await deps.deviceBridge?.clearPairings?.(true)
+            if (cleared === false) failedRemovals.push('设备配对清理失败')
+          } catch (error) {
+            const message = (error as Error)?.message ?? String(error)
+            logger(`[character] 清理设备配对失败: ${message}`)
+            failedRemovals.push(`设备配对清理：${message}`)
+          }
+          // 必须纳入 failedRemovals：Windows EBUSY 时“删除全部”不能静默保留配对哈希
+          removeSafe(devicePairingFilePath(deps.dataDir))
+        }
         // P0-3：审批审计是安全记录，只在「删除全部数据」时清（values/memory 与卸载保留数据都保留）。
         // 失败只记日志、不并入 failedRemovals：审计文件可能被运行中的网关短暂占用（Windows EBUSY），
         // 不能因此把「用户数据已删完」的删除全部判成失败；日志也不带完整路径。

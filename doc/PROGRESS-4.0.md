@@ -7155,3 +7155,33 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗审查**（scope：base `32e8551`；`electron/main/device/voicePipeline.ts`、`test/device-bridge.accept.mjs` 两文件冻结送审；审查期间未改 scope 内文件；并行固件改动在 `D:\esp\projects\feiyu_device`，不在本次 review scope）：
 - 独立只读子代理 `voice-stage-reviewer` 首轮：**需修正**——括号过滤过泛（信息性括号会被删）/纯动作+标点/emoji 仍进入 TTS/协议与接口注释未同步/缺 reply_text 保真与边界断言/persona 需明确括号契约 → 逐条属实并已修（采用“括号只写动作，不朗读”契约并同步 persona；`hasSpeakableText`；文档/注释；B6 补 session 层与边界断言）。
 - 第二轮复核：**可提交**；剩余为建议级（session 测试再锁 speak 调用次数/tts 事件、文档“截断文本”措辞、TTS 就绪检查顺序、PROGRESS/审查记录、语气词括号外语义）→ 已顺手补：B6 断言 speak 调用次数/tts_start/tts_end/无 error；`stripStageDirections` 与 `hasSpeakableText` 提前到 TTS 就绪检查之前；文档改为“未剔除括号的截断文本”；本段 PROGRESS。
+
+## 2026-12-30 · 真实设备配对 + 设备列表（P3）
+
+**背景**：P1/P2 只支持开发 token；真实使用需要“主机批准 → 设备拿 token → 设备 auth 确认 → 主机只存哈希”，并能在设置页看待配对/已配对设备、批准/解除。设备固件继续在 `D:\esp\projects\feiyu_device`，不在本仓库提交范围。
+
+**实现**：
+- `electron/main/device/pairing.ts`：配对三态变为 pending → approval（已批准、等设备 auth）→ paired；`approve` 只生成一次性 token 并放内存，`verify` 在设备 auth 成功后才转为 paired；支持 `rollbackApproval`、`getApprovalToken`、`isAwaitingApproval`、待批准/待确认元数据与 5 分钟 TTL；`isPaired` 只表示真实 paired，开发 token 仅作为 `verify` 后备。
+- 新增 `electron/main/device/pairingStore.ts`：`<dataDir>/character/device-bridge.json` 只存 token SHA-256 与元数据；open+fsync+rename 原子写，坏文件/坏条目降级为空；`devicePairingFilePath` 是启动与删除全部清理的唯一路径来源。
+- `session.ts`：`hello` 带 name/firmware 登记 pending；待确认设备 `hello` 重发 `pair_approved`（明文 token 仅内存保留到 auth/过期/解除）；未鉴权连接 5 分钟超时关闭，避免 pending 过期后设备静默卡死；`sendPairApproved` 返回真实传输结果。
+- `services/deviceBridge.ts`：无 dev token 也可启动；批准只选一个在线未鉴权会话并断开同 ID 其他待配对连接；auth 成功触发配对写盘，写盘失败回滚；`unpair`/`clearPairings` 写盘失败不再假报成功（删除全部强制清内存）；列表只展示配对登记记录并透出 `approved`/`authenticated`。
+- `bridgeController.ts` / `startup/deviceBridge.ts` / `index.ts`：注入 `pairingPath`/持久化回调，透传 `listDevices` / `approvePairing` / `unpair` / `clearPairings`；删除全部时先清内存，配对文件删除失败计入 `failedRemovals`。
+- `character/types.ts` / `ipc.ts` / `wiring.ts` / `preload/index.ts`：新增 `character:device:list` / `approve` / `unpair`；devToken 不再阻断配对模式启动。
+- `src/character/CharacterHardware.vue` / `CharacterPage.vue`：待配对/已配对列表、批准/解除（二次确认）、`approved`“等待设备确认”、已配对未鉴权“在线（未通过设备鉴权）”、3 秒轮询、设备桥停止提示；`dev-token-missing` 死分支移除。
+- 固件 `D:\esp\projects\feiyu_device`：`pairing_store.c/.h` 用 NVS `feiyu/pair_token` 保存/清除；`pair_required` 不清本地 token（由 `AUTH_FAILED` 清，兼容开发 token 重连）；`pair_approved` 保存后 auth；新增 `FEIYU_STATE_PAIRING` 上屏；`RATE_LIMITED`/`PROTOCOL_ERROR` 断开重连；Kconfig/README 更新。
+- 文档：`doc/DEVICE-PROTOCOL.md` 配对三态/重发/安全口径、`doc/RUNBOOK-4.0.md` 数据文件表、`AGENTS.md` §6 配对记录与验收计数（ACCEPT 141、文件 142、147 套）、`docs/ui-style-guide.md` 设备列表命名登记。
+
+**自测**：
+- `typecheck:node` / `typecheck:web` 0 错；`typecheck:vue` 42<52；`npm run build` 通过；`device-bridge` 12/12、`device-pairing` 4/4、`character-hardware` 5/5、`character.redteam` 11/11、`ui.accept` 62/62；固件 `idf.py build` 通过。
+- `test/device-pairing.accept.mjs` P4 通过 `test/fixtures/fake-ws.mjs`（esbuild alias，零 npm）驱动真实 service：批准不写盘、断线重连重发同一 token、auth 后才写盘且不含明文、unpair 写盘失败返回 false 保留 paired、恢复后解除断开。
+- 临时真实 ws service 脚本 `test/.tmp/pairing-e2e.mjs`：pair_required → list pending → approve → pair_approved → auth → ready → 文件写入哈希 → unpair 清空。
+
+**对抗审查**（scope：base `6e159f1`，本工作树全部设备配对/列表相关宿主文件、测试与文档；审查期间未改 scope 内文件；两张根目录未跟踪 PNG 不在 scope、未提交；固件 `D:\esp\projects\feiyu_device` 配对代码只读复核、不在本仓库提交）：
+- 独立只读子代理 `pairing-reviewer` 首轮：**需修正**——批准未等设备 auth 就落 paired/写盘失败吞错、同 ID 多连接群发 token、`isPaired`/`verify` 开发 token 语义矛盾、pending 过期后设备静默卡死、固件等待配对无提示/限流不重连、UI 失败提示与状态误标、缺服务层 accept、文档计数等 → 逐条属实并已修（三态 pairing/内存 token 重发/单会话批准/auth 后落盘；isPaired 只认 paired；重复 hello 续期+会话超时；固件 PAIRING 状态与 RATE_LIMITED 重连；P4 fake-ws 服务测试；UI/文档同步）。
+- 第二轮：**需修正**——批准后目标连接断开不重发、删除全部配对文件清理顺序、失败提示与 `authenticated` 展示 → 已修（内存 approval token 供重连 hello 重发；`clearPairings(force)` + 先清内存再删文件；失败文案/鉴权状态）。
+- 第三轮最终复核：**可提交**，无阻断/应修；残余见下。
+
+**已知边界/后续**：
+- 批准后 5 分钟内，任意同 `deviceId` 的新连接 `hello` 都会拿到重发的明文 `pair_approved` token（默认 `feiyu-esp32` 可猜）；明文 ws + 同 LAN 冒充风险已登记在 `DEVICE-PROTOCOL.md`，后续需 nonce/设备屏显码加固。
+- 固件 NVS 保存失败只记日志、不发 auth（硬件故障路径）；固件无自动化测试；连接级限流仍未实现；设备桥停止时 UI 只能提示无法管理列表。
+- 真实配对真机验证尚需烧录配对固件并重启宿主（当前运行中的 dev 宿主主进程仍是旧代码）；本条目先记录代码/自动化验证，真机结果后续补。

@@ -386,6 +386,8 @@ ConfirmDialog / ModelPickerModal / WizardModal / UserAgreementModal 四个弹窗
 - 列表行的动作区统一 `.btn-row`；行内危险动作按 §3.1 危险语义挂 `.btn-danger`；
 - 新增列表形态先在本节登记命名，禁止出现第四套 `xxx-row` 风格的全局样式。
 
+已登记：`CharacterHardware.vue` 的设备列表使用 `.device-section`（分组）/ `.device-list`（列表）/ `.device-row`（设备名+状态+动作的本地行类）；行内动作为 `.btn btn-primary`（批准）与 `.btn btn-danger`（解除配对），不另造按钮样式。
+
 ### 3.15 加载态 `.spinner`
 
 - 加载圈统一 `.spinner`（12×12、`currentColor` 30% 环 + 顶边实色、0.7s 线性旋转、`flex-shrink:0`），自动跟随按钮/文字颜色；

@@ -11,17 +11,32 @@ import {
   type DeviceBridgeControllerOptions
 } from '../device/bridgeController'
 import { createDeviceBridgeService } from '../services/deviceBridge'
+import { readPairingStore, writePairingStore } from '../device/pairingStore'
 
-export type DeviceBridgeStartupOptions = Omit<DeviceBridgeControllerOptions, 'createService'>
+export type DeviceBridgeStartupOptions = Omit<
+  DeviceBridgeControllerOptions,
+  'createService' | 'loadPairedRecords' | 'savePairedRecords'
+> & {
+  /** 配对记录文件 `<dataDir>/character/device-bridge.json`（只存 token 哈希） */
+  pairingPath?: string
+}
 
 export type DeviceBridgeStartup = DeviceBridgeController
 
 export function createDeviceBridgeStartup(
   options: DeviceBridgeStartupOptions
 ): DeviceBridgeStartup {
+  const { pairingPath, ...controllerOptions } = options
   return createDeviceBridgeController({
-    ...options,
-    createService: createDeviceBridgeService
+    ...controllerOptions,
+    createService: createDeviceBridgeService,
+    ...(pairingPath
+      ? {
+          loadPairedRecords: () => readPairingStore(pairingPath),
+          savePairedRecords: (records: Parameters<typeof writePairingStore>[1]) =>
+            writePairingStore(pairingPath, records)
+        }
+      : {})
   })
 }
 

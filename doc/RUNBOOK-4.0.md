@@ -19,7 +19,7 @@
 | `<dataDir>/projects/<id>/` | marketing 知识库原件（兼容旧 `source_path`） | marketing 插件 |
 | `<dataDir>/plugin-config.json` | 插件配置（按插件分桶，防抖落盘） | 宿主 ConfigStore |
 | `<dataDir>/plugins-state.json` | 插件启停状态（原子写） | 宿主 Registry |
-| `<dataDir>/character/` | 大肥鱼角色数据（4.0 C4.2 起独立落盘）：`kv.json`（设置/数值/关系）、`content/`（用户语料/停用清单/生活卡）、`stickers/`（表情包）、`pet-appearance/`（桌宠形象）、`group-guard-state.json`（feiyu-guard 群语音按天计数） | character 宿主模块 / feiyu-guard |
+| `<dataDir>/character/` | 大肥鱼角色数据（4.0 C4.2 起独立落盘）：`kv.json`（设置/数值/关系）、`content/`（用户语料/停用清单/生活卡）、`stickers/`（表情包）、`pet-appearance/`（桌宠形象）、`group-guard-state.json`（feiyu-guard 群语音按天计数）、`device-bridge.json`（设备配对 token 哈希，删除全部时清） | character 宿主模块 / feiyu-guard |
 | `<dataDir>/plugins/<id>/` | 插件数据库（官方与第三方统一，5.0 起）：`data.db` | 插件（`ctx.db`） |
 | `<dataDir>/plugin-data/<id>/` | 第三方插件配置/日志等（5.0 隔离安装）：`config.json` | 第三方插件（隔离进程 + 宿主 broker） |
 | `<dataDir>/telemetry/` | 5.x 本地埋点 JSONL（不联网、可关、轮转） | 宿主 telemetry 服务 |

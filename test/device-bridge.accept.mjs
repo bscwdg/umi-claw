@@ -135,20 +135,37 @@ await r.check('B1', '配对登记：token 只存哈希、待批准 5 分钟/最�
   const approved = registry.approve('dev-a')
   assert(Boolean(approved?.token), '批准后下发一次性 token')
   assertEq(approved.token.length >= 32, true, 'token 足够长')
-  assertEq(registry.isPaired('dev-a'), true, '批准后已配对')
-  assertEq(registry.verify('dev-a', approved.token), true, '正确 token 通过')
-  assertEq(registry.verify('dev-a', `${approved.token}x`), false, '错误 token 拒绝')
-  assertEq(registry.verify('dev-b', approved.token), false, 'token 不能串设备')
+  assertEq(registry.isPaired('dev-a'), false, '批准后先等设备 auth 确认')
+  assertEq(registry.isAwaitingApproval('dev-a'), true, '批准后进入待设备确认')
+  assertEq(registry.listPaired().length, 0, '未 auth 前不写 paired')
+  assertEq(registry.listPending()[0]?.approved, true, '待配对列表显示等待设备确认')
+  assertEq(registry.rollbackApproval('dev-a'), true, '发送失败/取消可回滚为待批准')
+  assertEq(registry.isAwaitingApproval('dev-a'), false, '回滚后不再等待确认')
+  assertEq(registry.isPending('dev-a'), true, '回滚后回到待批准')
+  const approved2 = registry.approve('dev-a')
+  assert(Boolean(approved2?.token), '回滚后可重新批准')
+  assertEq(registry.approve('dev-a'), null, '待确认状态不能重复批准')
+  assertEq(registry.listPending()[0]?.approved, true, '重新批准后等待设备确认')
+  assertEq(registry.verify('dev-a', approved2.token), true, '设备 auth 成功后确认配对')
+  assertEq(registry.isPaired('dev-a'), true, 'auth 成功后已配对')
+  assertEq(registry.verify('dev-a', `${approved2.token}x`), false, '错误 token 拒绝')
+  assertEq(registry.verify('dev-b', approved2.token), false, 'token 不能串设备')
   assertEq(registry.listPaired().length, 1, '已配对列表只有一台')
-  assert(!JSON.stringify(registry.listPaired()).includes(approved.token), '列表不暴露 token')
+  assert(!JSON.stringify(registry.listPaired()).includes(approved2.token), '列表不暴露 token')
   assertEq(registry.approve('dev-a'), null, '已配对设备不能再次批准 pending')
   assertEq(registry.unpair('dev-a'), true, '解除配对')
-  assertEq(registry.verify('dev-a', approved.token), false, '解除后 token 失效')
+  assertEq(registry.verify('dev-a', approved2.token), false, '解除后 token 失效')
 
   const dev = new DevicePairingRegistry({ devToken: 'dev-token' })
-  assertEq(dev.isPaired('anything-goes'), true, '开发 token 模式允许任何合法 deviceId 走鉴权')
+  assertEq(dev.isPaired('anything-goes'), false, '开发 token 不把设备标记为已配对')
   assertEq(dev.verify('anything-goes', 'dev-token'), true, '开发 token 正确')
   assertEq(dev.verify('anything-goes', 'wrong'), false, '开发 token 错误拒绝')
+  const failing = new DevicePairingRegistry({ onPairedChange: () => false })
+  failing.registerPending('fail-dev')
+  const failApproved = failing.approve('fail-dev')
+  assertEq(failing.verify('fail-dev', failApproved.token), false, '持久化失败时拒绝确认配对')
+  assertEq(failing.isPaired('fail-dev'), false, '持久化失败不落 paired')
+  assertEq(failing.isAwaitingApproval('fail-dev'), true, '持久化失败保留待确认')
   return '配对/token 哈希/过期 ✓'
 })
 
@@ -852,6 +869,69 @@ await r.check('B11', '宿主 LAN 配置解析：默认回环、空白回退、�
   assertEq(isLoopbackHost('0.0.0.0'), false, '0.0.0.0 非回环')
   assertEq(isLoopbackHost('192.168.1.20'), false, 'LAN IP 非回环')
   return 'LAN 配置解析 ✓'
+})
+
+await r.check('B12', '真实配对：pending 元数据 → pair_approved → auth ready；记录可导出/恢复', async () => {
+  const registry = new DevicePairingRegistry()
+  const t = makeTransport()
+  const { pipeline } = makePipeline()
+  const session = new DeviceSession({ pairing: registry, pipeline, transport: t.transport })
+  await session.handleJson(
+    JSON.stringify({
+      type: 'hello',
+      protocol: 1,
+      deviceId: 'dev-pair',
+      name: 'Feiyu Lab',
+      firmware: '0.2.0'
+    })
+  )
+  assertEq(t.json.at(-1)?.type, 'pair_required', '未配对先回 pair_required')
+  const pending = registry.listPending()
+  assertEq(pending.length, 1, 'pending 列表有 1 台')
+  assertEq(pending[0].deviceId, 'dev-pair', 'pending deviceId')
+  assertEq(pending[0].name, 'Feiyu Lab', 'pending name')
+  assertEq(pending[0].firmware, '0.2.0', 'pending firmware')
+
+  const approved = registry.approve('dev-pair')
+  assert(Boolean(approved?.token), '批准返回一次性 token')
+  assertEq(session.sendPairApproved(approved.token), true, '会话下发 pair_approved')
+  const approvedMsg = t.json.find((m) => m.type === 'pair_approved')
+  assertEq(approvedMsg?.token, approved.token, 'pair_approved 带 token')
+  await session.handleJson(
+    JSON.stringify({ type: 'auth', deviceId: 'dev-pair', token: approved.token })
+  )
+  assertEq(t.json.at(-1)?.type, 'ready', 'auth 后 ready')
+
+  const paired = registry.listPaired()
+  assertEq(paired.length, 1, 'paired 列表有 1 台')
+  assertEq(paired[0].name, 'Feiyu Lab', 'paired name 保留')
+  const exported = registry.exportPairedRecords()
+  assertEq(exported.length, 1, '导出配对记录')
+  assertEq(exported[0].tokenHash.length, 64, '导出只含 64 位哈希')
+  assert(!JSON.stringify(exported).includes(approved.token), '导出不含明文 token')
+  const restored = new DevicePairingRegistry()
+  assertEq(restored.loadPairedRecords(JSON.parse(JSON.stringify(exported))), 1, '恢复记录')
+  assertEq(restored.verify('dev-pair', approved.token), true, '恢复后原 token 可校验')
+  assertEq(restored.verify('dev-pair', 'wrong-token'), false, '恢复后错 token 拒绝')
+  const mixed = new DevicePairingRegistry({ devToken: 'dev-token' })
+  mixed.loadPairedRecords(exported)
+  assertEq(mixed.verify('dev-pair', approved.token), true, '已配对设备优先校验自身 token')
+  assertEq(mixed.verify('dev-pair', 'dev-token'), false, '已配对设备不接受开发 token 冒充')
+  assertEq(mixed.verify('unpaired-device', 'dev-token'), true, '未配对设备仍可走开发 token')
+  const tTimeout = makeTransport()
+  const timeoutRegistry = new DevicePairingRegistry()
+  const timeoutSession = new DeviceSession({
+    pairing: timeoutRegistry,
+    pipeline: makePipeline().pipeline,
+    transport: tTimeout.transport,
+    pairingTimeoutMs: 20
+  })
+  await timeoutSession.handleJson(
+    JSON.stringify({ type: 'hello', protocol: 1, deviceId: 'dev-timeout' })
+  )
+  await waitFor(() => tTimeout.closeCalls >= 1, { label: '未鉴权超时关闭连接' })
+  assertEq(timeoutRegistry.isPending('dev-timeout'), true, '超时关闭后 pending 仍保留到 TTL')
+  return '真实配对/持久化边界 ✓'
 })
 
 const result = r.toJSON()

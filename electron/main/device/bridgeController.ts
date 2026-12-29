@@ -7,6 +7,7 @@
 import type { VoiceManager } from '../fish/voice'
 import type { CharacterVoiceTurn } from '../character/wiring'
 import type { DeviceBridgeService, DeviceBridgeServiceOptions } from '../services/deviceBridge'
+import type { DevicePairingRecord } from './pairing'
 import {
   DEFAULT_DEVICE_BRIDGE_SETTINGS,
   isLoopbackHost,
@@ -14,6 +15,7 @@ import {
   resolveDeviceBridgeHost,
   resolveDeviceBridgePort,
   type DeviceBridgeControl,
+  type DeviceBridgeDeviceView,
   type DeviceBridgeSettings,
   type DeviceBridgeStatus
 } from './bridgeConfig'
@@ -27,6 +29,9 @@ export interface DeviceBridgeControllerOptions {
   hostVersion?: string
   logger?: (message: string) => void
   createService: (options: DeviceBridgeServiceOptions) => DeviceBridgeService
+  /** 配对记录只存哈希；缺省为纯内存（测试/临时） */
+  loadPairedRecords?: () => DevicePairingRecord[]
+  savePairedRecords?: (records: DevicePairingRecord[]) => void
 }
 
 export interface DeviceBridgeController extends DeviceBridgeControl {
@@ -55,7 +60,6 @@ export function createDeviceBridgeController(
   let service: DeviceBridgeService | null = null
   let stopped = false
   let lastError: string | null = null
-  let warnedNoToken = false
   let warnedNoVoice = false
   let queue: Promise<void> = Promise.resolve()
 
@@ -76,7 +80,6 @@ export function createDeviceBridgeController(
     if (options.isPackaged) return 'dev-only'
     if (!effectiveEnabled()) return 'disabled'
     if (!characterEnabled()) return 'character-disabled'
-    if (!devToken) return 'dev-token-missing'
     if (!options.voiceManager || !voiceTurn) return 'voice-not-ready'
     return undefined
   }
@@ -93,10 +96,6 @@ export function createDeviceBridgeController(
     const reason = computeReason()
     if (reason !== undefined) {
       await stopService()
-      if (reason === 'dev-token-missing' && !warnedNoToken) {
-        warnedNoToken = true
-        logger('[device] UMI_DEVICE_BRIDGE_DEV_TOKEN 未设置，设备桥不启动')
-      }
       if (reason === 'voice-not-ready' && !warnedNoVoice) {
         warnedNoVoice = true
         logger('[device] 大肥鱼语音接口或语音管理器未就绪，设备桥暂不启动')
@@ -116,6 +115,8 @@ export function createDeviceBridgeController(
       port,
       host,
       devToken,
+      ...(options.loadPairedRecords ? { loadPairedRecords: options.loadPairedRecords } : {}),
+      ...(options.savePairedRecords ? { savePairedRecords: options.savePairedRecords } : {}),
       hostVersion: options.hostVersion,
       logger
     })
@@ -147,7 +148,7 @@ export function createDeviceBridgeController(
     const reason = computeReason() ?? (lastError ? 'error' : undefined)
     const runningStatus = service?.status()
     return {
-      available: !options.isPackaged && Boolean(options.voiceManager && voiceTurn && devToken),
+      available: !options.isPackaged && Boolean(options.voiceManager && voiceTurn),
       running: Boolean(runningStatus?.running),
       host: runningStatus?.host ?? desiredHost(),
       port: runningStatus?.port ?? desiredPort(),
@@ -178,11 +179,21 @@ export function createDeviceBridgeController(
     })
   }
 
+  const listDevices = (): DeviceBridgeDeviceView[] => service?.listDevices() ?? []
+  const approvePairing = (deviceId: string): boolean => service?.approvePairing(deviceId) ?? false
+  const unpair = (deviceId: string): boolean => service?.unpair(deviceId) ?? false
+  const clearPairings = (force = false): boolean =>
+    service ? service.clearPairings(force) : true
+
   return {
     attachVoiceTurn,
     applySettings,
     status,
     stop,
+    listDevices,
+    approvePairing,
+    unpair,
+    clearPairings,
     get enabled() {
       return effectiveEnabled()
     }

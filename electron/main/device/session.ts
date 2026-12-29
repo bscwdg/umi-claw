@@ -53,7 +53,7 @@ export interface DeviceVoicePipeline {
 }
 
 export interface DeviceSessionTransport {
-  sendJson: (message: HostToDeviceMessage) => void
+  sendJson: (message: HostToDeviceMessage) => boolean | void
   sendPcm: (chunk: Uint8Array) => void
   /** 协议要求的关闭（鉴权失败/超大帧）；传输层可选实现 */
   close?: () => void
@@ -64,6 +64,8 @@ export interface DeviceSessionOptions {
   pipeline: DeviceVoicePipeline
   transport: DeviceSessionTransport
   hostVersion?: string
+  /** 未鉴权连接等待配对/鉴权的上限；到点关闭让设备重连重新登记（默认 5 分钟） */
+  pairingTimeoutMs?: number
   maxAudioBytes?: number
   logger?: (message: string) => void
 }
@@ -119,9 +121,12 @@ function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
 export class DeviceSession {
   private readonly options: DeviceSessionOptions
   private deviceId: string | null = null
+  private deviceName: string | null = null
+  private firmware: string | null = null
   private authenticated = false
   private closed = false
   private active: ActiveTurn | null = null
+  private authTimer: NodeJS.Timeout | null = null
 
   constructor(options: DeviceSessionOptions) {
     this.options = options
@@ -156,14 +161,29 @@ export class DeviceSession {
           return
         }
         this.deviceId = message.deviceId
+        this.deviceName = message.name ?? null
+        this.firmware = message.firmware ?? null
         this.authenticated = false
-        if (!this.options.pairing.isPaired(message.deviceId)) {
-          if (!this.options.pairing.registerPending(message.deviceId)) {
+        const awaitingApproval = this.options.pairing.isAwaitingApproval?.(message.deviceId) ?? false
+        if (!this.options.pairing.isPaired(message.deviceId) && !awaitingApproval) {
+          if (
+            !this.options.pairing.registerPending(message.deviceId, {
+              ...(message.name ? { name: message.name } : {}),
+              ...(message.firmware ? { firmware: message.firmware } : {})
+            })
+          ) {
             this.sendError('RATE_LIMITED')
             return
           }
           this.sendJson({ type: 'pair_required', deviceId: message.deviceId })
+        } else if (awaitingApproval) {
+          // 设备在收到 pair_approved 后断线重连：重发同一批准 token（仅内存持有）
+          const token = this.options.pairing.getApprovalToken?.(message.deviceId) ?? null
+          if (token) {
+            this.sendJson({ type: 'pair_approved', deviceId: message.deviceId, token })
+          }
         }
+        this.scheduleAuthTimeout()
         return
       }
       case 'auth': {
@@ -176,6 +196,7 @@ export class DeviceSession {
           return
         }
         this.authenticated = true
+        this.clearAuthTimer()
         this.sendJson({
           type: 'ready',
           protocol: DEVICE_PROTOCOL_VERSION,
@@ -255,6 +276,27 @@ export class DeviceSession {
     }
   }
 
+  /** 设备列表/服务层查询当前连接的设备身份（未收到 hello 时返回 null） */
+  getDeviceInfo(): {
+    deviceId: string | null
+    name?: string
+    firmware?: string
+    authenticated: boolean
+  } {
+    return {
+      deviceId: this.deviceId,
+      ...(this.deviceName ? { name: this.deviceName } : {}),
+      ...(this.firmware ? { firmware: this.firmware } : {}),
+      authenticated: this.authenticated
+    }
+  }
+
+  /** 主机批准后把一次性 token 下发给当前仍在等配对的设备（不落日志） */
+  sendPairApproved(token: string): boolean {
+    if (this.closed || this.authenticated || !this.deviceId) return false
+    return this.sendJson({ type: 'pair_approved', deviceId: this.deviceId, token })
+  }
+
   /** 传输层送来的二进制 PCM 块（只允许在 audio_start 与 audio_end 之间） */
   handlePcm(chunk: Uint8Array): void {
     if (this.closed) return
@@ -295,6 +337,7 @@ export class DeviceSession {
   /** 设备断线/宿主停用：中止在途回合，之后不再发送任何帧 */
   dispose(): void {
     if (this.closed) return
+    this.clearAuthTimer()
     const turn = this.active
     if (turn) {
       turn.finished = true
@@ -473,14 +516,36 @@ export class DeviceSession {
     this.sendJson({ type: 'aborted', turnId })
   }
 
-  private sendJson(message: HostToDeviceMessage): void {
-    if (this.closed) return
+  private clearAuthTimer(): void {
+    if (this.authTimer) {
+      clearTimeout(this.authTimer)
+      this.authTimer = null
+    }
+  }
+
+  private scheduleAuthTimeout(): void {
+    this.clearAuthTimer()
+    const timeoutMs = this.options.pairingTimeoutMs ?? 5 * 60 * 1000
+    if (!(timeoutMs > 0)) return
+    this.authTimer = setTimeout(() => {
+      this.authTimer = null
+      if (this.closed || this.authenticated) return
+      this.logger('[device] 等待设备鉴权超时，关闭连接')
+      this.closeTransport()
+      this.dispose()
+    }, timeoutMs)
+    this.authTimer.unref?.()
+  }
+
+  private sendJson(message: HostToDeviceMessage): boolean {
+    if (this.closed) return false
     try {
       // 先校验体积再交给传输层，避免超大的控制消息已经发出后才发现
       encodeMessage(message)
-      this.options.transport.sendJson(message)
+      return this.options.transport.sendJson(message) !== false
     } catch (error) {
       this.logger(`[device] 发送控制消息失败: ${(error as Error)?.message ?? String(error)}`)
+      return false
     }
   }
 

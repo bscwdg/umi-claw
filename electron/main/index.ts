@@ -115,6 +115,7 @@ import { registerConsentIpc } from './ipc/host/consent'
 import { CharacterKvStore } from './services/characterKv'
 import { startRuntimeProbe, type RuntimeProbeState } from './services/runtimeProbe'
 import { createDeviceBridgeStartup, type DeviceBridgeStartup } from './startup/deviceBridge'
+import { devicePairingFilePath } from './device/pairingStore'
 import type { CharacterManager } from './character/manager'
 import { AppError, ERROR_CODES } from './services/errors'
 import { resolveConversationKey } from './services/conversationKeyRegistry'
@@ -1617,6 +1618,7 @@ app.whenReady().then(async () => {
     env: process.env,
     isPackaged: app.isPackaged,
     isCharacterEnabled: () => characterManager?.isEnabled() ?? false,
+    pairingPath: devicePairingFilePath(configManager.getDataDir()),
     hostVersion: app.getVersion(),
     logger: (message) => console.log(message)
   })
@@ -1731,8 +1733,9 @@ app.whenReady().then(async () => {
         }
       },
       // P0-3：审批审计只在「删除全部数据」时清（卸载保留数据 / 轻量删除都保留安全记录）
-      deleteAllCleanupPaths: (scope) =>
-        approvalAuditCleanupPaths(configManager.getDataDir(), scope === 'all')
+      deleteAllCleanupPaths: (scope) => [
+        ...approvalAuditCleanupPaths(configManager.getDataDir(), scope === 'all')
+      ]
     })
     // 角色就绪后把 voiceTurn 交给设备桥，并按角色设置里的 deviceBridge 启停服务
     const wireDeviceBridge = (character: CharacterWiringResult): void => {

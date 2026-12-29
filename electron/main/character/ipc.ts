@@ -34,6 +34,7 @@ import type { PetWindowController } from './petWindow'
 import type { CharacterChatService } from './chat'
 import { traceIpcCall } from '../services/trace'
 import type { DeviceBridgeControl } from '../device/bridgeConfig'
+import { DEVICE_ID_PATTERN } from '../device/protocol'
 
 export type CharacterIpcDisposer = () => void
 
@@ -265,6 +266,32 @@ export function registerCharacterIpc(
       throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '设备桥未接线')
     }
     return deps.deviceBridge.status()
+  })
+  handle(CHARACTER_CHANNELS.deviceList, () => {
+    if (!deps.deviceBridge) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '设备桥未接线')
+    }
+    return deps.deviceBridge.listDevices()
+  })
+  handle(CHARACTER_CHANNELS.deviceApprove, (payload) => {
+    if (!deps.deviceBridge) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '设备桥未接线')
+    }
+    const deviceId = (payload as { deviceId?: unknown } | null)?.deviceId
+    if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, 'deviceId 非法')
+    }
+    return { approved: deps.deviceBridge.approvePairing(deviceId) }
+  })
+  handle(CHARACTER_CHANNELS.deviceUnpair, (payload) => {
+    if (!deps.deviceBridge) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '设备桥未接线')
+    }
+    const deviceId = (payload as { deviceId?: unknown } | null)?.deviceId
+    if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) {
+      throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, 'deviceId 非法')
+    }
+    return { unpaired: deps.deviceBridge.unpair(deviceId) }
   })
   // 4.3：外部渠道聊天绑定（渠道消息 → feiyu agent）；写操作只允许在启用态
   handle(CHARACTER_CHANNELS.chatChannelsList, () => {

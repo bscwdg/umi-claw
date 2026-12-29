@@ -980,10 +980,13 @@
       ref="hardwareRef"
       :settings="settingsRaw"
       :status="deviceBridgeStatus"
+      :devices="deviceBridgeDevices"
       :enabled="status.enabled"
       :busy="hardwareBusy"
       @save="saveHardwareSettings"
       @refresh="refreshDeviceBridgeStatus"
+      @approve="approveDevicePairing"
+      @unpair="unpairDevice"
     />
 
     <CollapsibleCard title="隐私与安全">
@@ -1262,7 +1265,10 @@ import type {
 import type { PetPackView } from '../../electron/main/character/petPack'
 import type { UsageSummary } from '../../electron/main/character/usage'
 import type { ContentOverview } from '../../electron/main/character/contentStore'
-import type { DeviceBridgeStatus } from '../../electron/main/device/bridgeConfig'
+import type {
+  DeviceBridgeDeviceView,
+  DeviceBridgeStatus
+} from '../../electron/main/device/bridgeConfig'
 
 interface ChatBubble {
   role: 'user' | 'assistant'
@@ -1375,6 +1381,7 @@ const settingsRaw = ref<CharacterSettingsShape | null>(null)
 const settingsRef = ref<InstanceType<typeof CharacterSettings> | null>(null)
 const hardwareRef = ref<InstanceType<typeof CharacterHardware> | null>(null)
 const deviceBridgeStatus = ref<DeviceBridgeStatus | null>(null)
+const deviceBridgeDevices = ref<DeviceBridgeDeviceView[]>([])
 const hardwareBusy = ref(false)
 const personaFileInput = ref<HTMLInputElement | null>(null)
 const personaHint = ref('')
@@ -1689,6 +1696,7 @@ const flag = (v: boolean): string => (v ? '✓ 就绪' : '× 未就绪')
 
 let offEvent: (() => void) | null = null
 let offStream: (() => void) | null = null
+let deviceBridgeTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(async () => {
   offEvent = window.api.character.onEvent((event) => {
@@ -1706,6 +1714,9 @@ onMounted(async () => {
   })
   offStream = window.api.character.chat.onStream(onStreamEvent)
   await refresh()
+  deviceBridgeTimer = setInterval(() => {
+    void refreshDeviceBridgeStatus()
+  }, 3000)
   void refreshCapabilities()
   void refreshKnowledgeHealth()
   void refreshMemories()
@@ -1723,6 +1734,10 @@ onBeforeUnmount(() => {
   offEvent = null
   offStream?.()
   offStream = null
+  if (deviceBridgeTimer) {
+    clearInterval(deviceBridgeTimer)
+    deviceBridgeTimer = null
+  }
 })
 
 /**
@@ -1817,11 +1832,7 @@ async function refresh(): Promise<void> {
       lastError: memory.lastError ?? ''
     }
     bootstrapReport.value = await window.api.character.bootstrap.status()
-    try {
-      deviceBridgeStatus.value = await window.api.character.device.status()
-    } catch {
-      deviceBridgeStatus.value = null
-    }
+    await refreshDeviceBridgeStatus()
   } catch (e) {
     error.value = (e as Error)?.message || '读取角色状态失败'
   }
@@ -1829,10 +1840,45 @@ async function refresh(): Promise<void> {
 
 async function refreshDeviceBridgeStatus(): Promise<void> {
   try {
-    deviceBridgeStatus.value = await window.api.character.device.status()
+    const [nextStatus, nextDevices] = await Promise.all([
+      window.api.character.device.status(),
+      window.api.character.device.list()
+    ])
+    deviceBridgeStatus.value = nextStatus
+    deviceBridgeDevices.value = nextDevices
   } catch {
     deviceBridgeStatus.value = null
+    deviceBridgeDevices.value = []
   }
+}
+
+async function approveDevicePairing(deviceId: string): Promise<void> {
+  hardwareBusy.value = true
+  await run(async () => {
+    const result = await window.api.character.device.approve(deviceId)
+    await refreshDeviceBridgeStatus()
+    showToast(result.approved ? '已批准设备配对' : '批准失败：设备不在线、配对已过期或发送失败，已刷新状态')
+  })
+  hardwareBusy.value = false
+}
+
+function unpairDevice(deviceId: string): void {
+  askConfirm(
+    {
+      title: '解除设备配对',
+      message: `解除 ${deviceId} 的配对？该设备会立即断开，之后需要重新批准。`,
+      confirmText: '解除配对'
+    },
+    async () => {
+      hardwareBusy.value = true
+      await run(async () => {
+        const result = await window.api.character.device.unpair(deviceId)
+        await refreshDeviceBridgeStatus()
+        showToast(result.unpaired ? '已解除配对' : '解除失败：设备不存在或配对保存失败，已刷新状态')
+      })
+      hardwareBusy.value = false
+    }
+  )
 }
 
 async function toggleEnabled(): Promise<void> {

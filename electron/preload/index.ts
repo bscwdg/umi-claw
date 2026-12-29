@@ -106,7 +106,10 @@ import type {
   PackPreviewSummary,
   SnapshotCurrentResult
 } from '../main/character/packBundle'
-import type { DeviceBridgeStatus } from '../main/device/bridgeConfig'
+import type {
+  DeviceBridgeDeviceView,
+  DeviceBridgeStatus
+} from '../main/device/bridgeConfig'
 
 /**
  * 模型用量观测视图（PLAN-5.0 Phase 2.6）。与主进程 services/sessionUsage 的 summary 同形，
@@ -1379,7 +1382,12 @@ const api = {
         call<CharacterSettings>('character:settings:set', patch)
     },
     device: {
-      status: () => call<DeviceBridgeStatus>('character:device:status')
+      status: () => call<DeviceBridgeStatus>('character:device:status'),
+      list: () => call<DeviceBridgeDeviceView[]>('character:device:list'),
+      approve: (deviceId: string) =>
+        call<{ approved: boolean }>('character:device:approve', { deviceId }),
+      unpair: (deviceId: string) =>
+        call<{ unpaired: boolean }>('character:device:unpair', { deviceId })
     },
     interact: (input: CharacterInteractInput) =>
       call<CharacterState>('character:interact', input),

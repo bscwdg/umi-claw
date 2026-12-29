@@ -9,8 +9,11 @@
         </template>
       </p>
       <p v-if="reasonText" class="hint">{{ reasonText }}</p>
+      <p v-if="status && !status.running" class="hint">
+        设备桥未运行，无法读取或管理配对设备；开启并保存后再查看。
+      </p>
       <p v-if="status && !status.devTokenConfigured" class="hint">
-        开发阶段需要宿主设置环境变量 <code>UMI_DEVICE_BRIDGE_DEV_TOKEN</code>；真实配对在后续版本。
+        开发 token 未配置：设备会先进入待配对，只有你在下方「待配对设备」批准后才会获得配对 token。
       </p>
       <p v-if="status?.envOverride" class="hint">
         宿主启动了 <code>UMI_DEVICE_BRIDGE</code> / <code>UMI_DEVICE_BRIDGE_HOST</code> / <code>UMI_DEVICE_BRIDGE_PORT</code> 环境变量，
@@ -37,8 +40,65 @@
         />
       </div>
       <p class="hint">
-        设备桥是大肥鱼配套硬件的宿主服务；保存后立即按开关启停。ESP32 配对/设备列表和云端中继属于后续阶段。
+        设备桥是大肥鱼配套硬件的宿主服务；保存后立即按开关启停。待配对设备需要你手动批准；解除配对会立即断开该设备。
       </p>
+
+      <div class="device-section">
+        <h4>待配对设备</h4>
+        <p v-if="pendingDevices.length === 0" class="hint">
+          暂无待配对设备；设备开机并连上设备桥后会出现在这里。
+        </p>
+        <ul v-else class="device-list">
+          <li v-for="device in pendingDevices" :key="device.deviceId" class="device-row">
+            <strong class="device-name">{{ deviceLabel(device) }}</strong>
+            <span class="hint">
+              {{
+                device.approved
+                  ? '已下发批准，等待设备确认'
+                  : device.online
+                    ? '等待批准'
+                    : '设备已离线，等待重连'
+              }}
+            </span>
+            <button
+              v-if="!device.approved"
+              class="btn btn-primary"
+              type="button"
+              :disabled="busy || !device.online"
+              @click="emit('approve', device.deviceId)"
+            >
+              批准配对
+            </button>
+          </li>
+        </ul>
+      </div>
+
+      <div class="device-section">
+        <h4>已配对设备</h4>
+        <p v-if="pairedDevices.length === 0" class="hint">还没有已配对设备。</p>
+        <ul v-else class="device-list">
+          <li v-for="device in pairedDevices" :key="device.deviceId" class="device-row">
+            <strong class="device-name">{{ deviceLabel(device) }}</strong>
+            <span class="hint">
+              {{
+                device.online
+                  ? device.authenticated
+                    ? '在线'
+                    : '在线（未通过设备鉴权）'
+                  : '离线'
+              }}
+            </span>
+            <button
+              class="btn btn-danger"
+              type="button"
+              :disabled="busy"
+              @click="emit('unpair', device.deviceId)"
+            >
+              解除配对
+            </button>
+          </li>
+        </ul>
+      </div>
     </div>
 
     <div class="row actions">
@@ -60,11 +120,15 @@
 import { computed, reactive, ref, watch } from 'vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
 import type { CharacterSettings, CharacterSettingsPatch } from '../../electron/main/character/types'
-import type { DeviceBridgeStatus } from '../../electron/main/device/bridgeConfig'
+import type {
+  DeviceBridgeDeviceView,
+  DeviceBridgeStatus
+} from '../../electron/main/device/bridgeConfig'
 
 const props = defineProps<{
   settings: CharacterSettings | null
   status: DeviceBridgeStatus | null
+  devices: DeviceBridgeDeviceView[]
   enabled: boolean
   busy?: boolean
 }>()
@@ -72,6 +136,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   save: [patch: CharacterSettingsPatch]
   refresh: []
+  approve: [deviceId: string]
+  unpair: [deviceId: string]
 }>()
 
 const draft = reactive({ enabled: false, bindLan: false, port: 17321 })
@@ -102,11 +168,17 @@ const displayHost = computed(() => {
   return host === '0.0.0.0' ? '0.0.0.0（请用电脑局域网 IP 连接）' : host
 })
 
+const pendingDevices = computed(() => props.devices.filter((device) => device.pending))
+const pairedDevices = computed(() => props.devices.filter((device) => device.paired))
+function deviceLabel(device: DeviceBridgeDeviceView): string {
+  const name = device.name?.trim()
+  return name ? `${name}（${device.deviceId}）` : device.deviceId
+}
+
 const REASON_TEXT: Record<string, string> = {
   'dev-only': '打包版暂不开放设备桥（仅开发态可用）。',
   disabled: '设备桥未开启。',
   'character-disabled': '大肥鱼未启用，设备桥暂不可用。',
-  'dev-token-missing': '开发 token 未设置，设备桥暂不可用。',
   'voice-not-ready': '大肥鱼语音接口未就绪，设备桥暂不可用。',
   error: '设备桥启动失败，请查看宿主日志。'
 }
@@ -150,5 +222,31 @@ defineExpose({ markSaved })
 .hardware-body .check-row,
 .hardware-body .row {
   margin-top: 0;
+}
+.device-section {
+  border-top: 1px solid var(--border-muted);
+  padding-top: var(--space-2);
+  margin-top: var(--space-2);
+}
+.device-section h4 {
+  margin: 0 0 var(--space-2);
+}
+.device-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.device-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.device-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 </style>

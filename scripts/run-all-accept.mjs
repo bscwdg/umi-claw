@@ -137,6 +137,8 @@ const ACCEPT = [
   ['device-protocol', 'test/device-protocol.accept.mjs'],
   // P1：设备桥会话/配对/语音适配/来源隔离（模拟麦克风→STT→聊天→TTS PCM）
   ['device-bridge', 'test/device-bridge.accept.mjs'],
+  // P3：真实配对的宿主持久化/控制器/硬件设备 UI 接线
+  ['device-pairing', 'test/device-pairing.accept.mjs'],
   // P3：大肥鱼设置页「硬件设备」区（默认折叠/设置模型/宿主接线）
   ['character-hardware', 'test/character-hardware.accept.mjs'],
   // D9：契约 + 红队（C09/C10 收口；≥20 条红队表驱动）

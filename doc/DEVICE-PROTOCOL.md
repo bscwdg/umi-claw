@@ -1,6 +1,6 @@
 # 大肥鱼设备协议（DEVICE-PROTOCOL v1）
 
-> 状态：P0/P1 主契约｜版本：1（2026-12-29）
+> 状态：P0/P1/P3 配对契约｜版本：1（2026-12-30）
 > 适用：ESP32-S3 设备 ↔ Umi Claw 宿主设备桥；Wi-Fi WebSocket、USB CDC、未来云中继共用同一套业务消息。
 > 相关计划：`D:\esp\projects\feiyu_device_bridge_plan.md`。
 
@@ -26,13 +26,13 @@
 
    - `deviceId`：1–64 字符，`[A-Za-z0-9._:-]`；设备生成并持久化。
    - 已配对设备（NVS 有 token）：`hello` 后立即发 `auth`。
-   - 未配对设备：等待主机 `pair_required` / `pair_approved`（**P3 配对 UI 落地后才启用；P1 只有开发 token，不会下发 `pair_required`**）。
+   - 未配对设备：等待主机 `pair_required` / `pair_approved`；设备收到 `pair_approved` 后保存 token 到 NVS 并发 `auth`。
 
 2. 主机按设备登记状态处理：
 
-   - 未登记且无开发 token：回 `pair_required { deviceId }`，设备进入待配对状态（不发送音频；P3 配对 UI 落地后启用）。
+   - 未登记（没有 paired 记录）：回 `pair_required { deviceId }`，设备进入待配对状态（不发送音频）；待配对信息出现在大肥鱼设置页「硬件设备 → 待配对设备」。即使宿主设置了开发 token，未登记设备也会先进入该流程；模拟器/设备用开发 token 发 `auth` 成功后会自动清掉 pending，不写 paired 记录。
    - 已登记：等待设备 `auth`；校验通过回 `ready`，否则回 `error { code: "AUTH_FAILED" }` 并关闭连接。
-   - 用户在大肥鱼设置页批准后，主机一次性下发 `pair_approved { deviceId, token }`；设备保存 NVS 后发 `auth`。
+   - 用户在大肥鱼设置页批准后，主机下发 `pair_approved { deviceId, token }`（明文 token 只在内存保留到 auth/过期/解除；设备断线重连 `hello` 时会重发同一批准 token）。设备保存 NVS 后发 `auth`，**auth 成功才把 token 哈希写入 `<dataDir>/character/device-bridge.json`**；解除配对会吊销哈希并断开该设备现有连接。
 
 3. `auth`：
 
@@ -53,8 +53,8 @@
 
    - 监听 `127.0.0.1:17321`（`UMI_DEVICE_BRIDGE_PORT` 可改；P2 Wi-Fi 联调需显式设 `UMI_DEVICE_BRIDGE_HOST=0.0.0.0` 或局域网地址，明文 ws 风险已确认）；
    - `UMI_DEVICE_BRIDGE=1` 开启设备桥；
-   - `UMI_DEVICE_BRIDGE_DEV_TOKEN` 预置开发 token；模拟器用同一 token 发 `auth`，不自动批准真实设备；
-   - P1 设备登记表在内存，不落盘；`pair_required`/`pair_approved` 与正式配对存储 P3 起生效。
+   - `UMI_DEVICE_BRIDGE_DEV_TOKEN` 可预置开发 token；未设置时真实设备走 `hello → pair_required → 用户批准 → pair_approved → auth`；已配对设备记录持久化在 `<dataDir>/character/device-bridge.json`（只存哈希）。
+   - 模拟器可用开发 token；真实配对在设置页「硬件设备」批准/解除，待配对 5 分钟过期、最多 8 台。
 
 ## 3. 录音与对话回合
 
@@ -142,7 +142,7 @@
 ## 5. 设备视角状态机
 
 ```text
-connecting → hello → (pair_required → 等待批准 → pair_approved → auth) 或 auth   （pair_required/pair_approved 为 P3 配对 UI 流程；P1 只有开发 token）
+connecting → hello → (pair_required → 等待批准 → pair_approved → auth) 或 auth   （真实配对流程；开发 token 作为联调后备）
 auth → ready/idle
 idle → audio_start/listening → audio_end/thinking → stt_result/reply_text → tts_start/speaking → tts_end/idle
 任意回合 → cancel/error/断线 → idle 或 error
@@ -154,10 +154,10 @@ idle → audio_start/listening → audio_end/thinking → stt_result/reply_text 
 
 ## 6. 安全与威胁模型
 
-- 默认只监听 `127.0.0.1`；P2 Wi-Fi 联调可显式 `UMI_DEVICE_BRIDGE_HOST=0.0.0.0` 开放局域网（仅开发态 `!app.isPackaged` + 开发 token，明文 ws 风险已确认），无真实设备配对 UI。
+- 默认只监听 `127.0.0.1`；P2 Wi-Fi 联调可显式 `UMI_DEVICE_BRIDGE_HOST=0.0.0.0` 开放局域网（仅开发态 `!app.isPackaged`，明文 ws 风险已确认）；大肥鱼设置页已支持真实设备配对批准/解除。
 - P2/P3 局域网使用**明文 `ws://`（已确认）**：依赖家庭 WPA2；威胁模型为同网段可监听/伪装、token 可能暴露；主机仅由用户显式开启局域网监听；WSS/TLS 留到云中继或后续 hardening。
-- 配对：主机端用户批准后才下发 token；待批准设备 5 分钟过期、最多 8 个；P3 配对管理落地时解除配对必须吊销并断开现有连接；token 只存哈希。
-- 输入：`deviceId`/`turnId` 长度与字符集校验；JSON 大小/帧大小/音频总长校验；未鉴权不处理音频；日志不含 token/音频内容/供应商原文。默认仅本机回环；P2 显式 host 开放局域网属开发联调例外，连接级限流暂缓到 P3（风险已确认，后续补）。
+- 配对：主机端用户批准后才下发 token；批准后设备 `auth` 成功才转为 paired；待批准设备 5 分钟过期、最多 8 个；解除配对会吊销哈希并断开现有连接；token 只存哈希，配对记录在「删除全部数据」时清理，角色备份不含 token 哈希。**已知风险**：批准后 5 分钟内，任意同 `deviceId` 的新连接 `hello` 都会拿到重发的明文 `pair_approved` token（默认 `feiyu-esp32` 可猜），同 LAN 下同 ID 冒充风险仍在；后续需用 nonce/设备屏显码加固。
+- 输入：`deviceId`/`turnId` 长度与字符集校验；JSON 大小/帧大小/音频总长校验；未鉴权不处理音频；日志不含 token/音频内容/供应商原文。默认仅本机回环；P2 显式 host 开放局域网属开发联调例外，连接级限流尚未实现（P3 配对已落地，限流仍待补；风险已确认）。
 - 云中继（P5）：设备与 PC 分别出站 WSS 到中继，TLS；中继不替代 Umi Claw 本体，PC 关机方案另立项目。
 
 ## 7. 示例时序（P1 正常流程）

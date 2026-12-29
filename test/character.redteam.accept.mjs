@@ -385,7 +385,8 @@ await r.check('R8', '契约：通道精确全表/5 错误码/默认设置/STT re
     'character:knowledge:import', 'character:knowledge:status', 'character:channels:list',
     'character:channels:set', 'character:channels:clear', 'character:stream:chunk',
     'character:stream:done', 'character:stream:error', 'character:emotion',
-    'character:device:status'
+    'character:device:status', 'character:device:list', 'character:device:approve',
+    'character:device:unpair'
   ]
   assertDeepEq(
     [...Object.values(CHARACTER_CHANNELS)].sort(),

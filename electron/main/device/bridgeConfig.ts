@@ -49,10 +49,29 @@ export interface DeviceBridgeStatus {
   devTokenConfigured: boolean
   settingsEnabled: boolean
   bindLan: boolean
-  reason?: 'dev-only' | 'disabled' | 'character-disabled' | 'dev-token-missing' | 'voice-not-ready' | 'error'
+  reason?: 'dev-only' | 'disabled' | 'character-disabled' | 'voice-not-ready' | 'error'
+}
+
+export interface DeviceBridgeDeviceView {
+  deviceId: string
+  name?: string
+  firmware?: string
+  paired: boolean
+  pending: boolean
+  /** pending 且已批准、等待设备 auth 确认 */
+  approved?: boolean
+  online: boolean
+  /** 当前连接已通过设备 token 鉴权（开发 token 联调也会为 true） */
+  authenticated?: boolean
+  pairedAt?: number
+  firstSeenAt?: number
 }
 
 export interface DeviceBridgeControl {
   status: () => DeviceBridgeStatus
   applySettings: (settings: DeviceBridgeSettings) => Promise<DeviceBridgeStatus>
+  listDevices: () => DeviceBridgeDeviceView[]
+  approvePairing: (deviceId: string) => boolean
+  unpair: (deviceId: string) => boolean
+  clearPairings: (force?: boolean) => boolean
 }

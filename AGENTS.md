@@ -14,7 +14,7 @@ cd D:\work2026\files\claw-desktop
 npm run dev            # 生成插件入口表 + 启动
 npm run typecheck:node; npm run typecheck:web    # 双 typecheck，必须 0 错
 npm run typecheck:vue                            # .vue 类型门禁（vue-tsc + ratchet 基线）
-npm run accept         # 146 套验收（ACCEPT 140 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-12 基线实测：ACCEPT 135 + e2e×5（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）；2026-12-13 全量实测：ACCEPT 136 + e2e×5 + smoke 全绿（smoke 明示跳过 2 项需打包产物的检查）；2026-12-22 新增 agents 套件后：ACCEPT 137 + e2e×5 + smoke（未跑全量）；2026-12-24 新增 model-presets 套件后：ACCEPT 138 + e2e×5 + smoke（未跑全量）；2026-12-25 新增 agent-connect / agent-connect-ipc 套件后：ACCEPT 140 + e2e×5 + smoke（2026-12-27 全量 146 套通过）
+npm run accept         # 147 套验收（ACCEPT 141 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）— 2026-12-12 基线实测：ACCEPT 135 + e2e×5（smoke 需 UMI_ALLOW_PACKAGE_SKIP=1 或先 electron-builder --dir；另需短 TEMP 与便携 Node，见 doc/PROGRESS-4.0.md 5.x 增量 4）；2026-12-13 全量实测：ACCEPT 136 + e2e×5 + smoke 全绿（smoke 明示跳过 2 项需打包产物的检查）；2026-12-22 新增 agents 套件后：ACCEPT 137 + e2e×5 + smoke（未跑全量）；2026-12-24 新增 model-presets 套件后：ACCEPT 138 + e2e×5 + smoke（未跑全量）；2026-12-25 新增 agent-connect / agent-connect-ipc 套件后：ACCEPT 140 + e2e×5 + smoke（2026-12-27 全量 146 套通过）；2026-12-30 新增 device-pairing 套件后：ACCEPT 141 + e2e×5 + smoke（未跑全量）
 npm run build          # 构建（含 plugin:gen）
 ```
 
@@ -115,7 +115,7 @@ doc/                 # 计划、施工日志、运维手册、调研
 
 **规则**：`plugins/<id>/domain/**/*Manager.ts` 与 `contextEngine.ts` **禁止** `import ... from 'electron'`（WP3 起域代码住在 `plugins/<id>/domain/`；宿主 `electron/main/{work,marketing}` 已删除）。
 
-**现状证据**：0 / 55 个域文件命中（`plugins/*/domain`，其中 22 个 `*Manager.ts`；2026-12-24 实测）。这是 146 套验收能在纯 Node 里跑真源码的前提。
+**现状证据**：0 / 55 个域文件命中（`plugins/*/domain`，其中 22 个 `*Manager.ts`；2026-12-24 实测）。这是 147 套验收能在纯 Node 里跑真源码的前提。
 
 **写法**：工厂函数 + 显式 options，不 `new`、不单例、不从全局推。
 
@@ -243,6 +243,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 | 密钥 | 模型 API Key 在 `openclaw.json` 的 `models.providers[].apiKey`；插件密钥 `safeStorage`（`plugin:<id>:<key>`）；语音密钥 `safeStorage` → `<dataDir>/voice/key.bin` | 永不写日志/导出包；模型 Key 随 `openclaw.json`，不要分享该文件 |
 | 群聊策略状态 | `<dataDir>/character/group-guard-state.json` | `feiyu-guard` 按群按天语音计数（原子写）；只由插件读写；读失败按空状态、写失败保留进程内计数（语音上限仍生效），不阻断私聊/宿主；「删除全部数据」时清理 |
 | 审批审计 | `<dataDir>/approval-audit.jsonl` | 由 `umi-approval` 插件写（>1MB 轮转 `.1`）；「删除全部数据」时清主文件与轮转文件；values/memory 轻量删除、卸载但保留数据时保留（安全记录）；路径单一真源 `services/approvalAudit.ts` |
+| 设备配对记录 | `<dataDir>/character/device-bridge.json` | 只存设备 token 的 SHA-256 哈希与设备元数据（不存明文）；设备 auth 确认配对/解除时原子写；「删除全部数据」清内存与文件；角色备份/导出不含 token 哈希 |
 | 迁移 | `migrations/*.sql` | 幂等、可重入、失败可回滚；迁移前必须 `backup()` |
 
 **现状证据**：`openclaw.json` 的写盘调用集中在 `configManager.ts`（2 处 writeFileSync）+ `openClawConfigWriter.ts`（串行队列），其余文件只读或经它们写。
@@ -263,7 +264,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 - 验收脚本**零 npm 依赖**，只用 `node:` 内置 + `test/_lib.mjs`
 - 断言打**真源码**：`bundleEntry(workSrc('todoManager.ts'), 'todo-todo.mjs')` 后 `import()`，不 mock 被测逻辑
 
-**现状证据**：141 个 `.accept.mjs`、run-all `ACCEPT` 140 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-12 基线实测：ACCEPT 135 + e2e×5（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）；2026-12-13 全量实测 ACCEPT 136 全绿；2026-12-22 新增 agents 套件后 ACCEPT 137、文件 138（未跑全量）；2026-12-24 新增 model-presets 套件后 ACCEPT 138、文件 139（未跑全量）；2026-12-25 新增 agent-connect / agent-connect-ipc 套件后 ACCEPT 140、文件 141（2026-12-27 全量 146 套通过）。
+**现状证据**：142 个 `.accept.mjs`、run-all `ACCEPT` 141 项；`db-client.accept.mjs` 由 `db-worker.accept.mjs` 以子进程串跑（不计入 run-all 的 ACCEPT 数组，但**在总链路里**）。2026-12-12 基线实测：ACCEPT 135 + e2e×5（TEMP 需短路径、collector 需便携 Node；smoke 需 UMI_ALLOW_PACKAGE_SKIP=1）+ `node:test` 21 条（openclaw-config-writer 套件）；2026-12-13 全量实测 ACCEPT 136 全绿；2026-12-22 新增 agents 套件后 ACCEPT 137、文件 138（未跑全量）；2026-12-24 新增 model-presets 套件后 ACCEPT 138、文件 139（未跑全量）；2026-12-25 新增 agent-connect / agent-connect-ipc 套件后 ACCEPT 140、文件 141（2026-12-27 全量 146 套通过）；2026-12-30 新增 device-pairing 套件后 ACCEPT 141、文件 142（未跑全量）。
 
 ### 7.2 `_lib.mjs` 提供的工具
 
@@ -358,7 +359,7 @@ export default { routes, nav, slot, setup } as PluginUiModule
 | --- | --- | --- | --- |
 | **一档·日常** | 改了某处代码，想快速确认没写坏 | **只跑改到模块的 accept 套件** + 对应侧 typecheck（改主进程跑 `typecheck:node`，改渲染端跑 `typecheck:web`） | 秒级 |
 | **二档·提交前** | 每次 `git commit` 前（§12.1 硬要求） | 已由 **pre-commit 钩子自动执行**：`typecheck:node` + `typecheck:web` + `check:boundary` + `check:style-tokens`；另需人工补跑「相关 accept 套件 + `npm run build`」 | 钩子约 20–35s |
-| **三档·批次收口 / 发版前** | 一批功能做完、要合并或发版 | 下面 10.1 的 ①–⑥ 全量（含 **全量 146 套 accept**） | 40–50 分钟 |
+| **三档·批次收口 / 发版前** | 一批功能做完、要合并或发版 | 下面 10.1 的 ①–⑥ 全量（含 **全量 147 套 accept**） | 40–50 分钟 |
 | **按需** | 评估模型/提示词效果时 | `tools/eval` live 档（真实网关、花钱）、基线对比；**不是每次提交都要跑** | 视用例数 |
 
 **pre-commit 钩子（已内置）**：
@@ -385,7 +386,7 @@ npm run accept
 npm run typecheck:node; npm run typecheck:web
 npm run typecheck:vue
 
-# ② 全量验收 146 套（ACCEPT 140 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
+# ② 全量验收 147 套（ACCEPT 141 + e2e×5 + smoke；Recorder 项数见 test/accept-result-*.json；node:test 21 条另计）
 npm run accept
 
 # ③ 插件边界门禁（ratchet：只准降不准升；权威定义与基线见 scripts/check-boundaries.mjs 与 scripts/boundary-baseline.json）
