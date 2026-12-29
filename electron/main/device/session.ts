@@ -42,7 +42,10 @@ export interface DeviceVoiceChatHandle {
 export interface DeviceVoicePipeline {
   transcribe: (pcm: Uint8Array) => Promise<{ text: string }>
   chat: (text: string) => DeviceVoiceChatHandle
-  /** 返回 null 表示用户关闭了大肥鱼语音：只发文本，不报错不朗读 */
+  /**
+   * 返回 null 表示不朗读：用户关闭大肥鱼语音，或回复剔除括号动作/标点/emoji 后
+   * 没有可朗读文本；两种都只发 reply_text 后回 idle，不发 tts_* 也不报错。
+   */
   synthesize: (
     text: string,
     options?: { signal?: AbortSignal }

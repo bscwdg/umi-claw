@@ -44,7 +44,7 @@ const bridgeConfigMod = await import(
 
 const { DevicePairingRegistry } = pairingMod
 const { DeviceSession } = sessionMod
-const { createDeviceVoicePipeline } = pipelineMod
+const { createDeviceVoicePipeline, stripStageDirections } = pipelineMod
 const { toDeviceBridgeError } = errorsMod
 const { CharacterChatService } = chatMod
 const { resolveDeviceBridgeHost, resolveDeviceBridgePort, isLoopbackHost } = bridgeConfigMod
@@ -411,11 +411,17 @@ await r.check('B5', '错误映射：STT 无语音/聊天失败/TTS 失败都折�
 })
 
 await r.check('B6', 'voicePipeline：STT base64、聊天固定 device/主会话、TTS 强制 cloud 16k + WAV 校验', async () => {
+  assertEq(stripStageDirections('（甩尾巴）好呀(mic)'), '好呀', 'TTS 前剔除括号动作（全角/半角）')
+  assertEq(stripStageDirections('（只做动作）'), '', '纯动作文本剔除后为空')
+  assertEq(stripStageDirections('（（嵌套）里）外'), '外', '嵌套括号按动作整段剔除')
+  assertEq(stripStageDirections('前面（未闭合 好呀'), '前面', '未闭合括号按动作处理到末尾')
   const captured = { transcribe: null, chat: null, speak: null, ttsEnabled: null }
+  let speakCalls = 0
   const pcmIn = Buffer.alloc(64, 9)
   const wav = makeWav(Buffer.alloc(320, 4), 16000)
   const voiceManager = {
     speak: async (input) => {
+      speakCalls += 1
       captured.speak = input
       return { audioId: 'audio-1' }
     },
@@ -435,7 +441,12 @@ await r.check('B6', 'voicePipeline：STT base64、聊天固定 device/主会话�
     chat: (input) => {
       captured.chat = input
       return {
-        done: Promise.resolve({ text: '听见了', emotion: '开心', blocked: false, aborted: false }),
+        done: Promise.resolve({
+          text: '（甩尾巴）听见了',
+          emotion: '开心',
+          blocked: false,
+          aborted: false
+        }),
         cancel: () => undefined
       }
     }
@@ -450,10 +461,12 @@ await r.check('B6', 'voicePipeline：STT base64、聊天固定 device/主会话�
   assertEq(captured.chat.source, 'device', '聊天来源固定 device')
   assertEq(captured.chat.session, 'main', '使用主会话')
   assertEq(captured.chat.text, '你听见了吗', '聊天文本')
+  assertEq(reply.text, '（甩尾巴）听见了', '聊天原文保留括号动作')
   assertEq(reply.emotion, '开心', '情绪')
   assertEq(reply.blocked, false, 'blocked 透传')
 
-  const result = await pipeline.synthesize('听见了')
+  const result = await pipeline.synthesize('（把奇怪的东西翻来覆去地看）听见了')
+  assertEq(captured.speak.text, '听见了', 'TTS 不朗读括号动作')
   assertEq(captured.speak.options.format, 'pcm', 'TTS format pcm')
   assertEq(captured.speak.options.sampleRate, 16000, 'TTS 16k')
   assertEq(captured.speak.options.engine, 'cloud', 'TTS 强制 cloud')
@@ -461,6 +474,45 @@ await r.check('B6', 'voicePipeline：STT base64、聊天固定 device/主会话�
   assertEq(result.sampleRate, 16000, '解析后采样率 16k')
   assertEq(result.pcm.length, 320, '剥掉 WAV 头')
   assertEq(result.pcm[0], 4, 'PCM 内容')
+  const beforeNull = speakCalls
+  assertEq(
+    await pipeline.synthesize('（只做动作）'),
+    null,
+    '纯动作不给 TTS 合成'
+  )
+  assertEq(await pipeline.synthesize('（甩尾巴）。'), null, '纯动作+标点不合成')
+  assertEq(await pipeline.synthesize('（笑）🐟'), null, '纯动作+emoji 不合成')
+  assertEq(await pipeline.synthesize(''), null, '空文本不合成')
+  assertEq(speakCalls, beforeNull, '纯动作/空文本不调用 speak')
+
+  // 真实 session 层：reply_text 保留括号动作（截断后的原样文本），只有 TTS 入参被过滤
+  const beforeReplySpeak = speakCalls
+  const tReply = makeTransport()
+  const registryReply = new DevicePairingRegistry({ devToken: 'dev-token' })
+  const replySession = new DeviceSession({
+    pairing: registryReply,
+    pipeline,
+    transport: tReply.transport
+  })
+  await handshake(replySession)
+  await replySession.handleJson(
+    JSON.stringify({ type: 'audio_start', turnId: 't-reply', format: 'pcm_s16le', sampleRate: 16000, channels: 1 })
+  )
+  replySession.handlePcm(Buffer.alloc(20, 1))
+  await replySession.handleJson(JSON.stringify({ type: 'audio_end', turnId: 't-reply' }))
+  await waitFor(() => tReply.json.at(-1)?.type === 'state' && tReply.json.at(-1)?.state === 'idle', {
+    label: '括号动作回复回合结束'
+  })
+  assertEq(
+    tReply.json.find((m) => m.type === 'reply_text').text,
+    '（甩尾巴）听见了',
+    'reply_text 保留括号动作原文'
+  )
+  assertEq(captured.speak.text, '听见了', '实际会话 TTS 过滤括号动作')
+  assertEq(speakCalls, beforeReplySpeak + 1, '实际会话只合成一次')
+  assertEq(tReply.json.some((m) => m.type === 'tts_start'), true, '实际会话有 tts_start')
+  assertEq(tReply.json.some((m) => m.type === 'tts_end'), true, '实际会话有 tts_end')
+  assertEq(tReply.json.some((m) => m.type === 'error'), false, '实际会话无 error')
 
   const notWav = createDeviceVoicePipeline({
     voiceTurn: { ...voiceTurn, ttsEnabled: async () => true },

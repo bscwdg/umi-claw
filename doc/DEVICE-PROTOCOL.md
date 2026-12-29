@@ -93,8 +93,9 @@
 - P1 TTS 显式走云端 PCM 16k；若 TTS 不可用或 WAV 格式不符，仍先发 `reply_text`，再发
   `error { turnId, code: "TTS_NOT_READY" | "TTS_FORMAT_UNSUPPORTED" }`，设备保持静音回到 `idle`。
 - 大肥鱼语音总开关关闭（`voice.enabled=false`）属于用户主动关朗读：主机只发 `reply_text` + `state idle`，不发 TTS 错误；TTS 未配置/读取失败/合成失败/格式不符才发 `TTS_*` 错误。
+- 设备 TTS 只朗读说出口的内容：主机在合成前剔除圆括号动作描写（`（…）` / `(…)`，未闭合括号按动作处理到末尾）；`reply_text` 仍保留未剔除括号的截断文本。若剔除后只剩标点/空白/emoji（没有可朗读字符），不合成语音，按“不朗读”分支只发 `reply_text` + `state idle`，不发 `tts_start`/`tts_end`/错误（此判断先于 TTS 就绪/配置检查）。
 - 安全拦截的回复：`reply_text.blocked=true`；文本照常下发，TTS 就绪时正常朗读。
-- 回复文本按 12KB JSON 字节预算逐码点截断（约 4000 中文字 / 12000 ASCII；控制字符按 JSON 转义后长度计），截断后同时用于 `reply_text` 与 TTS，避免控制帧超限出现“文本丢了但语音还在”。
+- 回复文本按 12KB JSON 字节预算逐码点截断（约 4000 中文字 / 12000 ASCII；控制字符按 JSON 转义后长度计），截断后用于 `reply_text`；TTS 使用同一截断文本，再剔除括号动作，避免控制帧超限出现“文本丢了但语音还在”。
 
 状态：
 
@@ -148,6 +149,8 @@ idle → audio_start/listening → audio_end/thinking → stt_result/reply_text 
 ```
 
 设备不发送 `audio_chunk` 控制消息：`audio_start` 与 `audio_end` 之间所有二进制帧都是 PCM。
+
+`reply_text` 之后若语音被关闭，或剔除括号动作后没有可朗读内容，则直接回到 `idle`，不发 `tts_start`/`tts_end`/错误。
 
 ## 6. 安全与威胁模型
 

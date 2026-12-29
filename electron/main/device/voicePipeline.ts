@@ -14,6 +14,33 @@ import { DEVICE_SAMPLE_RATE } from './protocol'
 import { DeviceBridgeError, deviceErrorMessage, toDeviceBridgeError } from './errors'
 import type { DeviceVoicePipeline } from './session'
 
+/**
+ * 设备 TTS 只朗读说出口的内容；括号里的动作描写（（甩尾巴）、(笑)）不送去合成。
+ * 按人格契约括号内只写动作/语气，不写台词/答案；reply_text 仍保留未剔除括号的
+ * 截断文本（聊天记录/设备日志用），仅语音朗读前剔除。未闭合括号按动作处理到文本末尾。
+ */
+export function stripStageDirections(text: string): string {
+  let out = ''
+  let depth = 0
+  for (const ch of text) {
+    if (ch === '（' || ch === '(') {
+      depth += 1
+      continue
+    }
+    if (ch === '）' || ch === ')') {
+      if (depth > 0) depth -= 1
+      continue
+    }
+    if (depth === 0) out += ch
+  }
+  return out.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim()
+}
+
+/** 过滤后只剩标点/emoji 也不合成（避免 voiceManager 因空文案报 TTS_FAILED） */
+function hasSpeakableText(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text)
+}
+
 export interface DeviceVoicePipelineOptions {
   voiceTurn: CharacterVoiceTurn
   voiceManager: Pick<VoiceManager, 'speak' | 'readAudio' | 'cancel'> | null
@@ -68,6 +95,10 @@ export function createDeviceVoicePipeline(
     },
     synthesize: async (text, synthOptions) => {
       const signal = synthOptions?.signal
+      if (signal?.aborted) return null
+      // 先判“有没有可朗读内容”：纯动作/标点/emoji 不应因 TTS 配置/读取失败报错
+      const spokenText = stripStageDirections(text)
+      if (!spokenText || !hasSpeakableText(spokenText)) return null
       if (!options.voiceManager) {
         throw new DeviceBridgeError('TTS_NOT_READY', deviceErrorMessage('TTS_NOT_READY'))
       }
@@ -91,7 +122,7 @@ export function createDeviceVoicePipeline(
       try {
         // 设备契约固定 16k 单声道 16bit：不走外部/本地路由（可能 24k 或只支持 mp3）
         const result = await voiceManager.speak({
-          text,
+          text: spokenText,
           jobId,
           options: { format: 'pcm', sampleRate: DEVICE_SAMPLE_RATE, engine: 'cloud' }
         })

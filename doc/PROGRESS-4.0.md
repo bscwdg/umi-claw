@@ -7137,3 +7137,21 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 独立只读子代理 `hardware-ui-reviewer` 首轮指出：character.redteam R8 通道全表漏新通道（阻断）、ui.accept U39 同排按钮尺寸混档（阻断）、打包态设置路径绕过 `!app.isPackaged`、非 settingsSet 路径不同步设备桥、env PORT 被设置覆盖、控制器缺行为测试、端口空值保存成 1、保存中可继续编辑、日志回环判断回退 → 逐条属实并已修（补红队表/按钮改 md 档/打包 dev-only 门控/settings 事件统一同步/env port 覆盖/控制器抽离+H5/端口回退+busy 禁用/`isLoopbackHost`）。
 - 复核结论：**可提交**；残余仅为非阻断测试覆盖建议（start 失败、队列重入、wiring settings 事件集成路径未单测）。
 - 审查 scope：base `5118b77`，本轮硬件设备 UI/控制器/设置/IPC/preload/测试文件；两张根目录 PNG 不在 scope、未提交。
+
+## 2026-12-29 · 设备语音不朗读括号动作（P2 真机发现）
+
+**背景**：真机回复 `（把那个奇怪的东西翻来覆去地看）在研究今天捡到的怪东西……宝宝要…` 时，设备 TTS 把括号里的动作描写也合成朗读；同时串口 `REPLY` 末尾出现 `�`（固件 128 字节日志缓冲截断，非 TTS/设定问题）。
+
+**实现**：
+- `electron/main/device/voicePipeline.ts` 新增 `stripStageDirections`：设备 TTS 合成前剔除全角/半角圆括号动作（支持嵌套，未闭合括号按动作处理到末尾）；`hasSpeakableText` 门确保过滤后只剩标点/空白/emoji 时不调用 TTS、不发 `TTS_FAILED`；纯动作直接走 `reply_text` + `idle` 静音分支。
+- `reply_text` 保留未剔除括号的截断原文（聊天文本/设备日志），仅 TTS 入参过滤；同步 `session.ts` 接口注释与 [DEVICE-PROTOCOL.md](doc/DEVICE-PROTOCOL.md) 的回复/状态机说明。
+- 人格模板 `resources/character/persona/{core.md,AGENTS.md.tpl,voice-rules.md}` 明确：括号只写动作/语气，不写要念出的台词/答案/补充信息；语气词写在括号外。设备语音不朗读括号内容。
+- 固件 `D:\esp\projects\feiyu_device`：`REPLY`/`STT` 日志缓冲 128→1024 字节（修 `�`）；ST7789 `invert_color(true)`→`false`（idle 绿色被反色成近白）；已重新编译，**尚未烧录**。
+
+**自测**：
+- `typecheck:node/web` 0 错；`npm run build` 通过；`device-bridge` 11/11（B6 新增：括号/嵌套/未闭合过滤、标点/emoji/空文本不调用 speak、真实 DeviceSession `reply_text` 保留括号原文且 TTS 入参过滤）。
+- 结论：App/QQ 文本仍显示括号动作属于预期；设备语音不朗读。若未来要求所有渠道都不显示括号动作，需另立 persona scope。
+
+**对抗审查**（scope：base `32e8551`；`electron/main/device/voicePipeline.ts`、`test/device-bridge.accept.mjs` 两文件冻结送审；审查期间未改 scope 内文件；并行固件改动在 `D:\esp\projects\feiyu_device`，不在本次 review scope）：
+- 独立只读子代理 `voice-stage-reviewer` 首轮：**需修正**——括号过滤过泛（信息性括号会被删）/纯动作+标点/emoji 仍进入 TTS/协议与接口注释未同步/缺 reply_text 保真与边界断言/persona 需明确括号契约 → 逐条属实并已修（采用“括号只写动作，不朗读”契约并同步 persona；`hasSpeakableText`；文档/注释；B6 补 session 层与边界断言）。
+- 第二轮复核：**可提交**；剩余为建议级（session 测试再锁 speak 调用次数/tts 事件、文档“截断文本”措辞、TTS 就绪检查顺序、PROGRESS/审查记录、语气词括号外语义）→ 已顺手补：B6 断言 speak 调用次数/tts_start/tts_end/无 error；`stripStageDirections` 与 `hasSpeakableText` 提前到 TTS 就绪检查之前；文档改为“未剔除括号的截断文本”；本段 PROGRESS。
