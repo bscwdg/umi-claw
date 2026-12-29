@@ -51,7 +51,7 @@
 
 5. P1 开发联调（仅 `!app.isPackaged`）：
 
-   - 监听 `127.0.0.1:17321`（`UMI_DEVICE_BRIDGE_PORT` 可改）；
+   - 监听 `127.0.0.1:17321`（`UMI_DEVICE_BRIDGE_PORT` 可改；P2 Wi-Fi 联调需显式设 `UMI_DEVICE_BRIDGE_HOST=0.0.0.0` 或局域网地址，明文 ws 风险已确认）；
    - `UMI_DEVICE_BRIDGE=1` 开启设备桥；
    - `UMI_DEVICE_BRIDGE_DEV_TOKEN` 预置开发 token；模拟器用同一 token 发 `auth`，不自动批准真实设备；
    - P1 设备登记表在内存，不落盘；`pair_required`/`pair_approved` 与正式配对存储 P3 起生效。
@@ -151,10 +151,10 @@ idle → audio_start/listening → audio_end/thinking → stt_result/reply_text 
 
 ## 6. 安全与威胁模型
 
-- P1 只监听 `127.0.0.1`，无真实设备配对 UI，使用开发 token。
+- 默认只监听 `127.0.0.1`；P2 Wi-Fi 联调可显式 `UMI_DEVICE_BRIDGE_HOST=0.0.0.0` 开放局域网（仅开发态 `!app.isPackaged` + 开发 token，明文 ws 风险已确认），无真实设备配对 UI。
 - P2/P3 局域网使用**明文 `ws://`（已确认）**：依赖家庭 WPA2；威胁模型为同网段可监听/伪装、token 可能暴露；主机仅由用户显式开启局域网监听；WSS/TLS 留到云中继或后续 hardening。
 - 配对：主机端用户批准后才下发 token；待批准设备 5 分钟过期、最多 8 个；P3 配对管理落地时解除配对必须吊销并断开现有连接；token 只存哈希。
-- 输入：`deviceId`/`turnId` 长度与字符集校验；JSON 大小/帧大小/音频总长校验；未鉴权不处理音频；日志不含 token/音频内容/供应商原文。P1 仅本机回环，连接级限流在 P2 开放局域网前补齐。
+- 输入：`deviceId`/`turnId` 长度与字符集校验；JSON 大小/帧大小/音频总长校验；未鉴权不处理音频；日志不含 token/音频内容/供应商原文。默认仅本机回环；P2 显式 host 开放局域网属开发联调例外，连接级限流暂缓到 P3（风险已确认，后续补）。
 - 云中继（P5）：设备与 PC 分别出站 WSS 到中继，TLS；中继不替代 Umi Claw 本体，PC 关机方案另立项目。
 
 ## 7. 示例时序（P1 正常流程）

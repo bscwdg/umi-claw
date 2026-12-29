@@ -138,7 +138,7 @@ let voiceManager: VoiceManager | null = null
 /** 大肥鱼角色（宿主模块；默认关，初始化失败只降级自身） */
 let characterManager: CharacterManager | null = null
 let characterDispose: (() => Promise<void>) | null = null
-/** 大肥鱼设备桥（P1 仅开发态 + 本机 + 开发 token；角色就绪后启动） */
+/** 大肥鱼设备桥（仅开发态 + 开发 token；默认本机，P2 可显式 host 开 LAN；角色就绪后启动） */
 let deviceBridgeStartup: DeviceBridgeStartup | null = null
 /** 应用是否已进入退出流程：角色后台初始化迟到的完成必须 dispose 而不是回填 */
 let appShuttingDown = false
@@ -1611,7 +1611,7 @@ app.whenReady().then(async () => {
       }`
     )
   }
-  // ── 大肥鱼设备桥（P1：仅开发态 + 本机 + 开发 token）──
+  // ── 大肥鱼设备桥（仅开发态 + 开发 token；默认本机，P2 可显式 host 开 LAN）──
   deviceBridgeStartup = createDeviceBridgeStartup({
     voiceManager,
     env: process.env,

@@ -3,10 +3,12 @@
 // 为什么不写进 index.ts：index 已接近 2000 行；这里只负责读开发开关、等角色
 // voiceTurn 就绪后启动 WS 服务，以及退出时停服务。真正的业务在 device/* 与
 // services/deviceBridge.ts。
-// P1 安全边界：仅开发态（!app.isPackaged）、仅 127.0.0.1、必须有开发 token。
+// 安全边界：仅开发态（!app.isPackaged）、默认 127.0.0.1、必须有开发 token；
+// 显式设置 UMI_DEVICE_BRIDGE_HOST 才开放局域网（P2 明文 ws 联调，风险已确认）。
 
 import type { VoiceManager } from '../fish/voice'
 import type { CharacterVoiceTurn } from '../character/wiring'
+import { isLoopbackHost, resolveDeviceBridgeHost, resolveDeviceBridgePort } from '../device/bridgeConfig'
 import { createDeviceBridgeService, type DeviceBridgeService } from '../services/deviceBridge'
 
 export interface DeviceBridgeStartupOptions {
@@ -30,9 +32,9 @@ export function createDeviceBridgeStartup(
   const logger = options.logger ?? ((message: string) => console.log(message))
   const enabled = !options.isPackaged && env.UMI_DEVICE_BRIDGE === '1'
   const devToken = env.UMI_DEVICE_BRIDGE_DEV_TOKEN ?? ''
-  const parsedPort = Number(env.UMI_DEVICE_BRIDGE_PORT)
-  const port =
-    Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 17321
+  const port = resolveDeviceBridgePort(env)
+  // 默认只监听回环；P2 Wi-Fi 固件开发时显式设 0.0.0.0（明文 ws，风险已确认）
+  const host = resolveDeviceBridgeHost(env)
 
   let service: DeviceBridgeService | null = null
   let starting: Promise<void> | null = null
@@ -65,7 +67,7 @@ export function createDeviceBridgeStartup(
       voiceTurn,
       voiceManager: options.voiceManager,
       port,
-      host: '127.0.0.1',
+      host,
       devToken,
       hostVersion: options.hostVersion,
       logger
@@ -78,6 +80,10 @@ export function createDeviceBridgeStartup(
           return
         }
         service = bridge
+        if (!isLoopbackHost(host)) {
+          const shown = host === '0.0.0.0' ? '0.0.0.0（请用电脑局域网 IP 连接）' : host
+          logger(`[device] 局域网监听（明文 ws，P2 开发用）：${shown}:${port}`)
+        }
       })
       .catch((error) => {
         logger(`[device] 设备桥启动失败: ${(error as Error)?.message ?? String(error)}`)

@@ -7114,5 +7114,5 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 审查 scope：base `baaa202`，本轮全部设备桥 P0/P1 文件；审查期间未改 scope 内文件；两张根目录未跟踪 PNG 不在 scope，未提交。
 
 **已知边界/后续**：
-- P1 只监听 `127.0.0.1`，开发 token 仅 `!app.isPackaged`；真实配对 UI/持久化 `device-bridge.json` 在 P3；P2 开放 LAN 前补 TLS/威胁模型落地与限流；P4 做 serialport 打包态 spike；P5 云中继。
+- 默认只监听 `127.0.0.1`，开发 token 仅 `!app.isPackaged`；P2 Wi-Fi 联调可显式 `UMI_DEVICE_BRIDGE_HOST` 开放局域网（开发态、明文 ws，风险已确认；连接级限流暂缓到 P3）；真实配对 UI/持久化 `device-bridge.json` 在 P3；P4 做 serialport 打包态 spike；P5 云中继。
 - 真实 WS 心跳断连、wiring 角色停用门禁的行为测试（非零依赖 accept）留作后续加固；本轮 B8 源码锁 + B9 错误映射 + B10 边界行为覆盖核心路径。

@@ -2,7 +2,8 @@
 //
 // 设备桥核心（protocol/session/pairing/voicePipeline）保持纯 Node；这里只做：
 // 用 ws 开本机/局域网 WebSocket 服务，把文本/二进制帧送进 DeviceSession。
-// P1 只允许 127.0.0.1 + 开发 token；P4 串口、P5 云中继复用同一个 DeviceSession。
+// 默认 127.0.0.1 + 开发 token；P2 显式 host 可开放局域网（明文 ws，风险已确认），
+// P4 串口、P5 云中继复用同一个 DeviceSession。
 
 import { WebSocketServer, WebSocket } from 'ws'
 import type { RawData } from 'ws'
@@ -169,7 +170,7 @@ export function createDeviceBridgeService(
     }, options.heartbeatIntervalMs ?? 15_000)
     heartbeat.unref?.()
 
-    logger(`[device] 设备桥已启动：ws://${host}:${actualPort}（P1 仅本机 + 开发 token）`)
+    logger(`[device] 设备桥已启动：ws://${host}:${actualPort}（开发 token 鉴权）`)
     return { host, port: actualPort }
   }
 

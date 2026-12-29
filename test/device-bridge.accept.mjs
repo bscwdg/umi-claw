@@ -38,12 +38,16 @@ const errorsMod = await import(
 const chatMod = await import(
   pathToFileURL(bundleEntry('electron/main/character/chat.ts', 'device-chat.mjs')).href
 )
+const bridgeConfigMod = await import(
+  pathToFileURL(bundleEntry('electron/main/device/bridgeConfig.ts', 'device-bridge-config.mjs')).href
+)
 
 const { DevicePairingRegistry } = pairingMod
 const { DeviceSession } = sessionMod
 const { createDeviceVoicePipeline } = pipelineMod
 const { toDeviceBridgeError } = errorsMod
 const { CharacterChatService } = chatMod
+const { resolveDeviceBridgeHost, resolveDeviceBridgePort, isLoopbackHost } = bridgeConfigMod
 
 const r = new Recorder('device-bridge')
 
@@ -598,7 +602,8 @@ await r.check('B8', '接线锁：设备来源跳过 QQ 语音、IPC 固定 app�
   const startup = readFileSync(join(repoRoot, 'electron/main/startup/deviceBridge.ts'), 'utf8')
   assert(startup.includes('UMI_DEVICE_BRIDGE'), '开发开关')
   assert(startup.includes('!options.isPackaged'), '打包态禁用开发开关')
-  assert(startup.includes("host: '127.0.0.1'"), 'P1 只监听本机')
+  assert(startup.includes('resolveDeviceBridgeHost(env)'), 'host 从环境变量解析')
+  assert(/createDeviceBridgeService\(\{[\s\S]*?\bhost,\s*\n\s*devToken,/.test(startup), 'host 传入设备桥服务')
   const service = readFileSync(join(repoRoot, 'electron/main/services/deviceBridge.ts'), 'utf8')
   assert(service.includes('maxPayload: DEVICE_MAX_FRAME_BYTES'), 'WS 单帧上限')
   assert(service.includes('createDeviceSession'), '传输层复用会话核心')
@@ -776,6 +781,22 @@ await r.check('B10', '会话边界：TTS 关闭只发文本、超 16KB 控制消
     '奇数 TTS PCM 拒绝'
   )
   return '会话边界 ✓'
+})
+
+await r.check('B11', '宿主 LAN 配置解析：默认回环、空白回退、显式 host/端口、非回环识别', () => {
+  assertEq(resolveDeviceBridgeHost({}), '127.0.0.1', '缺省回环')
+  assertEq(resolveDeviceBridgeHost({ UMI_DEVICE_BRIDGE_HOST: '   ' }), '127.0.0.1', '空白回退回环')
+  assertEq(resolveDeviceBridgeHost({ UMI_DEVICE_BRIDGE_HOST: ' 0.0.0.0 ' }), '0.0.0.0', '显式 host 生效')
+  assertEq(resolveDeviceBridgePort({}), 17321, '默认端口')
+  assertEq(resolveDeviceBridgePort({ UMI_DEVICE_BRIDGE_PORT: '18000' }), 18000, '显式端口')
+  assertEq(resolveDeviceBridgePort({ UMI_DEVICE_BRIDGE_PORT: '0' }), 17321, '非法端口回退')
+  assertEq(resolveDeviceBridgePort({ UMI_DEVICE_BRIDGE_PORT: '70000' }), 17321, '越界端口回退')
+  assertEq(isLoopbackHost('127.0.0.1'), true, '127.0.0.1 回环')
+  assertEq(isLoopbackHost('localhost'), true, 'localhost 回环')
+  assertEq(isLoopbackHost('::1'), true, 'IPv6 回环')
+  assertEq(isLoopbackHost('0.0.0.0'), false, '0.0.0.0 非回环')
+  assertEq(isLoopbackHost('192.168.1.20'), false, 'LAN IP 非回环')
+  return 'LAN 配置解析 ✓'
 })
 
 const result = r.toJSON()
