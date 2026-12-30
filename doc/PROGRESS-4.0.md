@@ -7256,7 +7256,10 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **本批宿主侧最终自测**：device-pairing 12/12、device-bridge 12/12、device-protocol 6/6、device-pair-code 3/3（设备四套 33/33），character-hardware 5/5、ui.accept 62/62、startup-app-protocol 5/5、startup-tray 7/7、startup-lifecycle 4/4、startup-gateway-config 5/5；typecheck:node/web 0、typecheck:vue 42<52、boundary/style-tokens 0、`npm run build` 成功；WP-B `09a2160`、WP-C `621b1fd` 提交前 pre-commit 全过，均带独立子代理对抗审查记录（C1/C2 满足），WP-B 工作包两检（事实核对+对抗复核）见本文件上一节。
 
-**仍未完成（需人在设备侧/重启宿主，非代码可独立闭环）**：
-1. **真机新配对 happy-path 端到端**：当前 dev 宿主 PID 28184 是 09:19 的 WP-B/C 之前旧实例且占 0.0.0.0:17321；设备靠 NVS 旧 token 走旧认证。需重启 `npm run dev` 加载 WP-B/C，在设置页走「设备显 6 位码 ↔ 宿主卡片同码 → 码一致批准 → auth ready」，并真机演练第二条同 ID 连接拿不到 token / challenge mismatch / RATE_LIMITED 退避；可用 `scripts/device-pairing-ui-cdp.mjs` 做 CDP 点击回归，屏幕可读性需肉眼/照片确认。
-2. 全量 `npm run accept` 第三次运行在本记录写入时仍在后台（`C:\Temp\wpb-full-accept3.log`），startup 组已全部越过；最终全绿数字以该次结果/后续批次收口为准。
-3. 根目录两张硬件参考 PNG 已移到 `doc/hardware/`（未跟踪、未提交，避免擅自把二进制加入仓库），是否入库由用户决定。
+**真机新配对 happy-path 已通过（2026-12-30 21:58–21:59，用户在场肉眼核对）**：重启 dev 宿主加载 WP-B/C（electron PID 18336，`0.0.0.0:17321`），设置页解除 `feiyu-esp32` 旧配对；设备旧 NVS token 重连被 `AUTH_FAILED` 拒绝并清 token（串口留证），随后全新 hello（nonce `oQhHuKFh_zTIJDeIb2lgnQ`）→ challenge 协商 → 设备屏显 **331546**，与宿主卡片、用户肉眼三方一致；点「码一致，批准配对」后宿主日志 `已批准设备配对（6 位码已核对，定向 session=5b954bcf-…）`，设备 `pair approved; token stored → state=idle`，`device-bridge.json` 21:59:06 写新哈希 `9a05515fa5c4…`、`firmware:"0.2.0"`、无明文 token。串口日志 `C:\Temp\feiyu-pair-serial2.log`，跨端计划 §19 同步。**结论：WP-A/B/C/D + 真机主路径全部闭环。**
+
+**全量验收最终结果**：第三次 `npm run accept` 后台运行结束 **exit 0：`✅ 全部 154 套验收通过（accept×148 + e2e×5 + smoke）`**（`C:\Temp\wpb-full-accept3.log`），AGENTS/README 计数基线已在 `eea2456` 刷新为 154/148。
+
+**剩余可选项（不影响发布主路径）**：
+1. 真机对抗演练（fake-ws 自动化已覆盖，真机可选）：第二条同 ID 连接冒领、challenge mismatch、真机 `RATE_LIMITED` 退避、配对后按键 STT→聊天→TTS 语音回归。
+2. 根目录两张硬件参考 PNG 已移到 `doc/hardware/`（未跟踪、未提交，避免擅自把二进制加入仓库），是否入库由用户决定。
