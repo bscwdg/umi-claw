@@ -186,6 +186,35 @@ umi-claw/
 
 </details>
 
+### 配套硬件：大肥鱼桌面机（ESP32-S3）
+
+大肥鱼不只是屏幕里的桌宠，也有一台可对话的实体桌面硬件：ESP32-S3 + 1.54 寸 240×240 彩屏 + 麦克风 + 喇叭，按住按键说话，走 Wi-Fi 连到本机 Umi Claw 设备桥，完成 **STT → 大肥鱼 Agent 对话 → TTS 播报**，屏幕同步显示 listening / thinking / speaking 状态和表情。设备与电脑之间的音频和控制全部走局域网 WebSocket，**日常使用不需要插 USB 数据线**（USB 仅用于烧录固件与看串口日志），用独立 5V 供电即可无线运行。
+
+| 硬件布局参考 | 购买清单参考 |
+| --- | --- |
+| ![硬件布局参考](doc/hardware/hardware-layout.png) | ![硬件购买清单](doc/hardware/hardware-bom.png) |
+
+**物料清单（DIY）**
+
+| 物料 | 规格 / 说明 |
+| --- | --- |
+| 主控 | ESP32-S3 开发板，16MB Flash，USB-C，板载 CH340 |
+| 屏幕 | 1.54 寸 ST7789 IPS 240×240，4 线 SPI（无触摸） |
+| 麦克风 | INMP441 I2S 全向麦克风 |
+| 功放 / 喇叭 | MAX98357A I2S 功放 + 4Ω 小喇叭（功放建议独立 5V、与主控共地） |
+| 按键 | 板载 BOOT（GPIO0，兼作长按 3s 进配网）/ 外接按键 GPIO2 / TTP223 触摸 GPIO1 |
+| 供电 / 结构 | 稳定 5V/≥1A（功放瞬态电流大，建议 2A）；9×15cm 洞洞板、排母、杜邦线 |
+
+**关键接线（完整引脚表见固件 `HARDWARE.md`）**：屏幕 SCL=GPIO12 / SDA=GPIO11 / CS=GPIO10 / DC=GPIO9 / RST=GPIO14 / 背光接 3V3（屏电源用 3.3V）；INMP441 BCLK=GPIO5 / WS=GPIO6 / DIN=GPIO7 / L/R 接 GND；MAX98357A BCLK=GPIO21 / LRC=GPIO17 / DIN=GPIO47 / VIN 独立 5V。
+
+**配网与配对（开箱流程）**
+
+1. **配 Wi-Fi**：首次无配置、连不上 Wi-Fi 或开机长按 BOOT 3 秒，设备开放 `Feiyu-Setup-XXXX` 热点，手机连上后在门户填 Wi-Fi 密码和运行 Umi Claw 的电脑局域网 IP（如 `192.168.31.63:17321`），保存即写入 NVS 并重启自动连回。
+2. **配对（防冒领的 6 位短码）**：在 Umi Claw「大肥鱼 → 设置 → 硬件设备」启用设备桥；设备首次连接进入配对，屏幕显示一组 6 位数字，宿主卡片显示同一组码——核对两块屏一致后点「**码一致，批准配对**」。短码由设备一次性 `pairNonce` 与宿主 `challenge` 经 HMAC-SHA256 派生（固定跨端向量 `265997`，固件与宿主严格一致），批准令牌只定向发给完成协商的那一条连接，同 deviceId 的第二条连接拿不到令牌。
+3. **日常使用**：配对令牌以 SHA-256 哈希存在本机 `data/character/device-bridge.json`（不含明文），设备 NVS 保存令牌，断电/换供电自动重连，无需重新配对；解除配对会吊销哈希并断开设备。
+
+**安全与边界**：当前为家庭局域网明文 `ws://`（依赖 WPA2），默认仅监听 `127.0.0.1`，显式开启「允许局域网」才绑定 `0.0.0.0`；配对有连接 / hello / auth 三类限流与退避。**跨网络外网使用（云中继 WSS）、USB CDC 直连、mDNS 自动发现宿主属于后续 P4/P5**。通信协议见 [设备协议 DEVICE-PROTOCOL.md](doc/DEVICE-PROTOCOL.md)；固件（ESP-IDF v6.1.1，含 `pair_code.c`、SoftAP 配网、屏幕表情/数字渲染）在独立硬件仓维护，接线、烧录与串口排查见该仓 `HARDWARE.md`。
+
 ### 插件生态
 
 - **官方内置插件**：marketing 与 work 随宿主构建，可独立启停；插件失效不影响宿主启动。
@@ -314,6 +343,7 @@ npm run build:win
 - [插件 API](doc/PLUGIN-API.md) · [插件开发指南](doc/PLUGIN-DEV-GUIDE.md) · [5.0 扩展性规划](doc/PLAN-5.0-EXTENSIBILITY.md)
 - [架构设计](doc/ARCHITECTURE.md) · [旧 README 归档（v5.2.1）](doc/README-5.2.1-archive.md)
 - [4.0 架构契约](doc/archive/PLAN-4.0.md) · [AI 能力规划](PLAN-5.0-AI-CAPABILITY.md) · [大肥鱼使用指南](doc/大肥鱼-使用指南.md)
+- [大肥鱼设备协议（ESP32-S3 硬件）](doc/DEVICE-PROTOCOL.md) · [硬件参考图](doc/hardware/hardware-layout.png) / [购买清单](doc/hardware/hardware-bom.png)
 - [代码 / 验收 / 审查规范](AGENTS.md) · [历史归档索引](doc/archive/README.md)
 
 ## 贡献与反馈
