@@ -54,6 +54,10 @@ export function derivePairCode(pairNonce: string, challenge: string): string {
   return value.toString().padStart(PAIR_CODE_DIGITS, '0')
 }
 
+// 展示格式化是无依赖纯函数（渲染端也要用），抽到 pairCodeFormat.ts 避免把 node:crypto
+// 带进 Vue 渲染包；这里 re-export 保持后端「配对码工具都从 pairCode 取」的使用习惯。
+export { formatPairCodeForDisplay } from './pairCodeFormat'
+
 /** 恒定时间比较两个 6 位码；长度不符直接 false（不抛，便于会话层当校验谓词）。 */
 export function pairCodeEqual(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false

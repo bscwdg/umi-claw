@@ -254,6 +254,8 @@ export function createDeviceBridgeService(
 
     // confirmCode 再次校验 sessionId 绑定与 TTL（纵深防御）
     if (!pairing.confirmCode(deviceId, target.sessionId)) return false
+    // approve 会删除 pending，先取「是否真的核对过 6 位码」用于准确审计（旧固件无码放行）
+    const hadPairCode = pairing.pendingHasPairCode(deviceId)
     const approved = pairing.approve(deviceId)
     if (!approved) return false
     if (!target.sendPairApproved(approved.token, approved.challenge)) {
@@ -270,7 +272,11 @@ export function createDeviceBridgeService(
       }
       finishConnection(ws)
     }
-    logger(`[device] 已批准设备配对（码已确认，定向 session=${target.sessionId}）: ${deviceId}`)
+    logger(
+      hadPairCode
+        ? `[device] 已批准设备配对（6 位码已核对，定向 session=${target.sessionId}）: ${deviceId}`
+        : `[device] 已批准设备配对（旧固件无配对码，未做码核对，定向 session=${target.sessionId}）: ${deviceId}`
+    )
     return true
   }
 

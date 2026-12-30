@@ -89,6 +89,32 @@ const findButton = async (label, scope = 'true') => {
   })()`)
   return value ? JSON.parse(value) : null
 }
+// WP-C：批准按钮文案随是否有配对码变化（「码一致，批准配对」/「仍要批准配对（旧固件…）」），
+// 统一按包含「批准配对」在行内找可用按钮；优先带「码一致」的主按钮，避免误点旧固件回退钮。
+const findApproveButton = async (scope = rowScope) => {
+  const value = await evalValue(`(() => {
+    const buttons = [...document.querySelectorAll('button')].filter(
+      (b) => b.textContent.includes('批准配对') &&
+        !b.disabled &&
+        b.getClientRects().length > 0 &&
+        ${scope}
+    );
+    const match = buttons.find((b) => b.textContent.includes('码一致')) ?? buttons[0] ?? null;
+    if (!match) return null;
+    match.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = match.getBoundingClientRect();
+    return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2, text: match.textContent.trim() });
+  })()`)
+  return value ? JSON.parse(value) : null
+}
+const clickApprove = async (scope = rowScope) => {
+  const target = await findApproveButton(scope)
+  if (!target) throw new Error('找不到可点击的批准配对按钮（码可能已过期或设备离线）')
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y })
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', clickCount: 1 })
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', clickCount: 1 })
+  console.log(`clicked approve: ${target.text}`)
+}
 const waitForButton = async (label, scope, timeoutMs = 10000) => {
   const button = await waitFor(() => findButton(label, scope), timeoutMs)
   return button
@@ -134,16 +160,26 @@ const waitForModalGone = (timeoutMs = 5000) =>
 const approveUntilPaired = async (timeoutMs = 30000) => {
   const deadline = Date.now() + timeoutMs
   let last = null
+  let lastClickError = null
   while (Date.now() < deadline) {
     last = await findDevice()
     if (last?.paired && last.authenticated) return last
     if (last?.pending && last.online) {
-      const button = await findButton('批准配对', rowScope)
-      if (button) await mouseClick('批准配对', rowScope)
+      // WP-C：优先核对宿主卡片码与设备屏一致（真机人工/前置已确认），点「码一致，批准配对」。
+      // 暂时找不到按钮（码过期/重渲染）允许下一轮重试，但保留末次错误便于超时排障（审查 P3-3）。
+      try {
+        await clickApprove(rowScope)
+        lastClickError = null
+      } catch (error) {
+        lastClickError = error?.message ?? String(error)
+      }
     }
     await sleep(1000)
   }
-  throw new Error(`批准后设备未恢复 paired/authenticated：${JSON.stringify(last ?? null)}`)
+  throw new Error(
+    `批准后设备未恢复 paired/authenticated：${JSON.stringify(last ?? null)}` +
+      (lastClickError ? `；最后一次点击错误：${lastClickError}` : '')
+  )
 }
 
 let unpairStarted = false

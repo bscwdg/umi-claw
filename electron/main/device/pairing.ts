@@ -253,6 +253,12 @@ export class DevicePairingRegistry implements DevicePairingPolicy {
     return this.pending.get(deviceId)?.sessionId
   }
 
+  /** 审计/日志用：当前 pending 是否走了 6 位码协商（false=旧固件无码放行）。 */
+  pendingHasPairCode(deviceId: string): boolean {
+    this.prunePending()
+    return Boolean(this.pending.get(deviceId)?.pairCode)
+  }
+
   /**
    * 连接关闭时清理该【未批准】会话创建的 pending（防单连接用大量 deviceId 占满 8 槽，
    * 断连后仍残留造成配对 DoS，见对抗复核 P2-1）。只删 pending 且 sessionId 精确匹配；

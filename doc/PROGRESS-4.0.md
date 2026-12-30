@@ -7223,3 +7223,24 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 **对抗复核（§12.2 第二次检查）**：由与执行者互不可见的独立子代理 `wpb-final-review` 完成（结论见上，APPROVE，无 P0/P1，P2/P3 已逐条处置或登记）。两次检查结论均入档；本 WP 为大计划 §18.6 四子包之一，WP-C/WP-D 收尾时再各自做工作包级两检。
 
 **明确不在 WP-B**：`src/character/CharacterHardware.vue` 的 6 位大号码卡片、按钮文案「码一致，批准配对」、`CharacterPage.vue` 透传 `codeConfirmed`（WP-C，含 UI accept/typecheck:vue/CDP 回归）；固件 HMAC 派生/大屏数字/challenge 绑定/RATE_LIMITED 退避（WP-D）；全量 `npm run accept` 与真机端到端留到 WP-C/WP-D 批次收口。
+
+## 2026-12-30 · WP-C 配对码宿主 UI（6 位码卡片 + 码一致批准）
+
+**改了什么（单个 WP-C 提交，断言与组件同批；P3/P12 先红后绿）**：
+- `src/character/CharacterHardware.vue`：待配对行新增等宽 3+3 大号码卡片（`.pair-code` 用 `--font-mono`/`--text-hero`/`tabular-nums`）+「请核对设备屏幕显示的 6 位数字，一致后再点下方按钮」；主按钮文案改「码一致，批准配对」并 `emit('approve', id, { codeConfirmed: true })`；无 `pairCode`（旧固件）时显示次级 `btn-ghost`「仍要批准配对（旧固件无配对码）」+ 风险提示；`codeExpiresAt` 过期禁用并显示「配对码已过期…」，过期分支文案优先于离线分支（审查 P2-2）；码卡片加 `!device.approved` 防御（P3-1）；新增 `pairCodeText`/`isPairCodeExpired`。
+- `src/character/CharacterPage.vue`：`approveDevicePairing(deviceId, options?)` 接收第二参并以 `codeConfirmed: options?.codeConfirmed === true` 调 preload；失败 toast 文案补「配对码已过期」。
+- 新增 `electron/main/device/pairCodeFormat.ts`：无 `node:crypto` 依赖的 `formatPairCodeForDisplay(code)`（`483920→483 920`，保留前导零，非法输入空串），供渲染端值导入；`pairCode.ts` 改为 re-export（后端使用习惯不变，避免把 crypto 拖进 Vue 包）。
+- `electron/main/device/pairing.ts`：新增 `pendingHasPairCode(deviceId)` 供审计区分；`services/deviceBridge.ts` 批准日志按「6 位码已核对」/「旧固件无配对码，未做码核对」区分（修审查 P2-1 的不准确审计）。
+- 测试 `test/device-pairing.accept.mjs`：P3 加强为锁新按钮文案/emit 签名 `approve:[deviceId,{codeConfirmed:true}]`/page 透传正则；新增 **P12** 锁格式化纯函数（分组/前导零/非法）、码卡片 class/`pairCodeText`/核对与等待文案/新旧按钮/过期判定/禁用 `window.confirm|alert(` 真实调用。套件由 11 项增至 **12/12**。
+- `scripts/device-pairing-ui-cdp.mjs`：批准点击从精确匹配旧文案改为 `findApproveButton`（包含「批准配对」、优先含「码一致」的主按钮）+ `clickApprove`（坐标三事件、回传按钮文本）；`approveUntilPaired` 保留末次点击错误并并入超时异常（审查 P3-3），适配新按钮与旧固件回退按钮。
+
+**自测（真实输出）**：
+- `device-pairing` **12/12**、`character-hardware` **5/5**、`device-bridge` **12/12**、`device-protocol` **6/6**、`device-pair-code` **3/3**（设备相关 38/38）；`ui.accept` **62/62**。
+- `typecheck:node`/`typecheck:web` 0 错；`typecheck:vue` `42 < 52` 基线通过（比基线更干净）；`check:boundary` 四项 0；`check-style-tokens` src/plugins 八项全 0（新样式全用 token，无裸色/rem/裸 px/裸 radius/未定义变量/新增 inline style）；`npm run build` 成功（9.55s）；`git diff --check` 无空白问题，新增文件 LF/无 BOM、主进程新文件无分号单引号、Vue 跟随所在文件无分号风格。
+
+**对抗审查（§12.1，独立只读子代理 `wpc-review`，scope=base `09a2160` 的 6 个受控改动）**：结论 **APPROVE-WITH-NITS，无 P0/P1**；实跑 12/12、双 typecheck+vue、style/boundary 全绿。重点怀疑「旧固件无码回落按钮带 `codeConfirmed:true` 是否永远失败」经临时 fake-ws 探针**被推翻**：无 `codeExpiresAt` 时 `confirmCode` 的 TTL 判定短路为 false→确认成功，旧固件在线可批准（与计划 §18.5 旧无码流程一致）。处置：P2-1 审计日志误记「码已确认」+ 回落按钮视觉同权重 → **已修**（日志区分有无码、回落改 `btn-ghost` 次级样式 + 风险提示）；P2-2 过期且离线两句指引矛盾 → **已修**（过期文案优先）；P3-1 approved 残留码卡片 → **已修**（加 `!device.approved`）；P3-3 CDP 吞错 → **已修**（保留末次错误进超时异常）。P3-2（P12 多为静态字符串/正则、缺挂载级行为断言）登记为后续测试增强（仓库既有 UI accept 即静态锁风格，`formatPairCodeForDisplay` 有真实单测、typecheck:vue 覆盖类型）。审查另提示两个未跟踪 PNG 与本批无关，提交不 `git add .`（已按文件精确暂存）。
+
+**WP-C 出口状态 / 遗留**：
+- 宿主侧「设备显码 ↔ 宿主同码 ↔ 码一致批准 → 定向 pair_approved(challenge) → auth ready」的 UI/IPC/后端链路与自动化断言已闭环；`scripts/device-pairing-ui-cdp.mjs` 已适配但**需在重启 dev 宿主（加载 WP-B+WP-C 新代码）+ 真机/模拟器在线时实跑一次**（当前运行的 electron PID 28184 是 09:19 旧实例）。
+- 真机端到端（含第二条同 ID 连接拿不到 token 的实测）依赖 **WP-D 固件**（`D:\esp\projects\feiyu_device` 尚无 pair_code），固件完成烧录后与 CDP 一起在 WP-D 收口。
+- 全量 `npm run accept` 在 WP-D 后批次收口统一跑（见后续记录）。

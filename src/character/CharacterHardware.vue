@@ -49,26 +49,50 @@
           暂无待配对设备；设备开机并连上设备桥后会出现在这里。
         </p>
         <ul v-else class="device-list">
-          <li v-for="device in pendingDevices" :key="device.deviceId" class="device-row">
-            <strong class="device-name">{{ deviceLabel(device) }}</strong>
-            <span class="hint">
+          <li v-for="device in pendingDevices" :key="device.deviceId" class="device-row pair-row">
+            <div class="pair-head">
+              <strong class="device-name">{{ deviceLabel(device) }}</strong>
+              <span class="hint">
+                {{
+                  device.approved
+                    ? '已下发批准，等待设备确认'
+                    : device.online
+                      ? '等待核对配对码'
+                      : '设备已离线，等待重连'
+                }}
+              </span>
+            </div>
+
+            <!-- WP-C：6 位短码卡片；仅未批准的 pending 且在 TTL 内由后端返回 pairCode -->
+            <div v-if="pairCodeText(device) && !device.approved" class="pair-code-card">
+              <span class="pair-code-label">配对码</span>
+              <span class="pair-code" aria-label="配对码">{{ pairCodeText(device) }}</span>
+              <span class="pair-code-hint">请核对设备屏幕显示的 6 位数字，一致后再点下方按钮</span>
+            </div>
+            <!-- 过期优先级最高；未过期时才按在线/离线给等待文案（审查 P2-2） -->
+            <p v-else-if="!device.approved" class="hint pair-code-wait">
               {{
-                device.approved
-                  ? '已下发批准，等待设备确认'
+                isPairCodeExpired(device)
+                  ? '配对码已过期，请让设备重新进入配对后再批准'
                   : device.online
-                    ? '等待批准'
-                    : '设备已离线，等待重连'
+                    ? '等待设备重新生成配对码…'
+                    : '设备离线，上线后会重新生成配对码'
               }}
-            </span>
+            </p>
+
             <button
               v-if="!device.approved"
-              class="btn btn-primary"
+              class="btn pair-approve-btn"
+              :class="pairCodeText(device) ? 'btn-primary' : 'btn-ghost'"
               type="button"
-              :disabled="busy || !device.online"
-              @click="emit('approve', device.deviceId)"
+              :disabled="busy || !device.online || isPairCodeExpired(device)"
+              @click="emit('approve', device.deviceId, { codeConfirmed: true })"
             >
-              批准配对
+              {{ pairCodeText(device) ? '码一致，批准配对' : '仍要批准配对（旧固件无配对码）' }}
             </button>
+            <span v-if="!pairCodeText(device) && !isPairCodeExpired(device)" class="hint pair-code-legacy">
+              旧固件不支持屏幕配对码，无法肉眼核对设备身份，仅建议在可信家庭网络内使用
+            </span>
           </li>
         </ul>
       </div>
@@ -124,6 +148,7 @@ import type {
   DeviceBridgeDeviceView,
   DeviceBridgeStatus
 } from '../../electron/main/device/bridgeConfig'
+import { formatPairCodeForDisplay } from '../../electron/main/device/pairCodeFormat'
 
 const props = defineProps<{
   settings: CharacterSettings | null
@@ -136,7 +161,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   save: [patch: CharacterSettingsPatch]
   refresh: []
-  approve: [deviceId: string]
+  approve: [deviceId: string, options: { codeConfirmed: true }]
   unpair: [deviceId: string]
 }>()
 
@@ -173,6 +198,17 @@ const pairedDevices = computed(() => props.devices.filter((device) => device.pai
 function deviceLabel(device: DeviceBridgeDeviceView): string {
   const name = device.name?.trim()
   return name ? `${name}（${device.deviceId}）` : device.deviceId
+}
+
+/** 卡片上的 3+3 大号码；后端只对 pending 且在 TTL 内的设备返回 pairCode */
+function pairCodeText(device: DeviceBridgeDeviceView): string {
+  return formatPairCodeForDisplay(device.pairCode)
+}
+
+/** 码已过 codeExpiresAt（本地时钟）则禁止确认；轮询刷新后后端通常已不再返回该码 */
+function isPairCodeExpired(device: DeviceBridgeDeviceView): boolean {
+  if (typeof device.codeExpiresAt !== 'number') return false
+  return device.codeExpiresAt <= Date.now()
 }
 
 const REASON_TEXT: Record<string, string> = {
@@ -248,5 +284,56 @@ defineExpose({ markSaved })
 .device-name {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* WP-C 配对码卡片：整行纵向排布，大号码居中便于与设备屏核对 */
+.pair-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+.pair-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.pair-code-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+.pair-code-label {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.pair-code {
+  font-family: var(--font-mono);
+  font-size: var(--text-hero);
+  font-weight: 700;
+  line-height: var(--leading-tight);
+  letter-spacing: var(--space-1);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.pair-code-hint {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--text-secondary);
+  text-align: center;
+}
+.pair-code-wait,
+.pair-code-expired {
+  margin: 0;
+}
+.pair-code-expired {
+  color: var(--warning);
+}
+.pair-approve-btn {
+  align-self: flex-start;
 }
 </style>

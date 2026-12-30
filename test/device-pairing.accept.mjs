@@ -37,7 +37,7 @@ const pairCodeMod = await import(
 )
 const { readPairingStore, writePairingStore } = storeMod
 const { createDeviceBridgeController } = controllerMod
-const { derivePairCode } = pairCodeMod
+const { derivePairCode, formatPairCodeForDisplay } = pairCodeMod
 const r = new Recorder('device-pairing')
 
 await r.check('P1', '配对记录文件：原子写/读回、只落哈希、坏文件/坏条目降级', () => {
@@ -156,9 +156,13 @@ await r.check('P3', '硬件设备 UI/API：待配对/已配对列表、批准/�
   const component = readFileSync(join(repoRoot, 'src/character/CharacterHardware.vue'), 'utf8')
   assert(component.includes('待配对设备'), '待配对设备区')
   assert(component.includes('已配对设备'), '已配对设备区')
-  assert(component.includes('批准配对'), '批准按钮')
+  // WP-C：按钮文案改为「码一致，批准配对」（兼容旧无码固件时回落「仍要批准配对」）
+  assert(component.includes('码一致，批准配对'), '码一致批准按钮文案')
   assert(component.includes('解除配对'), '解除按钮')
   assert(component.includes("emit('approve'"), 'approve 事件')
+  assert(/approve:\s*\[deviceId:\s*string,\s*options:\s*\{\s*codeConfirmed:\s*true\s*\}\]/.test(component),
+    'approve emit 签名带 codeConfirmed:true')
+  assert(component.includes('codeConfirmed: true'), '点击批准时携带 codeConfirmed:true')
   assert(component.includes("emit('unpair'"), 'unpair 事件')
   assert(component.includes('deviceLabel'), '显示设备名/ID')
   const page = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
@@ -166,6 +170,11 @@ await r.check('P3', '硬件设备 UI/API：待配对/已配对列表、批准/�
   assert(page.includes('@approve="approveDevicePairing"'), '批准接线')
   assert(page.includes('@unpair="unpairDevice"'), '解除接线')
   assert(page.includes('window.api.character.device.list()'), '读取设备列表')
+  // WP-C：CharacterPage 把第二参 { codeConfirmed } 透传给 preload
+  assert(/async function approveDevicePairing\(\s*deviceId:\s*string,\s*options[^)]*\)/.test(page),
+    'approveDevicePairing 接收 options')
+  assert(/device\.approve\(\s*deviceId,\s*\{\s*codeConfirmed:\s*options\?\.codeConfirmed\s*===\s*true\s*\}\s*\)/.test(page),
+    'CharacterPage 透传 codeConfirmed 到 preload')
   const preload = readFileSync(join(repoRoot, 'electron/preload/index.ts'), 'utf8')
   assert(preload.includes("'character:device:list'"), 'list 通道')
   assert(preload.includes("'character:device:approve'"), 'approve 通道')
@@ -715,6 +724,38 @@ await r.check('P11', '连接关闭清理其未批准 pending：单连接多 devi
     await env.stop()
   }
   return '断连清理 pending ✓'
+})
+
+await r.check('P12', 'WP-C 码卡片 UI：3+3 大号码/核对提示/过期离线文案/格式化函数', () => {
+  // 格式化纯函数：3+3 分组、保留前导零、非法输入安全为空
+  assertEq(formatPairCodeForDisplay('483920'), '483 920', '6 位码 3+3 分组')
+  assertEq(formatPairCodeForDisplay('048213'), '048 213', '前导零不丢')
+  assertEq(formatPairCodeForDisplay('12345'), '', '非 6 位返回空')
+  assertEq(formatPairCodeForDisplay(undefined), '', 'undefined 安全为空')
+
+  const component = readFileSync(join(repoRoot, 'src/character/CharacterHardware.vue'), 'utf8')
+  // 大号码展示：使用格式化函数、等宽数字样式类
+  assert(component.includes('formatPairCodeForDisplay'), '组件引用码格式化函数')
+  assert(/class="[^"]*pair-code[^"]*"/.test(component), '大号码带 pair-code 样式类')
+  assert(component.includes('pairCodeText(device)'), '模板通过 pairCodeText 取展示码')
+  // 核对提示文案
+  assert(component.includes('请核对设备屏幕显示的 6 位数字'), '核对提示')
+  assert(component.includes('一致后再点'), '提示一致后确认')
+  // 码过期/设备离线的等待文案
+  assert(component.includes('等待设备重新生成配对码'), '过期/无码时等待重新生成')
+  // 有码时按钮明确「码一致」，无码（旧固件）时回退仍可批准但文案不同，避免卡死旧流程
+  assert(component.includes('码一致，批准配对'), '有码主按钮文案')
+  assert(/仍要批准配对|批准配对（旧固件|无配对码）/.test(component), '无码旧固件回退按钮文案')
+  // 码过期（codeExpiresAt）时禁止批准，避免对失效码确认
+  assert(/codeExpired|isPairCodeExpired/.test(component), '有码过期判定')
+  // 不使用 window.confirm/alert 真实调用（AGENTS 渲染端禁令；注释里的说明不算）
+  assert(!/window\.(confirm|alert)\s*\(/.test(component), '硬件卡片不用 window.confirm/alert')
+
+  // CharacterPage 把 options 透传（再次锁端到端调用形状）
+  const page = readFileSync(join(repoRoot, 'src/character/CharacterPage.vue'), 'utf8')
+  assert(page.includes('approveDevicePairing'), '页面存在批准处理函数')
+  assert(!/window\.(confirm|alert)\s*\(/.test(page), '角色页不用 window.confirm/alert 真实调用')
+  return 'WP-C 码卡片 UI 契约 ✓'
 })
 
 const result = r.toJSON()

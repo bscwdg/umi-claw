@@ -1852,12 +1852,18 @@ async function refreshDeviceBridgeStatus(): Promise<void> {
   }
 }
 
-async function approveDevicePairing(deviceId: string): Promise<void> {
+async function approveDevicePairing(
+  deviceId: string,
+  options?: { codeConfirmed?: boolean }
+): Promise<void> {
   hardwareBusy.value = true
   await run(async () => {
-    const result = await window.api.character.device.approve(deviceId)
+    // WP-C：UI 只在用户核对 6 位码一致后以 codeConfirmed:true 调用；缺省按未确认处理
+    const result = await window.api.character.device.approve(deviceId, {
+      codeConfirmed: options?.codeConfirmed === true
+    })
     await refreshDeviceBridgeStatus()
-    showToast(result.approved ? '已批准设备配对' : '批准失败：设备不在线、配对已过期或发送失败，已刷新状态')
+    showToast(result.approved ? '已批准设备配对' : '批准失败：设备不在线、配对码已过期或发送失败，已刷新状态')
   })
   hardwareBusy.value = false
 }
