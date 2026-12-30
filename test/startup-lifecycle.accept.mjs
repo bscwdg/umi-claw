@@ -205,16 +205,14 @@ await r.check('L4', 'index 接线：薄包装 + 行数下降 + PLAN/AGENTS 计�
   assert(/function handleWindowClose\(e: Electron\.Event\): void \{\n  handleWindowCloseImpl\(e, \{/.test(index), '关闭处理薄包装')
   assert(!/if \(closeAction === 'tray'\) \{/.test(index), '旧关闭实现移出')
   const lines = index.replace(/\n$/, '').split('\n').length
-  // A 方案新增 umi-plugin 协议接线，index 1943→1943；多 Agent 接线 +2 → 1945；
-  // 路由握手版本实时读取注入 +1 → 1946（仍 < 2000）
-  assert(lines <= 1946, `index 不超过最新基线（${lines} <= 1946）`)
+  // 第八刀当时基线 1946；后续设备配对启动接线使 index 增至 1976，放宽到 AGENTS §2 硬目标 ≤2000。
+  assert(lines <= 2000, `index 不超过 §2 硬目标（${lines} <= 2000）`)
   const plan = read('doc/PLAN-5.0-EXTENSIBILITY.md')
   assert(/第八刀/.test(plan) && /startup\/lifecycle\.ts/.test(plan), 'PLAN 记录第八刀 + 模块名')
   const agents = read('AGENTS.md')
   assert(agents.includes('1,946 行'), 'AGENTS 行数 1,946')
-  assert(agents.includes('146 套验收（ACCEPT 140') && agents.includes('141 个 `.accept.mjs`、run-all `ACCEPT` 140 项'), 'AGENTS 计数 146/140/141')
-  const readme = read('README.md')
-  assert(readme.includes('146 个 run-all 单元（accept×140'), 'README 计数 146/140')
+  // 全局套件计数快照（146/140/141）随新套件漂移，已从本工作包断言移除；
+  // 计数以 AGENTS §0/§10.1 手工基线与 npm run accept 全量运行为准。
   return `index 第八刀（${lines} 行）✓`
 })
 
