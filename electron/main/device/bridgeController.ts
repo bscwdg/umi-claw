@@ -180,7 +180,10 @@ export function createDeviceBridgeController(
   }
 
   const listDevices = (): DeviceBridgeDeviceView[] => service?.listDevices() ?? []
-  const approvePairing = (deviceId: string): boolean => service?.approvePairing(deviceId) ?? false
+  const approvePairing = (
+    deviceId: string,
+    options?: { codeConfirmed?: boolean }
+  ): boolean => service?.approvePairing(deviceId, options) ?? false
   const unpair = (deviceId: string): boolean => service?.unpair(deviceId) ?? false
   const clearPairings = (force = false): boolean =>
     service ? service.clearPairings(force) : true

@@ -1384,8 +1384,11 @@ const api = {
     device: {
       status: () => call<DeviceBridgeStatus>('character:device:status'),
       list: () => call<DeviceBridgeDeviceView[]>('character:device:list'),
-      approve: (deviceId: string) =>
-        call<{ approved: boolean }>('character:device:approve', { deviceId }),
+      approve: (deviceId: string, opts?: { codeConfirmed?: boolean }) =>
+        call<{ approved: boolean }>('character:device:approve', {
+          deviceId,
+          codeConfirmed: opts?.codeConfirmed === true
+        }),
       unpair: (deviceId: string) =>
         call<{ unpaired: boolean }>('character:device:unpair', { deviceId })
     },

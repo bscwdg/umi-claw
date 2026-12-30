@@ -7185,3 +7185,41 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 批准后 5 分钟内，任意同 `deviceId` 的新连接 `hello` 都会拿到重发的明文 `pair_approved` token（默认 `feiyu-esp32` 可猜）；明文 ws + 同 LAN 冒充风险已登记在 `DEVICE-PROTOCOL.md`，后续需 nonce/设备屏显码加固。
 - 固件 NVS 保存失败只记日志、不发 auth（硬件故障路径）；固件无自动化测试；连接级限流仍未实现；设备桥停止时 UI 只能提示无法管理列表。
 - 真机验证（2026-12-30 09:18–09:22）：`idf.py -p COM3 flash` 成功（`--diff-with` fast reflash：bootloader/分区表无变更且 verified；应用写入变更扇区 4,096 B + 1,163,264 B；esptool 输出 `Hash of data verified`）；重启 Umi Claw dev 主进程，启动命令不设 `UMI_DEVICE_BRIDGE_DEV_TOKEN`/`UMI_DEVICE_BRIDGE_*`，设备桥按设置页 `enabled=true/bindLan=true/17321` 启动为 `0.0.0.0:17321`。设备 `feiyu-esp32`（固件 0.1.0，`sdkconfig` 仍带编译期开发 token）先带开发 token 连接，因宿主无开发 token 失败后清除本地 token 并重新进入 pending；CDP `character:device:status/list` 看到 pending/online；`character:device:approve` 后等待 4 秒查询为 `paired=true, authenticated=true`，`data/character/device-bridge.json` 出现 1 条记录，token 只存 `tokenHash`、无明文，另有 `deviceId/pairedAt/name/firmware` 元数据。用 esptool 硬复位 ESP32 后设备自动重连为 `paired=true, authenticated=true`（无二次批准，NVS token 生效）；`character:device:unpair` 后等待 6 秒查询为 pending，再次 approve 后等待 4 秒查询为 paired/authenticated。展开大肥鱼「硬件设备」确认出现「待配对设备 / 已配对设备 / 在线 / 解除配对」和 `feiyu-esp32`。
+
+## 2026-12-30 · WP-B 配对状态机/定向 session/三类限流（配对加固第二批，宿主侧）
+
+> 对应 `D:\esp\projects\feiyu_device_bridge_plan.md` §18.6 的 WP-B（WP-A 纯逻辑已在 `0cdbb2f`；WP-C 为宿主 UI 6 位码卡片；WP-D 为固件）。本批只做宿主配对状态机 + session + 服务 + IPC/preload，**不含** `src/character/*.vue` 卡片 UI。
+
+**改了什么（提交 `11bf923` 测试先行 + `8f262b9` P10 回归 + 本实现提交）**：
+- `device/pairing.ts`：pending/approval 记录增加 `pairNonce/challenge/pairCode/codeConfirmed/codeExpiresAt/sessionId`；新增 `beginPairingSession(deviceId,{pairNonce,sessionId,isSessionActive})`（生成 challenge+code 并绑定 canonical session；并发后到连接在绑定会话仍在线时走 `detached` 不替换注册表；绑定会话离线才作废旧 approval 重新协商）、`confirmCode(deviceId,sessionId)`（校验绑定+TTL）、`getApprovalTokenForSession(deviceId,sessionId)`、`getPendingSessionId`、`discardPendingBySession(sid)`（断连清未批准 pending）；`approve(deviceId,{legacy?})` 默认要求 `codeConfirmed===true`，仅显式 `legacy:true` 放行旧固件/旧测试；approval 携带 `challenge/sessionId`；删除旧的 `getApprovalToken(deviceId)`「任意新 hello 重发 token」接口。
+- `device/session.ts`：每会话 `randomUUID()` 的 `sessionId`；hello 先过 hello 限流（`ip|deviceId`，超频 RATE_LIMITED+retryAfter 并关闭），未配对统一走 `beginPairingSession` 并回 `challenge/code/codeTtlSec`，**移除无条件重发 pair_approved**；auth 前置 `checkAuth` 冷却、失败 `noteAuthFailure`（进冷却时回 RATE_LIMITED 而非 AUTH_FAILED）、成功清零；auth 的 deviceId 与 hello 不一致也按本连接身份记一次失败；`sendPairApproved(token, challenge?)` 回带 challenge；`sendError` 支持 `retryAfterSec`。
+- `device/protocol.ts`：`ErrorMessage` 增可选 `retryAfterSec`，parse 用 `optionalBoundedInt(1,3600)` 校验。
+- `services/deviceBridge.ts`：新增 `rateLimits`/`now` 注入与三个 `DeviceRateLimiter`（连接级 key=IP 默认 30/60s 在 connection 阶段拒绝；hello 10/60s；auth 5 次失败→60s 起指数退避封顶 5min）；connection 事件取 `req.socket.remoteAddress`（回退 `ws._socket`）；`isSessionActive(sid)` 查 sessions Map 且 `ws.readyState===OPEN`；`approvePairing(deviceId,{codeConfirmed})` 严格要求 canonical `getPendingSessionId` 命中且在在线未鉴权 candidates 中找到该 target（**无最早/最新 fallback**），confirm→approve→`sendPairApproved(token,challenge)` 定向发送，再关闭同 ID 其它未鉴权连接；`finishConnection` 调 `discardPendingBySession`；`listDevices` 仅对未批准且 TTL 内 pending 透传 `pairCode/codeConfirmed/codeExpiresAt`，paired/approved 不泄漏。
+- `device/bridgeConfig.ts` / `bridgeController.ts`：设备视图增三码字段；新增 `ApprovePairingOptions{codeConfirmed?}`，控制/服务接口与控制器透传第二参。
+- `character/ipc.ts`：`character:device:approve` 只接受严格布尔 `payload.codeConfirmed===true` 并透传，全文无 `legacy`（渲染端无法提权）。
+- `electron/preload/index.ts`：`device.approve(deviceId, opts?)` 仅透传 `codeConfirmed: opts?.codeConfirmed===true`。
+- `doc/DEVICE-PROTOCOL.md`：§2 改为「定向批准 + challenge 绑定 + 不再重发」；§4 补 `retryAfterSec`；§6 重写短码 SAS、P10 残余社工风险与三类限流阈值、断连清槽（删除已过时的「重发 token 已知风险 / 限流尚未实现」）。
+- 测试：`device-pairing.accept.mjs` 由 4 项扩到 **11 项（P1–P11）**；`device-bridge.accept.mjs` B1/B12 改用显式 `{legacy:true}` 与 `sendPairApproved(token, challenge?)`。
+
+**为什么改（安全目标）**：旧实现在批准后内存保留明文 token，同 LAN 攻击者用可猜的默认 `feiyu-esp32` 开第二条同 ID 连接发 hello 即可冒领重发 token（计划 §18.1）。WP-B 把批准 token 绑定到完成码协商的唯一 session，并为「设备屏 6 位码 ↔ 宿主卡片码」的 WP-C/WP-D 比对铺好后端；三类限流堵爆破与连接/协商洪水。
+
+**自测（真实输出）**：
+- `node test/device-pairing.accept.mjs` **11/11 通过**；`device-bridge` **12/12**、`device-protocol` **6/6**、`device-pair-code` **3/3**（设备四套合计 32/32）；`character-hardware` **5/5**、`ui.accept` **62/62**。
+- `npm run typecheck:node` / `typecheck:web` 0 错；`npm run check:boundary` 四项基线全 0；`npm run build` 成功（16.11s）。
+- TDD 顺序：先在 `11bf923` 提交 P2–P9 断言（旧实现上 P2–P9 全红、P1 绿），再在 `8f262b9` 提交对抗审查发现的 P10 回归（当时 9/10 红），实现补齐后全绿；P11 为配合断连清槽修复的**新增**断言（未改松 P1–P10），随本实现提交，理由是它与 `discardPendingBySession` 是同一修复的断言+实现，拆开反而产生一个「实现已清槽但无断言」的中间态。
+
+**对抗审查（§12.1，提交前独立子代理，冻结 scope/base）**：
+- 断言先行审查 `wpb-test-review` 两轮（scope=两个测试文件，base `0cdbb2f`）：第一轮 **CHANGES-REQUESTED**——B1 fake-ws 在 connection 阶段取不到 remoteAddress（夹具时序）、B2 并发双连接 canonical 选择契约未定义、B3 缺 hello 限流/TTL 列表断言且 P6 `waitFor` 被旧错误帧满足；**属实，已修**（emit connection 前构造 `req.socket.remoteAddress`；裁决「首连接 canonical、并发后连 detached 不替换列表、approve 定向最早在线会话」并补断言；新增 P8/P9、P6 只等 auth 后新增帧并断言数值 retryAfterSec）。第二轮 **APPROVE-WITH-NITS**：P4b 误用外层 `required` 比较（改为同 service 的 `firstRequired`）、P8 key 口径（最终同 deviceId 的 `ip|deviceId`，符合 plan:503）、严格 `===` 与 preload 正则简化，**均已修**。
+- 实现完整对抗审查 `wpb-impl-review`（scope=8 个实现文件，base `11bf923`）TRANSPORT 中断，但中断前给出可疑链；执行者用 `test/.tmp` 最小脚本**实证 P0**：受害者已收 `pair_approved` 未 auth 时，同 ID 第二条 hello 会删 approval、接管 canonical，使受害者真 token `AUTH_FAILED` 且第二次 approve 把 token 发给攻击者。固化为 P10 并单独提交 `8f262b9`；修复为 `isSessionActive(sid)` 谓词保护仍在线的 pending/approval（并发二连走 detached）+ service 严格 canonical target（去掉 `candidates[0]` fallback）。
+- 最终独立复核 `wpb-final-review`（scope=8 实现文件 + 后续增量，base `8f262b9`）：**APPROVE-WITH-NITS → 增量后 APPROVE，无 P0/P1**；实跑 31/31（后加 P11 为 32/32）+ 双 typecheck + boundary。P10 经变异实证闭合（detached 无取 token 路径、legacy 无法经 IPC 到达、TTL/落盘/时钟口径一致）。其 P2 意见处置：
+  - **P2-1 单连接多 deviceId 占 8 槽且断连残留（LAN 可用性 DoS）→ 属实已修**：新增 `discardPendingBySession` + `finishConnection` 清理 + P11 锁定；每连接 deviceId 数上限未再加（断连清槽后残留窗口仅限连接存活期，且连接级 30/60s/IP 兜底，登记为可接受残余）。
+  - **P2-2 DEVICE-PROTOCOL 旧重发/无限流描述过时 → 属实已修**（同提交文档更新）。
+  - **P2-3 WP-B→WP-C 集成断层 → 前提成立，按计划分期**：后端已强制 `codeConfirmed`，但 `src/character/CharacterPage.vue` 的 approve 与 `CharacterHardware.vue` emit 仍只带 deviceId（WP-C 范围），故 **WP-C 落地前真实 UI「批准配对」按钮会失败**；期间配对可经 IPC/accept 直调验证，`device-pairing-ui-cdp.mjs` 真机 CDP 脚本需在 WP-C 更新后才能再次走通。WP-B 与 WP-C 应同批合入/连续交付，不单独发版。
+  - P3-1（auth deviceId 不匹配分支漏计限流）、P3-4（满槽回落帧带 retryAfter=60）**属实已修**；P3-2 随机 deviceId 分散限流桶与计划 `ip|deviceId` 定义一致，登记为后续按 IP 聚合的增强项；P3-6 `isAwaitingApproval`/`getApprovalTokenForSession` 为保留接口（当前无生产重发调用方），勿重新接回 hello。
+  - 审查标注的唯一未证实项：真实 TCP+ws 库「CLOSING 未 finish」竞态未做真网实测（fake-ws 变异复现）；即使命中最坏仅旧 approval 被删、需用户对新码二次确认，无 token 泄漏。
+
+**事实核对（§12.2 第一次检查，执行者取数）**：出口判据逐条——① session 绑定：`pairing.beginPairingSession` 绑 `sessionId`、P4/P5/P10 覆盖；② 定向批准：`approvePairing` 严格 canonical target + `sendPairApproved(token,challenge)`，P4 断言攻击者 0 帧 token、P10 断言原会话 auth ready；③ 限流接线：连接/hello/auth 三类分别由 P7/P8/P6 覆盖并断言 retryAfterSec；④ 先 test 提交：`11bf923`、P10 `8f262b9` 均为 test-only（`git show --stat` 仅 test 文件）；⑤ typecheck/相关 accept/build 数字如上；⑥ 文档与实现一致（P2-2 已改）。
+
+**对抗复核（§12.2 第二次检查）**：由与执行者互不可见的独立子代理 `wpb-final-review` 完成（结论见上，APPROVE，无 P0/P1，P2/P3 已逐条处置或登记）。两次检查结论均入档；本 WP 为大计划 §18.6 四子包之一，WP-C/WP-D 收尾时再各自做工作包级两检。
+
+**明确不在 WP-B**：`src/character/CharacterHardware.vue` 的 6 位大号码卡片、按钮文案「码一致，批准配对」、`CharacterPage.vue` 透传 `codeConfirmed`（WP-C，含 UI accept/typecheck:vue/CDP 回归）；固件 HMAC 派生/大屏数字/challenge 绑定/RATE_LIMITED 退避（WP-D）；全量 `npm run accept` 与真机端到端留到 WP-C/WP-D 批次收口。

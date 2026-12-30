@@ -30,9 +30,10 @@
 
 2. 主机按设备登记状态处理：
 
-   - 未登记（没有 paired 记录）：回 `pair_required { deviceId }`，设备进入待配对状态（不发送音频）；待配对信息出现在大肥鱼设置页「硬件设备 → 待配对设备」。即使宿主设置了开发 token，未登记设备也会先进入该流程；模拟器/设备用开发 token 发 `auth` 成功后会自动清掉 pending，不写 paired 记录。
+   - 未登记（没有 paired 记录）：回 `pair_required { deviceId }`；当 `hello` 带 `pairNonce`（能力 `pair_code_v1`）时，还回 `challenge`、供宿主 UI 显示的 `code`（6 位）与 `codeTtlSec`，设备进入待配对状态并自行派生/上屏同一 6 位码（不发送音频）；待配对信息出现在大肥鱼设置页「硬件设备 → 待配对设备」。即使宿主设置了开发 token，未登记设备也会先进入该流程；模拟器/设备用开发 token 发 `auth` 成功后会自动清掉 pending，不写 paired 记录。
    - 已登记：等待设备 `auth`；校验通过回 `ready`，否则回 `error { code: "AUTH_FAILED" }` 并关闭连接。
-   - 用户在大肥鱼设置页批准后，主机下发 `pair_approved { deviceId, token }`（明文 token 只在内存保留到 auth/过期/解除；设备断线重连 `hello` 时会重发同一批准 token）。设备保存 NVS 后发 `auth`，**auth 成功才把 token 哈希写入 `<dataDir>/character/device-bridge.json`**；解除配对会吊销哈希并断开该设备现有连接。
+   - 用户在大肥鱼设置页核对设备屏与宿主卡片的 6 位码一致并确认后，主机**只向完成码协商的同一条（canonical）连接**下发 `pair_approved { deviceId, token, challenge }`（原样回带 challenge；明文 token 只在内存保留到 auth/过期/解除）。设备校验 challenge 与本会话一致后保存 NVS 并发 `auth`，**auth 成功才把 token 哈希写入 `<dataDir>/character/device-bridge.json`**；解除配对会吊销哈希并断开该设备现有连接。
+   - **WP-B 起不再因「同 deviceId 的新 hello」向新连接重发旧 `pair_approved.token`**：批准只定向发给绑定的原 session；原 session 离线后新连接的 `hello` 会得到**新的 challenge/code** 重新协商，旧 token 立即失效。同一 deviceId 的并发后到连接可收到它自己的独立 challenge/code，但不替换 canonical 绑定、也收不到批准 token。
 
 3. `auth`：
 
@@ -131,6 +132,7 @@
 
 - `turnId` 可省略（连接级错误）。
 - `code` 是稳定机器码，设备不得解析 `message` 文案；`message` 只用于展示/日志，不含供应商原文或密钥。
+- `RATE_LIMITED` 可带正整数 `retryAfterSec`（1–3600），设备应按该秒数放慢重连/重试；缺省时按 30–60s 退避。
 - 稳定错误码：
   - 连接/协议：`PROTOCOL_ERROR`、`AUTH_FAILED`、`PAIR_PENDING`、`PAIR_CODE_MISMATCH`、`BUSY`、`RATE_LIMITED`
   - 音频：`AUDIO_TOO_LONG`、`AUDIO_TOO_LARGE`、`AUDIO_FORMAT_UNSUPPORTED`
@@ -156,8 +158,10 @@ idle → audio_start/listening → audio_end/thinking → stt_result/reply_text 
 
 - 默认只监听 `127.0.0.1`；P2 Wi-Fi 联调可显式 `UMI_DEVICE_BRIDGE_HOST=0.0.0.0` 开放局域网（仅开发态 `!app.isPackaged`，明文 ws 风险已确认）；大肥鱼设置页已支持真实设备配对批准/解除。
 - P2/P3 局域网使用**明文 `ws://`（已确认）**：依赖家庭 WPA2；威胁模型为同网段可监听/伪装、token 可能暴露；主机仅由用户显式开启局域网监听；WSS/TLS 留到云中继或后续 hardening。
-- 配对：主机端用户批准后才下发 token；批准后设备 `auth` 成功才转为 paired；待批准设备 5 分钟过期、最多 8 个；解除配对会吊销哈希并断开现有连接；token 只存哈希，配对记录在「删除全部数据」时清理，角色备份不含 token 哈希。**已知风险**：批准后 5 分钟内，任意同 `deviceId` 的新连接 `hello` 都会拿到重发的明文 `pair_approved` token（默认 `feiyu-esp32` 可猜），同 LAN 下同 ID 冒充风险仍在；后续需用 nonce/设备屏显码加固。
-- 输入：`deviceId`/`turnId` 长度与字符集校验；JSON 大小/帧大小/音频总长校验；未鉴权不处理音频；日志不含 token/音频内容/供应商原文。默认仅本机回环；P2 显式 host 开放局域网属开发联调例外，连接级限流尚未实现（P3 配对已落地，限流仍待补；风险已确认）。
+- 配对：主机端用户核对 6 位短码一致并确认后，才把 token **定向**下发给完成码协商的 canonical 连接；批准后设备 `auth` 成功才转为 paired；待批准/批准态 5 分钟过期、最多 8 个；解除配对会吊销哈希并断开现有连接；token 只存哈希，配对记录在「删除全部数据」时清理，角色备份不含 token 哈希。
+- 短码协商（WP-B）：`code = truncateDecimal(HMAC_SHA256(key = ASCII(pairNonce_b64) || ASCII(challenge_b64), "feiyu-pair-code-v1"), 6)`；码绑定一次性 `pairNonce`/`challenge` 与唯一 `sessionId`，宿主卡片显示 canonical 会话的码，设备屏显示本连接自算的码，同 `deviceId` 的第二条网络连接因 nonce/challenge 不同而显示不同码，无法在用户肉眼比对下冒领批准 token。`pair_approved.challenge` 绑定协商会话；批准后未 auth 窗口内的并发 `hello` 不得删除/接管原 approval（P10 回归）。**残余风险**：不防「用户在恶意设备/错误码上误确认」的社会工程，也不替代 ECDH 长期身份；原 canonical 连接离线后，新连接可重新协商，需用户对新码再次确认。
+- 限流（WP-B 已接线）：连接级同 IP 新连接默认 ≥30/60s 在传输层拒绝；hello 同 `IP|deviceId` ≥10/60s 回 `RATE_LIMITED`；auth 同 key 连续 5 次失败进入 60s 冷却并按跨周期指数退避（封顶 5min），冷却期直接 `RATE_LIMITED { retryAfterSec }`、成功清零。连接关闭会清理该连接创建的未批准 pending，避免单连接用多个 deviceId 占满 8 槽（LAN 可用性加固）。
+- 输入：`deviceId`/`turnId` 长度与字符集校验；JSON 大小/帧大小/音频总长校验；未鉴权不处理音频；日志不含 token/音频内容/供应商原文。默认仅本机回环；P2 显式 host 开放局域网属开发联调例外（明文 ws，依赖家庭 WPA2）。
 - 云中继（P5）：设备与 PC 分别出站 WSS 到中继，TLS；中继不替代 Umi Claw 本体，PC 关机方案另立项目。
 
 ## 7. 示例时序（P1 正常流程）

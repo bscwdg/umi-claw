@@ -168,6 +168,8 @@ export interface ErrorMessage {
   code: DeviceErrorCode
   message?: string
   retryable?: boolean
+  /** RATE_LIMITED 时建议设备多少秒后重试（正整数） */
+  retryAfterSec?: number
   turnId?: string
 }
 
@@ -430,6 +432,9 @@ export function parseHostMessage(raw: unknown): HostToDeviceMessage {
           : {}),
         ...(value.retryable !== undefined
           ? { retryable: requireBoolean(value.retryable, 'retryable') }
+          : {}),
+        ...(value.retryAfterSec !== undefined
+          ? { retryAfterSec: optionalBoundedInt(value.retryAfterSec, 'retryAfterSec', 1, 3600)! }
           : {}),
         ...(value.turnId !== undefined ? { turnId: requireTurnId(value.turnId) } : {})
       }

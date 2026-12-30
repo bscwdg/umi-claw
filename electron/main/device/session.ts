@@ -18,6 +18,7 @@ import {
   type DeviceState,
   type HostToDeviceMessage
 } from './protocol'
+import { randomUUID } from 'node:crypto'
 import {
   DeviceBridgeError,
   deviceErrorMessage,
@@ -26,6 +27,21 @@ import {
   type DeviceErrorStage
 } from './errors'
 import type { DevicePairingPolicy } from './pairing'
+
+/**
+ * 会话层使用的最小限流端口（由 service 用 DeviceRateLimiter 适配注入）。
+ * key 由调用方按 `${ip}|${deviceId}` 拼好；返回结构与 DeviceRateLimiter.RateDecision 兼容。
+ */
+export interface DeviceSessionRateLimiter {
+  checkAuth(key: string): { allowed: boolean; retryAfterSec?: number }
+  noteAuthFailure(key: string): { allowed: boolean; retryAfterSec?: number }
+  noteAuthSuccess(key: string): void
+  /** hello 事件窗口计数；超阈值返回 allowed:false 与 retryAfterSec */
+  hitHello?(key: string): { allowed: boolean; retryAfterSec?: number }
+}
+
+/** service 告知某个已绑定的连接会话当前是否仍在线（canonical/approval 保护用） */
+export type IsSessionActive = (sessionId: string) => boolean
 
 export interface DeviceVoiceReply {
   text: string
@@ -64,6 +80,14 @@ export interface DeviceSessionOptions {
   pipeline: DeviceVoicePipeline
   transport: DeviceSessionTransport
   hostVersion?: string
+  /** 传输层分配的客户端地址（限流 key 用）；缺省按 unknown 处理 */
+  remoteAddress?: string
+  /** 连接唯一 id（service 也可用它在 sessionId→session 映射里定向批准）；缺省随机 UUID */
+  sessionId?: string
+  /** auth/hello 限流器（WP-B 接线）；缺省不限流（旧单测/纯会话测试） */
+  rateLimiter?: DeviceSessionRateLimiter
+  /** 判断某个已绑定 sessionId 的连接是否仍在线（并发双连接/approval 保护） */
+  isSessionActive?: IsSessionActive
   /** 未鉴权连接等待配对/鉴权的上限；到点关闭让设备重连重新登记（默认 5 分钟） */
   pairingTimeoutMs?: number
   maxAudioBytes?: number
@@ -120,6 +144,8 @@ function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
 
 export class DeviceSession {
   private readonly options: DeviceSessionOptions
+  /** 连接唯一 id：配对协商绑定与 service 定向批准都以它为键 */
+  readonly sessionId: string
   private deviceId: string | null = null
   private deviceName: string | null = null
   private firmware: string | null = null
@@ -130,6 +156,13 @@ export class DeviceSession {
 
   constructor(options: DeviceSessionOptions) {
     this.options = options
+    this.sessionId = options.sessionId ?? randomUUID()
+  }
+
+  /** 限流 key：IP + 设备 id；hello 前 deviceId 已知（hello 体自带），auth 时同样可用 */
+  private rateKey(deviceId: string | null): string {
+    const ip = this.options.remoteAddress || 'unknown'
+    return `${ip}|${deviceId ?? '-'}`
   }
 
   /** 传输层送来的 JSON 控制消息；非法消息回 PROTOCOL_ERROR 并关闭会话，不抛出到事件循环 */
@@ -164,23 +197,49 @@ export class DeviceSession {
         this.deviceName = message.name ?? null
         this.firmware = message.firmware ?? null
         this.authenticated = false
-        const awaitingApproval = this.options.pairing.isAwaitingApproval?.(message.deviceId) ?? false
-        if (!this.options.pairing.isPaired(message.deviceId) && !awaitingApproval) {
-          if (
-            !this.options.pairing.registerPending(message.deviceId, {
+
+        // hello 级限流（同 IP+deviceId 窗口）：超频直接 RATE_LIMITED 并关闭，不进入协商
+        const helloDecision = this.options.rateLimiter?.hitHello?.(
+          this.rateKey(message.deviceId)
+        )
+        if (helloDecision && helloDecision.allowed === false) {
+          this.sendRateLimited(helloDecision.retryAfterSec)
+          this.closeTransport()
+          this.dispose()
+          return
+        }
+
+        // 已配对设备直接等 auth；未配对（含旧的待批准态）一律重新进入码协商。
+        // WP-B 起不再因「同 deviceId 新 hello」无条件重发 pair_approved.token——
+        // 那正是同 LAN 下第二条连接冒领 token 的漏洞（计划 §18.1）。
+        if (!this.options.pairing.isPaired(message.deviceId)) {
+          const negotiation = this.options.pairing.beginPairingSession?.(message.deviceId, {
+            ...(message.name ? { name: message.name } : {}),
+            ...(message.firmware ? { firmware: message.firmware } : {}),
+            ...(message.pairNonce ? { pairNonce: message.pairNonce } : {}),
+            sessionId: this.sessionId,
+            ...(this.options.isSessionActive ? { isSessionActive: this.options.isSessionActive } : {})
+          })
+          if (!negotiation) {
+            // 兼容未实现 beginPairingSession 的旧 policy（理论上 WP-B 后总有）：回落登记
+            const registered = this.options.pairing.registerPending(message.deviceId, {
               ...(message.name ? { name: message.name } : {}),
               ...(message.firmware ? { firmware: message.firmware } : {})
             })
-          ) {
-            this.sendError('RATE_LIMITED')
-            return
-          }
-          this.sendJson({ type: 'pair_required', deviceId: message.deviceId })
-        } else if (awaitingApproval) {
-          // 设备在收到 pair_approved 后断线重连：重发同一批准 token（仅内存持有）
-          const token = this.options.pairing.getApprovalToken?.(message.deviceId) ?? null
-          if (token) {
-            this.sendJson({ type: 'pair_approved', deviceId: message.deviceId, token })
+            if (!registered) {
+              // pending 槽满（通常是同 IP 大量未鉴权连接）：给设备明确退避秒数
+              this.sendRateLimited(60)
+              return
+            }
+            this.sendJson({ type: 'pair_required', deviceId: message.deviceId })
+          } else {
+            this.sendJson({
+              type: 'pair_required',
+              deviceId: message.deviceId,
+              ...(negotiation.challenge ? { challenge: negotiation.challenge } : {}),
+              ...(negotiation.code ? { code: negotiation.code } : {}),
+              ...(negotiation.codeTtlSec ? { codeTtlSec: negotiation.codeTtlSec } : {})
+            })
           }
         }
         this.scheduleAuthTimeout()
@@ -188,13 +247,33 @@ export class DeviceSession {
       }
       case 'auth': {
         if (!this.deviceId || message.deviceId !== this.deviceId) {
-          this.failAuth()
+          // auth 的 deviceId 必须与本连接 hello 自报一致，否则没有 token 校验 oracle；
+          // 但仍按本连接身份记一次失败，避免单连接用错乱 auth 无限刷（对抗复核 P3-1）。
+          const mismatchKey = this.rateKey(this.deviceId ?? message.deviceId)
+          const mismatchDecision = this.options.rateLimiter?.noteAuthFailure(mismatchKey)
+          this.failAuth(
+            mismatchDecision && mismatchDecision.allowed === false
+              ? mismatchDecision.retryAfterSec
+              : undefined,
+            mismatchDecision && mismatchDecision.allowed === false ? 'RATE_LIMITED' : 'AUTH_FAILED'
+          )
+          return
+        }
+        const key = this.rateKey(message.deviceId)
+        // 冷却期：不校验 token，直接 RATE_LIMITED + retryAfterSec（防爆破）
+        const blocked = this.options.rateLimiter?.checkAuth(key)
+        if (blocked && blocked.allowed === false) {
+          this.failAuth(blocked.retryAfterSec, 'RATE_LIMITED')
           return
         }
         if (!this.options.pairing.verify(message.deviceId, message.token)) {
-          this.failAuth()
+          // 记录失败；若本次失败恰好进入冷却，回 RATE_LIMITED（带 retryAfter）而非 AUTH_FAILED
+          const decision = this.options.rateLimiter?.noteAuthFailure(key)
+          this.failAuth(decision && decision.allowed === false ? decision.retryAfterSec : undefined,
+            decision && decision.allowed === false ? 'RATE_LIMITED' : 'AUTH_FAILED')
           return
         }
+        this.options.rateLimiter?.noteAuthSuccess(key)
         this.authenticated = true
         this.clearAuthTimer()
         this.sendJson({
@@ -211,7 +290,9 @@ export class DeviceSession {
       }
       case 'audio_start': {
         if (!this.authenticated) {
-          this.failAuth(message.turnId)
+          this.sendError('AUTH_FAILED', message.turnId)
+          this.closeTransport()
+          this.dispose()
           return
         }
         if (this.active) {
@@ -291,10 +372,18 @@ export class DeviceSession {
     }
   }
 
-  /** 主机批准后把一次性 token 下发给当前仍在等配对的设备（不落日志） */
-  sendPairApproved(token: string): boolean {
+  /**
+   * 主机批准后把一次性 token 定向下发给当前会话（不落日志）。
+   * challenge 存在时原样回带，设备校验与本会话协商一致才保存（绑定协商会话）。
+   */
+  sendPairApproved(token: string, challenge?: string): boolean {
     if (this.closed || this.authenticated || !this.deviceId) return false
-    return this.sendJson({ type: 'pair_approved', deviceId: this.deviceId, token })
+    return this.sendJson({
+      type: 'pair_approved',
+      deviceId: this.deviceId,
+      token,
+      ...(challenge ? { challenge } : {})
+    })
   }
 
   /** 传输层送来的二进制 PCM 块（只允许在 audio_start 与 audio_end 之间） */
@@ -467,11 +556,16 @@ export class DeviceSession {
     this.sendState('idle', turn.turnId)
   }
 
-  private failAuth(turnId?: string): void {
+  private failAuth(retryAfterSec?: number, code: 'AUTH_FAILED' | 'RATE_LIMITED' = 'AUTH_FAILED'): void {
     this.authenticated = false
-    this.sendError('AUTH_FAILED', turnId)
+    this.sendError(code, undefined, deviceErrorMessage(code), retryAfterSec)
     this.closeTransport()
     this.dispose()
+  }
+
+  /** 连接/hello 级限流：回 RATE_LIMITED（可带 retryAfterSec）；是否关闭由调用方决定 */
+  private sendRateLimited(retryAfterSec?: number): void {
+    this.sendError('RATE_LIMITED', undefined, deviceErrorMessage('RATE_LIMITED'), retryAfterSec)
   }
 
   private closeTransport(): void {
@@ -497,13 +591,17 @@ export class DeviceSession {
   private sendError(
     code: Parameters<typeof deviceErrorMessage>[0],
     turnId?: string,
-    message = deviceErrorMessage(code)
+    message = deviceErrorMessage(code),
+    retryAfterSec?: number
   ): void {
     this.sendJson({
       type: 'error',
       code,
       message,
       retryable: deviceRetryable(code),
+      ...(typeof retryAfterSec === 'number' && Number.isFinite(retryAfterSec) && retryAfterSec >= 1
+        ? { retryAfterSec: Math.ceil(retryAfterSec) }
+        : {}),
       ...(turnId !== undefined ? { turnId } : {})
     })
   }

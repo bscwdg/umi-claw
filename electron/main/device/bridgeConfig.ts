@@ -65,13 +65,24 @@ export interface DeviceBridgeDeviceView {
   authenticated?: boolean
   pairedAt?: number
   firstSeenAt?: number
+  /** 待配对协商的 6 位核对码（仅 pending 且在 TTL 内；已配对绝不返回） */
+  pairCode?: string
+  /** 用户是否已在宿主核对并确认码 */
+  codeConfirmed?: boolean
+  /** 码/协商过期绝对时间戳（ms） */
+  codeExpiresAt?: number
+}
+
+export interface ApprovePairingOptions {
+  /** 用户已核对设备屏与宿主卡片的 6 位码一致（WP-B 安全路径必传 true） */
+  codeConfirmed?: boolean
 }
 
 export interface DeviceBridgeControl {
   status: () => DeviceBridgeStatus
   applySettings: (settings: DeviceBridgeSettings) => Promise<DeviceBridgeStatus>
   listDevices: () => DeviceBridgeDeviceView[]
-  approvePairing: (deviceId: string) => boolean
+  approvePairing: (deviceId: string, options?: ApprovePairingOptions) => boolean
   unpair: (deviceId: string) => boolean
   clearPairings: (force?: boolean) => boolean
 }

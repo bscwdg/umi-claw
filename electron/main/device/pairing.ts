@@ -6,7 +6,8 @@
 // 不改变 isPaired（是否真实登记）的语义。
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { DEVICE_ID_PATTERN } from './protocol'
+import { DEVICE_ID_PATTERN, PAIR_CODE_TTL_SEC } from './protocol'
+import { derivePairCode, generatePairChallenge } from './pairCode'
 
 export const DEFAULT_PENDING_TTL_MS = 5 * 60 * 1000
 export const DEFAULT_MAX_PENDING = 8
@@ -37,11 +38,48 @@ export interface DevicePendingRecord {
   /** true = 已批准、正在等设备拿 token 来 auth（尚未 paired） */
   approved?: boolean
   approvedAt?: number
+  /** 本次码协商：设备 hello 带来的 pairNonce */
+  pairNonce?: string
+  /** 宿主为本次协商生成的 challenge */
+  challenge?: string
+  /** 供宿主 UI 显示的 6 位码（pending 且未批准期间） */
+  pairCode?: string
+  /** 用户是否已在宿主核对并确认码（confirmCode） */
+  codeConfirmed?: boolean
+  /** 码/协商过期的绝对时间戳（= firstSeenAt + pendingTtlMs） */
+  codeExpiresAt?: number
+  /** 绑定的 canonical 连接会话 id；批准只定向发给该 session */
+  sessionId?: string
 }
 
 export interface DevicePairingMeta {
   name?: string
   firmware?: string
+}
+
+export interface BeginPairingSessionInput extends DevicePairingMeta {
+  pairNonce?: string
+  sessionId: string
+  /**
+   * 判断某个已绑定的连接会话当前是否仍在线（由 service 依据传输层提供）。
+   * 用于并发双连接：canonical pending / 已批准 approval 绑定的会话仍在线时，
+   * 后到连接不得替换/删除原绑定，避免冒名连接把宿主卡片码或批准 token 接管。
+   * 缺省视为会话不在线（单测/旧路径 → 允许重新协商）。
+   */
+  isSessionActive?: (sessionId: string) => boolean
+}
+
+export interface BeginPairingSessionResult {
+  challenge?: string
+  code?: string
+  codeTtlSec: number
+  /** true = 本次是并发后到连接，未替换 canonical 绑定（调用方仍可向本连接下发独立 challenge） */
+  detached?: boolean
+}
+
+export interface ApprovalTokenForSession {
+  token: string
+  challenge?: string
 }
 
 export interface DevicePairingPolicy {
@@ -50,8 +88,18 @@ export interface DevicePairingPolicy {
   registerPending(deviceId: string, meta?: DevicePairingMeta): boolean
   /** true = 已下发过 pair_approved，等设备 auth；此时重连不应再发 pair_required */
   isAwaitingApproval?: (deviceId: string) => boolean
-  /** 仅内存持有，直到 auth/过期/解除；用于设备断线重连时重发 pair_approved */
-  getApprovalToken?: (deviceId: string) => string | null
+  /** WP-B：hello 进入/复用码协商，返回本连接应收到的 challenge/code */
+  beginPairingSession?: (
+    deviceId: string,
+    input: BeginPairingSessionInput
+  ) => BeginPairingSessionResult | null
+  /** 用户在宿主核对码后确认：校验 sessionId 绑定与 TTL，置 codeConfirmed */
+  confirmCode?: (deviceId: string, sessionId: string) => boolean
+  /** 仅当 approval 绑定的 sessionId 与请求会话一致且未过期时返回 token/challenge */
+  getApprovalTokenForSession?: (
+    deviceId: string,
+    sessionId: string
+  ) => ApprovalTokenForSession | null
 }
 
 interface ApprovalRecord {
@@ -62,6 +110,11 @@ interface ApprovalRecord {
   approvedAt: number
   name?: string
   firmware?: string
+  challenge?: string
+  sessionId?: string
+  pairNonce?: string
+  pairCode?: string
+  codeExpiresAt?: number
 }
 
 function hashToken(token: string): string {
@@ -114,10 +167,122 @@ export class DevicePairingRegistry implements DevicePairingPolicy {
     return this.approvals.has(deviceId)
   }
 
-  getApprovalToken(deviceId: string): string | null {
-    if (!this.validId(deviceId)) return null
+  /**
+   * hello 进入码协商（WP-B）。
+   *
+   * 安全语义（计划 §18.2/§18.3，审查 B2 裁决 + P10 接管修复）：
+   * - 没有 pending/approval 时，以本连接为 canonical 建立协商（生成 challenge+code，绑 sessionId）。
+   * - 已有 pending 且其绑定 session 仍在线时，并发的后到连接【不替换】canonical 绑定：
+   *   返回 detached + 为本连接单独派生的 challenge/code，仅供该连接自己显示；宿主列表与
+   *   批准仍以 canonical（首连接）为准。
+   * - 已有【approval】（已发 token、等设备 auth）且其绑定 session 仍在线时，同样不得删除或
+   *   替换该 approval——否则同 ID 第二条 hello 可让受害者真 token AUTH_FAILED（接管型 DoS），
+   *   甚至让后续 approve 把新 token 发给攻击者（P10）。后到连接走 detached 独立协商。
+   * - 只有原绑定 session 已不在线（断线重连）时，新 hello 才重新建立协商并替换旧
+   *   pending/approval——旧 token 立即失效（堵「任意新 hello 重发 token」）。
+   */
+  beginPairingSession(
+    deviceId: string,
+    input: BeginPairingSessionInput
+  ): BeginPairingSessionResult | null {
+    if (!this.validId(deviceId) || !input || typeof input.sessionId !== 'string' || !input.sessionId) {
+      return null
+    }
     this.prunePending()
-    return this.approvals.get(deviceId)?.token ?? null
+    const now = this.now()
+    const meta = metaSlice(input)
+    const pairNonce =
+      typeof input.pairNonce === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(input.pairNonce)
+        ? input.pairNonce
+        : undefined
+
+    const existingPending = this.pending.get(deviceId)
+    const approval = this.approvals.get(deviceId)
+    const isActive = (sid: string | undefined): boolean =>
+      Boolean(sid && sid !== input.sessionId && input.isSessionActive?.(sid) === true)
+
+    // 并发后到连接，且当前 canonical 绑定（未批准 pending 或已批准 approval）仍绑着另一个
+    // 在线 session → 不动注册表（不替换 pending、不删 approval），只给本连接独立协商值。
+    // 这同时堵住：① 冒名二连替换宿主卡片码；② 已批准未 auth 窗口被二连删除 approval（P10）。
+    const boundSessionId = approval?.sessionId ?? existingPending?.sessionId
+    if (boundSessionId && isActive(boundSessionId)) {
+      const challenge = pairNonce ? generatePairChallenge() : undefined
+      const code = pairNonce && challenge ? derivePairCode(pairNonce, challenge) : undefined
+      return { challenge, code, codeTtlSec: PAIR_CODE_TTL_SEC, detached: true }
+    }
+
+    // 原绑定会话已离线（断线重连）：新协商作废旧的待确认批准，旧 token 不再可用
+    if (approval) this.approvals.delete(deviceId)
+
+    const challenge = pairNonce ? generatePairChallenge() : undefined
+    const code = pairNonce && challenge ? derivePairCode(pairNonce, challenge) : undefined
+    const record: DevicePendingRecord = existingPending ?? { deviceId, firstSeenAt: now }
+    record.firstSeenAt = now
+    if (meta.name) record.name = meta.name
+    if (meta.firmware) record.firmware = meta.firmware
+    if (pairNonce) {
+      record.pairNonce = pairNonce
+      record.challenge = challenge
+      record.pairCode = code
+      record.codeExpiresAt = now + this.pendingTtlMs
+    }
+    record.sessionId = input.sessionId
+    // 重新协商意味着旧确认失效，需要用户对新码重新核对
+    record.codeConfirmed = false
+    if (!existingPending) {
+      if (this.pending.size + this.approvals.size >= this.maxPending) return null
+      this.pending.set(deviceId, record)
+    }
+    return { challenge, code, codeTtlSec: PAIR_CODE_TTL_SEC }
+  }
+
+  /** 用户核对码一致后确认；只允许 pending 绑定的同一 session 在 TTL 内确认。 */
+  confirmCode(deviceId: string, sessionId: string): boolean {
+    if (!this.validId(deviceId) || typeof sessionId !== 'string' || !sessionId) return false
+    this.prunePending()
+    const pending = this.pending.get(deviceId)
+    if (!pending || pending.sessionId !== sessionId) return false
+    if (typeof pending.codeExpiresAt === 'number' && pending.codeExpiresAt <= this.now()) return false
+    pending.codeConfirmed = true
+    return true
+  }
+
+  /** 服务层定向批准用：读取当前 pending 绑定的 canonical sessionId（不进对外设备视图）。 */
+  getPendingSessionId(deviceId: string): string | undefined {
+    this.prunePending()
+    return this.pending.get(deviceId)?.sessionId
+  }
+
+  /**
+   * 连接关闭时清理该【未批准】会话创建的 pending（防单连接用大量 deviceId 占满 8 槽，
+   * 断连后仍残留造成配对 DoS，见对抗复核 P2-1）。只删 pending 且 sessionId 精确匹配；
+   * 已批准的 approval（可能正等设备 auth）不在此清理，由 TTL/unpair 负责。
+   */
+  discardPendingBySession(sessionId: string): number {
+    if (!sessionId) return 0
+    let removed = 0
+    for (const [deviceId, record] of this.pending) {
+      if (record.sessionId === sessionId) {
+        this.pending.delete(deviceId)
+        removed += 1
+      }
+    }
+    return removed
+  }
+
+  /** 定向取批准 token：仅当 approval 绑定的 sessionId 与请求会话一致。 */
+  getApprovalTokenForSession(
+    deviceId: string,
+    sessionId: string
+  ): ApprovalTokenForSession | null {
+    if (!this.validId(deviceId) || typeof sessionId !== 'string') return null
+    this.prunePending()
+    const approval = this.approvals.get(deviceId)
+    if (!approval || approval.sessionId !== sessionId) return null
+    return {
+      token: approval.token,
+      ...(approval.challenge ? { challenge: approval.challenge } : {})
+    }
   }
 
   verify(deviceId: string, token: string): boolean {
@@ -189,13 +354,20 @@ export class DevicePairingRegistry implements DevicePairingPolicy {
     return this.pending.has(deviceId) || this.approvals.has(deviceId)
   }
 
-  /** 主机批准：只生成“待设备确认”的一次性 token；auth 成功才算 paired */
-  approve(deviceId: string): { token: string } | null {
+  /**
+   * 主机批准：只生成“待设备确认”的一次性 token；auth 成功才算 paired。
+   *
+   * WP-B 默认安全路径：pending 必须已经 confirmCode（用户核对过码）。
+   * 仅当显式 `{ legacy: true }`（旧无码固件/纯旧流程测试）才允许跳过码确认；
+   * 渲染端 IPC 永远无法传 legacy（见 character/ipc.ts 白名单）。
+   */
+  approve(deviceId: string, options: { legacy?: boolean } = {}): { token: string; challenge?: string } | null {
     if (!this.validId(deviceId)) return null
     this.prunePending()
     if (this.approvals.has(deviceId)) return null
     const pending = this.pending.get(deviceId)
     if (!pending) return null
+    if (options.legacy !== true && pending.codeConfirmed !== true) return null
     const token = randomBytes(32).toString('base64url')
     const now = this.now()
     this.approvals.set(deviceId, {
@@ -205,10 +377,15 @@ export class DevicePairingRegistry implements DevicePairingPolicy {
       firstSeenAt: pending.firstSeenAt,
       approvedAt: now,
       ...(pending.name ? { name: pending.name } : {}),
-      ...(pending.firmware ? { firmware: pending.firmware } : {})
+      ...(pending.firmware ? { firmware: pending.firmware } : {}),
+      ...(pending.challenge ? { challenge: pending.challenge } : {}),
+      ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
+      ...(pending.pairNonce ? { pairNonce: pending.pairNonce } : {}),
+      ...(pending.pairCode ? { pairCode: pending.pairCode } : {}),
+      ...(pending.codeExpiresAt !== undefined ? { codeExpiresAt: pending.codeExpiresAt } : {})
     })
     this.pending.delete(deviceId)
-    return { token }
+    return { token, ...(pending.challenge ? { challenge: pending.challenge } : {}) }
   }
 
   /** pair_approved 没送到/发送失败：把批准状态回滚成待批准，让用户可重试 */
@@ -217,11 +394,18 @@ export class DevicePairingRegistry implements DevicePairingPolicy {
     if (!approval) return false
     this.approvals.delete(deviceId)
     if (!this.paired.has(deviceId)) {
+      // 保留码协商字段与已确认状态，发送失败后用户/服务可直接重试批准
       this.pending.set(deviceId, {
         deviceId,
         firstSeenAt: this.now(),
         ...(approval.name ? { name: approval.name } : {}),
-        ...(approval.firmware ? { firmware: approval.firmware } : {})
+        ...(approval.firmware ? { firmware: approval.firmware } : {}),
+        ...(approval.challenge ? { challenge: approval.challenge } : {}),
+        ...(approval.sessionId ? { sessionId: approval.sessionId } : {}),
+        ...(approval.pairNonce ? { pairNonce: approval.pairNonce } : {}),
+        ...(approval.pairCode ? { pairCode: approval.pairCode } : {}),
+        ...(approval.codeExpiresAt !== undefined ? { codeExpiresAt: approval.codeExpiresAt } : {}),
+        ...(approval.challenge ? { codeConfirmed: true } : {})
       })
     }
     return true
@@ -298,7 +482,12 @@ export class DevicePairingRegistry implements DevicePairingPolicy {
   listPending(): DevicePendingRecord[] {
     this.prunePending()
     const records: DevicePendingRecord[] = [
-      ...[...this.pending.values()].map((record) => ({ ...record, approved: false })),
+      // 码字段只在「未批准且在 TTL 内」的 pending 上返回；approved 记录不暴露码
+      ...[...this.pending.values()].map((record) => ({
+        ...record,
+        approved: false,
+        codeConfirmed: record.codeConfirmed === true
+      })),
       ...[...this.approvals.values()].map((record) => ({
         deviceId: record.deviceId,
         firstSeenAt: record.firstSeenAt,

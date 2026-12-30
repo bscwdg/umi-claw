@@ -277,11 +277,14 @@ export function registerCharacterIpc(
     if (!deps.deviceBridge) {
       throw new CharacterError(CHARACTER_ERROR_CODES.NOT_READY, '设备桥未接线')
     }
-    const deviceId = (payload as { deviceId?: unknown } | null)?.deviceId
+    const payloadObj = (payload ?? null) as { deviceId?: unknown; codeConfirmed?: unknown } | null
+    const deviceId = payloadObj?.deviceId
     if (typeof deviceId !== 'string' || !DEVICE_ID_PATTERN.test(deviceId)) {
       throw new CharacterError(CHARACTER_ERROR_CODES.BAD_PAYLOAD, 'deviceId 非法')
     }
-    return { approved: deps.deviceBridge.approvePairing(deviceId) }
+    // WP-B：只接受严格布尔 true 的码确认；渲染端无法透传任何内部跳过确认的标志
+    const codeConfirmed = payloadObj?.codeConfirmed === true
+    return { approved: deps.deviceBridge.approvePairing(deviceId, { codeConfirmed }) }
   })
   handle(CHARACTER_CHANNELS.deviceUnpair, (payload) => {
     if (!deps.deviceBridge) {

@@ -686,6 +686,37 @@ await r.check('P10', '已批准未 auth 窗口：同 ID 并发 hello 不得删�
   return '批准后并发 hello 不接管 ✓'
 })
 
+await r.check('P11', '连接关闭清理其未批准 pending：单连接多 deviceId 断连后不占槽残留（P2-1）', async () => {
+  const env = await startFakePairingService({ tag: 'p11' })
+  try {
+    const { connect, send, decode, service } = env
+    const ws = connect('10.11.0.1')
+    // 同一条连接用两个不同 deviceId 发 hello（每个都进 pending，且绑定同一 sessionId）
+    for (const deviceId of ['slot-a', 'slot-b']) {
+      send(ws, { type: 'hello', protocol: 1, deviceId })
+      await waitFor(() => decode(ws).some((m) => m.type === 'pair_required'), { label: `${deviceId} required` })
+    }
+    const idsBefore = service.listDevices().map((d) => d.deviceId).sort()
+    assert(idsBefore.includes('slot-a') && idsBefore.includes('slot-b'), '两条 pending 都在列表')
+
+    // 连接关闭：finishConnection 按 sessionId 清理该连接创建的未批准 pending
+    ws.close()
+    await waitFor(() => ws.readyState === 3, { label: '关闭占槽连接' })
+    const idsAfter = service.listDevices().map((d) => d.deviceId)
+    assertEq(idsAfter.includes('slot-a'), false, 'slot-a pending 已随连接清理')
+    assertEq(idsAfter.includes('slot-b'), false, 'slot-b pending 已随连接清理')
+
+    // 清理后槽位释放：新真实设备可正常进入配对（不会被残留槽位 RATE_LIMITED）
+    const fresh = connect('10.11.0.2')
+    send(fresh, { type: 'hello', protocol: 1, deviceId: 'slot-real' })
+    await waitFor(() => decode(fresh).some((m) => m.type === 'pair_required'), { label: '新设备配对' })
+    assertEq(service.listDevices().some((d) => d.deviceId === 'slot-real' && d.pending), true, '槽位释放后新设备可配对')
+  } finally {
+    await env.stop()
+  }
+  return '断连清理 pending ✓'
+})
+
 const result = r.toJSON()
 writeJson(`${process.cwd()}/test/accept-result-device-pairing.json`, result)
 const ok = printResult(result)
