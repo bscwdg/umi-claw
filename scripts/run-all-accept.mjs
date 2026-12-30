@@ -139,6 +139,8 @@ const ACCEPT = [
   ['device-bridge', 'test/device-bridge.accept.mjs'],
   // P3：真实配对的宿主持久化/控制器/硬件设备 UI 接线
   ['device-pairing', 'test/device-pairing.accept.mjs'],
+  // P3+：配对短认证码派生/协议协商字段/连接限流（WP-A 纯逻辑）
+  ['device-pair-code', 'test/device-pair-code.accept.mjs'],
   // P3：大肥鱼设置页「硬件设备」区（默认折叠/设置模型/宿主接线）
   ['character-hardware', 'test/character-hardware.accept.mjs'],
   // D9：契约 + 红队（C09/C10 收口；≥20 条红队表驱动）

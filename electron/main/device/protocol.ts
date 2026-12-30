@@ -15,12 +15,17 @@ export const DEVICE_MAX_FRAME_BYTES = 64 * 1024
 export const DEVICE_MAX_CONTROL_BYTES = 16 * 1024
 export const DEVICE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
 export const TURN_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
+/* 配对短认证码协商用的 base64url 随机串（16B → 22 字符，放宽到 64 兼容未来更长 nonce） */
+export const PAIR_NONCE_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
+export const PAIR_CODE_PATTERN = /^[0-9]{6}$/
+export const PAIR_CODE_TTL_SEC = 300
 
 export type DeviceState = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
 export type DeviceErrorCode =
   | 'PROTOCOL_ERROR'
   | 'AUTH_FAILED'
   | 'PAIR_PENDING'
+  | 'PAIR_CODE_MISMATCH'
   | 'BUSY'
   | 'RATE_LIMITED'
   | 'AUDIO_TOO_LONG'
@@ -53,6 +58,8 @@ export interface HelloMessage {
   name?: string
   firmware?: string
   capabilities?: string[]
+  /** 设备为本次配对协商新生成的一次性 base64url nonce（能力 pair_code_v1） */
+  pairNonce?: string
 }
 
 export interface AuthMessage {
@@ -96,12 +103,19 @@ export type DeviceToHostMessage =
 export interface PairRequiredMessage {
   type: 'pair_required'
   deviceId?: string
+  /** 宿主为本次协商生成的一次性 base64url challenge */
+  challenge?: string
+  /** 应在设备屏与宿主 UI 上核对一致的 6 位十进制码（宿主显示用；设备自行派生） */
+  code?: string
+  codeTtlSec?: number
 }
 
 export interface PairApprovedMessage {
   type: 'pair_approved'
   deviceId?: string
   token: string
+  /** 回带本次配对的 challenge，设备校验一致后才保存 token（绑定协商会话） */
+  challenge?: string
 }
 
 export interface ReadyMessage {
@@ -234,6 +248,25 @@ function requireId(value: unknown, field: string): string {
   return value
 }
 
+function requirePattern(
+  value: unknown,
+  field: string,
+  pattern: RegExp,
+  max = 64
+): string {
+  if (typeof value !== 'string' || value.length > max || !pattern.test(value)) {
+    throw new DeviceProtocolError(`${field} 非法`)
+  }
+  return value
+}
+
+function optionalBoundedInt(value: unknown, field: string, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined
+  const n = requireFiniteNumber(value, field)
+  if (!Number.isInteger(n) || n < min || n > max) throw new DeviceProtocolError(`${field} 非法`)
+  return n
+}
+
 function requireTurnId(value: unknown): string {
   if (typeof value !== 'string' || !TURN_ID_PATTERN.test(value)) {
     throw new DeviceProtocolError('turnId 非法')
@@ -277,7 +310,10 @@ export function parseDeviceMessage(raw: unknown): DeviceToHostMessage {
         ...(optionalString(value.firmware, 'firmware', 64) !== undefined
           ? { firmware: optionalString(value.firmware, 'firmware', 64) }
           : {}),
-        ...(value.capabilities !== undefined ? { capabilities: parseCapabilities(value.capabilities) } : {})
+        ...(value.capabilities !== undefined ? { capabilities: parseCapabilities(value.capabilities) } : {}),
+        ...(value.pairNonce !== undefined
+          ? { pairNonce: requirePattern(value.pairNonce, 'pairNonce', PAIR_NONCE_PATTERN, 64) }
+          : {})
       }
     case 'auth':
       return {
@@ -317,13 +353,25 @@ export function parseHostMessage(raw: unknown): HostToDeviceMessage {
     case 'pair_required':
       return {
         type: 'pair_required',
-        ...(value.deviceId !== undefined ? { deviceId: requireId(value.deviceId, 'deviceId') } : {})
+        ...(value.deviceId !== undefined ? { deviceId: requireId(value.deviceId, 'deviceId') } : {}),
+        ...(value.challenge !== undefined
+          ? { challenge: requirePattern(value.challenge, 'challenge', PAIR_NONCE_PATTERN, 64) }
+          : {}),
+        ...(value.code !== undefined
+          ? { code: requirePattern(value.code, 'code', PAIR_CODE_PATTERN, 6) }
+          : {}),
+        ...(value.codeTtlSec !== undefined
+          ? { codeTtlSec: optionalBoundedInt(value.codeTtlSec, 'codeTtlSec', 1, 3600)! }
+          : {})
       }
     case 'pair_approved':
       return {
         type: 'pair_approved',
         token: requireString(value.token, 'token', { max: 512 }),
-        ...(value.deviceId !== undefined ? { deviceId: requireId(value.deviceId, 'deviceId') } : {})
+        ...(value.deviceId !== undefined ? { deviceId: requireId(value.deviceId, 'deviceId') } : {}),
+        ...(value.challenge !== undefined
+          ? { challenge: requirePattern(value.challenge, 'challenge', PAIR_NONCE_PATTERN, 64) }
+          : {})
       }
     case 'ready':
       return {

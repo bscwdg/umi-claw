@@ -132,7 +132,7 @@
 - `turnId` 可省略（连接级错误）。
 - `code` 是稳定机器码，设备不得解析 `message` 文案；`message` 只用于展示/日志，不含供应商原文或密钥。
 - 稳定错误码：
-  - 连接/协议：`PROTOCOL_ERROR`、`AUTH_FAILED`、`PAIR_PENDING`、`BUSY`、`RATE_LIMITED`
+  - 连接/协议：`PROTOCOL_ERROR`、`AUTH_FAILED`、`PAIR_PENDING`、`PAIR_CODE_MISMATCH`、`BUSY`、`RATE_LIMITED`
   - 音频：`AUDIO_TOO_LONG`、`AUDIO_TOO_LARGE`、`AUDIO_FORMAT_UNSUPPORTED`
   - 语音：`STT_DISABLED`、`STT_NOT_READY`、`STT_FAILED`、`STT_NO_SPEECH`
   - 聊天：`CHAT_DISABLED`、`CHAT_NOT_READY`、`CHAT_FAILED`

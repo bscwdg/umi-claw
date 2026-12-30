@@ -11,6 +11,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<DeviceErrorCode>([
   'PROTOCOL_ERROR',
   'AUTH_FAILED',
   'PAIR_PENDING',
+  'PAIR_CODE_MISMATCH',
   'BUSY',
   'RATE_LIMITED',
   'AUDIO_TOO_LONG',
@@ -54,6 +55,8 @@ export function deviceErrorMessage(code: DeviceErrorCode): string {
       return '设备鉴权失败，请重新配对'
     case 'PAIR_PENDING':
       return '等待主机批准配对'
+    case 'PAIR_CODE_MISMATCH':
+      return '配对码不一致，请核对设备屏幕上的数字'
     case 'BUSY':
       return '上一轮对话尚未结束'
     case 'RATE_LIMITED':
