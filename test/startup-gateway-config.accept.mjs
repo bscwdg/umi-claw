@@ -122,9 +122,9 @@ await r.check('H4', '文档：PLAN 记录 index.ts 拆分第四刀', () => {
   assert(/第四刀/.test(plan) && /gatewayConfig\.ts/.test(plan), 'PLAN 精确记录第四刀 + 模块名')
   const agents = read('AGENTS.md')
   assert(agents.includes('1,946 行'), 'AGENTS 行数 1,946')
-  assert(agents.includes('146 套验收（ACCEPT 140') && agents.includes('141 个 `.accept.mjs`、run-all `ACCEPT` 140 项'), 'AGENTS 计数 146/140/141')
-  const readme = read('README.md')
-  assert(readme.includes('146 个 run-all 单元（accept×140'), 'README 计数 146/140')
+  // 全局套件计数（多少套/ACCEPT 多少项）随每个新套件漂移，归 AGENTS §0/§10.1 的手工基线
+  // 与 `npm run accept` 全量运行负责；本用例只锁「第四刀」这一工作包自己的文档契约，
+  // 不再冻结 146/140/141 这类历史快照（device-pairing 等套件加入后该字面量必然过期）。
   return '文档 ✓'
 })
 
