@@ -7260,6 +7260,8 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **全量验收最终结果**：第三次 `npm run accept` 后台运行结束 **exit 0：`✅ 全部 154 套验收通过（accept×148 + e2e×5 + smoke）`**（`C:\Temp\wpb-full-accept3.log`），AGENTS/README 计数基线已在 `eea2456` 刷新为 154/148。
 
+**真机语音回归已通过（2026-12-30 22:30，USB 连接电脑供电 + 设备串口全量捕获）**：按键后串口完整记录 `state=listening(22:30:34) → thinking(22:30:37) → STT: 我在测试呢。 → REPLY: （立刻坐直）原来在测试，本鱼懂了… → display emotion=开心 → state=speaking(22:30:44，持续约 6s 播放) → state=idle(22:30:50)`；宿主同轮 `[voice] provider logid=20261230223040D3AE0A27DDB3F33B1E74`（TTS 合成成功），无 TTS/音频/协议错误，用户确认**听到设备播报**。此前 22:19 首次「说话没回复」定位为重启 dev 后 OpenClaw 冷启动（feiyu Agent 91 工具，tool prep 10.5s/stream-ready 18.5s + 22s 事件循环卡顿）导致 `[character] 聊天流失败: Gateway 流式响应空闲超时`，非配对/固件缺陷；22:24/22:27/22:28/22:30 后续轮次 `run … stopReason=stop` 且 TTS provider 均成功。另验证：拔掉电脑 USB、改独立 5V 供电后设备 ping 持续 OK、17321 WS 保持 Established、NVS 配对不丢（仅换电重启的 2 次短暂 LOST）；纯外部供电下喇叭音量/功放的长期稳定性建议用正规 5V/≥2A 电源（功放瞬态电流）。
+
 **剩余可选项（不影响发布主路径）**：
-1. 真机对抗演练（fake-ws 自动化已覆盖，真机可选）：第二条同 ID 连接冒领、challenge mismatch、真机 `RATE_LIMITED` 退避、配对后按键 STT→聊天→TTS 语音回归。
+1. 真机对抗演练（fake-ws 自动化已覆盖，真机可选）：第二条同 ID 连接冒领、challenge mismatch、真机 `RATE_LIMITED` 退避；纯电池/外部供电下再做一次「不接电脑 USB」的语音外放对照（本次出声确认是在 USB 接电脑供电时）。
 2. 根目录两张硬件参考 PNG 已移到 `doc/hardware/`（未跟踪、未提交，避免擅自把二进制加入仓库），是否入库由用户决定。
