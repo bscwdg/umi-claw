@@ -7264,4 +7264,46 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 
 **剩余可选项（不影响发布主路径）**：
 1. 真机对抗演练（fake-ws 自动化已覆盖，真机可选）：第二条同 ID 连接冒领、challenge mismatch、真机 `RATE_LIMITED` 退避；纯电池/外部供电下再做一次「不接电脑 USB」的语音外放对照（本次出声确认是在 USB 接电脑供电时）。
-2. 根目录两张硬件参考 PNG 已移到 `doc/hardware/`（未跟踪、未提交，避免擅自把二进制加入仓库），是否入库由用户决定。
+2. 两张硬件参考图已整理为 `doc/hardware/hardware-layout.png` / `hardware-bom.png` 并随 README 硬件章节在提交 `4e9d9d9` 入库、推送。
+
+## 2026-12-31 · 待开新工作包交接：feiyu 设备语音入口的工具最小权限/冷启动瘦身（WP-E 候选）
+
+> 状态：**仅核查与方案，尚未改代码**。用户计划在**新会话**开独立工作包做；本节把证据/入口/约束固化，避免重新排查。属独立优化，不属已完成的 WP-A/B/C/D 配对加固。
+
+### 现象与已核实事实（2026-12-30 晚）
+
+- 设备语音真机回归时，首轮（重启 dev 宿主后）出现 `[character] 聊天流失败: Gateway 流式响应空闲超时`（`C:\Temp\umiclaw-dev2.log`，22:19），但后续 22:24/22:27/22:28/22:30 多轮 `run … ended with stopReason=stop`、TTS provider 均成功、22:30 用户确认听到播报；故首轮失败定位为**重启后冷启动慢**，非配对/固件缺陷。
+- 网关日志：`[tools] effective session tool catalog contains 91 tools (agent=feiyu); exceeds the advisory 64-tool threshold … No tools were removed.`（`data/logs/openclaw-gateway.err.log`，22:19:12）。
+- 冷启动 trace（同文件 `[agent/embedded] [trace:embedded-run]`，runId `chatcmpl_d5f4fa18-…`，session `9617e213-4cb5-4f65-a386-98c64eb83aec`）：`tool preparation completed totalMs=10510`（`base-coding-tools ~1015ms`、`openclaw-tools:session-workspace ~3067ms`、`core-plugin-tools ~4295ms`、`bundle-tools ~3873ms`），`stream-ready totalMs=18464`（含 `workspace-sandbox 1923ms`、`bootstrap-context 2317ms`），`model-dispatch totalMs=21777`；同期还有 OpenClaw 首次插件物化导致的 main-thread stall（最长 22s，`hashPluginSourceDescriptor`/`plugin-generation`）。
+
+### 91/99 工具清单的权威取数方式（新会话可复跑，只读）
+
+- 数据源：`data/config/.openclaw/agents/feiyu/agent/openclaw-agent.sqlite`（WAL 模式，用 node 内置 `node:sqlite` 以 `{ readOnly: true }` 打开；勿用占用写锁的方式）。
+- 表 `session_entry_snapshots` 中 `field='systemPromptReport'` 的 `value_json`，结构 `report.tools.entries`（核心，对象 `{name,source,sourceName,schemaChars,…}`）与 `report.tools.deferred.entries`（延迟目录）。2026-12-30 22:34 取到的当晚 session `9617e213` 快照：**核心 31 + 延迟 68 = 99 个描述符**；运行时经工具策略/渠道/去重后的 effective catalog 为日志的 **91**（日志明示「非实际发给供应商数量，Code Mode/延迟发现会暴露更少」）。
+- 当晚核心 31 个：`ls read edit write apply_patch exec process message session_project openclaw progress_card ask_user sessions_yield view_image github_read github_search tool_search tool_describe dispatch_action` + Obsidian MCP 12 个 `obsidian__create_note/get_backlinks/get_outgoing_links/get_tags/list_notes/prompts_get/prompts_list/read_note/resources_list/resources_read/search_notes/update_note`。
+- 延迟 68 个（按 sourceName 统计全 99：openclaw 内置 60、obsidian 12、feishu 12、file-transfer 4、github 2、qqbot 2，及 feiyu-sticker/talk-voice/deep-research/skill-workshop/memory-core/ollama/browser/canvas 等）：`browser canvas agents_list agents_wait automations computer conversations_* create_goal dashboard dismiss_task gateway get_goal github_* image_generate mobile_ui nodes pdf plugins portal presence screen secrets session_status sessions* show_widget skill_library skills_read skills_search subagents suggest_task terminal theme transcripts tts update_goal web_fetch deep_research feishu_* dir_fetch/dir_list/file_fetch/file_write intent node_inference qqbot_platform_api qqbot_remind skill_workshop talk_voice feiyu_send_sticker`。
+- 配置来源：`data/config/.openclaw/openclaw.json`（被 `.gitignore` 的 `/data/` 忽略，**从未入库/推送**）：`agents.entries.feiyu = { workspace=...workspace-feiyu, skills: [], memory.search.enabled=false }`（**无 tools 白名单 → 继承全局默认**）；全局启用 `plugins.entries` 大量 provider/渠道（openclaw-weixin/openclaw-qqbot/feishu/acpx/feiyu-guard/feiyu-sticker 及 alibaba/azure-speech/browser/github/…）、`mcp.servers.obsidian`（12 工具，env 内含**明文 embedding API Key**，仅本机、无 git 历史；若曾外发该文件需轮换）、`skills.entries`（byted-ark-seedream-skill/byted-web-search/today-trending）。
+
+### 问题定义（为什么值得做）
+
+1. **最小权限/物理入口攻击面**：设备是带麦克风/喇叭/按键的物理入口，语音会话却继承了 `exec`、`write`、`apply_patch`、`computer`、`screen`、`secrets`、`qqbot_platform_api`、飞书多维表/文档写操作、GitHub 发布等远超「陪聊+语音」所需工具。
+2. **冷启动装配成本**：91/99 工具目录 + 91 工具的 schema/策略/插件物化是重启后首轮语音 10–20s 级延迟与「流式空闲超时」的主要可优化项之一（另一部分是 OpenClaw 首次插件物化的一次性卡顿，后续轮次已正常）。
+
+### 候选方案（新会话先核查真实注入点，再选型；不要直接改 openclaw.json 当代码提交）
+
+- **方案 A（推荐评估）会话级/调用级工具收窄**：设备语音走宿主 `electron/main/device/voicePipeline.ts` 的 `voiceTurn` → `character/wiring.ts` 的 CharacterVoiceTurn → feiyu agent 调用链。先沿这条链确认在哪里构造 agent run / 能否传 per-run `tools` 白名单或 tool policy（OpenClaw embedded-run 的 `tool-policy` stage 已存在，见 trace `stages=tool-policy:32ms`）。目标：设备语音会话只保留对话 + `talk_voice`/`tts`（语音由宿主 DeviceSession 自己做 TTS 下行，注意可能**根本不需要 agent 侧 tts 工具**）+ 必要记忆；显式 deny `exec/write/apply_patch/computer/screen/secrets/qqbot_*/feishu_*/github_*/obsidian__写`。
+- **方案 B 专用 agent 身份**：在 `agents.entries` 新增 `feiyu-device`（独立 workspace 或复用 workspace-feiyu 的只读人格文件），配最小 tools/deny 与独立 modelPolicy；设备桥 voiceTurn 改路由到该 agent。优点是与 QQ/飞书/微信共用的 `feiyu` 完全隔离（渠道仍用全量 feiyu）；代价是要接 agent 选择/记忆/人格复用，改动面比 A 大。
+- **方案 C 全局裁剪（不推荐单独做）**：直接收窄 `agents.entries.feiyu` 会同时影响 QQ 群/飞书/微信里的大肥鱼，可能破坏 feiyu-guard 群策略、feiyu-sticker、渠道工具，违背「设备入口最小权限」的初衷；除非确认这些渠道也不需要。
+
+### 新工作包的验收/纪律要求（沿用 AGENTS §7/§12）
+
+- 先写/改 `test/*.accept.mjs`（零 npm 依赖、打真源码、注册进 `scripts/run-all-accept.mjs`）：至少断言「设备语音 run 的有效工具集合 ⊆ 白名单」「高危工具（exec/apply_patch/secrets/qqbot_platform_api/飞书写）不在设备目录」「QQ/飞书渠道的 feiyu 工具集不被误伤（若选 A，要有渠道回归）」；工具清单若只能从 sqlite/网关取，优先在纯逻辑的策略解析层做可测函数（类似 WP-A 的纯模块），避免 accept 依赖运行中的网关。
+- 类型检查 `npm run typecheck:node`（若动渲染再 web/vue）、相关 accept 套件、`npm run check:boundary`、`npm run build`；提交前派独立子代理对抗审查（scope/base SHA 冻结，AGENTS §12.5），提交信息带 `对抗审查:` 与处置结论；纯文档/测试断言与实现分提交。
+- 不要把 `data/config/.openclaw/openclaw.json`（含 Key 与本机路径）纳入提交；工具策略若要落默认配置，应落在仓库内的配置模板/代码默认值，而非用户 data 文件。
+- 可顺带评估「设备语音回合的 Gateway 流式空闲超时」是否需要放宽/预热（`[character] 聊天流失败: Gateway 流式响应空闲超时` 的超时常量位置在 character 聊天流代码，新会话用 grep 定位），但与工具最小权限拆成独立提交。
+
+### 本交接写入时的仓库/运行状态（2026-12-31 02:20）
+
+- 宿主仓 `release/5.0` 已与 `origin/release/5.0` 同步到 `4e9d9d9`（WP-A→D、测试、文档、README 硬件章、两张图均已推送），工作区干净（本交接提交后会新增 PROGRESS 改动）。
+- 固件仓 `D:\esp\projects\feiyu_device` `main` 已推 `origin/main` 到 `7914dff`（WP-D + HARDWARE 文档）。
+- 本地 dev 宿主进程（2026-12-30 21:29 启动的 electron PID 18336，设备桥 `0.0.0.0:17321`，vite 5173）在写交接时仍可能在运行；设备 `192.168.31.78` 在线。新会话若要重启 dev，注意本环境曾注入 `ELECTRON_RUN_AS_NODE=1`（用后台 pwsh 启动时需先 `Remove-Item Env:ELECTRON_RUN_AS_NODE`，否则 electron 以纯 Node 跑主进程报 `app is undefined`）；正常用户终端 `npm run dev` 无此问题。
