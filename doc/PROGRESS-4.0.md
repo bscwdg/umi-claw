@@ -7244,3 +7244,19 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 宿主侧「设备显码 ↔ 宿主同码 ↔ 码一致批准 → 定向 pair_approved(challenge) → auth ready」的 UI/IPC/后端链路与自动化断言已闭环；`scripts/device-pairing-ui-cdp.mjs` 已适配但**需在重启 dev 宿主（加载 WP-B+WP-C 新代码）+ 真机/模拟器在线时实跑一次**（当前运行的 electron PID 28184 是 09:19 旧实例）。
 - 真机端到端（含第二条同 ID 连接拿不到 token 的实测）依赖 **WP-D 固件**（`D:\esp\projects\feiyu_device` 尚无 pair_code），固件完成烧录后与 CDP 一起在 WP-D 收口。
 - 全量 `npm run accept` 在 WP-D 后批次收口统一跑（见后续记录）。
+
+## 2026-12-30 · WP-D 固件配对码 + 全量验收的既有棘轮修复
+
+**WP-D（固件仓 `D:\esp\projects\feiyu_device`，提交 `78f546d`，6 文件 +391）**：详见跨端计划 `D:\esp\projects\feiyu_device_bridge_plan.md` §19。要点：`pair_code.c/.h` 用 **PSA Crypto**（IDF v6.1 mbedTLS4 的 `mbedtls_md_hmac` 是私有 API，首编 implicit declaration 后改 `psa_mac_compute`）实现与 TS 同口径 HMAC（key=两段 22 字符 ASCII 拼接 44B，固定向量 265997）；`display.c` 内置 5×7 字模、6 位 3+3 放大 6 倍居中卡片；`feiyu_main.c` hello 带 `pairNonce`/`pair_code_v1`、解析 challenge 自算码上屏（忽略宿主 code）、`pair_approved` 用 `s_challenge_negotiated` 堵住「已协商后无/错 challenge 降级帧」（审查 P1-1）、RATE_LIMITED 按 `retryAfterSec`（30 缺省/3600 上限）退避。构建 `ninja -j4` 0 warning/error，bin 0x1df860（factory 余 6%）；烧录 COM3 `Hash verified` 未擦 NVS，串口两次 `self-test OK: 265997`，设备联网并以旧 token `state=idle`（向后兼容在跑的旧宿主）。独立子代理 `wpd-review` APPROVE-WITH-NITS 无 P0，P1-1/P2/P3 已在提交内修复并重编烧录复验。
+
+**全量 `npm run accept` 暴露并修复会话前既有的启动套件棘轮漂移（与设备改动无关，单独 test 提交）**：
+- `e85435b` `test(startup)`：`startup-gateway-config` H4 删除冻结的 146/140/141 全局套件计数快照（实测 run-all ACCEPT 148 项、磁盘 149 个 `.accept.mjs`，`db-client` 由 db-worker 串跑），保留「第四刀」PLAN/gatewayConfig 契约与 index≤2285；审查 `h4-review` APPROVE。
+- `bd4908b` `test(startup)`：`startup-app-protocol` A5、`startup-tray` T6、`startup-lifecycle` L4 的 index 行数基线 1946 → AGENTS §2 明文目标 **≤2000**（实测 index.ts 1976，余 24；设备配对 P3/WP 启动接线增长，WP-B/C 提交未改 index.ts），删除 tray/lifecycle 同类旧计数快照，保留各刀 PLAN/薄包装/顺序/行为断言；三套分别 5/5、7/7、4/4，`h4-review` 第二轮 APPROVE。
+- 这两处红在本批 WP-B/C 开工前（base `0cdbb2f`）即存在（AGENTS 计数早前已升到 147/141，但 H4/兄弟套件的字面量与 1946 行数基线未同步）；按 §9.10 改断言均单独提交并在提交信息说明。AGENTS.md/README 的手工全局计数文案（仍写 147/141、146/140）留待独立 docs 提交统一刷新，未夹带进 test 提交。
+
+**本批宿主侧最终自测**：device-pairing 12/12、device-bridge 12/12、device-protocol 6/6、device-pair-code 3/3（设备四套 33/33），character-hardware 5/5、ui.accept 62/62、startup-app-protocol 5/5、startup-tray 7/7、startup-lifecycle 4/4、startup-gateway-config 5/5；typecheck:node/web 0、typecheck:vue 42<52、boundary/style-tokens 0、`npm run build` 成功；WP-B `09a2160`、WP-C `621b1fd` 提交前 pre-commit 全过，均带独立子代理对抗审查记录（C1/C2 满足），WP-B 工作包两检（事实核对+对抗复核）见本文件上一节。
+
+**仍未完成（需人在设备侧/重启宿主，非代码可独立闭环）**：
+1. **真机新配对 happy-path 端到端**：当前 dev 宿主 PID 28184 是 09:19 的 WP-B/C 之前旧实例且占 0.0.0.0:17321；设备靠 NVS 旧 token 走旧认证。需重启 `npm run dev` 加载 WP-B/C，在设置页走「设备显 6 位码 ↔ 宿主卡片同码 → 码一致批准 → auth ready」，并真机演练第二条同 ID 连接拿不到 token / challenge mismatch / RATE_LIMITED 退避；可用 `scripts/device-pairing-ui-cdp.mjs` 做 CDP 点击回归，屏幕可读性需肉眼/照片确认。
+2. 全量 `npm run accept` 第三次运行在本记录写入时仍在后台（`C:\Temp\wpb-full-accept3.log`），startup 组已全部越过；最终全绿数字以该次结果/后续批次收口为准。
+3. 根目录两张硬件参考 PNG 已移到 `doc/hardware/`（未跟踪、未提交，避免擅自把二进制加入仓库），是否入库由用户决定。
