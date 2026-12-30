@@ -232,7 +232,7 @@ npm run typecheck:node
 npm run typecheck:web
 npm run typecheck:vue
 
-# 全量验收：146 个 run-all 单元（accept×140 + e2e×5 + smoke）
+# 全量验收：154 套（accept×148 + e2e×5 + smoke，2026-12-30 实测）
 npm run accept
 
 # 构建
