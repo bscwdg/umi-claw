@@ -639,6 +639,53 @@ await r.check('P9', 'pending 列表 TTL：过期后不返回码字段/项消失�
   return 'pending TTL/字段口径 ✓'
 })
 
+await r.check('P10', '已批准未 auth 窗口：同 ID 并发 hello 不得删除/接管原 approval（防 DoS+冒领）', async () => {
+  const env = await startFakePairingService({ tag: 'p10' })
+  try {
+    const { connect, send, decode, service } = env
+    const victim = connect('10.9.9.9')
+    send(victim, {
+      type: 'hello', protocol: 1, deviceId: 'dev-take', pairNonce: 'MDEyMzQ1Njc4OWFiY2RlZg'
+    })
+    await waitFor(() => decode(victim).some((m) => m.type === 'pair_required'), { label: 'victim required' })
+    const victimRequired = decode(victim).find((m) => m.type === 'pair_required')
+
+    assertEq(service.approvePairing('dev-take', { codeConfirmed: true }), true, '批准 canonical victim')
+    await waitFor(() => decode(victim).some((m) => m.type === 'pair_approved'), { label: 'victim approved' })
+    const victimApproved = decode(victim).find((m) => m.type === 'pair_approved')
+    assertEq(victimApproved.challenge, victimRequired.challenge, '批准绑定 victim challenge')
+
+    // victim 仍在线、尚未 auth；攻击者第二条连接发 hello（同 deviceId，不同 nonce）
+    const attacker = connect('10.9.9.10')
+    send(attacker, {
+      type: 'hello', protocol: 1, deviceId: 'dev-take', pairNonce: 'YW5vdGhlcjE2Ynl0ZXMhISEhISEhISE'
+    })
+    await waitFor(() => decode(attacker).some((m) => m.type === 'pair_required'), { label: 'attacker required' })
+
+    // 关键：原 approval 不得被并发 hello 删除——victim 持原 token 必须仍能 auth 成功
+    const beforeAuth = decode(victim).length
+    send(victim, { type: 'auth', deviceId: 'dev-take', token: victimApproved.token })
+    await waitFor(
+      () => decode(victim).slice(beforeAuth).some((m) => m.type === 'ready' || m.type === 'error'),
+      { label: 'victim auth 结果' }
+    )
+    const victimAuth = decode(victim).slice(beforeAuth)
+    assert(victimAuth.some((m) => m.type === 'ready'), '已批准的原会话不被并发 hello 破坏（auth ready）')
+    assert(!victimAuth.some((m) => m.type === 'error'), 'victim 不应收到 AUTH_FAILED（封堵接管型 DoS）')
+
+    // victim 已 paired；攻击者再尝试批准必须失败，且攻击者始终拿不到 pair_approved
+    assertEq(service.approvePairing('dev-take', { codeConfirmed: true }), false, '已 paired 后批准被拒')
+    assertEq(
+      decode(attacker).some((m) => m.type === 'pair_approved'),
+      false,
+      '攻击者连接收不到 pair_approved/token'
+    )
+  } finally {
+    await env.stop()
+  }
+  return '批准后并发 hello 不接管 ✓'
+})
+
 const result = r.toJSON()
 writeJson(`${process.cwd()}/test/accept-result-device-pairing.json`, result)
 const ok = printResult(result)
