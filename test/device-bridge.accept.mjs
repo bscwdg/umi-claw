@@ -132,7 +132,8 @@ await r.check('B1', '配对登记：token 只存哈希、待批准 5 分钟/最�
   assertEq(registry.isPending('dev-a'), false, '到期后 pending 失效')
   assertEq(registry.approve('dev-a'), null, '过期 pending 不能批准')
   assertEq(registry.registerPending('dev-a'), true, '重新登记')
-  const approved = registry.approve('dev-a')
+  // B1 是无码旧流程的登记/哈希测试，显式 legacy 批准（默认安全路径要求 confirmCode）
+  const approved = registry.approve('dev-a', { legacy: true })
   assert(Boolean(approved?.token), '批准后下发一次性 token')
   assertEq(approved.token.length >= 32, true, 'token 足够长')
   assertEq(registry.isPaired('dev-a'), false, '批准后先等设备 auth 确认')
@@ -142,7 +143,7 @@ await r.check('B1', '配对登记：token 只存哈希、待批准 5 分钟/最�
   assertEq(registry.rollbackApproval('dev-a'), true, '发送失败/取消可回滚为待批准')
   assertEq(registry.isAwaitingApproval('dev-a'), false, '回滚后不再等待确认')
   assertEq(registry.isPending('dev-a'), true, '回滚后回到待批准')
-  const approved2 = registry.approve('dev-a')
+  const approved2 = registry.approve('dev-a', { legacy: true })
   assert(Boolean(approved2?.token), '回滚后可重新批准')
   assertEq(registry.approve('dev-a'), null, '待确认状态不能重复批准')
   assertEq(registry.listPending()[0]?.approved, true, '重新批准后等待设备确认')
@@ -162,7 +163,7 @@ await r.check('B1', '配对登记：token 只存哈希、待批准 5 分钟/最�
   assertEq(dev.verify('anything-goes', 'wrong'), false, '开发 token 错误拒绝')
   const failing = new DevicePairingRegistry({ onPairedChange: () => false })
   failing.registerPending('fail-dev')
-  const failApproved = failing.approve('fail-dev')
+  const failApproved = failing.approve('fail-dev', { legacy: true })
   assertEq(failing.verify('fail-dev', failApproved.token), false, '持久化失败时拒绝确认配对')
   assertEq(failing.isPaired('fail-dev'), false, '持久化失败不落 paired')
   assertEq(failing.isAwaitingApproval('fail-dev'), true, '持久化失败保留待确认')
@@ -892,11 +893,14 @@ await r.check('B12', '真实配对：pending 元数据 → pair_approved → aut
   assertEq(pending[0].name, 'Feiyu Lab', 'pending name')
   assertEq(pending[0].firmware, '0.2.0', 'pending firmware')
 
-  const approved = registry.approve('dev-pair')
+  // B12 走旧的无码握手（hello 无 pairNonce），显式 legacy 批准并由会话定向下发
+  const approved = registry.approve('dev-pair', { legacy: true })
   assert(Boolean(approved?.token), '批准返回一次性 token')
-  assertEq(session.sendPairApproved(approved.token), true, '会话下发 pair_approved')
+  assertEq(session.sendPairApproved(approved.token, approved.challenge), true, '会话下发 pair_approved')
   const approvedMsg = t.json.find((m) => m.type === 'pair_approved')
   assertEq(approvedMsg?.token, approved.token, 'pair_approved 带 token')
+  // legacy 无码路径没有 challenge；session.sendPairApproved 第二参为 undefined 时不下发该字段
+  assertEq(approvedMsg?.challenge, undefined, 'legacy 批准不带 challenge（新协商路径才带）')
   await session.handleJson(
     JSON.stringify({ type: 'auth', deviceId: 'dev-pair', token: approved.token })
   )
