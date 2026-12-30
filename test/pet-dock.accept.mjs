@@ -2,8 +2,10 @@
 //
 // 用户 2026-12-28 的新要求（替代此前“紧凑触发条+三按钮浮层”方案 B）：
 // - 桌宠显示中：侧栏不出现任何桌宠快捷块（不再有「大肥鱼桌宠 / 显示中」这一行）；
-// - 桌宠收起后：在这里出现一个小小的大肥鱼角色，从侧栏右缘只探出一半（露出一个侧边）；
-// - 鼠标悬停（或键盘聚焦）滑出并显示「放她自由」，点击即可重新显示桌宠；
+// - 桌宠收起后：侧栏底部右侧浮出一个小小的大肥鱼角色，不再额外占一行（避免空条带遮挡）；
+// 用户 2026-12-31 反馈：收起态仍被裁切/遮挡，且点击后侧栏高度会跳；因此改为
+// 子绝父相（footer 相对/入口绝对，bottom:100%），立绘完整显示并放大到 56px，显示/收起高度不变；
+// - 鼠标悬停（或键盘聚焦）滑出并显示「出去玩玩」，点击即可重新显示桌宠；
 // - 不依赖 JS 悬停状态/Teleport/计时器，纯 CSS :hover/:focus-visible 控制滑出与提示。
 //
 // 本脚本锁静态结构/样式/接线；真实 hover 滑出与点击显示由 dev 真机 CDP 复核。
@@ -69,18 +71,18 @@ await suite.check('D1', '显示时侧栏无桌宠入口；仅收起后渲染 .pe
   )
   assert(
     !templateNoComments.includes('<Teleport to="body">'),
-    '不再需要 Teleport 逃生侧栏裁剪（小角色本来就要被侧栏裁出「露出侧边」效果）'
+    '不再需要 Teleport（入口浮在 footer 上方，不再靠侧栏裁剪露出侧边）'
   )
   return '显示隐藏与结构 ✓'
 })
 
-await suite.check('D2', '小角色放大：按钮挂 .btn/.btn-lg、立绘用大肥鱼 portrait、可访问名称「放她自由」', () => {
+await suite.check('D2', '小角色放大：按钮挂 .btn/.btn-lg、立绘用大肥鱼 portrait、可访问名称「出去玩玩」', () => {
   assert(dockBlock.includes('class="btn btn-lg pet-dock-trigger"'), '入口按钮挂全局 btn + btn-lg（放大一档，不裸造按钮类）')
   assert(dockBlock.includes('type="button"'), '按钮类型明确')
-  assert(dockBlock.includes('aria-label="放她自由：显示大肥鱼桌宠"'), '可访问名称说明点击会显示桌宠')
+  assert(dockBlock.includes('aria-label="出去玩玩：显示大肥鱼桌宠"'), '可访问名称说明点击会显示桌宠')
   assert(
-    /<span class="pet-dock-tip" aria-hidden="true">放她自由<\/span>/.test(dockBlock),
-    '悬停滑出的提示文字是「放她自由」'
+    /<span class="pet-dock-tip" aria-hidden="true">出去玩玩<\/span>/.test(dockBlock),
+    '悬停滑出的提示文字是「出去玩玩」'
   )
   assert(
     /<img[^>]*class="pet-dock-portrait"[^>]*:src="PET_PORTRAIT_URL"[^>]*alt=""[^>]*draggable="false"/.test(
@@ -101,33 +103,49 @@ await suite.check('D2', '小角色放大：按钮挂 .btn/.btn-lg、立绘用大
   return '按钮/立绘/文案 ✓'
 })
 
-await suite.check('D3', '放大后悬停/聚焦滑出：立绘 2x、提示更大、悬停不出现底盒（透明），token 合规', () => {
+await suite.check('D3', '显示/收起不改变侧栏高度：入口「子绝父相」浮在 footer 上方，立绘更大、提示更小、悬停无底盒', () => {
   const dock = ruleBody(cssNoComments, '.pet-dock {')
   const trigger = ruleBody(cssNoComments, '.pet-dock-trigger {')
   const tip = ruleBody(cssNoComments, '.pet-dock-tip {')
   const portrait = ruleBody(cssNoComments, '.pet-dock-portrait {')
+  const footer = ruleBody(cssNoComments, '.sidebar-footer {')
   assert(
     /display:\s*flex;/.test(dock) &&
       /justify-content:\s*flex-end;/.test(dock) &&
-      /overflow:\s*hidden;/.test(dock),
-    '.pet-dock 右对齐并裁切（右侧露出小角色的一部分，形成「侧边」）'
+      /position:\s*absolute;/.test(dock) &&
+      /right:\s*0;/.test(dock) &&
+      /bottom:\s*100%;/.test(dock),
+    '.pet-dock 绝对定位在 footer 上方右侧（脱离文档流，不再作为 flex 行占位）'
   )
   assert(
-    !/border/.test(dock) && !/padding/.test(dock),
-    '.pet-dock 不再有边框/内边距（去掉围住角色的条带/盒子；底部仍由 footer 分隔线收口）'
+    !/border/.test(dock) && !/padding/.test(dock) && !/overflow:\s*hidden/.test(dock),
+    '.pet-dock 无边框/内边距、不再裁切立绘（2026-12-31 取消旧「探出半侧」契约）'
   )
   assert(
-    /transform:\s*translateX\(var\(--space-8\)\)/.test(trigger) &&
+    /height:\s*auto;/.test(trigger) &&
+      /padding:\s*0;/.test(trigger) &&
       /background:\s*transparent;/.test(trigger) &&
       /border-color:\s*transparent;/.test(trigger),
-    'rest 状态向右探出一截（translateX space-8，放大后仍只露侧边）且无按钮底色/边框'
+    'rest 状态按钮贴合立绘（height auto / padding 0）且无按钮底色/边框'
+  )
+  assert(!/transform:/.test(trigger), '不再用 translateX 把立绘推出侧栏外（避免被裁切）')
+  assert(
+    /position:\s*relative;/.test(footer) &&
+      !/min-height/.test(footer) &&
+      !/padding-right/.test(footer) &&
+      !/flex-direction/.test(footer),
+    'footer 自身尺寸/排版不依赖桌宠入口（父子相对定位，显示/收起高度不变）'
+  )
+  assert(
+    !cssNoComments.includes('.sidebar-footer:has(.pet-dock)'),
+    '不再用 :has(.pet-dock) 在入口出现时改 footer 高度/内边距'
   )
   const hoverRule = ruleBody(cssNoComments, '.pet-dock:hover .pet-dock-trigger')
   assert(
-    /\.pet-dock:hover \.pet-dock-trigger,\s*\.pet-dock-trigger:focus-visible\s*\{[^}]*gap:\s*var\(--space-2\);[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;[^}]*transform:\s*translateX\(0\);/s.test(
+    /\.pet-dock:hover \.pet-dock-trigger,\s*\.pet-dock-trigger:focus-visible\s*\{[^}]*gap:\s*var\(--space-2\);[^}]*background:\s*transparent;[^}]*border-color:\s*transparent;/s.test(
       cssNoComments
     ),
-    '悬停或键盘聚焦时滑回原位、保持透明（无底盒）并留出更大间距'
+    '悬停或键盘聚焦时保持透明（无底盒）并留出更大间距'
   )
   assert(
     /background:\s*transparent;/.test(hoverRule) &&
@@ -140,28 +158,28 @@ await suite.check('D3', '放大后悬停/聚焦滑出：立绘 2x、提示更大
     '提示默认收起（max-width:0 + opacity:0）占位为 0，不挤压侧栏'
   )
   assert(
-    /\.pet-dock:hover \.pet-dock-tip,\s*\.pet-dock-trigger:focus-visible \.pet-dock-tip\s*\{[^}]*max-width:\s*96px;[^}]*opacity:\s*1;/s.test(
+    /\.pet-dock:hover \.pet-dock-tip,\s*\.pet-dock-trigger:focus-visible \.pet-dock-tip\s*\{[^}]*max-width:\s*60px;[^}]*opacity:\s*1;/s.test(
       cssNoComments
     ),
-    '悬停/聚焦时提示滑出显示（max-width 96px + opacity 1）'
+    '悬停/聚焦时提示滑出显示（max-width 60px + opacity 1）'
   )
   assert(
-    /width:\s*40px;/.test(portrait) && /height:\s*40px;/.test(portrait) && /object-fit:\s*contain;/.test(portrait),
-    '小角色立绘放大到 40px（约 2x）并保持比例'
+    /width:\s*56px;/.test(portrait) && /height:\s*56px;/.test(portrait) && /object-fit:\s*contain;/.test(portrait),
+    '小角色立绘放大到 56px 并保持比例'
   )
   assert(!/font-size:/.test(trigger) && !/line-height:/.test(trigger), '不重写按钮字号/行高（U38 语义）')
   assert(!/\.pet-quick/.test(cssNoComments), '旧 .pet-quick* 样式已清理')
   assert(!/\.popover[.\s]/.test(cssNoComments), '不覆写全局 .popover 类')
   assert(!/\sstyle="/.test(dockBlock), '无静态 inline style')
   assert(
-    /font-size:\s*var\(--text-base\);/.test(tip) && /color:\s*var\(--text-primary\);/.test(tip),
-    '「放她自由」文字用正常 14px（--text-base）并走主题 token，不再放大'
+    /font-size:\s*var\(--text-xs\);/.test(tip) && /color:\s*var\(--text-primary\);/.test(tip),
+    '「出去玩玩」文字用更小的 12px（--text-xs）并走主题 token'
   )
   assert(
     !/background:/.test(tip) && !/border/.test(tip),
     '提示文字本身无背景/边框（不再出现盒子）'
   )
-  return '滑出/裁切/样式 ✓'
+  return '高度不变/样式 ✓'
 })
 
 await suite.check('D4', '接线与保持：显示/收起逻辑复用、可见性仍从设置同步、旧浮层文件已删除、页面/桌宠窗仍可收起', () => {

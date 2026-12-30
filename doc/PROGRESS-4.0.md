@@ -7307,3 +7307,11 @@ getter，与改前逐字一致。断言：content C3c（含 null/`{}` 三态）/
 - 宿主仓 `release/5.0` 已与 `origin/release/5.0` 同步到 `4e9d9d9`（WP-A→D、测试、文档、README 硬件章、两张图均已推送），工作区干净（本交接提交后会新增 PROGRESS 改动）。
 - 固件仓 `D:\esp\projects\feiyu_device` `main` 已推 `origin/main` 到 `7914dff`（WP-D + HARDWARE 文档）。
 - 本地 dev 宿主进程（2026-12-30 21:29 启动的 electron PID 18336，设备桥 `0.0.0.0:17321`，vite 5173）在写交接时仍可能在运行；设备 `192.168.31.78` 在线。新会话若要重启 dev，注意本环境曾注入 `ELECTRON_RUN_AS_NODE=1`（用后台 pwsh 启动时需先 `Remove-Item Env:ELECTRON_RUN_AS_NODE`，否则 electron 以纯 Node 跑主进程报 `app is undefined`）；正常用户终端 `npm run dev` 无此问题。
+
+## 2026-12-31 · 大肥鱼页折叠/隐私置顶 + 侧栏桌宠入口微调 + 设备桥连接地址显示局域网 IP
+
+- 大肥鱼页 CharacterPage 19 张卡 + 详细设置 + 硬件设备共 21 张，仅「当前状态」「首启三问」默认展开；其余全部默认折叠；「隐私与安全」移到页面第一张卡并默认折叠，年龄确认（同意状态）收在卡内。
+- 侧栏收起态桌宠：文案「放她自由」改为「出去玩玩」并缩小到 `--text-xs`（12px）；入口采用「子绝父相」——footer 相对定位、入口绝对定位（`bottom:100%`）浮在 footer 上方右侧，脱离文档流，显示/收起都不改变侧栏 footer 高度（消除空条带与点击后高度跳动），立绘 40px → 56px。用户 2026-12-31 反馈「仍有遮挡」，因此取消旧 2026-12-28「从右缘探出半侧」契约（移除 `translateX`/`overflow:hidden` 裁切），改为完整显示立绘。已知边界：入口浮在 footer 上方会覆盖 `.nav` 右下角约 42px（不改变 footer 高度，nav 仍可滚动）。
+- 设备桥状态：不再展示 `0.0.0.0（请用电脑局域网 IP 连接）` 占位；`host=0.0.0.0` 时枚举本机非回环 IPv4（过滤 IPv6/169.254/虚拟网卡，真实网卡优先、去重、私网优先；仅无真实网卡时用虚拟网卡兜底）显示 `<ip>:<port>`；未运行时不再展示连接地址/提示；仅运行且回环监听时明确提示设备连不上。
+- 断言同步：`test/ui.accept.mjs` U28（隐私第一张卡/年龄确认在卡内/17 张折叠/仅 2 张展开）、`test/character-appearance.accept.mjs` A36、`test/character-hardware.accept.mjs` H2/H2b/H2c/H5、`test/pet-dock.accept.mjs` D2/D3。
+- 自测：typecheck:node/web/vue、check:boundary、npm run build 通过；相关套件 ui 62/62、character-appearance 38/38、character-hardware 7/7、pet-dock 4/4、device-bridge 12/12、device-pairing 12/12、style-tokens 11/11 全过（未跑全量 accept）。

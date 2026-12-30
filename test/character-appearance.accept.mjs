@@ -2667,7 +2667,7 @@ await r.check('A35', '桌宠互动联动：页面/侧栏动作事件触发桌宠
   return '互动联动/去重 ✓'
 })
 
-await r.check('A36', '大肥鱼页/侧栏桌宠：显示态隐藏入口、收起态侧边小角色（放她自由）接线', () => {
+await r.check('A36', '大肥鱼页/侧栏桌宠：显示态隐藏入口、收起态侧边小角色（出去玩玩）接线', () => {
   const page = readFileSync(join(repoRoot, 'src', 'character', 'CharacterPage.vue'), 'utf8')
   const app = readFileSync(join(repoRoot, 'src', 'App.vue'), 'utf8')
   assert(
@@ -2691,7 +2691,7 @@ await r.check('A36', '大肥鱼页/侧栏桌宠：显示态隐藏入口、收起
   )
   assert(page.includes("source: 'page'"), '大肥鱼页互动携带 page 来源')
   const statusIdx = page.indexOf('<CollapsibleCard title="当前状态">')
-  const interactIdx = page.indexOf('<CollapsibleCard title="互动">')
+  const interactIdx = page.indexOf('<CollapsibleCard title="互动" default-collapsed>')
   const firstRunIdx = page.indexOf('<CollapsibleCard title="首启三问">')
   assert(
     statusIdx >= 0 && interactIdx > statusIdx && interactIdx < firstRunIdx,
@@ -2706,9 +2706,9 @@ await r.check('A36', '大肥鱼页/侧栏桌宠：显示态隐藏入口、收起
       app.includes('toggleCharacterPetVisible') &&
       app.includes('@click="toggleCharacterPetVisible"') &&
       app.includes('class="pet-dock"') &&
-      app.includes('放她自由') &&
+      app.includes('出去玩玩') &&
       app.includes('PET_PORTRAIT_URL'),
-    '侧栏桌宠入口：仅收起时显示侧边小角色（放她自由），显示时整块隐藏'
+    '侧栏桌宠入口：仅收起时显示侧边小角色（出去玩玩），显示时整块隐藏'
   )
   assert(
     !app.includes('quickCharacterInteract') &&

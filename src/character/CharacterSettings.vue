@@ -1,5 +1,5 @@
 <template>
-  <CollapsibleCard title="详细设置" card-class="settings">
+  <CollapsibleCard title="详细设置" default-collapsed card-class="settings">
     <p class="hint">
       这里改的是她自己的行为参数（对应 <code>fish:v2:settings</code>）。保存后立即生效；称呼/关系模式在「首启三问」也能改。
     </p>

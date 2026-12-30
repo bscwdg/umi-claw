@@ -1938,17 +1938,37 @@ await r.check('U28', '大肥鱼页面所有卡片统一接入 CollapsibleCard', 
     settingsSrc.includes("import CollapsibleCard from '@/views/components/CollapsibleCard.vue'"),
     '详细设置必须复用公共组件'
   )
-  // character-pack（task-4；5.1 顶部归档入口）：第 18 张「大肥鱼归档」卡，位于「当前状态」之前；
-  // 导入前必须先预览、按分类勾选。default-collapsed 由 2 张扩到 4 张：人格/备份属「高级单项导入」，
-  // 主入口收敛到顶部归档卡后默认折叠（5.1 用户确认；非放宽，是入口收敛的显式契约变更）。
-  // D6：新增「今日用量」卡（第 19 张；默认折叠），其余卡片契约不变
+  // 角色页默认只展开「当前状态」「首启三问」；其余卡片全部默认折叠（含详细设置/硬件设备）。
+  // 2026-12-31 用户要求：隐私与安全置顶并默认折叠（同意/年龄确认状态收在卡内）。
+  // character-pack（task-4；5.1 顶部归档入口）：归档卡在当前状态之前，导入前必须先预览、按分类勾选。
+  // D6：新增「今日用量」卡（第 19 张；默认折叠）。
   assertEq((pageSrc.match(/<CollapsibleCard/g) || []).length, 19, '角色页 19 张卡片全部替换')
   assert(!/<section class="card">/.test(pageSrc), '角色页不得残留未折叠的普通卡片')
   assert(
-    pageSrc.indexOf('<CollapsibleCard title="大肥鱼归档">') >= 0 &&
-      pageSrc.indexOf('<CollapsibleCard title="大肥鱼归档">') <
+    pageSrc.indexOf('<CollapsibleCard title="隐私与安全" default-collapsed>') >= 0 &&
+      pageSrc.indexOf('<CollapsibleCard title="隐私与安全" default-collapsed>') <
+        pageSrc.indexOf('<CollapsibleCard title="大肥鱼归档" default-collapsed>'),
+    '隐私与安全卡置顶（归档卡之前）并默认折叠'
+  )
+  assertEq(
+    pageSrc.match(/<CollapsibleCard title="([^"]+)"/)?.[1],
+    '隐私与安全',
+    '隐私与安全必须是页面第一张卡'
+  )
+  {
+    const start = pageSrc.indexOf('<CollapsibleCard title="隐私与安全" default-collapsed>')
+    const end = pageSrc.indexOf('<CollapsibleCard', start + 1)
+    const privacyBlock = pageSrc.slice(start, end)
+    assert(
+      privacyBlock.includes('v-model="ageConfirmed"') && privacyBlock.includes('我已满 18 岁'),
+      '年龄确认（同意状态）必须在隐私与安全卡内'
+    )
+  }
+  assert(
+    pageSrc.indexOf('<CollapsibleCard title="大肥鱼归档" default-collapsed>') >= 0 &&
+      pageSrc.indexOf('<CollapsibleCard title="大肥鱼归档" default-collapsed>') <
         pageSrc.indexOf('<CollapsibleCard title="当前状态">'),
-    '归档卡必须在页面顶部（当前状态之前）'
+    '归档卡位于当前状态之前'
   )
   assert(pageSrc.includes('openArchivePreview(\'zip\')'), '归档卡提供 zip 导入入口')
   assert(pageSrc.includes('openArchivePreview(\'folder\')'), '归档卡提供文件夹导入入口')
@@ -1980,11 +2000,23 @@ await r.check('U28', '大肥鱼页面所有卡片统一接入 CollapsibleCard', 
     /<CollapsibleCard title="备份" default-collapsed>/.test(pageSrc),
     '备份默认折叠'
   )
-  // D6：「今日用量」也默认折叠 → 允许五张
-  assertEq((pageSrc.match(/\sdefault-collapsed(?=>)/g) || []).length, 5, '只允许指定的五张卡片默认折叠')
-  assert(!settingsSrc.includes('default-collapsed'), '详细设置卡片保持默认展开')
+  assertEq(
+    (pageSrc.match(/\sdefault-collapsed(?=>)/g) || []).length,
+    17,
+    '19 张卡片中除「当前状态」「首启三问」外全部默认折叠'
+  )
+  const cardHeads = [...pageSrc.matchAll(/<CollapsibleCard title="([^"]+)"([^>]*)>/g)]
+  assertEq(cardHeads.length, 19, '解析到 19 张卡片')
+  assertDeepEq(
+    cardHeads.filter((m) => !/default-collapsed/.test(m[2])).map((m) => m[1]),
+    ['当前状态', '首启三问'],
+    '只有「当前状态」「首启三问」默认展开'
+  )
+  assert(
+    /<CollapsibleCard title="详细设置" default-collapsed card-class="settings">/.test(settingsSrc),
+    '详细设置卡片默认折叠'
+  )
   assert(settingsSrc.includes(':deep(.collapsible-body)'), '详细设置保持原有 8px 标题间距')
-  assert(/<CollapsibleCard title="详细设置" card-class="settings">/.test(settingsSrc), '详细设置卡片保留 settings 样式类')
 
   // 真挂载：验证 defaultCollapsed、点击切换、aria 关联与 v-show 保留 slot 节点
   const bundle = compileVuePage('test/fixtures/CollapsibleCardHarness.vue', 'ui-collapsible-card', {

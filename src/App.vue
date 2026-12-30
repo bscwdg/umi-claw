@@ -82,29 +82,28 @@
           </template>
         </nav>
 
-        <!-- 桌宠收起后的侧边小角色：显示中整块不渲染；收起后只从侧栏右缘探出小半，
-             鼠标悬停/键盘聚焦滑出「放她自由」，点击即可重新显示桌宠 -->
-        <div
-          v-if="characterNavKnown && characterNavEnabled && !characterPetVisible"
-          class="pet-dock"
-        >
-          <button
-            type="button"
-            class="btn btn-lg pet-dock-trigger"
-            aria-label="放她自由：显示大肥鱼桌宠"
-            :disabled="characterQuickBusy"
-            @click="toggleCharacterPetVisible"
-          >
-            <span class="pet-dock-tip" aria-hidden="true">放她自由</span>
-            <img class="pet-dock-portrait" :src="PET_PORTRAIT_URL" alt="" draggable="false" />
-          </button>
-        </div>
-
         <!-- 底部信息 -->
         <div class="sidebar-footer">
           <div class="text-sm text-muted">v{{ version }}</div>
           <div v-if="clawStore.uptime" class="text-sm text-muted">
             运行 {{ clawStore.uptime }}
+          </div>
+          <!-- 桌宠收起后的侧边小角色：显示中整块不渲染；收起后浮在侧栏底部右侧，
+               鼠标悬停/键盘聚焦滑出「出去玩玩」，点击即可重新显示桌宠 -->
+          <div
+            v-if="characterNavKnown && characterNavEnabled && !characterPetVisible"
+            class="pet-dock"
+          >
+            <button
+              type="button"
+              class="btn btn-lg pet-dock-trigger"
+              aria-label="出去玩玩：显示大肥鱼桌宠"
+              :disabled="characterQuickBusy"
+              @click="toggleCharacterPetVisible"
+            >
+              <span class="pet-dock-tip" aria-hidden="true">出去玩玩</span>
+              <img class="pet-dock-portrait" :src="PET_PORTRAIT_URL" alt="" draggable="false" />
+            </button>
           </div>
         </div>
       </aside>
@@ -850,28 +849,36 @@ async function onAgreementAgreed(): Promise<void> {
 }
 
 .sidebar-footer {
+  position: relative;
   padding-top: var(--space-2);
   border-top: 1px solid var(--border-muted);
   display: flex;
   justify-content: space-between;
+  align-items: flex-end;
+  gap: var(--space-2);
 }
 
-/* 桌宠收起后的侧边小角色：显示中整块不渲染；收起时从侧栏右缘探出小半，
-   悬停/键盘聚焦滑出并显示「放她自由」，点击显示桌宠。 */
+/* 桌宠收起后的侧边小角色：显示中整块不渲染；收起时「子绝父相」——
+   footer 相对定位、入口绝对定位浮在 footer 上方右侧，脱离文档流，
+   显示/收起都不改变 footer 高度。悬停/键盘聚焦滑出并显示「出去玩玩」，点击显示桌宠。 */
 .pet-dock {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  z-index: 1;
   display: flex;
   justify-content: flex-end;
-  align-items: center;
-  overflow: hidden;
+  align-items: flex-end;
 }
 
 .pet-dock-trigger {
   gap: 0;
+  height: auto;
+  min-height: 0;
+  padding: 0;
   background: transparent;
   border-color: transparent;
-  transform: translateX(var(--space-8));
   transition:
-    transform var(--duration-normal) var(--ease-out),
     gap var(--duration-fast) var(--ease-out);
 }
 
@@ -880,7 +887,6 @@ async function onAgreementAgreed(): Promise<void> {
   gap: var(--space-2);
   background: transparent;
   border-color: transparent;
-  transform: translateX(0);
 }
 
 .pet-dock-tip {
@@ -888,7 +894,7 @@ async function onAgreementAgreed(): Promise<void> {
   opacity: 0;
   overflow: hidden;
   white-space: nowrap;
-  font-size: var(--text-base);
+  font-size: var(--text-xs);
   color: var(--text-primary);
   transition:
     max-width var(--duration-normal) var(--ease-out),
@@ -897,14 +903,14 @@ async function onAgreementAgreed(): Promise<void> {
 
 .pet-dock:hover .pet-dock-tip,
 .pet-dock-trigger:focus-visible .pet-dock-tip {
-  max-width: 96px;
+  max-width: 60px;
   opacity: 1;
 }
 
 .pet-dock-portrait {
   display: block;
-  width: 40px;
-  height: 40px;
+  width: 56px;
+  height: 56px;
   object-fit: contain;
   flex-shrink: 0;
   pointer-events: none;

@@ -17,10 +17,15 @@ const bridgeConfigMod = await import(
 const controllerMod = await import(
   pathToFileURL(bundleEntry('electron/main/device/bridgeController.ts', 'character-hardware-bridge-controller.mjs')).href
 )
+const lanMod = await import(
+  pathToFileURL(bundleEntry('electron/main/device/lanAddress.ts', 'character-hardware-lan-address.mjs')).href
+)
 
 const { CHARACTER_CHANNELS, DEFAULT_CHARACTER_SETTINGS, mergeCharacterSettings } = typesMod
-const { DEFAULT_DEVICE_BRIDGE_SETTINGS, normalizeDeviceBridgeSettings } = bridgeConfigMod
+const { DEFAULT_DEVICE_BRIDGE_SETTINGS, normalizeDeviceBridgeSettings, describeDeviceBridgeAddress } =
+  bridgeConfigMod
 const { createDeviceBridgeController } = controllerMod
+const { listLanAddresses, privateIPv4Rank, isVirtualInterfaceName } = lanMod
 const r = new Recorder('character-hardware')
 
 await r.check('H1', '设备桥设置默认关闭、合并/夹紧/坏端口回退', () => {
@@ -62,6 +67,11 @@ await r.check('H2', '硬件设备 UI：默认折叠、开关/局域网/端口、
   assert(component.includes('允许局域网连接'), '局域网开关')
   assert(component.includes('监听端口'), '端口输入')
   assert(component.includes('设备桥状态：'), '状态展示')
+  assert(component.includes('连接地址：'), '连接地址展示')
+  assert(component.includes('addressText'), '状态行用真实连接地址（0.0.0.0 时替换为局域网 IP）')
+  assert(component.includes('describeDeviceBridgeAddress'), '连接地址/提示走可验收的纯函数')
+  assert(/v-if="addressText"/.test(component), '未运行（无连接地址）时不拼出空地址')
+  assert(!component.includes('0.0.0.0（请用电脑局域网 IP 连接）'), '不再展示看不懂的 0.0.0.0 占位地址')
   assert(component.includes('已连接'), '连接数展示')
   assert(component.includes('刷新状态'), '刷新按钮')
   assert(component.includes("emit('save'"), '保存事件')
@@ -73,6 +83,93 @@ await r.check('H2', '硬件设备 UI：默认折叠、开关/局域网/端口、
   assert(page.includes('@save="saveHardwareSettings"'), '保存硬件设置')
   assert(page.includes('window.api.character.device.status()'), '读取设备桥状态')
   return 'UI 接线 ✓'
+})
+
+await r.check('H2b', '局域网 IP 枚举：过滤回环/IPv6/链路本地/虚拟网卡并去重，真实网卡私网优先', () => {
+  assertEq(privateIPv4Rank('192.168.31.63'), 0, '192.168 优先')
+  assertEq(privateIPv4Rank('10.0.0.8'), 1, '10 次之')
+  assertEq(privateIPv4Rank('172.20.1.5'), 2, '172.16-31 再次')
+  assertEq(privateIPv4Rank('203.0.113.9'), 3, '公网地址最后')
+  assertEq(isVirtualInterfaceName('vEthernet (WSL)'), true, 'WSL 虚拟网卡识别')
+  assertEq(isVirtualInterfaceName('VMware Network Adapter VMnet8'), true, 'VMware 虚拟网卡识别')
+  assertEq(isVirtualInterfaceName('WLAN'), false, 'Wi-Fi 不是虚拟网卡')
+  assertEq(isVirtualInterfaceName('以太网'), false, '以太网不是虚拟网卡')
+  const list = listLanAddresses({
+    loop: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+    'vEthernet (WSL)': [{ family: 'IPv4', internal: false, address: '172.20.1.5' }],
+    'VMware Network Adapter VMnet1': [
+      { family: 'IPv4', internal: false, address: '172.20.1.5' },
+      { family: 'IPv4', internal: false, address: '192.168.56.1' }
+    ],
+    WLAN: [
+      { family: 'IPv4', internal: false, address: '192.168.31.63' },
+      { family: 'IPv4', internal: false, address: '192.168.31.63' },
+      { family: 'IPv4', internal: false, address: '169.254.10.2' },
+      { family: 'IPv6', internal: false, address: 'fe80::1' }
+    ],
+    以太网: [{ family: 4, internal: false, address: '10.0.0.8' }],
+    wan: [{ family: 'IPv4', internal: false, address: '203.0.113.9' }]
+  })
+  assertEq(
+    list.join(','),
+    '192.168.31.63,10.0.0.8,203.0.113.9',
+    '真实网卡保留、虚拟网卡不混入，非回环 IPv4 去重且私网优先'
+  )
+  assertEq(
+    listLanAddresses({
+      'VMware Network Adapter VMnet8': [{ family: 'IPv4', internal: false, address: '192.168.126.1' }]
+    }).join(','),
+    '192.168.126.1',
+    '只有虚拟网卡时兜底展示，不返回空列表'
+  )
+  return '局域网 IP 枚举 ✓'
+})
+
+await r.check('H2c', '设备桥连接地址/提示：运行中 0.0.0.0 展示局域网 IP；未运行不提示连接', () => {
+  const base = {
+    available: true,
+    running: true,
+    host: '0.0.0.0',
+    port: 17321,
+    lanAddresses: ['192.168.31.63'],
+    connections: 0,
+    envOverride: false,
+    devTokenConfigured: true,
+    settingsEnabled: true,
+    bindLan: true
+  }
+  const running = describeDeviceBridgeAddress(base)
+  assertEq(running.text, '192.168.31.63:17321', '0.0.0.0 替换为真实局域网 IP:端口')
+  assert(running.hint.includes('同一局域网'), '提示设备连接局域网地址')
+  assertEq(
+    describeDeviceBridgeAddress({ ...base, lanAddresses: [] }).text,
+    '未检测到局域网 IP',
+    '没有有效局域网地址时给出明确文案'
+  )
+  assertEq(
+    describeDeviceBridgeAddress({ ...base, lanAddresses: undefined }).text,
+    '未检测到局域网 IP',
+    '旧 main 无 lanAddresses 字段时安全降级'
+  )
+  assertEq(
+    describeDeviceBridgeAddress({ ...base, running: false }).text,
+    '',
+    '未运行时不再展示连接地址'
+  )
+  assertEq(
+    describeDeviceBridgeAddress({ ...base, running: false }).hint,
+    '',
+    '未运行时不再提示「设备请连接」'
+  )
+  const loopback = describeDeviceBridgeAddress({ ...base, host: '127.0.0.1', lanAddresses: [] })
+  assertEq(loopback.text, '127.0.0.1:17321', '回环监听展示本机地址')
+  assert(loopback.hint.includes('设备连不上'), '回环监听明确提示设备连不上')
+  assertEq(
+    describeDeviceBridgeAddress({ ...base, host: '192.168.1.20', lanAddresses: [] }).text,
+    '192.168.1.20:17321',
+    '显式局域网 host 直接展示'
+  )
+  return '地址/提示口径 ✓'
 })
 
 await r.check('H3', 'preload/IPC 通道：character:device:status + 设置保存后同步设备桥', () => {
@@ -148,6 +245,7 @@ await r.check('H5', '设备桥控制器：默认关闭/设置启停/角色门控
     env: { UMI_DEVICE_BRIDGE_DEV_TOKEN: 'tok' },
     isPackaged: false,
     isCharacterEnabled: () => true,
+    listLanAddresses: () => ['192.168.31.63'],
     createService: makeFactory().createService,
     ...extra
   })
@@ -163,6 +261,7 @@ await r.check('H5', '设备桥控制器：默认关闭/设置启停/角色门控
   assertEq(f1.created[0].opts.host, '127.0.0.1', '默认回环')
   assertEq(f1.created[0].opts.port, 17321, '端口传给服务')
   assertEq(c1.status().running, true, '状态运行')
+  assertEq(c1.status().lanAddresses.join(','), '192.168.31.63', '状态携带局域网可连接地址')
   await c1.applySettings({ enabled: true, bindLan: true, port: 18000 })
   assertEq(f1.created.length, 2, 'host/port 变化时重启')
   assertEq(f1.created[0].running, false, '旧服务已停')

@@ -4,10 +4,13 @@
       <p class="hint hardware-line">
         设备桥状态：<strong class="hardware-state">{{ runningLabel }}</strong>
         <template v-if="status">
-          · {{ displayHost }}:{{ status.port }}
+          <template v-if="addressText">
+            · 连接地址：<code class="hardware-address">{{ addressText }}</code>
+          </template>
           · 已连接 {{ status.connections }} 台
         </template>
       </p>
+      <p v-if="addressHint" class="hint">{{ addressHint }}</p>
       <p v-if="reasonText" class="hint">{{ reasonText }}</p>
       <p v-if="status && !status.running" class="hint">
         设备桥未运行，无法读取或管理配对设备；开启并保存后再查看。
@@ -144,9 +147,10 @@
 import { computed, reactive, ref, watch } from 'vue'
 import CollapsibleCard from '@/views/components/CollapsibleCard.vue'
 import type { CharacterSettings, CharacterSettingsPatch } from '../../electron/main/character/types'
-import type {
-  DeviceBridgeDeviceView,
-  DeviceBridgeStatus
+import {
+  describeDeviceBridgeAddress,
+  type DeviceBridgeDeviceView,
+  type DeviceBridgeStatus
 } from '../../electron/main/device/bridgeConfig'
 import { formatPairCodeForDisplay } from '../../electron/main/device/pairCodeFormat'
 
@@ -188,10 +192,9 @@ const runningLabel = computed(() => {
   return props.status.running ? '运行中' : '未运行'
 })
 
-const displayHost = computed(() => {
-  const host = props.status?.host ?? ''
-  return host === '0.0.0.0' ? '0.0.0.0（请用电脑局域网 IP 连接）' : host
-})
+const addressView = computed(() => describeDeviceBridgeAddress(props.status))
+const addressText = computed(() => addressView.value.text)
+const addressHint = computed(() => addressView.value.hint)
 
 const pendingDevices = computed(() => props.devices.filter((device) => device.pending))
 const pairedDevices = computed(() => props.devices.filter((device) => device.paired))
@@ -254,6 +257,10 @@ defineExpose({ markSaved })
 }
 .hardware-state {
   font-weight: 600;
+}
+.hardware-address {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 .hardware-body .check-row,
 .hardware-body .row {

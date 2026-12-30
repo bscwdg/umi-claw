@@ -23,7 +23,21 @@
     <DismissibleAlert v-if="error" type="danger" @dismiss="error = ''">{{ error }}</DismissibleAlert>
     <p v-if="toast" class="alert alert-success">{{ toast }}</p>
 
-    <CollapsibleCard title="大肥鱼归档">
+    <!-- 隐私与安全置顶（合规优先）；默认折叠，同意年龄确认状态在卡内查看 -->
+    <CollapsibleCard title="隐私与安全" default-collapsed>
+      <label class="check-row">
+        <input v-model="ageConfirmed" type="checkbox" @change="saveAgeConfirm" />
+        <span>我已满 18 岁（未确认前她不会主动发消息）</span>
+      </label>
+      <div class="row mt-3">
+        <button class="btn" :disabled="busy" @click="exportData">导出她的档案</button>
+        <button class="btn btn-danger" :disabled="busy" @click="deleteMemory">删除日记与关系</button>
+        <button class="btn btn-danger" :disabled="busy" @click="deleteAll">删除全部</button>
+      </div>
+      <p class="hint">导出不含密钥；日记会归档到本机 `memory-archive/` 与 Obsidian 的「大肥鱼/归档」，不会直接删除你的笔记。</p>
+    </CollapsibleCard>
+
+    <CollapsibleCard title="大肥鱼归档" default-collapsed>
       <p class="hint">
         把 skill 生成的归档包（人格 / 知识 / 主动消息 / 记忆）一次导入：先预览、按分类勾选，确认后自动整包备份；
         只想补知识就点「只导入知识」。归档包是 <code>umi-character-pack/1</code>，不是「技能」页安装的技能包。
@@ -63,13 +77,13 @@
       </div>
       <div class="row mt-3">
         <span class="hint">
-          {{ status.enabled ? (petVisible ? '桌宠正在桌面显示；' : '桌宠已收起；可用页头或侧栏快捷条显示；') : '启用她后可显示桌面桌宠；' }}
+          {{ status.enabled ? (petVisible ? '桌宠正在桌面显示；' : '桌宠已收起；可用页头或侧栏底部小角色「出去玩玩」显示；') : '启用她后可显示桌面桌宠；' }}
           尺寸 / 点击穿透可在「详细设置 → 桌宠」调整。
         </span>
       </div>
     </CollapsibleCard>
 
-    <CollapsibleCard title="互动">
+    <CollapsibleCard title="互动" default-collapsed>
       <div class="row">
         <button class="btn" :disabled="busy || !status.enabled" @click="interact('pat')">摸摸头</button>
         <button class="btn" :disabled="busy || !status.enabled" @click="interact('feed')">投喂</button>
@@ -168,7 +182,7 @@
       <p v-if="personaHint" class="hint">{{ personaHint }}</p>
     </CollapsibleCard>
 
-    <CollapsibleCard title="知识">
+    <CollapsibleCard title="知识" default-collapsed>
       <p class="hint">
         把世界书/角色卡/约定写进既有 Obsidian 的「大肥鱼」目录（不新增知识库）。导入内容会进她的检索
         上下文：只导入你信任的来源。同名笔记不会覆盖（会加序号）；单文件 ≤512KB、一次 ≤20 个/2MB。
@@ -229,7 +243,7 @@
       <p v-if="knowledgeHint" class="hint">{{ knowledgeHint }}</p>
     </CollapsibleCard>
 
-    <CollapsibleCard title="连接自检">
+    <CollapsibleCard title="连接自检" default-collapsed>
       <div class="grid-3 stat-grid">
         <div>
           <span class="k">agent</span><span class="v">{{ flag(status.agentReady) }}</span>
@@ -278,7 +292,7 @@
       </p>
     </CollapsibleCard>
 
-    <CollapsibleCard title="聊天渠道">
+    <CollapsibleCard title="聊天渠道" default-collapsed>
       <p class="hint">
         勾选后，这些渠道内被渠道策略放行的会话（含群聊）会路由给大肥鱼（文本）；保存后需重启
         OpenClaw 网关生效。语音条仍需 TTS 与 QQ 凭据，和这里独立。
@@ -357,7 +371,7 @@
       <p v-if="chatChannelsHint" class="hint">{{ chatChannelsHint }}</p>
     </CollapsibleCard>
 
-    <CollapsibleCard title="聊两句">
+    <CollapsibleCard title="聊两句" default-collapsed>
       <div class="chat-log">
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
           <span class="who">{{ m.role === 'user' ? '你' : '她' }}</span>
@@ -386,7 +400,7 @@
       </p>
     </CollapsibleCard>
 
-    <CollapsibleCard title="她的一天">
+    <CollapsibleCard title="她的一天" default-collapsed>
       <pre v-if="lifeDoc" class="life-doc">{{ lifeDoc }}</pre>
       <p v-else class="hint">还没生成。启用后她会每天写自己的一天。</p>
       <div class="row mt-3">
@@ -850,7 +864,7 @@
       </div>
     </CollapsibleCard>
 
-    <CollapsibleCard title="表情包">
+    <CollapsibleCard title="表情包" default-collapsed>
       <p class="hint">
         导入本地图片当她的 QQ 表情包（PNG / JPEG / GIF / WebP，单张 ≤10MB，最多 200 张；同一张图按 sha256 去重）。
         首次启动会自动内置 33 张许可允许的鲸鱼娘表情（YunYueSama/codex-deepseek-pet，逐帧拆分；署名与修改说明见
@@ -918,7 +932,7 @@
       <p v-if="backupHint" class="hint">{{ backupHint }}</p>
     </CollapsibleCard>
 
-    <CollapsibleCard title="今天的日记">
+    <CollapsibleCard title="今天的日记" default-collapsed>
       <p class="hint">{{ memoryText }}</p>
       <div class="row">
         <button class="btn" :disabled="busy || !status.enabled" @click="runMemory">现在写一篇</button>
@@ -927,7 +941,7 @@
       <p class="hint">问起过去时，最近 5 天日记 + 约定/大事记会直接进对话上下文（不依赖 Obsidian 索引）。</p>
     </CollapsibleCard>
 
-    <CollapsibleCard title="记忆与关系">
+    <CollapsibleCard title="记忆与关系" default-collapsed>
       <p class="hint">
         查看/修正她的日记、约定与大事记。删除是移到「大肥鱼/归档」或本地 memory-archive，不会物理删除；
         日记保存只改本地记忆（她召回用），Obsidian 原始日记不动。
@@ -989,20 +1003,7 @@
       @unpair="unpairDevice"
     />
 
-    <CollapsibleCard title="隐私与安全">
-      <label class="check-row">
-        <input v-model="ageConfirmed" type="checkbox" @change="saveAgeConfirm" />
-        <span>我已满 18 岁（未确认前她不会主动发消息）</span>
-      </label>
-      <div class="row mt-3">
-        <button class="btn" :disabled="busy" @click="exportData">导出她的档案</button>
-        <button class="btn btn-danger" :disabled="busy" @click="deleteMemory">删除日记与关系</button>
-        <button class="btn btn-danger" :disabled="busy" @click="deleteAll">删除全部</button>
-      </div>
-      <p class="hint">导出不含密钥；日记会归档到本机 `memory-archive/` 与 Obsidian 的「大肥鱼/归档」，不会直接删除你的笔记。</p>
-    </CollapsibleCard>
-
-    <CollapsibleCard title="数据">
+    <CollapsibleCard title="数据" default-collapsed>
       <div class="row">
         <button class="btn" :disabled="busy" @click="resetValues">重置数值</button>
       </div>

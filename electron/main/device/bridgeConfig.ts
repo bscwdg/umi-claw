@@ -44,12 +44,48 @@ export interface DeviceBridgeStatus {
   running: boolean
   host: string
   port: number
+  /** 电脑局域网 IPv4 地址（host=0.0.0.0 时供 UI 展示真实连接地址；不含回环/链路本地） */
+  lanAddresses: string[]
   connections: number
   envOverride: boolean
   devTokenConfigured: boolean
   settingsEnabled: boolean
   bindLan: boolean
   reason?: 'dev-only' | 'disabled' | 'character-disabled' | 'voice-not-ready' | 'error'
+}
+
+export interface DeviceBridgeAddressView {
+  /** 连接地址（host=0.0.0.0 时换成局域网 IP:端口；未运行时为空） */
+  text: string
+  hint: string
+}
+
+/** 状态 → 给人看的连接地址与提示（纯函数，UI 与验收共用同一口径） */
+export function describeDeviceBridgeAddress(
+  status: Pick<DeviceBridgeStatus, 'running' | 'host' | 'port' | 'lanAddresses'> | null
+): DeviceBridgeAddressView {
+  if (!status || !status.running) return { text: '', hint: '' }
+  if (status.host === '0.0.0.0') {
+    const lan = status.lanAddresses ?? []
+    if (lan.length) {
+      return {
+        text: lan.map((ip) => `${ip}:${status.port}`).join('、'),
+        hint: '设备（大肥鱼硬件）请连接上面与设备同一局域网的地址；换网络后点「刷新状态」重新检测。'
+      }
+    }
+    return {
+      text: '未检测到局域网 IP',
+      hint: '请确认电脑已连接 Wi-Fi 或网线，再点「刷新状态」重新检测局域网 IP。'
+    }
+  }
+  const text = `${status.host}:${status.port}`
+  if (isLoopbackHost(status.host)) {
+    return {
+      text,
+      hint: '当前只监听本机，设备连不上；勾选「允许局域网连接」并保存后会显示电脑的局域网 IP。'
+    }
+  }
+  return { text, hint: '设备请连接这个地址。' }
 }
 
 export interface DeviceBridgeDeviceView {

@@ -8,6 +8,7 @@ import type { VoiceManager } from '../fish/voice'
 import type { CharacterVoiceTurn } from '../character/wiring'
 import type { DeviceBridgeService, DeviceBridgeServiceOptions } from '../services/deviceBridge'
 import type { DevicePairingRecord } from './pairing'
+import { listLanAddresses } from './lanAddress'
 import {
   DEFAULT_DEVICE_BRIDGE_SETTINGS,
   isLoopbackHost,
@@ -32,6 +33,8 @@ export interface DeviceBridgeControllerOptions {
   /** 配对记录只存哈希；缺省为纯内存（测试/临时） */
   loadPairedRecords?: () => DevicePairingRecord[]
   savePairedRecords?: (records: DevicePairingRecord[]) => void
+  /** 局域网 IPv4 枚举（UI 展示连接地址；验收可注入固定值） */
+  listLanAddresses?: () => string[]
 }
 
 export interface DeviceBridgeController extends DeviceBridgeControl {
@@ -52,6 +55,7 @@ export function createDeviceBridgeController(
   const envPortOverride = envPortRaw !== ''
   const devToken = env.UMI_DEVICE_BRIDGE_DEV_TOKEN ?? ''
   const envPort = resolveDeviceBridgePort(env)
+  const lanAddresses = options.listLanAddresses ?? listLanAddresses
   let settings: DeviceBridgeSettings = {
     ...DEFAULT_DEVICE_BRIDGE_SETTINGS,
     port: envPort
@@ -129,8 +133,10 @@ export function createDeviceBridgeController(
       service = bridge
       lastError = null
       if (!isLoopbackHost(host)) {
-        const shown = host === '0.0.0.0' ? '0.0.0.0（请用电脑局域网 IP 连接）' : host
-        logger(`[device] 局域网监听（明文 ws，P2 开发用）：${shown}:${port}`)
+        const lan = lanAddresses()
+        const shown =
+          host === '0.0.0.0' ? (lan.length ? lan.map((ip) => `${ip}:${port}`).join(' / ') : '未检测到局域网 IP') : host
+        logger(`[device] 局域网监听（明文 ws，P2 开发用）：${host}:${port}，设备连接地址 ${shown}`)
       }
     } catch (error) {
       lastError = (error as Error)?.message ?? String(error)
@@ -152,6 +158,7 @@ export function createDeviceBridgeController(
       running: Boolean(runningStatus?.running),
       host: runningStatus?.host ?? desiredHost(),
       port: runningStatus?.port ?? desiredPort(),
+      lanAddresses: lanAddresses(),
       connections: runningStatus?.connections ?? 0,
       envOverride: envOverrideEnabled || envHostOverride || envPortOverride,
       devTokenConfigured: Boolean(devToken),
